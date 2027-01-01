@@ -72,7 +72,9 @@ pub fn next_notify() -> u64 {
 fn failed_info(client_data: usize, at: usize) -> [usize; 34] {
     let mut info = [0usize; 34];
     info[0] = result::NO_CONNECTION as u32 as usize;
-    info[at] = client_data;
+    if let Some(slot) = info.get_mut(at) {
+        *slot = client_data;
+    }
     info
 }
 
@@ -98,7 +100,8 @@ fn client_data_slot(class: u8) -> usize {
 unsafe fn run(class: u8, a: &[usize]) -> usize {
     match class {
         ASYNC | ASYNC_AFTER_PTR | ASYNC_AFTER_U32 => {
-            let (client_data, callback) = (a[2], a[3]);
+            let client_data = a.get(2).copied().unwrap_or(0);
+            let callback = a.get(3).copied().unwrap_or(0);
             let at = client_data_slot(class);
             if callback != 0 && crate::sys::win::executable(callback) {
                 super::later(move || {

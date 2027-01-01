@@ -165,7 +165,8 @@ impl<'a> Reader<'a> {
         }
         let mut v = 0;
         for i in 0..n {
-            let bit = (self.data[self.at / 8] >> (self.at % 8)) & 1;
+            let byte = self.data.get(self.at / 8).copied()?;
+            let bit = (byte >> (self.at % 8)) & 1;
             v |= u64::from(bit) << i;
             self.at += 1;
         }

@@ -28,7 +28,7 @@ use crate::util::encoding::random_text;
 use crate::util::http::write_http_error;
 use crate::util::ws::{FrameAction, OP_BINARY, OP_TEXT, frame, handshake_response, serve_frames};
 
-use super::auth::{local_identity, peer_from_user_id};
+use super::auth::local_identity;
 use super::pb::{PbReader, PbWriter, WIRE_LEN, WIRE_VARINT, encode_duration};
 use super::{CHAT_SOCK, INVITE_SOCK, PARTY_NS, SESSION_NS, SIG_SOCK};
 
@@ -90,7 +90,6 @@ struct PushState {
     joined_parties_order: VecDeque<String>,
     user_static_data: String,
     user_dynamic_data: String,
-    key_values: HashMap<String, String>,
 }
 
 fn state() -> &'static Mutex<PushState> {
@@ -137,7 +136,6 @@ pub fn encode_push_config(heartbeat_secs: i64) -> Vec<u8> {
     w.into_bytes()
 }
 
-#[cfg(test)]
 fn broadcast_to_sockets(txs: &[SyncSender<Out>], msg_type: i32, payload: Option<&[u8]>) {
     if txs.is_empty() {
         return;
@@ -158,24 +156,12 @@ fn broadcast_to_sockets(txs: &[SyncSender<Out>], msg_type: i32, payload: Option<
 /// Broadcasts a two-part Hydra Push server notification (`header` frame followed by
 /// optional `payload` frame) to all connected Push WebSocket clients.
 pub fn broadcast_push(msg_type: i32, payload: Option<&[u8]>) {
-    if lock_ordered(state(), LockLevel::SdkState, "pros.push_ws")
+    let txs: Vec<SyncSender<Out>> = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws")
         .sockets
-        .is_empty()
-    {
-        return;
-    }
-    let (uid, _) = local_identity();
-    let token = encode_push_token(1, &uid);
-    let header: Arc<[u8]> = Arc::from(encode_push_header(&token, msg_type, 1));
-    let body: Option<Arc<[u8]>> = payload.map(Arc::from);
-    let st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
-    for tx in st.sockets.values() {
-        let msg = match &body {
-            Some(body) => Out::Batch(vec![Arc::clone(&header), Arc::clone(body)]),
-            None => Out::Single(Arc::clone(&header)),
-        };
-        let _ = tx.try_send(msg);
-    }
+        .values()
+        .cloned()
+        .collect();
+    broadcast_to_sockets(&txs, msg_type, payload);
 }
 
 /// RAII guard for a pending `Event::JoinDone` waiter; removes the waiter on drop.
@@ -364,7 +350,7 @@ fn ensure_signaling_sender(raw: &[u8], sender_uid: &str) -> Option<Vec<u8>> {
         let (f, wire) = r.next_tag()?;
         r.skip(wire)?;
         if f != 3 {
-            out.extend_from_slice(&raw[start..r.pos()]);
+            out.extend_from_slice(raw.get(start..r.pos())?);
         }
     }
     if !sender_uid.is_empty() {
@@ -441,7 +427,7 @@ fn handle_client_binary(payload: &[u8], tx: &SyncSender<Out>, authed: &mut bool)
                     let token = encode_push_token(1, &uid);
                     let header = encode_push_header(&token, PUSH_MSG_SIGNALING, 1);
                     let _ = tx.try_send(Out::Batch(vec![Arc::from(header), Arc::from(patched)]));
-                } else if let Some(target_peer) = peer_from_user_id(&target_uid)
+                } else if let Some(target_peer) = crate::util::encoding::peer_from_hex(&target_uid)
                     && let Some(lan) = crate::net::lan()
                 {
                     let _ = lan.send(
@@ -454,13 +440,7 @@ fn handle_client_binary(payload: &[u8], tx: &SyncSender<Out>, authed: &mut bool)
                 }
             }
         }
-        CLIENT_MSG_SET_KEY_VALUES => {
-            let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
-            if st.key_values.len() < 64 {
-                st.key_values
-                    .insert("last_update".to_string(), payload.len().to_string());
-            }
-        }
+        CLIENT_MSG_SET_KEY_VALUES => {}
         _ => {}
     }
 }

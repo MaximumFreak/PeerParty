@@ -268,7 +268,7 @@ pub fn loaded_event(pid: u32) -> Vec<u16> {
 unsafe fn watch_hook_load(pi: &PROCESS_INFORMATION) -> Option<HANDLE> {
     use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::{
-        CreateEventW, GetCurrentProcess, WaitForMultipleObjects,
+        CreateEventW, GetCurrentProcess, ResetEvent, WaitForMultipleObjects,
     };
     const LOAD_WAIT: u32 = 20_000;
     // SAFETY: `loaded_event` returns a null-terminated UTF-16 name; `DuplicateHandle`
@@ -278,6 +278,7 @@ unsafe fn watch_hook_load(pi: &PROCESS_INFORMATION) -> Option<HANDLE> {
         if event.is_null() {
             return None;
         }
+        ResetEvent(event);
         let me = GetCurrentProcess();
         let mut process = ptr::null_mut();
         if DuplicateHandle(
@@ -304,19 +305,26 @@ unsafe fn watch_hook_load(pi: &PROCESS_INFORMATION) -> Option<HANDLE> {
             DUPLICATE_SAME_ACCESS,
         );
         let (event, process, pid) = (event as usize, process as usize, pi.dwProcessId);
-        std::thread::spawn(move || {
-            let handles = [event as _, process as _];
-            let r = WaitForMultipleObjects(2, handles.as_ptr(), 0, LOAD_WAIT);
-            // Loaded (WAIT_OBJECT_0), or the game ended first: nothing to say.
-            if r == WAIT_TIMEOUT {
-                launch::shell_note(&format!(
-                    "the game (pid {pid}) runs without peerparty: its hook hasn't loaded after {} s (security software may have stopped it)",
-                    LOAD_WAIT / 1000
-                ));
-            }
+        if std::thread::Builder::new()
+            .name("peerparty-hook-watch".into())
+            .spawn(move || {
+                let handles = [event as _, process as _];
+                let r = WaitForMultipleObjects(2, handles.as_ptr(), 0, LOAD_WAIT);
+                // Loaded (WAIT_OBJECT_0), or the game ended first: nothing to say.
+                if r == WAIT_TIMEOUT {
+                    launch::shell_note(&format!(
+                        "the game (pid {pid}) runs without peerparty: its hook hasn't loaded after {} s (security software may have stopped it)",
+                        LOAD_WAIT / 1000
+                    ));
+                }
+                CloseHandle(event as _);
+                CloseHandle(process as _);
+            })
+            .is_err()
+        {
             CloseHandle(event as _);
             CloseHandle(process as _);
-        });
+        }
         (!caller_event.is_null()).then_some(caller_event)
     }
 }
@@ -380,6 +388,9 @@ pub unsafe fn inject_x64(pi: &PROCESS_INFORMATION, dll: &Path) -> Result<(), Inj
     // `QueueUserAPC` with the remote UTF-16 DLL path as argument.
     unsafe {
         let k32 = GetModuleHandleW(wide("kernel32.dll").as_ptr());
+        if k32.is_null() {
+            return Err(InjectError(os_error("GetModuleHandleW(kernel32.dll)")));
+        }
         let load_library = GetProcAddress(k32, c"LoadLibraryW".as_ptr() as *const u8)
             .ok_or_else(|| InjectError(os_error("GetProcAddress(LoadLibraryW)")))?;
         let remote = write_remote(pi, &wide_bytes(dll.as_os_str()))?;
@@ -443,6 +454,9 @@ pub unsafe fn inject_running_x64(pid: u32, dll: &Path) -> Result<bool, InjectErr
                 )));
             }
             let k32 = GetModuleHandleW(wide("kernel32.dll").as_ptr());
+            if k32.is_null() {
+                return Err(InjectError(os_error("GetModuleHandleW(kernel32.dll)")));
+            }
             let load_library = GetProcAddress(k32, c"LoadLibraryW".as_ptr() as *const u8)
                 .ok_or_else(|| InjectError(os_error("GetProcAddress(LoadLibraryW)")))?;
             let remote = write_remote_process(h, &wide_bytes(dll.as_os_str()))?;
@@ -512,8 +526,11 @@ pub(super) fn pe_machine(exe: &Path) -> Result<(u16, bool), LaunchError> {
         return Err(not_pe());
     }
     let machine = rd16(4).ok_or_else(|| LaunchError::Other("truncated PE header".into()))?;
-    // Subsystem sits at the same offset in PE32 and PE32+ optional headers.
-    Ok((machine, rd16(24 + 68) == Some(3)))
+    // Subsystem sits at the same offset in PE32 (0x10b) and PE32+ (0x20b) optional headers.
+    let opt_size = rd16(20).unwrap_or(0);
+    let magic = rd16(24).unwrap_or(0);
+    let console = opt_size >= 70 && matches!(magic, 0x10b | 0x20b) && rd16(24 + 68) == Some(3);
+    Ok((machine, console))
 }
 
 /// `fs::canonicalize` returns `\\?\C:\…`; games don't expect that in `argv[0]`.

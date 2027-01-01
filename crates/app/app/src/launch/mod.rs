@@ -65,12 +65,12 @@ pub(crate) fn format_version_label(
 ) -> String {
     let detail = match describe.map(str::trim).filter(|s| !s.is_empty()) {
         Some(d) => d.to_string(),
-        None if sha.len() >= 7 => {
-            let short = &sha[..7];
+        None if sha.chars().count() >= 7 => {
+            let short: String = sha.chars().take(7).collect();
             if channel == "nightly" {
                 format!("nightly {short}")
             } else {
-                short.to_string()
+                short
             }
         }
         None if channel == "nightly" => "nightly".to_string(),
@@ -202,6 +202,7 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     if !l.hosted {
         settings_env(&mut env, &prefs, &game).map_err(|e| log_failure(&log_dir, &exe, e))?;
     }
+    sync_auto_accept_from_env(&mut prefs, &env);
     env.set(penv::LOG_DIR, &log_dir);
     // The hook tells its LAN peers which PeerParty it is, commit included (net.rs).
     env.set_default(penv::VERSION, version_label());
@@ -256,6 +257,8 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
         Some(held)
     };
 
+    let _companions = spawn_companion_servers(&exe, &game, &env, &log_dir, l.hosted);
+
     if let Some(split) = &l.split {
         // The first player's id is on disk before any copy looks for it (core's
         // `Identity::ensure_first`). Under Proton the copies keep theirs inside Wine.
@@ -283,6 +286,256 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     }
     backend::start(target, env, pipe, prefs, &log_dir, root.as_deref())
         .map_err(|e| log_failure(&log_dir, &exe, e))
+}
+
+/// Keeps a companion dedicated server wrapper and its spawned process tree alive for the
+/// duration of the game session and terminates the entire tree when `start()` returns.
+struct CompanionGuard {
+    child: std::process::Child,
+    #[cfg(windows)]
+    job: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+fn attach_kill_on_close_job(child: &std::process::Child) -> windows_sys::Win32::Foundation::HANDLE {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    // SAFETY: Creating an anonymous job object with no name or security attributes.
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job.is_null() {
+        shell_note(&format!(
+            "companion job object CreateJobObjectW failed: {}",
+            std::io::Error::last_os_error()
+        ));
+        return std::ptr::null_mut();
+    }
+    // SAFETY: `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` is a plain Win32 C struct where all-zeros is valid.
+    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: `job` is a valid job handle and `info` matches `JobObjectExtendedLimitInformation`.
+    let set_ok = unsafe {
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&raw const info).cast(),
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    };
+    if set_ok == 0 {
+        let err = std::io::Error::last_os_error();
+        // SAFETY: `job` is owned here and unused.
+        unsafe { CloseHandle(job) };
+        shell_note(&format!(
+            "companion job object SetInformationJobObject failed: {err}"
+        ));
+        return std::ptr::null_mut();
+    }
+    // SAFETY: `child` is still owned by the caller and its raw handle is valid.
+    let assigned = unsafe { AssignProcessToJobObject(job, child.as_raw_handle()) };
+    if assigned == 0 {
+        let err = std::io::Error::last_os_error();
+        // SAFETY: `job` is owned here and failed to assign.
+        unsafe { CloseHandle(job) };
+        shell_note(&format!(
+            "companion job object AssignProcessToJobObject failed: {err}"
+        ));
+        return std::ptr::null_mut();
+    }
+    job
+}
+
+#[cfg(target_os = "linux")]
+fn signal_proc_descendants(root_pid: u32, sig: libc::c_int) {
+    let self_pid = std::process::id();
+    let Ok(rd) = std::fs::read_dir("/proc") else {
+        return;
+    };
+    let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    for entry in rd.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if pid <= 1 || pid == self_pid {
+            continue;
+        }
+        if let Ok(stat) = std::fs::read_to_string(entry.path().join("stat"))
+            && let Some(ppid) = peerparty_rt::os::linux::parse_proc_ppid(&stat)
+        {
+            children.entry(ppid).or_default().push(pid);
+        }
+    }
+    for k in peerparty_rt::os::linux::collect_descendants(root_pid, self_pid, &children) {
+        // SAFETY: `k` is a positive descendant PID (> 1, != `self_pid`) discovered under `/proc`.
+        unsafe { libc::kill(k as libc::pid_t, sig) };
+    }
+}
+
+/// Sets SDL2/SDL3 and FNA environment defaults needed for split-screen panes that
+/// share the desktop without holding OS focus.
+pub(crate) fn set_pane_input_env_defaults(env: &mut ChildEnv) {
+    env.set_default("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
+    env.set_default("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0");
+    env.set_default("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
+    env.set_default("SDL_JOYSTICK_RAWINPUT", "0");
+    env.set_default("SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN", "1");
+    env.set_default("FNA_MOUSE_DISABLE_GLOBAL_ACCESS", "1");
+    env.set_default("FNA_WIN32_IGNORE_WM_PAINT", "1");
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn signal_proc_descendants(_root_pid: u32, _sig: libc::c_int) {}
+
+impl Drop for CompanionGuard {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::CloseHandle;
+            use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+            if !self.job.is_null() {
+                // SAFETY: `self.job` is a valid job object owned by this guard.
+                unsafe {
+                    TerminateJobObject(self.job, 1);
+                    CloseHandle(self.job);
+                }
+            } else {
+                let _ = self.child.kill();
+            }
+            let _ = self.child.wait();
+        }
+        #[cfg(unix)]
+        {
+            if matches!(self.child.try_wait(), Ok(Some(_)) | Err(_)) {
+                return;
+            }
+            let pid = self.child.id();
+            let group = -(pid as libc::pid_t);
+            signal_proc_descendants(pid, libc::SIGTERM);
+            // SAFETY: `pid` was spawned with `process_group(0)`, so `-pid` targets only its group.
+            unsafe { libc::kill(group, libc::SIGTERM) };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                if matches!(self.child.try_wait(), Ok(Some(_)) | Err(_)) {
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    signal_proc_descendants(pid, libc::SIGKILL);
+                    // SAFETY: `pid` was spawned with `process_group(0)`.
+                    unsafe { libc::kill(group, libc::SIGKILL) };
+                    let _ = self.child.wait();
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// Spawns the game's configured companion executables (if set and present on disk)
+/// through PeerParty's own executable so each gets `PEERPARTY_DEDICATED=1`, a unique
+/// deterministic `PEERPARTY_COMPANION_SLOT`, and joins the same game key and room.
+fn spawn_companion_servers(
+    game_exe: &Path,
+    game: &store::GameOptions,
+    parent_env: &ChildEnv,
+    log_dir: &Path,
+    hosted: bool,
+) -> Vec<CompanionGuard> {
+    let entries: Vec<PathBuf> = game
+        .effective_companion_servers()
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let Some(me) = env::current_exe().ok() else {
+        return Vec::new();
+    };
+    let mut guards = Vec::new();
+    for (index, server_exe) in entries.iter().enumerate() {
+        let Some(comp_env) = companion_server_env_at(
+            game_exe, game, parent_env, hosted, index, server_exe, &entries,
+        ) else {
+            continue;
+        };
+        if !server_exe.is_file() {
+            shell_note(&format!(
+                "companion program not started (file not found): {}",
+                server_exe.display()
+            ));
+            continue;
+        }
+        let mut cmd = std::process::Command::new(&me);
+        cmd.arg("--set")
+            .arg("overlay=off")
+            .arg("--set")
+            .arg("voice=off")
+            .arg("--log-dir")
+            .arg(log_dir)
+            .arg(server_exe);
+        cmd.env_clear();
+        for (k, v) in comp_env.vars() {
+            cmd.env(k, v);
+        }
+        if let Some(dir) = server_exe.parent().filter(|p| !p.as_os_str().is_empty()) {
+            cmd.current_dir(dir);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        match cmd.spawn() {
+            Ok(child) => {
+                #[cfg(windows)]
+                let job = attach_kill_on_close_job(&child);
+                let game_key = comp_env
+                    .get(penv::GAME)
+                    .map(|v| v.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let slot = comp_env
+                    .get(penv::COMPANION_SLOT)
+                    .map(|v| v.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                shell_note(&format!(
+                    "started companion program {} (pid {}, slot={}, game={}, dedicated=1)",
+                    server_exe.display(),
+                    child.id(),
+                    slot,
+                    game_key
+                ));
+                guards.push(CompanionGuard {
+                    child,
+                    #[cfg(windows)]
+                    job,
+                });
+            }
+            Err(e) => {
+                shell_note(&format!(
+                    "companion program {} failed to start: {e}",
+                    server_exe.display()
+                ));
+            }
+        }
+    }
+    guards
 }
 
 /// The one-copy session `GameOptions::solo_compositor` asks of a start outside split screen

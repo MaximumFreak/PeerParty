@@ -1,13 +1,17 @@
 # Static CRT: no vcruntime140.dll dependency, so peerparty.exe runs on PCs without the
 # VC++ redistributable (and nothing extra has to be injected next to the hook DLL).
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "control-flow-guard", "-C", "link-arg=/CETCOMPAT"]
 
 # 32-bit games: the x86 hook DLL. Keep EBP frame pointers so RtlCaptureStackBackTrace
 # (caller-origin single-instance checks, driver stack checks, exit traces) can walk out
 # of release-compiled hook frames into the game.
 [target.i686-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static", "-C", "force-frame-pointers=yes"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "force-frame-pointers=yes", "-C", "control-flow-guard"]
+
+# Full RELRO + immediate binding (BIND_NOW) for Linux ELF binaries.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-Wl,-z,relro,-z,now"]
 
 # What cargo runs (tests) binds to 127.0.0.1 only: no Windows Firewall prompt for every
 # rebuilt test binary. peerparty.exe started directly isn't affected.

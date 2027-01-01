@@ -325,6 +325,11 @@ impl X11Win {
                 (x.black)(dpy, screen),
             )
         };
+        if win == 0 {
+            // SAFETY: `dpy` was opened above and must be closed when window creation fails.
+            unsafe { (x.close)(dpy) };
+            return None;
+        }
         // SAFETY: `dpy` is open and each CStr literal is NUL-terminated.
         let atom = |n: &CStr| unsafe { (x.intern)(dpy, n.as_ptr(), 0) };
         let in_gs = peerparty_rt::linux_display::in_gamescope();
@@ -652,7 +657,12 @@ fn poll_wait(x11_fd: c_int, shared: &Shared, timeout_ms: c_int) -> bool {
             return false;
         }
     } else {
-        std::thread::sleep(std::time::Duration::from_millis(timeout_ms as u64));
+        let ms = if timeout_ms < 0 {
+            16
+        } else {
+            timeout_ms as u64
+        };
+        std::thread::sleep(std::time::Duration::from_millis(ms));
     }
     true
 }
@@ -762,24 +772,10 @@ pub(super) fn run(
         let want_sync = shared.sync_interval.load(Ordering::Acquire);
         let sync_mode_changed = (want_sync == 0) != (cur_sync == 0);
         cur_sync = want_sync;
-        if let Some(size) = resize
+        let rebuild_size = if let Some(size) = resize
             && (swap.as_ref().is_none_or(|s| s.size != size) || sync_mode_changed)
         {
-            b.wait();
-            swap = make_swap(&mut b, &f, surface, size, cur_sync, swap.take());
-            shared.supports_gpu_egui.store(
-                b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target),
-                Ordering::Release,
-            );
-            let new_size = swap.as_ref().map_or(size, |s| s.size);
-            {
-                let mut bnd = lock(&shared.bounds);
-                bnd.width = new_size.0;
-                bnd.height = new_size.1;
-            }
-            shared.resized.store(true, Ordering::Release);
-            pl.last_present = None;
-            pl.dirty = true;
+            Some((size, true))
         } else if sync_mode_changed {
             let size = swap.as_ref().map_or_else(
                 || {
@@ -788,12 +784,26 @@ pub(super) fn run(
                 },
                 |s| s.size,
             );
+            Some((size, false))
+        } else {
+            None
+        };
+        if let Some((size, update_bounds)) = rebuild_size {
             b.wait();
             swap = make_swap(&mut b, &f, surface, size, cur_sync, swap.take());
             shared.supports_gpu_egui.store(
                 b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target),
                 Ordering::Release,
             );
+            if update_bounds {
+                let new_size = swap.as_ref().map_or(size, |s| s.size);
+                {
+                    let mut bnd = lock(&shared.bounds);
+                    bnd.width = new_size.0;
+                    bnd.height = new_size.1;
+                }
+                shared.resized.store(true, Ordering::Release);
+            }
             pl.last_present = None;
             pl.dirty = true;
         }

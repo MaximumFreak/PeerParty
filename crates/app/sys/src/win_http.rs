@@ -71,6 +71,9 @@ fn parse_https_url(url: &str) -> Result<(String, u16, String), HttpError> {
         }
         None => (rest, "/".to_string()),
     };
+    if authority.contains('@') || authority.chars().any(char::is_whitespace) {
+        return Err(HttpError::InvalidHost);
+    }
     let (host, port) = if let Some(after_open) = authority.strip_prefix('[') {
         let end = after_open.find(']').ok_or(HttpError::InvalidHost)?;
         let host = &after_open[..end];
@@ -407,5 +410,7 @@ mod tests {
         assert!(parse_https_url("https://example.com:99999/").is_err());
         assert!(parse_https_url("https://example.com/\r\nX-Bad: 1").is_err());
         assert!(parse_https_url("https://example.com/\0").is_err());
+        assert!(parse_https_url("https://user@example.com/").is_err());
+        assert!(parse_https_url("https://exa mple.com/").is_err());
     }
 }

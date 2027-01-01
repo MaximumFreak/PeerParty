@@ -393,6 +393,64 @@ fn flat_ids_are_read_the_way_each_flat_api_returns_them() {
     // SAFETY: `p` is a valid local `&mut u64` pointer.
     assert_eq!(unsafe { flat_lobby_by_index_old(p, 0, 2) }, p);
     assert_eq!(out, 0);
+    // On non-x86, the decoy stub must not dereference `rdx` (it may not be an sret pointer).
+    // On Win64, it must return a valid readable pointer to a zeroed `CSteamID` because MSVC
+    // `steam_api64` wrappers immediately dereference `rax` (`mov rax, [rax]`).
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        let vt = decoy_vtable(0).expect("decoy vtable");
+        // SAFETY: `vt` points to a leaked array of executable decoy stub addresses.
+        let stub: unsafe extern "C" fn(usize, usize, usize) -> *const u64 =
+            unsafe { std::mem::transmute(*(vt as *const usize)) };
+        STATE.flat.decoy_called.store(0, Ordering::Relaxed);
+        // Pass an unmapped sentinel in `rdx` (arg 2) and `r8` (arg 3).
+        // SAFETY: the stub only sets `decoy_called` and returns `&DECOY_ZERO` without dereferencing args.
+        let ret = unsafe { stub(0, 0xDEAD_BEEF, 0xDEAD_BEEF) };
+        assert_eq!(ret, std::ptr::from_ref(&DECOY_ZERO).cast::<u64>());
+        // SAFETY: `ret` points to the static `DECOY_ZERO` slot.
+        assert_eq!(unsafe { *ret }, 0);
+        assert_eq!(STATE.flat.decoy_called.swap(0, Ordering::Relaxed), 1);
+        // Simulate an MSVC x64 `steam_api64` flat wrapper that dereferences the pointer
+        // returned by the vtable method (`mov rax, [rax]`) during `probe_flat_id`.
+        unsafe extern "C" fn sret_id_method(_this: usize, out: *mut u64) -> *mut u64 {
+            // SAFETY: test caller passes a valid writable `out` pointer.
+            unsafe { *out = 0x0110_0001_0BED_6549 };
+            out
+        }
+        unsafe extern "C" fn msvc_sret_flat_get_steam_id(this: usize) -> u64 {
+            type SretMethod = unsafe extern "C" fn(usize, *mut u64) -> *mut u64;
+            // SAFETY: `this` is either the decoy object or `sret_obj` with vtable slot 2.
+            let m: SretMethod =
+                unsafe { std::mem::transmute(*(*(this as *const *const usize)).add(2)) };
+            let mut out = 0u64;
+            // SAFETY: `out` is a valid writable local `u64`.
+            let ret = unsafe { m(this, &mut out) };
+            // SAFETY: matches MSVC x64 `steam_api64` wrapper dereferencing `rax`.
+            unsafe { *ret }
+        }
+        let sret_vt: [usize; 3] = [0, 0, sret_id_method as *const () as usize];
+        let sret_obj = [sret_vt.as_ptr() as usize];
+        let sret_this = sret_obj.as_ptr() as usize;
+        forget_flat_id();
+        assert_eq!(
+            call_flat_id!(msvc_sret_flat_get_steam_id as *const () as usize, sret_this),
+            0x0110_0001_0BED_6549
+        );
+        assert!(!flat_returns_class());
+    }
+    #[cfg(all(not(target_arch = "x86"), not(all(windows, target_arch = "x86_64"))))]
+    {
+        let vt = decoy_vtable(0).expect("decoy vtable");
+        // SAFETY: `vt` points to a leaked array of executable decoy stub addresses.
+        let stub: unsafe extern "C" fn(usize, usize, usize) -> usize =
+            unsafe { std::mem::transmute(*(vt as *const usize)) };
+        STATE.flat.decoy_called.store(0, Ordering::Relaxed);
+        // Pass an unmapped sentinel in both arg 2 (Win64 rdx) and arg 3 (SysV rdx).
+        // SAFETY: the stub only sets `decoy_called` and returns 0 without dereferencing args.
+        let ret = unsafe { stub(0, 0xDEAD_BEEF, 0xDEAD_BEEF) };
+        assert_eq!(ret, 0);
+        assert_eq!(STATE.flat.decoy_called.swap(0, Ordering::Relaxed), 1);
+    }
 }
 
 #[test]

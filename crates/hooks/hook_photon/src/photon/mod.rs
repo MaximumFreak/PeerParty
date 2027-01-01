@@ -101,9 +101,12 @@ pub fn is_photon_host(host: &str) -> bool {
     .iter()
     .any(|d| {
         let db = d.as_bytes();
-        h.len() >= db.len()
-            && h[h.len() - db.len()..].eq_ignore_ascii_case(db)
-            && (h.len() == db.len() || h[h.len() - db.len() - 1] == b'.')
+        let Some(start) = h.len().checked_sub(db.len()) else {
+            return false;
+        };
+        let suffix_ok = h.get(start..).is_some_and(|s| s.eq_ignore_ascii_case(db));
+        let boundary_ok = start == 0 || start.checked_sub(1).and_then(|i| h.get(i)) == Some(&b'.');
+        suffix_ok && boundary_ok
     })
 }
 

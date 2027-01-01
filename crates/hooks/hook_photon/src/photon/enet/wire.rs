@@ -110,8 +110,13 @@ pub struct Header {
     pub challenge: u32,
 }
 
-fn be32(b: &[u8], at: usize) -> u32 {
-    u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+fn be32(b: &[u8], at: usize) -> Result<u32, &'static str> {
+    let end = at.checked_add(4).ok_or("truncated")?;
+    let bytes: [u8; 4] = b
+        .get(at..end)
+        .and_then(|s| s.try_into().ok())
+        .ok_or("truncated")?;
+    Ok(u32::from_be_bytes(bytes))
 }
 
 fn crc_table() -> &'static [u32; 256] {
@@ -138,7 +143,8 @@ fn crc_table() -> &'static [u32; 256] {
 pub fn crc(data: &[u8]) -> u32 {
     let t = crc_table();
     data.iter().fold(0xFFFF_FFFFu32, |c, b| {
-        (c >> 8) ^ t[((c as u8) ^ b) as usize]
+        let idx = ((c as u8) ^ b) as usize;
+        (c >> 8) ^ t.get(idx).copied().unwrap_or(0)
     })
 }
 
@@ -152,17 +158,17 @@ fn parse_cmds(data: &[u8], count: usize) -> Result<Vec<Cmd>, &'static str> {
         if off + CMD_HEADER > data.len() {
             return Err("truncated command header");
         }
-        let len = be32(data, off + 4) as usize;
+        let len = be32(data, off + 4)? as usize;
         // Not `off + len`: on 32-bit a length near 4 GiB would wrap past the check.
         if len < CMD_HEADER || len > data.len() - off {
             return Err("bad command length");
         }
         let mut c = Cmd {
-            ty: data[off],
-            ch: data[off + 1],
-            flags: data[off + 2],
-            reserved: data[off + 3],
-            seq: be32(data, off + 8),
+            ty: *data.get(off).ok_or("truncated command header")?,
+            ch: *data.get(off + 1).ok_or("truncated command header")?,
+            flags: *data.get(off + 2).ok_or("truncated command header")?,
+            reserved: *data.get(off + 3).ok_or("truncated command header")?,
+            seq: be32(data, off + 8)?,
             ..Cmd::default()
         };
         let extra = c.extra();
@@ -172,21 +178,24 @@ fn parse_cmds(data: &[u8], count: usize) -> Result<Vec<Cmd>, &'static str> {
         let f = off + CMD_HEADER;
         match c.ty {
             ct::ACK | ct::ACK_UNSEQUENCED => {
-                c.ack_seq = be32(data, f);
-                c.ack_time = be32(data, f + 4);
+                c.ack_seq = be32(data, f)?;
+                c.ack_time = be32(data, f + 4)?;
             }
-            ct::UNRELIABLE => c.unrel_seq = be32(data, f),
-            ct::UNSEQUENCED => c.group = be32(data, f),
+            ct::UNRELIABLE => c.unrel_seq = be32(data, f)?,
+            ct::UNSEQUENCED => c.group = be32(data, f)?,
             ct::FRAGMENT | ct::FRAGMENT_UNSEQUENCED => {
-                c.frag_start = be32(data, f);
-                c.frag_count = be32(data, f + 4);
-                c.frag_no = be32(data, f + 8);
-                c.frag_total = be32(data, f + 12);
-                c.frag_off = be32(data, f + 16);
+                c.frag_start = be32(data, f)?;
+                c.frag_count = be32(data, f + 4)?;
+                c.frag_no = be32(data, f + 8)?;
+                c.frag_total = be32(data, f + 12)?;
+                c.frag_off = be32(data, f + 16)?;
             }
             _ => {}
         }
-        c.payload = data[f + extra..off + len].to_vec();
+        c.payload = data
+            .get(f + extra..off + len)
+            .ok_or("bad command length")?
+            .to_vec();
         cmds.push(c);
         off += len;
     }
@@ -197,31 +206,38 @@ pub fn parse(data: &[u8]) -> Result<(Header, Vec<Cmd>), &'static str> {
     if data.len() < HEADER {
         return Err("datagram too short");
     }
-    let ty = data[2];
+    let (&b0, &b1, &ty, &count_b) = (
+        data.first().ok_or("datagram too short")?,
+        data.get(1).ok_or("datagram too short")?,
+        data.get(2).ok_or("datagram too short")?,
+        data.get(3).ok_or("datagram too short")?,
+    );
     if ty != 0 && ty != CRC_TYPE {
         return Err("unsupported datagram type");
     }
     let hdr = Header {
-        peer_id: i16::from_be_bytes([data[0], data[1]]),
+        peer_id: i16::from_be_bytes([b0, b1]),
         crc: ty == CRC_TYPE,
-        sent_time: be32(data, 4),
-        challenge: be32(data, 8),
+        sent_time: be32(data, 4)?,
+        challenge: be32(data, 8)?,
     };
-    let count = data[3] as usize;
+    let count = count_b as usize;
     let mut off = HEADER;
     if hdr.crc {
         if data.len() < HEADER + 4 {
             return Err("CRC flag without a CRC");
         }
-        let got = be32(data, HEADER);
+        let got = be32(data, HEADER)?;
         let mut copy = data.to_vec();
-        copy[HEADER..HEADER + 4].fill(0);
+        if let Some(slot) = copy.get_mut(HEADER..HEADER + 4) {
+            slot.fill(0);
+        }
         if crc(&copy) != got {
             return Err("CRC mismatch");
         }
         off += 4;
     }
-    let cmds = parse_cmds(&data[off..], count)?;
+    let cmds = parse_cmds(data.get(off..).ok_or("datagram too short")?, count)?;
     Ok((hdr, cmds))
 }
 
@@ -235,7 +251,7 @@ pub fn parse_encrypted(
     if data.len() < ENCRYPTED_HEADER + IV_LEN + 16 + HMAC_LEN {
         return Err("encrypted datagram too short");
     }
-    if data[2] != ENCRYPTED_TYPE {
+    if data.get(2) != Some(&ENCRYPTED_TYPE) {
         return Err("not an encrypted datagram");
     }
     let (body, mac) = data.split_at(data.len() - HMAC_LEN);
@@ -243,19 +259,31 @@ pub fn parse_encrypted(
     if want.iter().zip(mac).fold(0u8, |a, (x, y)| a | (x ^ y)) != 0 {
         return Err("HMAC mismatch");
     }
-    let peer_id = i16::from_be_bytes([body[0], body[1]]);
-    let challenge = be32(body, 3);
-    let mut iv = [0u8; IV_LEN];
-    iv.copy_from_slice(&body[ENCRYPTED_HEADER..ENCRYPTED_HEADER + IV_LEN]);
+    let (Some(&b0), Some(&b1)) = (body.first(), body.get(1)) else {
+        return Err("encrypted datagram too short");
+    };
+    let peer_id = i16::from_be_bytes([b0, b1]);
+    let challenge = be32(body, 3)?;
+    let iv: [u8; IV_LEN] = body
+        .get(ENCRYPTED_HEADER..ENCRYPTED_HEADER + IV_LEN)
+        .and_then(|s| s.try_into().ok())
+        .ok_or("encrypted datagram too short")?;
+    let ct = body
+        .get(ENCRYPTED_HEADER + IV_LEN..)
+        .ok_or("encrypted datagram too short")?;
     let pt = aes
-        .decrypt_cbc_iv(&iv, &body[ENCRYPTED_HEADER + IV_LEN..])
+        .decrypt_cbc_iv(&iv, ct)
         .ok_or("encrypted datagram decrypt failed")?;
     if pt.len() < 5 {
         return Err("encrypted datagram plaintext too short");
     }
-    let count = pt[0] as usize;
-    let sent_time = be32(&pt, 1);
-    let cmds = parse_cmds(&pt[5..], count)?;
+    let count = *pt.first().ok_or("encrypted datagram plaintext too short")? as usize;
+    let sent_time = be32(&pt, 1)?;
+    let cmds = parse_cmds(
+        pt.get(5..)
+            .ok_or("encrypted datagram plaintext too short")?,
+        count,
+    )?;
     Ok((
         Header {
             peer_id,
@@ -275,7 +303,7 @@ pub fn build_encrypted(
     hmac_key: &[u8; 32],
     iv: &[u8; IV_LEN],
 ) -> Vec<u8> {
-    let cmds = &cmds[..cmds.len().min(u8::MAX as usize)];
+    let cmds = cmds.get(..cmds.len().min(u8::MAX as usize)).unwrap_or(cmds);
     let count = u8::try_from(cmds.len()).unwrap_or(u8::MAX);
     let mut pt = Vec::with_capacity(5 + cmds.iter().map(Cmd::wire_len).sum::<usize>());
     pt.push(count);
@@ -296,7 +324,7 @@ pub fn build_encrypted(
 }
 
 pub fn build(hdr: &Header, cmds: &[Cmd]) -> Vec<u8> {
-    let cmds = &cmds[..cmds.len().min(u8::MAX as usize)];
+    let cmds = cmds.get(..cmds.len().min(u8::MAX as usize)).unwrap_or(cmds);
     let count = u8::try_from(cmds.len()).unwrap_or(u8::MAX);
     let mut w = Vec::with_capacity(HEADER + 4 + cmds.iter().map(Cmd::wire_len).sum::<usize>());
     w.extend_from_slice(&hdr.peer_id.to_be_bytes());
@@ -312,7 +340,9 @@ pub fn build(hdr: &Header, cmds: &[Cmd]) -> Vec<u8> {
     }
     if hdr.crc {
         let v = crc(&w);
-        w[HEADER..HEADER + 4].copy_from_slice(&v.to_be_bytes());
+        if let Some(slot) = w.get_mut(HEADER..HEADER + 4) {
+            slot.copy_from_slice(&v.to_be_bytes());
+        }
     }
     w
 }

@@ -101,6 +101,39 @@ class HygieneRustTests(unittest.TestCase):
             hits = hc.check_bare_ffi(root, ["hook/src"], ffi_allowlist=frozenset())
             self.assertEqual(hits, ["hook/src/nested.rs:5 bare_nested"])
 
+    def test_bare_ffi_requires_catch_ffi_on_hook_allowlist_detours(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "crates" / "hooks" / "hook" / "src" / "curl"
+            src.mkdir(parents=True)
+            mod_rs = src / "mod.rs"
+            mod_rs.write_text(
+                'unsafe extern "C" fn setopt<const I: usize>(h: usize) -> u32 {\n'
+                "    crate::sys::ffi::catch_ffi(0, || h as u32)\n"
+                "}\n"
+                'unsafe extern "C" fn reset<const I: usize>(_h: usize) {\n'
+                "    // catch_ffi mentioned only in a comment\n"
+                '    let _ = "catch_ffi()";\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            lib_rs = root / "crates" / "hooks" / "hook" / "src" / "lib.rs"
+            lib_rs.write_text(
+                'pub extern "system" fn DllMain() -> i32 { 1 }\n',
+                encoding="utf-8",
+            )
+            allow = frozenset(
+                {
+                    ("crates/hooks/hook/src/lib.rs", "DllMain"),
+                    ("crates/hooks/hook/src/curl/mod.rs", "setopt"),
+                    ("crates/hooks/hook/src/curl/mod.rs", "reset"),
+                }
+            )
+            hits = hc.check_bare_ffi(root, ["crates/hooks/hook/src"], ffi_allowlist=allow)
+            self.assertEqual(len(hits), 1, hits)
+            self.assertIn("crates/hooks/hook/src/curl/mod.rs:4 reset", hits[0])
+            self.assertIn("missing catch_ffi", hits[0])
+
     def test_check_empty_src_dirs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -391,6 +424,58 @@ class HygieneRustTests(unittest.TestCase):
             errs = hc.check_unsafe_policy(root, list(policies.keys()))
             self.assertEqual(len(errs), 1, errs)
             self.assertIn("c_confined", errs[0])
+
+    def test_check_indexing_slicing_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            cases = {
+                "c_single": (
+                    "#![cfg_attr(not(test), deny(clippy::indexing_slicing, "
+                    "clippy::panic, clippy::unreachable))]\n"
+                ),
+                "c_multi": (
+                    "#![cfg_attr(\n"
+                    "    not(test),\n"
+                    "    deny(\n"
+                    "        clippy::panic,\n"
+                    "        clippy::unreachable,\n"
+                    "        clippy::indexing_slicing,\n"
+                    "    )\n"
+                    ")]\n"
+                ),
+                "c_split": (
+                    "#![cfg_attr(not(test), deny(clippy::indexing_slicing))]\n"
+                    "#![cfg_attr(not(test), deny(clippy::panic, clippy::unreachable))]\n"
+                ),
+                "c_missing_unreachable": (
+                    "#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::panic))]\n"
+                ),
+                "c_only_indexing": "#![cfg_attr(not(test), deny(clippy::indexing_slicing))]\n",
+                "c_commented": (
+                    "// #![cfg_attr(not(test), deny(clippy::indexing_slicing, "
+                    "clippy::panic, clippy::unreachable))]\n"
+                ),
+                "c_missing": "pub fn f() {}\n",
+            }
+            for name, content in cases.items():
+                src = root / name / "src"
+                src.mkdir(parents=True)
+                (src / "lib.rs").write_text(content, encoding="utf-8")
+            errs = hc.check_indexing_slicing_policy(root, list(cases.keys()))
+            self.assertEqual(len(errs), 4, errs)
+            self.assertTrue(
+                any("c_missing_unreachable" in e and "clippy::unreachable" in e for e in errs),
+                errs,
+            )
+            self.assertTrue(
+                any(
+                    "c_only_indexing" in e and "clippy::panic" in e and "clippy::unreachable" in e
+                    for e in errs
+                ),
+                errs,
+            )
+            self.assertTrue(any("c_commented" in e for e in errs), errs)
+            self.assertTrue(any("c_missing:" in e for e in errs), errs)
 
     def test_scan_long_fns_handles_multiline_arrays_and_decls(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -804,6 +889,98 @@ class HygieneRustTests(unittest.TestCase):
             self.assertEqual(
                 len(hc.check_raw_env_literals(root, ["crates/hooks/hook_foo"])),
                 1,
+            )
+
+    def test_hardened_unwrap_detour_mutex_and_unsafe_impl_checks(self) -> None:
+        self.assertIsNotNone(hc.RAW_DETOUR_RE.search("static H: Option<GenericDetour<Fn>> = None;"))
+        self.assertIsNotNone(
+            hc.RAW_DETOUR_RE.search("static H: OnceCell<GenericDetour<Fn>> = OnceCell::new();")
+        )
+        self.assertIsNotNone(
+            hc.RAW_DETOUR_RE.search("let h: Arc<Mutex<GenericDetour<Fn>>> = todo!();")
+        )
+        self.assertIsNotNone(hc.UNTRACED_MUTEX_RE.search("use parking_lot::Mutex;"))
+        self.assertIsNotNone(hc.UNTRACED_MUTEX_RE.search("let m: parking_lot::Mutex<()> = ...;"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "crates/hooks/hook_bar/src"
+            src.mkdir(parents=True)
+            (src / "lib.rs").write_text(
+                "fn nested_unwrap(m: &HashMap<u32, u32>) {\n"
+                "    let _ = m.get(foo()).unwrap();\n"
+                "    let _ = ONCE.get().unwrap();\n"
+                "    let _ = m.get(a(b())).unwrap();\n"
+                "}\n"
+                "unsafe impl Send for Foo {}\n"
+                "// SAFETY: Foo is exclusively owned.\n"
+                "unsafe impl Sync for Foo {}\n",
+                encoding="utf-8",
+            )
+            unwrap_hits = hc.check_brittle_unwraps(root, ["crates/hooks/hook_bar/src"])
+            self.assertEqual(len(unwrap_hits), 2, unwrap_hits)
+            self.assertTrue(any("lib.rs:2" in h for h in unwrap_hits), unwrap_hits)
+            self.assertTrue(any("lib.rs:4" in h for h in unwrap_hits), unwrap_hits)
+            self.assertEqual(
+                hc.count_undocumented_unsafe(
+                    src / "lib.rs", rel="crates/hooks/hook_bar/src/lib.rs"
+                ),
+                1,
+            )
+
+    def test_build_rs_and_build_support_covered_by_ratchets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            member = root / "crates" / "app" / "demo"
+            (member / "src").mkdir(parents=True)
+            (member / "build_support").mkdir(parents=True)
+            (member / "src" / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+            (member / "build.rs").write_text(
+                "fn main() {\n" + ("    let _ = 1;\n" * 11) + "}\n",
+                encoding="utf-8",
+            )
+            (member / "build_support" / "gen.rs").write_text(
+                "pub fn helper() { unsafe {} }\n",
+                encoding="utf-8",
+            )
+            bp_file = root / "tools" / "file_size_baseline.json"
+            bp_fn = root / "tools" / "fn_size_baseline.json"
+            bp_unsafe = root / "tools" / "unsafe_safety_baseline.json"
+            bp_file.parent.mkdir(parents=True)
+            bp_file.write_text("{}\n", encoding="utf-8")
+            bp_fn.write_text("{}\n", encoding="utf-8")
+            bp_unsafe.write_text("{}\n", encoding="utf-8")
+
+            file_errs = hc.check_file_sizes(
+                root, ["crates/app/demo"], max_lines=10, baseline_path=bp_file
+            )
+            fn_errs = hc.check_fn_sizes(
+                root, ["crates/app/demo"], max_lines=10, baseline_path=bp_fn
+            )
+            unsafe_errs = hc.check_unsafe_safety(root, ["crates/app/demo"], baseline_path=bp_unsafe)
+            self.assertTrue(any("crates/app/demo/build.rs" in e for e in file_errs), file_errs)
+            self.assertTrue(any("crates/app/demo/build.rs::main" in e for e in fn_errs), fn_errs)
+            self.assertTrue(
+                any("crates/app/demo/build_support/gen.rs" in e for e in unsafe_errs),
+                unsafe_errs,
+            )
+
+    def test_bare_ffi_long_signature_and_stale_allowlist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "hook" / "src"
+            src.mkdir(parents=True)
+            padding = ", ".join(f"arg_{i}: [u8; 4]" for i in range(25))
+            (src / "lib.rs").write_text(
+                f'pub extern "C" fn long_sig({padding}) {{\n}}\n',
+                encoding="utf-8",
+            )
+            allow = frozenset({("hook/src/lib.rs", "vanished_fn")})
+            hits = hc.check_bare_ffi(root, ["hook/src"], ffi_allowlist=allow)
+            self.assertIn("hook/src/lib.rs:1 long_sig", hits)
+            self.assertTrue(
+                any("stale FFI_ALLOWLIST entry" in h and "vanished_fn" in h for h in hits),
+                hits,
             )
 
 

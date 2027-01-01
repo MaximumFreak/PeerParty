@@ -362,6 +362,18 @@ fn rejects_trailing_args_and_invalid_values() {
         assert!(parse(args(&[flag, "fp1"])).is_ok());
         assert!(parse(args(&[flag, "fp1", "unexpected"])).is_err());
     }
+    assert!(parse(args(&["--saves", "game.exe"])).is_ok());
+    assert!(parse(args(&["--saves", "game.exe", "extra"])).is_err());
+    assert!(parse(args(&["--copy-save", "1", "2", "game.exe"])).is_ok());
+    assert!(parse(args(&["--copy-save", "1", "2", "game.exe", "extra"])).is_err());
+    assert!(parse(args(&["--swap-saves", "1", "2", "game.exe"])).is_ok());
+    assert!(parse(args(&["--swap-saves", "1", "2", "game.exe", "extra"])).is_err());
+    assert!(parse(args(&["--reset-save", "1", "game.exe"])).is_ok());
+    assert!(parse(args(&["--reset-save", "1", "game.exe", "extra"])).is_err());
+    assert!(parse(args(&["--restore-save", "1", "bak", "game.exe"])).is_ok());
+    assert!(parse(args(&["--restore-save", "1", "bak", "game.exe", "extra"])).is_err());
+    assert!(parse(args(&["--firewall", "game.exe"])).is_ok());
+    assert!(parse(args(&["--firewall", "game.exe", "extra"])).is_err());
     assert!(parse(args(&["--fix-firewall", "game.exe", "--report"])).is_err());
     assert!(parse(args(&["--fix-firewall", "game.exe", "--unknown"])).is_err());
     assert!(parse(args(&["--set", "=value", "game.exe"])).is_err());

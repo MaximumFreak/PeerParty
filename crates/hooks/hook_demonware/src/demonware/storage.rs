@@ -95,7 +95,7 @@ fn publisher_dirs_in(storage: &StorageDirs) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(r) = storage.dw.as_deref() {
         let pub_root = r.join("publisher");
-        let title = super::auth::title();
+        let title = super::state().auth.title();
         if title != 0 {
             dirs.push(pub_root.join(title.to_string()));
         }
@@ -119,7 +119,7 @@ pub fn publisher_hint_dir() -> Option<PathBuf> {
 
 fn publisher_hint_dir_in(dw: Option<&Path>) -> Option<PathBuf> {
     let pub_root = dw?.join("publisher");
-    let title = super::auth::title();
+    let title = super::state().auth.title();
     if title != 0 {
         return Some(pub_root.join(title.to_string()));
     }
@@ -150,7 +150,7 @@ fn read_bounded(path: &Path) -> Option<Vec<u8>> {
 }
 
 fn title_folder() -> String {
-    let title = super::auth::title();
+    let title = super::state().auth.title();
     if title != 0 {
         return title.to_string();
     }
@@ -161,7 +161,7 @@ fn account_for(owner: u64) -> u64 {
     if owner != 0 {
         return owner;
     }
-    let signed = super::auth::signed_in();
+    let signed = super::state().auth.signed_in();
     if signed != 0 {
         return signed;
     }
@@ -180,17 +180,13 @@ fn user_file_path_in(dw: Option<&Path>, owner: u64, name: &str) -> Option<PathBu
     Some(user_dir_in(dw, owner)?.join(local_store::file_name(name)?))
 }
 
-fn write_atomic(dir: &Path, safe: &str, data: &[u8]) -> bool {
-    write_atomic_seq(dir, safe, data)
-}
-
 fn write_user_file_in(dw: Option<&Path>, owner: u64, name: &str, data: &[u8]) -> Option<PathBuf> {
     if data.len() > MAX_FILE_SIZE {
         return None;
     }
     let dir = user_dir_in(dw, owner)?;
     let safe = local_store::file_name(name)?;
-    if !write_atomic(&dir, &safe, data) {
+    if !write_atomic_seq(&dir, &safe, data) {
         return None;
     }
     Some(dir.join(&safe))
@@ -301,11 +297,13 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     let t = text.as_bytes();
     let (mut pi, mut ti) = (0usize, 0usize);
     let (mut star, mut match_ti) = (None, 0usize);
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == b'?' || p[pi].eq_ignore_ascii_case(&t[ti])) {
+    while let Some(&tb) = t.get(ti) {
+        if let Some(&pb) = p.get(pi)
+            && (pb == b'?' || pb.eq_ignore_ascii_case(&tb))
+        {
             pi += 1;
             ti += 1;
-        } else if pi < p.len() && p[pi] == b'*' {
+        } else if p.get(pi) == Some(&b'*') {
             star = Some(pi);
             pi += 1;
             match_ti = ti;
@@ -317,7 +315,7 @@ fn glob_match(pattern: &str, text: &str) -> bool {
             return false;
         }
     }
-    while pi < p.len() && p[pi] == b'*' {
+    while p.get(pi) == Some(&b'*') {
         pi += 1;
     }
     pi == p.len()

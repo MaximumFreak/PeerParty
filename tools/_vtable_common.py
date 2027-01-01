@@ -13,15 +13,17 @@ def strip_comments(text):
 def class_body(text, name, extra_qual=None):
     """Return the brace-delimited body of `class [extra_qual] <name>`, or None."""
     qual = f"(?:{extra_qual}\\s+)?" if extra_qual else ""
-    m = re.search(rf"\bclass\s+{qual}%s\b[^;{{]*\{{" % re.escape(name), text)
+    m = re.search(rf"\bclass\s+{qual}{re.escape(name)}\b[^;{{]*\{{", text)
     if not m:
         return None
     depth, i = 1, m.end()
-    while depth:
+    while depth and i < len(text):
         c = text[i]
         depth += c == "{"
         depth -= c == "}"
         i += 1
+    if depth:
+        return None
     return text[m.end() : i - 1]
 
 

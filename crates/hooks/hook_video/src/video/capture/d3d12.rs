@@ -108,15 +108,14 @@ impl D3d12Capture {
             format: self.format,
             color_space,
         };
-        report_replacing(
-            replacing,
-            self.generation,
-            &self.handles[..SLOTS],
-            self.handles[SLOTS],
-            self.handles[SLOTS + 1],
-            kind,
-            api,
-        );
+        let (Some(tex), Some(&content), Some(&release)) = (
+            self.handles.get(..SLOTS),
+            self.handles.get(SLOTS),
+            self.handles.get(SLOTS + 1),
+        ) else {
+            return;
+        };
+        report_replacing(replacing, self.generation, tex, content, release, kind, api);
     }
 
     pub(in crate::video) fn content_fence(&self) -> usize {
@@ -231,8 +230,8 @@ impl D3d12Capture {
         }
         let li = self.lists.iter().position(|l| l.value <= done)?;
         let slot = pick_ready(self.generation, released, done)?;
-        let dst = self.textures[slot].as_ref()?;
-        let entry = &mut self.lists[li];
+        let dst = self.textures.get(slot).and_then(Option::as_ref)?;
+        let entry = self.lists.get_mut(li)?;
         if entry.allocator.reset() < 0 || entry.list.reset(&entry.allocator, 0) < 0 {
             return None;
         }
@@ -270,10 +269,15 @@ impl D3d12Capture {
     }
 }
 
+fn should_leak_on_drop(last: u64, completed: Option<u64>, has_unsignaled: bool) -> bool {
+    has_unsignaled || (last > 0 && completed.is_some_and(|c| c < last))
+}
+
 impl Drop for D3d12Capture {
     fn drop(&mut self) {
         // The lists may still be running: wait (briefly) for the last copy.
         let last = self.value;
+        let has_unsignaled = self.lists.iter().any(|l| l.value == u64::MAX);
         if last > 0
             && self
                 .content
@@ -306,17 +310,21 @@ impl Drop for D3d12Capture {
                 }
             }
         }
-        if last > 0
-            && self
-                .content
-                .as_ref()
-                .is_some_and(|f| f.completed_value() < last)
-        {
-            // Still running (a hung GPU, or a device being removed): its allocators,
-            // lists and textures are left alive rather than freed under the GPU.
-            log!(
-                "video: a Direct3D 12 frame copy didn't finish in a second; its objects are left alive rather than freed while in use"
-            );
+        let completed = self.content.as_ref().map(|f| f.completed_value());
+        if should_leak_on_drop(last, completed, has_unsignaled) {
+            if has_unsignaled {
+                // A `queue.signal` failed after `execute_command_list`: the GPU may still
+                // execute that list, so leave all objects alive rather than freeing them.
+                log!(
+                    "video: a Direct3D 12 frame copy had an unsignaled command list; its objects are left alive rather than freed while in use"
+                );
+            } else {
+                // Still running (a hung GPU, or a device being removed): its allocators,
+                // lists and textures are left alive rather than freed under the GPU.
+                log!(
+                    "video: a Direct3D 12 frame copy didn't finish in a second; its objects are left alive rather than freed while in use"
+                );
+            }
             for entry in self.lists.drain(..) {
                 let _ = entry.list.into_raw();
                 let _ = entry.allocator.into_raw();
@@ -409,16 +417,14 @@ impl D3d12Frames {
             }
             if w > 0 && h > 0 && desc.sample_count <= 1 {
                 self.cap = D3d12Capture::new(device, queue, w, h, fmt);
-                if let Some(c) = &self.cap {
-                    report_replacing(
-                        prev_gen,
-                        c.generation,
-                        &c.handles[..SLOTS],
-                        c.handles[SLOTS],
-                        c.handles[SLOTS + 1],
-                        kind,
-                        "d3d12",
-                    );
+                if let Some(c) = &self.cap
+                    && let (Some(tex), Some(&content), Some(&release)) = (
+                        c.handles.get(..SLOTS),
+                        c.handles.get(SLOTS),
+                        c.handles.get(SLOTS + 1),
+                    )
+                {
+                    report_replacing(prev_gen, c.generation, tex, content, release, kind, "d3d12");
                 }
             }
         }
@@ -517,5 +523,15 @@ mod tests {
             start.elapsed() < Duration::from_millis(500),
             "D3d12Capture::drop stalled on failed SetEventOnCompletion"
         );
+    }
+
+    #[test]
+    fn should_leak_on_drop_leaks_for_unsignaled_or_incomplete_fence() {
+        assert!(should_leak_on_drop(0, None, true));
+        assert!(should_leak_on_drop(5, Some(5), true));
+        assert!(should_leak_on_drop(5, Some(4), false));
+        assert!(!should_leak_on_drop(5, Some(5), false));
+        assert!(!should_leak_on_drop(0, Some(0), false));
+        assert!(!should_leak_on_drop(5, None, false));
     }
 }

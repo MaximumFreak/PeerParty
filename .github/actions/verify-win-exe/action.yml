@@ -49,16 +49,6 @@ runs:
 
         $exeBytes = [IO.File]::ReadAllBytes($exe)
         $exeLatin = [Text.Encoding]::GetEncoding(28591).GetString($exeBytes)
-        if ($exeLatin -match "vcruntime140\.dll") {
-          throw "$exe imports vcruntime140.dll; static CRT flag did not apply"
-        }
-        foreach ($file in @($hook64, $hook32)) {
-          $b = [IO.File]::ReadAllBytes($file)
-          $latin = [Text.Encoding]::GetEncoding(28591).GetString($b)
-          if ($latin -match "vcruntime140\.dll") {
-            throw "$file imports vcruntime140.dll; static CRT flag did not apply"
-          }
-        }
         foreach ($entry in @(@("PPHK64", $hook64, "64-bit"), @("PPHK32", $hook32, "32-bit"))) {
           $want = (Get-Item $entry[1]).Length
           if ($want -le 0) { throw "$($entry[2]) hook DLL is empty" }
@@ -71,7 +61,14 @@ runs:
           if (-not $found) { throw "Embedded $($entry[2]) hook DLL header check failed" }
         }
 
-        powershell -NoProfile -ExecutionPolicy Bypass -File tools/dll-search-check.ps1 -Exe $exe -NoWindow
+        # Verify PE DllCharacteristics hardening flags (including /GUARD:CF) and static CRT imports.
+        # -RequireNoSeh is omitted because lld-link leaves NO_SEH (0x0400) unset (DllCharacteristics=0x4160).
+        & ./tools/pe_hardening.ps1 -Path $exe -Format PE32+ -RequireCfg -RequireCet -ForbidDynamicCrt
+        & ./tools/pe_hardening.ps1 -Path $hook64 -Format PE32+ -RequireCfg -RequireCet -ForbidDynamicCrt
+        # x86 uses frame-based SEH and Windows CET shadow stack is x64-only.
+        & ./tools/pe_hardening.ps1 -Path $hook32 -Format PE32 -RequireCfg -ForbidDynamicCrt
+
+        & ./tools/dll-search-check.ps1 -Exe $exe -NoWindow
         if ($LASTEXITCODE -ne 0) { throw "dll-search-check.ps1 failed" }
 
         $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()

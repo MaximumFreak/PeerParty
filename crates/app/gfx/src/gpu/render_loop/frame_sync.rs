@@ -10,10 +10,10 @@ pub(in crate::gpu) use crate::frame_plan::{
     pipelined_fence_limit, unpack_size_override,
 };
 
-/// Whether `IDXGISwapChain::Present` returned `DXGI_ERROR_DEVICE_REMOVED` or
-/// `DXGI_ERROR_DEVICE_RESET`.
+/// Whether `IDXGISwapChain::Present` returned `DXGI_ERROR_DEVICE_REMOVED`,
+/// `DXGI_ERROR_DEVICE_HUNG`, or `DXGI_ERROR_DEVICE_RESET`.
 pub(in crate::gpu) fn is_device_lost_hr(hr: i32) -> bool {
-    hr == 0x887A_0005_u32 as i32 || hr == 0x887A_0007_u32 as i32
+    hr == 0x887A_0005_u32 as i32 || hr == 0x887A_0006_u32 as i32 || hr == 0x887A_0007_u32 as i32
 }
 
 /// Unpins `reading` on every owned (non-preview) pane ring when tearing down or

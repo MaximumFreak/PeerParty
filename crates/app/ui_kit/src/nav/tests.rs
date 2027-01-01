@@ -45,7 +45,7 @@ fn vertical_nav_steps_row_by_row_without_skipping_misaligned_buttons() {
 #[test]
 fn sticky_cross_axis_keeps_column_reversible_across_wide_rows() {
     let ctx = egui::Context::default();
-    widgets::set_nav_mode(true);
+    set_nav_mode(&ctx, true);
     let a_left = make_node("a-left", 100.0, 100.0, 80.0, 30.0, "s", 0);
     let a_right = make_node("a-right", 300.0, 100.0, 80.0, 30.0, "s", 1);
     let wide = make_node("wide", 100.0, 145.0, 280.0, 34.0, "s", 2);
@@ -87,7 +87,7 @@ fn horizontal_nav_never_jumps_diagonally_to_other_rows() {
 #[test]
 fn trapped_scope_never_escapes_to_top_bar() {
     let ctx = egui::Context::default();
-    widgets::set_nav_mode(true);
+    set_nav_mode(&ctx, true);
     let top_tab = make_node("top-tab", 100.0, 10.0, 90.0, 32.0, "top", 0);
     let mut panel_btn = make_node("panel-btn", 100.0, 80.0, 120.0, 32.0, "panel", 1);
     panel_btn.trapped = true;
@@ -109,7 +109,7 @@ fn trapped_scope_never_escapes_to_top_bar() {
 #[test]
 fn vanishing_focused_widget_recovers_to_nearest_survivor() {
     let ctx = egui::Context::default();
-    widgets::set_nav_mode(true);
+    set_nav_mode(&ctx, true);
     let top = make_node("top", 100.0, 40.0, 120.0, 30.0, "panel", 0);
     let doomed = make_node("doomed", 100.0, 200.0, 120.0, 30.0, "panel", 1);
     let neighbor = make_node("neighbor", 100.0, 240.0, 120.0, 30.0, "panel", 2);

@@ -1,6 +1,7 @@
 //! Native Win32 + Direct3D 11 Unified GPU Shell for PeerParty on Windows.
 //!
-//! Renders PeerParty's unified `App` directly through `host::gpu::Gpu` + `gpu_egui::D3d11Egui`
+//! Renders PeerParty's unified `IdleShellUi` directly through `peerparty_host::gpu::Gpu` +
+//! `peerparty_gfx::gpu_egui::D3d11Egui`
 //! (System32 D3D11/DXGI/D3DCompiler — zero OpenGL/WGL/eframe windowing overhead, native SDR
 //! and HDR scRGB support, 0% idle GPU/CPU usage). Split-screen launches run in-process with
 //! immediate cover-art RAM eviction (`ctx.forget_all_images()`) and seamless return to the
@@ -553,18 +554,7 @@ fn paint_idle_frame(
     }
 
     let shapes = ctx.tessellate(out.shapes, ppp);
-    if let Some(g) = env.state.gpu.lock().as_ref() {
-        g.set_underlay(
-            Some(EguiLayer {
-                shapes,
-                pixels_per_point: ppp,
-            }),
-            out.textures_delta,
-        );
-    } else {
-        let mut td = out.textures_delta;
-        td.clear();
-    }
+    set_underlay_or_clear(&env.state.gpu, shapes, ppp, out.textures_delta);
 
     // Refresh window geometry periodically (and keep cursor position synced when moving).
     if !env.couch && last_place_check.elapsed() >= Duration::from_secs(1) {
@@ -574,6 +564,25 @@ fn paint_idle_frame(
             .save_window_place(window_place(env.hwnd));
     }
     next_repaint
+}
+
+fn set_underlay_or_clear(
+    gpu: &Mutex<Option<Gpu>>,
+    shapes: Vec<egui::epaint::ClippedPrimitive>,
+    ppp: f32,
+    mut delta: egui::TexturesDelta,
+) {
+    if let Some(g) = gpu.lock().as_ref() {
+        g.set_underlay(
+            Some(EguiLayer {
+                shapes,
+                pixels_per_point: ppp,
+            }),
+            delta,
+        );
+    } else {
+        delta.clear();
+    }
 }
 
 fn apply_platform_and_viewport_outputs(

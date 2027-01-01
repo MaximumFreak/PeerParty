@@ -112,8 +112,12 @@ fn contains_split(prefix: &str, suffix: &str, needle: &str) -> bool {
     for left in 1..=max_left {
         let right = nb.len() - left;
         if right <= suffix.len()
-            && prefix.as_bytes().ends_with(&nb[..left])
-            && suffix.as_bytes().starts_with(&nb[left..])
+            && nb
+                .get(..left)
+                .is_some_and(|l| prefix.as_bytes().ends_with(l))
+            && nb
+                .get(left..)
+                .is_some_and(|r| suffix.as_bytes().starts_with(r))
         {
             return true;
         }
@@ -146,7 +150,7 @@ fn is_joiner(b: u8) -> bool {
 /// A whole number standing on its own at `i`: its end and value.
 fn digits_at(t: &[u8], i: usize) -> Option<(usize, u32)> {
     let mut e = i;
-    while e < t.len() && t[e].is_ascii_digit() {
+    while t.get(e).is_some_and(u8::is_ascii_digit) {
         e += 1;
     }
     if e == i || e - i > 5 {
@@ -160,7 +164,7 @@ fn digits_at(t: &[u8], i: usize) -> Option<(usize, u32)> {
             return None;
         }
     }
-    let v = std::str::from_utf8(&t[i..e]).ok()?.parse().ok()?;
+    let v = std::str::from_utf8(t.get(i..e)?).ok()?.parse().ok()?;
     Some((e, v))
 }
 
@@ -168,7 +172,7 @@ fn digits_at(t: &[u8], i: usize) -> Option<(usize, u32)> {
 /// `1920, 1080`) after the first ending at `e`.
 fn joined_after(t: &[u8], e: usize) -> Option<(usize, usize, u32)> {
     let mut j = e;
-    while j < t.len() && j - e < 3 && is_joiner(t[j]) {
+    while j - e < 3 && t.get(j).is_some_and(|&b| is_joiner(b)) {
         j += 1;
     }
     if j == e || !t.get(j).is_some_and(u8::is_ascii_digit) {
@@ -177,7 +181,7 @@ fn joined_after(t: &[u8], e: usize) -> Option<(usize, usize, u32)> {
     let (be, bv) = digits_at(t, j)?;
     // A third number after them: a list, not a resolution.
     let mut k = be;
-    while k < t.len() && k - be < 3 && is_joiner(t[k]) {
+    while k - be < 3 && t.get(k).is_some_and(|&b| is_joiner(b)) {
         k += 1;
     }
     if k > be && t.get(k).is_some_and(u8::is_ascii_digit) {
@@ -190,29 +194,28 @@ fn joined_after(t: &[u8], e: usize) -> Option<(usize, usize, u32)> {
 /// quotes, tags and brackets (lowercase).
 fn key_before(t: &[u8], start: usize) -> Option<String> {
     let mut j = start;
-    while j > 0 && SEPS.contains(&t[j - 1]) {
+    while j > 0 && t.get(j - 1).is_some_and(|b| SEPS.contains(b)) {
         j -= 1;
         if start - j > 64 {
             return None;
         }
     }
     let end = j;
-    while j > 0 && is_ident(t[j - 1]) && end - j <= 96 {
+    while j > 0 && end - j <= 96 && t.get(j - 1).is_some_and(|&b| is_ident(b)) {
         j -= 1;
     }
-    let k = &t[j..end];
+    let k = t.get(j..end)?;
     let first = k
         .iter()
         .position(|b| b.is_ascii_alphabetic() || *b == b'_')?;
-    let k = &k[first..];
+    let k = k.get(first..)?;
     (!k.is_empty() && k.len() <= 64).then(|| String::from_utf8_lossy(k).to_ascii_lowercase())
 }
 
 pub(super) fn numbers(t: &[u8]) -> Vec<Num> {
     let mut out = Vec::new();
     let (mut i, mut line) = (0usize, 0usize);
-    while i < t.len() {
-        let b = t[i];
+    while let Some(&b) = t.get(i) {
         if b == b'\n' {
             line += 1;
             i += 1;
@@ -222,11 +225,14 @@ pub(super) fn numbers(t: &[u8]) -> Vec<Num> {
             i += 1;
             continue;
         }
-        let prev = if i > 0 { t[i - 1] } else { b'\n' };
+        let prev = i
+            .checked_sub(1)
+            .and_then(|p| t.get(p).copied())
+            .unwrap_or(b'\n');
         let glued =
             prev.is_ascii_alphanumeric() || matches!(prev, b'_' | b'.' | b'-' | b'+' | b'#');
         let mut e = i;
-        while e < t.len() && t[e].is_ascii_digit() {
+        while t.get(e).is_some_and(u8::is_ascii_digit) {
             e += 1;
         }
         if !glued && let Some((end, value)) = digits_at(t, i) {
@@ -273,7 +279,7 @@ pub(super) fn occurrences(nums: &[Num], rule: &Rule) -> Vec<(Span, Span)> {
                     .iter()
                     .enumerate()
                     .filter(|(j, m)| {
-                        !used[*j]
+                        !used.get(*j).copied().unwrap_or(true)
                             && m.key.as_deref() == Some(b.as_str())
                             && m.joined.is_none()
                             && n.line.abs_diff(m.line) <= NEAR_LINES
@@ -281,7 +287,9 @@ pub(super) fn occurrences(nums: &[Num], rule: &Rule) -> Vec<(Span, Span)> {
                     .min_by_key(|(_, m)| (n.line.abs_diff(m.line), n.start.abs_diff(m.start)))
                     .map(|(j, m)| (j, (m.start, m.end, m.value)));
                 if let Some((j, span)) = best {
-                    used[j] = true;
+                    if let Some(u) = used.get_mut(j) {
+                        *u = true;
+                    }
                     out.push(((n.start, n.end, n.value), span));
                 }
             }
@@ -337,11 +345,15 @@ fn splice(t: &[u8], mut edits: Vec<Span>) -> Vec<u8> {
         if s < at {
             continue;
         }
-        out.extend_from_slice(&t[at..s]);
+        if let Some(chunk) = t.get(at..s) {
+            out.extend_from_slice(chunk);
+        }
         out.extend_from_slice(v.to_string().as_bytes());
         at = e;
     }
-    out.extend_from_slice(&t[at..]);
+    if let Some(rest) = t.get(at..) {
+        out.extend_from_slice(rest);
+    }
     out
 }
 

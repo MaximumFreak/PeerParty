@@ -192,7 +192,9 @@ impl SessionTx {
             if fill(&mut p).is_none() {
                 return;
             }
-            keys.seal_in_place(c, &mut p, ad);
+            if keys.seal_in_place(c, &mut p, ad).is_none() {
+                return;
+            }
             cx.send_session(to, relay_tok, &p);
         }
         self.note_tx(now);
@@ -639,7 +641,9 @@ impl Session {
             p.extend_from_slice(&head(T_DATA));
             p.extend_from_slice(&c.to_le_bytes());
             p.extend_from_slice(plain);
-            keys.seal_in_place(c, p, ad);
+            if keys.seal_in_place(c, p, ad).is_none() {
+                return;
+            }
             cx.send_session(to, relay_tok, p);
         }
         // Only what goes the path counts toward its keepalive: probes of other addresses

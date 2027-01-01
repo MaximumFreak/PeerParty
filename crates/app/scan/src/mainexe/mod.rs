@@ -44,6 +44,9 @@ const STUB_SHARE: u64 = 4;
 const COPY_SHARE: u64 = 8;
 
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
@@ -539,13 +542,45 @@ fn words(name: &str) -> Vec<String> {
         .collect()
 }
 
+/// Strips `(v1.2)` and `[GOG]` style tags from a folder name.
+pub fn clean_name(folder: &str) -> String {
+    let mut out = String::with_capacity(folder.len());
+    let mut depth: usize = 0;
+    let mut pending_space = false;
+    for c in folder.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' if depth > 0 => depth -= 1,
+            c if depth == 0 => {
+                if c.is_whitespace() {
+                    if !out.is_empty() {
+                        pending_space = true;
+                    }
+                } else {
+                    if pending_space {
+                        out.push(' ');
+                        pending_space = false;
+                    }
+                    out.push(c);
+                }
+            }
+            _ => {}
+        }
+    }
+    if out.is_empty() {
+        folder.to_string()
+    } else {
+        out
+    }
+}
+
 /// Whether a program's name (`stem`, no ".exe") is its folder's: the same letters, the
 /// folder's with more after them ("SomeGameClient"), or an abbreviation of them (each
 /// letter in order, from the first: "SG2" for "Some Game II"). Build words
 /// ("-Win64-Shipping") don't count.
 #[cfg(test)]
 fn names_folder(stem: &str, folder: &str) -> bool {
-    let folder_key: String = words(&crate::scan::clean_name(folder)).concat();
+    let folder_key: String = words(&clean_name(folder)).concat();
     names_folder_key(stem, &folder_key)
 }
 
@@ -567,15 +602,23 @@ fn names_folder_key(stem: &str, folder: &str) -> bool {
     stem.chars().all(|c| rest.any(|f| f == c))
 }
 
+/// Maximum directory entries inspected when scanning a game root for executables.
+const MAX_ENTRIES: usize = 20_000;
+
 /// Every .exe up to MAX_DEPTH folders down, skipping folders that can't hold the game.
 pub fn executables(folder: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![(folder.to_path_buf(), 0usize)];
+    let mut seen = 0usize;
     while let Some((dir, depth)) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
         for e in entries.flatten() {
+            seen += 1;
+            if seen > MAX_ENTRIES {
+                return out;
+            }
             let Ok(ft) = e.file_type() else { continue };
             let path = e.path();
             if ft.is_dir() {
@@ -583,9 +626,10 @@ pub fn executables(folder: &Path) -> Vec<PathBuf> {
                 if depth < MAX_DEPTH && !is_not_game_dir(&name) {
                     stack.push((path, depth + 1));
                 }
-            } else if path
-                .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
+            } else if ft.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
             {
                 out.push(path);
             }
@@ -637,7 +681,11 @@ fn build(exe: &Path, len: u64) -> Option<Build> {
         && rd32(dirs.checked_sub(4)?)? > 4
         && {
             let (at, size) = (rd32(dirs.checked_add(32)?)?, rd32(dirs.checked_add(36)?)?);
-            size > 0 && u64::from(at) + u64::from(size) <= len
+            at >= 0x40
+                && size > 0
+                && u64::from(at)
+                    .checked_add(u64::from(size))
+                    .is_some_and(|end| end <= len)
         };
     Some(Build {
         machine: rd16(nt.checked_add(4)?)?,
@@ -727,7 +775,7 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
         .unwrap_or_default()
         .to_string_lossy()
         .to_string();
-    let folder_key: String = words(&crate::scan::clean_name(&folder_name)).concat();
+    let folder_key: String = words(&clean_name(&folder_name)).concat();
     let mut candidates = Vec::new();
     for exe in exes {
         let Ok(rel) = exe.strip_prefix(folder) else {

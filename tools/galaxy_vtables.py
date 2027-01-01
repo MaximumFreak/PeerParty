@@ -1,8 +1,8 @@
-"""Generates hook/src/galaxyvt.rs: the vtable layout of the GOG Galaxy interfaces
+"""Generates crates/hooks/hook_galaxy/src/galaxy/vt.rs: the vtable layout of the GOG Galaxy interfaces
 peerparty wraps, for every Galaxy SDK version, from the SDK's headers (one
 folder per SDK version, <version>/galaxy/*.h).
 
-    python tools/galaxy_vtables.py <a folder with one subfolder of headers per SDK version> > hook/src/galaxyvt.rs
+    python tools/galaxy_vtables.py <a folder with one subfolder of headers per SDK version> > crates/hooks/hook_galaxy/src/galaxy/vt.rs
 
 Each class lists its virtual methods in vtable order, its virtual destructor ("~")
 first. MSVC lays out virtuals in declaration order, except that overloads are grouped at
@@ -17,6 +17,7 @@ The ListenerType enum is listed per version too, since listeners are registered 
 import os
 import re
 import sys
+from collections import Counter
 from typing import Any
 
 from _vtable_common import (
@@ -114,7 +115,10 @@ def vkey(v):
 
 
 def main(root):
-    versions = sorted(os.listdir(root), key=vkey)
+    versions = sorted(
+        (d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d))),
+        key=vkey,
+    )
     raw: dict[str, dict[str, list[Any]]] = {}
     enums: dict[str, list[str]] = {}
     for v in versions:
@@ -153,10 +157,11 @@ def main(root):
                 for n, sig, at in ms
             )
             if cls in NUMBERED:
+                counts = Counter(names)
                 seen: dict[str, int] = {}
                 numbered_out: list[str] = []
                 for n in names:
-                    if names.count(n) > 1:
+                    if counts[n] > 1:
                         seen[n] = seen.get(n, 0) + 1
                         n = "%s#%d" % (n, seen[n])
                     numbered_out.append(n)

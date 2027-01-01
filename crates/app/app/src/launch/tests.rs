@@ -647,6 +647,14 @@ fn version_label_falls_back_to_build_sha_for_nightly_and_shallow_builds() {
         format_version_label("2.0.0-beta.1", None, "", ""),
         "2.0.0-beta.1 (no git)"
     );
+    assert_eq!(
+        format_version_label("2.0.0-beta.1", None, "nightly", "éééé"),
+        "2.0.0-beta.1 (nightly)"
+    );
+    assert_eq!(
+        format_version_label("2.0.0-beta.1", None, "", "éééééééé"),
+        "2.0.0-beta.1 (ééééééé)"
+    );
 }
 
 #[test]
@@ -864,3 +872,120 @@ fn solo_compositor_copy_keeps_its_player_and_name() {
         assert_eq!(spec.input_assignment, split.input(0).assignment(0));
     }
 }
+
+#[test]
+fn companion_server_env_sets_dedicated_and_shares_game_and_room() {
+    let mut parent = ChildEnv::default();
+    parent.set(penv::ROOM, "PP1-ABCD-EFGH");
+    parent.set(penv::INTERNET, "1");
+    parent.set(penv::INET_RELAY, "relay.example:3479");
+    parent.set(penv::LOG_DIR, "/tmp/logs");
+    parent.set(penv::PIPE, r"\\.\pipe\pp");
+    parent.set(penv::IPC, "127.0.0.1:9999");
+    parent.set(penv::MULTI_INSTANCE, "1");
+    parent.set(penv::PLAYER_SLOT, "1");
+    parent.set(penv::VOICE, "1");
+    parent.set(penv::SAVE_WATCH, "1");
+    parent.set(penv::PUBLIC, "1");
+    parent.set(penv::DXVK, "1");
+    parent.set(penv::D3D9ON12, "1");
+
+    let game_exe = Path::new("/games/alpha/MyClient.exe");
+    let game = store::GameOptions {
+        companion_server: Some("/games/alpha/DedicatedHost.exe".into()),
+        ..store::GameOptions::default()
+    };
+
+    let comp = companion_server_env(game_exe, &game, &parent, false).expect("companion env");
+    let os = std::ffi::OsStr::new;
+    assert_eq!(comp.get(penv::DEDICATED).as_deref(), Some(os("1")));
+    assert_eq!(comp.get(penv::GAME).as_deref(), Some(os("myclient")));
+    assert_eq!(comp.get(penv::ROOM).as_deref(), Some(os("PP1-ABCD-EFGH")));
+    assert_eq!(comp.get(penv::INTERNET).as_deref(), Some(os("1")));
+    assert_eq!(
+        comp.get(penv::INET_RELAY).as_deref(),
+        Some(os("relay.example:3479"))
+    );
+    assert_eq!(comp.get(penv::LOG_DIR).as_deref(), Some(os("/tmp/logs")));
+    assert_eq!(comp.get(penv::VOICE).as_deref(), Some(os("0")));
+    assert_eq!(comp.get(penv::PIPE), None);
+    assert_eq!(comp.get(penv::IPC), None);
+    assert_eq!(comp.get(penv::MULTI_INSTANCE), None);
+    assert_eq!(comp.get(penv::PLAYER_SLOT), None);
+    assert_eq!(comp.get(penv::SAVE_WATCH), None);
+    assert_eq!(comp.get(penv::PUBLIC), None);
+    assert_eq!(comp.get(penv::DXVK), None);
+    assert_eq!(comp.get(penv::D3D9ON12), None);
+
+    // Explicit PEERPARTY_GAME on parent wins over game exe stem (case-insensitive `.exe`).
+    let mut with_key = parent.clone();
+    with_key.set(penv::GAME, "CustomKey.EXE");
+    let comp_key = companion_server_env(game_exe, &game, &with_key, false).expect("companion env");
+    assert_eq!(comp_key.get(penv::GAME).as_deref(), Some(os("customkey")));
+
+    // Configured game_key also strips uppercase `.EXE`.
+    let mut with_cfg_key = game.clone();
+    with_cfg_key.game_key = "MyKey.EXE".into();
+    let comp_cfg =
+        companion_server_env(game_exe, &with_cfg_key, &parent, false).expect("companion env");
+    assert_eq!(comp_cfg.get(penv::GAME).as_deref(), Some(os("mykey")));
+
+    // Skipped for hosted inner launches, official servers, or already-dedicated runs.
+    assert!(companion_server_env(game_exe, &game, &parent, true).is_none());
+    let mut official = game.clone();
+    official.official_servers = true;
+    assert!(companion_server_env(game_exe, &official, &parent, false).is_none());
+    let mut already_ded = parent.clone();
+    already_ded.set(penv::DEDICATED, "1");
+    assert!(companion_server_env(game_exe, &game, &already_ded, false).is_none());
+}
+
+/// `PEERPARTY_INVITES` already set in the environment wins over `prefs.auto_accept` so
+/// `SessionHost::send_settings` does not clobber it on first IPC state, while official
+/// servers still force `"ask"`.
+#[test]
+fn invites_env_syncs_auto_accept_for_session_host() {
+    let game = store::GameOptions::default();
+
+    let os = std::ffi::OsStr::new;
+    // `PEERPARTY_INVITES=auto` overrides default `prefs.auto_accept = false`.
+    let mut prefs = Prefs::default();
+    assert!(!prefs.auto_accept);
+    let mut env = ChildEnv::default();
+    env.set(penv::INVITES, "auto");
+    settings_env(&mut env, &prefs, &game).unwrap();
+    sync_auto_accept_from_env(&mut prefs, &env);
+    assert_eq!(env.get(penv::INVITES).as_deref(), Some(os("auto")));
+    assert!(prefs.auto_accept);
+
+    // `PEERPARTY_INVITES=ask` overrides `prefs.auto_accept = true`.
+    let mut prefs_on = Prefs {
+        auto_accept: true,
+        ..Prefs::default()
+    };
+    let mut env_ask = ChildEnv::default();
+    env_ask.set(penv::INVITES, "ask");
+    settings_env(&mut env_ask, &prefs_on, &game).unwrap();
+    sync_auto_accept_from_env(&mut prefs_on, &env_ask);
+    assert_eq!(env_ask.get(penv::INVITES).as_deref(), Some(os("ask")));
+    assert!(!prefs_on.auto_accept);
+
+    // Official servers force `"ask"` even when `PEERPARTY_INVITES=auto` is set.
+    let official = store::GameOptions {
+        official_servers: true,
+        ..store::GameOptions::default()
+    };
+    let mut prefs_off = Prefs {
+        auto_accept: true,
+        ..Prefs::default()
+    };
+    let mut env_off = ChildEnv::default();
+    env_off.set(penv::INVITES, "auto");
+    settings_env(&mut env_off, &prefs_off, &official).unwrap();
+    sync_auto_accept_from_env(&mut prefs_off, &env_off);
+    assert_eq!(env_off.get(penv::INVITES).as_deref(), Some(os("ask")));
+    assert!(!prefs_off.auto_accept);
+}
+
+#[path = "tests_env.rs"]
+mod tests_env;

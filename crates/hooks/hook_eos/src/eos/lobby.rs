@@ -24,9 +24,9 @@ use super::{Kind, call, for_each_listener, lan, later, later_after, release, tra
 #[path = "lobby_mod_search.rs"]
 mod mod_search;
 
-pub(crate) use mod_search::has_rtc_room;
+use super::rtc::FLAG_RTC;
 use mod_search::{
-    FLAG_PRESENCE, FLAG_REJOIN, FLAG_RTC, copy_by_invite, copy_by_ui_event, copy_details_handle,
+    FLAG_PRESENCE, FLAG_REJOIN, copy_by_invite, copy_by_ui_event, copy_details_handle,
     create_search, details_attr_by_index, details_attr_by_key, details_attr_count,
     details_copy_info, details_member_attr_by_index, details_member_attr_by_key,
     details_member_attr_count, details_member_by_index, details_member_count, details_member_info,
@@ -58,7 +58,6 @@ type PendingDelivery = (String, bool, Vec<(usize, usize)>);
 #[derive(Default)]
 struct Handles {
     details: HashMap<usize, Box<Lobby>>,
-    details_order: VecDeque<usize>,
     search: SearchStore<()>,
     mods: HashMap<usize, Box<ModObj>>,
     mods_order: VecDeque<usize>,
@@ -601,10 +600,7 @@ eos_release! {
     };
     search_release(h) => { super::lock_sdk(&H, "eos.lobby.h").search.release(h); };
     details_release(h) => {
-        let mut st = super::lock_sdk(&H, "eos.lobby.h");
-        if st.details.remove(&h).is_some() {
-            st.details_order.retain(|&x| x != h);
-        }
+        super::lock_sdk(&H, "eos.lobby.h").details.remove(&h);
     };
 }
 

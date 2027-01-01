@@ -111,10 +111,16 @@ fn key(room: &str) -> String {
 /// UTF-8 bytes, falling back to an owned lossy `String` otherwise.
 fn with_key_bytes<R>(room: &[u8], f: impl FnOnce(&str) -> R) -> R {
     let mut buf = [0u8; 64];
-    if room.len() <= buf.len() - 4 {
-        buf[..4].copy_from_slice(b"eos:");
-        buf[4..4 + room.len()].copy_from_slice(room);
-        if let Ok(k) = std::str::from_utf8(&buf[..4 + room.len()]) {
+    if let Some(prefix) = buf.get_mut(..4) {
+        prefix.copy_from_slice(b"eos:");
+    }
+    if let Some(end) = 4usize.checked_add(room.len())
+        && let Some(dst) = buf.get_mut(4..end)
+    {
+        dst.copy_from_slice(room);
+        if let Some(slice) = buf.get(..end)
+            && let Ok(k) = std::str::from_utf8(slice)
+        {
             return f(k);
         }
     }
@@ -206,10 +212,18 @@ pub(crate) fn lobby_voice() {
     }
 }
 
-/// Whether a lobby has a voice room: its creator asked for one (lobby.rs keeps that
-/// with the lobby, so every member's PC knows).
+/// Lobby attribute key marking that a lobby creator enabled a voice room.
+pub(crate) const FLAG_RTC: &str = "\u{1}eos:rtc";
+
+/// Whether a lobby has a voice room (its creator asked for one).
+pub(crate) fn has_rtc_room(l: &peerparty_core::Lobby) -> bool {
+    l.attr(FLAG_RTC).is_some()
+}
+
+/// Whether a lobby has a voice room: its creator asked for one (kept with the lobby, so
+/// every member's PC knows).
 fn lobby_has_room(lobby: &peerparty_core::Lobby) -> bool {
-    super::lobby::has_rtc_room(lobby)
+    has_rtc_room(lobby)
 }
 
 fn log_once(what: &str) {

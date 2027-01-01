@@ -39,13 +39,22 @@ struct LoaderHooks {
 static LOADER_HOOKS: OnceLock<LoaderHooks> = OnceLock::new();
 
 /// Registers callbacks from the host `hook` crate for loader-lock state checks.
+///
+/// Only the first registration takes effect; subsequent calls are ignored with a warning log.
 pub fn set_loader_hooks(starting: fn() -> bool, in_loader: fn() -> bool) {
     #[cfg(windows)]
     {
-        let _ = LOADER_HOOKS.set(LoaderHooks {
-            starting,
-            in_loader,
-        });
+        if LOADER_HOOKS
+            .set(LoaderHooks {
+                starting,
+                in_loader,
+            })
+            .is_err()
+        {
+            crate::log!(
+                "warning: hook_rt::sys::set_loader_hooks called more than once; ignoring duplicate"
+            );
+        }
     }
     #[cfg(not(windows))]
     {

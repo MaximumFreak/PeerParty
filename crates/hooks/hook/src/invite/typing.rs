@@ -3,6 +3,7 @@
 //! presses into the game's window, which has the code box focused (the player opened it).
 //! The clipboard gets the code too, so Ctrl+V works where typing doesn't.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::GlobalFree;
@@ -128,9 +129,9 @@ fn scan(vk: u32) -> u16 {
 fn type_char(c: char) {
     let mut utf16 = [0u16; 2];
     let units = c.encode_utf16(&mut utf16);
-    let found = if units.len() == 1 {
+    let found = if let [unit] = *units {
         // SAFETY: `VkKeyScanW` takes only a plain UTF-16 code unit.
-        unsafe { VkKeyScanW(units[0]) }
+        unsafe { VkKeyScanW(unit) }
     } else {
         -1
     };
@@ -189,9 +190,9 @@ fn post_char(hwnd: usize, c: char) {
     };
     let mut utf16 = [0u16; 2];
     let units = c.encode_utf16(&mut utf16);
-    let found = if units.len() == 1 {
+    let found = if let [unit] = *units {
         // SAFETY: `VkKeyScanW` takes only a plain UTF-16 code unit.
-        unsafe { VkKeyScanW(units[0]) }
+        unsafe { VkKeyScanW(unit) }
     } else {
         -1
     };
@@ -249,14 +250,33 @@ fn shifted(found: i16) -> bool {
 /// A split-screen copy gets it in its own window: the PC's keyboard goes to whichever
 /// pane has the focus, which needn't be the one whose player asked.
 pub fn type_code(code: String) {
+    static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+    struct InFlightGuard;
+
+    impl Drop for InFlightGuard {
+        fn drop(&mut self) {
+            IN_FLIGHT.store(false, Ordering::Release);
+        }
+    }
+
     set_clipboard(&code);
+    if IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        log!("type: already typing a room code; {code} is on the clipboard instead");
+        return;
+    }
+    let guard = InFlightGuard;
     let spoofed = crate::window::focus_spoofed();
     if let Err(err) = std::thread::Builder::new()
         .name("peerparty-type".into())
         .spawn(move || {
+            let _guard = guard;
             let until = Instant::now() + Duration::from_secs(5);
             let ready = || {
-                !crate::overlay::visible()
+                !super::overlay_visible()
                     && if spoofed {
                         crate::window::game_window() != 0
                     } else {

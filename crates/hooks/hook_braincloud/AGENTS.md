@@ -13,5 +13,5 @@ brainCloud local LAN stand-in (`peerparty_hook_braincloud`).
 - **No game names:** Describe brainCloud API behavior, never specific game titles.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_braincloud -- -D warnings`
-- `cargo nextest run --locked -p peerparty_hook_braincloud`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_braincloud -- -D warnings -D dead_code -D unused_imports`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_braincloud`

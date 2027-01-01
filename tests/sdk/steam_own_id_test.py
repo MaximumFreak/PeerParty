@@ -134,29 +134,32 @@ def read(path):
 
 acc_old, acc_me = old & 0xFFFFFFFF, me & 0xFFFFFFFF
 hex_old, hex_me = f"{old:016x}", f"{me:016x}"
-# Already the game's own under the new name: made under another name, then renamed, so
-# nothing looks at the new path until the test does.
-write(os.path.join(base, "mine-first", "x.sav"), "mine")
-os.rename(os.path.join(base, "mine-first"), os.path.join(base, hex_me))
-write(os.path.join(base, str(old), "a.sav"), "old-a")
-write(os.path.join(base, str(old), "sub", "b.sav"), "old-b")
-write(os.path.join(base, f"{acc_old}_profile.dat"), "old-p")
-write(os.path.join(base, hex_old, "x.sav"), "old-x")
+try:
+    # Already the game's own under the new name: made under another name, then renamed, so
+    # nothing looks at the new path until the test does.
+    write(os.path.join(base, "mine-first", "x.sav"), "mine")
+    os.rename(os.path.join(base, "mine-first"), os.path.join(base, hex_me))
+    write(os.path.join(base, str(old), "a.sav"), "old-a")
+    write(os.path.join(base, str(old), "sub", "b.sav"), "old-b")
+    write(os.path.join(base, f"{acc_old}_profile.dat"), "old-p")
+    write(os.path.join(base, hex_old, "x.sav"), "old-x")
 
-check("a folder save is copied", read(os.path.join(base, str(me), "a.sav")) == "old-a")
-check("with its subfolders", read(os.path.join(base, str(me), "sub", "b.sav")) == "old-b")
-write(os.path.join(base, str(me), "a.sav"), "new-a")
-check("the copy is the game's own", read(os.path.join(base, str(me), "a.sav")) == "new-a")
-check("the original is untouched", read(os.path.join(base, str(old), "a.sav")) == "old-a")
-check(
-    "a file save named by account id is copied",
-    read(os.path.join(base, f"{acc_me}_profile.dat")) == "old-p",
-)
-check(
-    "a save already under the new name stays", read(os.path.join(base, hex_me, "x.sav")) == "mine"
-)
-check("no half-done copy left", not glob.glob(os.path.join(base, "*.peerparty-copy")))
-shutil.rmtree(base, ignore_errors=True)
+    check("a folder save is copied", read(os.path.join(base, str(me), "a.sav")) == "old-a")
+    check("with its subfolders", read(os.path.join(base, str(me), "sub", "b.sav")) == "old-b")
+    write(os.path.join(base, str(me), "a.sav"), "new-a")
+    check("the copy is the game's own", read(os.path.join(base, str(me), "a.sav")) == "new-a")
+    check("the original is untouched", read(os.path.join(base, str(old), "a.sav")) == "old-a")
+    check(
+        "a file save named by account id is copied",
+        read(os.path.join(base, f"{acc_me}_profile.dat")) == "old-p",
+    )
+    check(
+        "a save already under the new name stays",
+        read(os.path.join(base, hex_me, "x.sav")) == "mine",
+    )
+    check("no half-done copy left", not glob.glob(os.path.join(base, "*.peerparty-copy")))
+finally:
+    shutil.rmtree(base, ignore_errors=True)
 
 # ---- stats callbacks ----
 
@@ -266,10 +269,6 @@ else:
         time.sleep(0.05)
 
 log("stats answers:", seen)
-check(
-    "UserStatsReceived_t arrived",
-    any(h == "callback" for h, _ in seen) or any(h == "call result" for h, _ in seen),
-)
 check(
     "the call result for RequestUserStats(ours) arrived", any(h == "call result" for h, _ in seen)
 )

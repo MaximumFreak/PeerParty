@@ -38,6 +38,10 @@ static HELD: Mutex<Vec<File>> = Mutex::new(Vec::new());
 /// The first of `n` (1..=`BLOCK`) consecutive ports that bind on 127.0.0.1 for TCP and
 /// UDP, kept from every other test on this PC for as long as this process runs. Each call
 /// claims a block of its own.
+#[expect(
+    clippy::panic,
+    reason = "test-only port allocator fails fast when exhausted"
+)]
 pub fn claim(n: u16) -> u16 {
     assert!(
         (1..=BLOCK).contains(&n),

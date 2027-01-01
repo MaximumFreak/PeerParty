@@ -387,16 +387,23 @@ impl PerfMonitor {
                     prev.cpu_100ns = cpu_100ns;
                 }
             } else {
-                self.prev.insert(
-                    i,
-                    PrevSample {
-                        pid: stat_pid,
-                        at: now,
-                        generation,
-                        seq,
-                        cpu_100ns,
-                    },
-                );
+                let keep_prev_cpu = cpu_100ns.is_none()
+                    && self
+                        .prev
+                        .get(&i)
+                        .is_some_and(|p| p.pid == stat_pid && p.cpu_100ns.is_some());
+                if !keep_prev_cpu {
+                    self.prev.insert(
+                        i,
+                        PrevSample {
+                            pid: stat_pid,
+                            at: now,
+                            generation,
+                            seq,
+                            cpu_100ns,
+                        },
+                    );
+                }
                 let f_hist = self.fps_history.entry(i).or_default();
                 let ft_hist = self.ft_history.entry(i).or_default();
                 if prev_pid.is_some_and(|p| p != stat_pid) {
@@ -559,5 +566,69 @@ mod tests {
         // len >= 20 with fewer than 3 live entries.
         let mostly_low: Vec<f32> = (0..25).map(|i| if i < 2 { 60.0 } else { 0.2 }).collect();
         assert_same(&mostly_low, 48.0);
+    }
+
+    #[test]
+    fn missing_cpu_sample_preserves_previous_valid_cpu_and_timestamp() {
+        let mut mon = super::PerfMonitor::default();
+        let t0 = std::time::Instant::now();
+        let t1 = t0 + std::time::Duration::from_secs(1);
+        let t2 = t0 + std::time::Duration::from_secs(2);
+
+        mon.update_copy_history(super::CopyHistoryUpdate {
+            index: 0,
+            gone: false,
+            stat_pid: 4242,
+            short_dt: false,
+            now: t0,
+            generation: 1,
+            seq: 10,
+            cpu_100ns: Some(10_000_000),
+            fps: 60.0,
+            frame_ms: 16.6,
+        });
+
+        // Transient miss: cpu_100ns is None.
+        let (_, cpu_miss, _) = mon.compute_rates(super::RateQuery {
+            index: 0,
+            stat_pid: 4242,
+            now: t1,
+            generation: 1,
+            seq: 70,
+            cpu_100ns: None,
+            logical_cores: 4,
+        });
+        assert_eq!(cpu_miss, 0.0);
+        mon.update_copy_history(super::CopyHistoryUpdate {
+            index: 0,
+            gone: false,
+            stat_pid: 4242,
+            short_dt: false,
+            now: t1,
+            generation: 1,
+            seq: 70,
+            cpu_100ns: None,
+            fps: 60.0,
+            frame_ms: 16.6,
+        });
+
+        let prev = mon.prev.get(&0).copied().expect("prev sample preserved");
+        assert_eq!(prev.cpu_100ns, Some(10_000_000));
+        assert_eq!(prev.at, t0);
+
+        // Recovery after 2s with 2s of CPU work across 4 cores -> 25%, not 100%.
+        let (_, cpu_rec, _) = mon.compute_rates(super::RateQuery {
+            index: 0,
+            stat_pid: 4242,
+            now: t2,
+            generation: 1,
+            seq: 130,
+            cpu_100ns: Some(30_000_000),
+            logical_cores: 4,
+        });
+        assert!(
+            (cpu_rec - 25.0).abs() < 0.1,
+            "expected ~25% CPU after recovery, got {cpu_rec}"
+        );
     }
 }

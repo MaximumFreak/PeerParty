@@ -155,8 +155,8 @@ pub(in super::super) fn canvas_size(
     use_ingame: bool,
 ) -> (usize, usize) {
     let pane = (
-        usize::try_from(r.right - r.left).unwrap_or(0),
-        usize::try_from(r.bottom - r.top).unwrap_or(0),
+        usize::try_from(r.right.saturating_sub(r.left)).unwrap_or(0),
+        usize::try_from(r.bottom.saturating_sub(r.top)).unwrap_or(0),
     );
     if uses_compositor_overlay || !use_ingame {
         return pane;

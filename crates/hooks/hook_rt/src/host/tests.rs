@@ -4,8 +4,6 @@ use std::path::{Path, PathBuf};
 
 use peerparty_core::{Event, Lan, Lobby, PeerId};
 use peerparty_protocol::ipc::{HookMsg, Notice};
-#[cfg(windows)]
-use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
 use super::*;
 use crate::sys::pe::Export;
@@ -80,8 +78,7 @@ macro_rules! impl_test_host {
             ) -> Result<(u16, String), HostRpcError> {
                 Ok(($status, String::new()))
             }
-            #[cfg(windows)]
-            fn tls_is_peerparty(&self, _: *const CERT_CONTEXT) -> bool {
+            fn tls_is_peerparty(&self, _: &[u8]) -> bool {
                 false
             }
             fn tls_accept(&self, _: TcpStream) -> io::Result<Box<dyn TlsConn>> {
@@ -372,53 +369,6 @@ impl_test_host!(
     front: net::Front::Steam,
 );
 
-impl CrossSdkHost for StubHost {
-    fn curl_trace(&self) -> bool {
-        true
-    }
-    fn curl_xcurl_traced(&self) -> bool {
-        false
-    }
-    fn ugs_wanted(&self) -> bool {
-        true
-    }
-    fn demonware_active(&self) -> bool {
-        false
-    }
-    fn demonware_app_ticket(&self, _: u64, _: &[u8]) -> Vec<u8> {
-        vec![1, 2, 3]
-    }
-    fn demonware_harvest_wanted(&self) -> bool {
-        false
-    }
-    fn demonware_note_lpc_write(&self, _: &str, _: bool) {}
-    fn playfab_lobby_address(&self, _: PeerId, _: u16) -> Option<String> {
-        None
-    }
-    fn playfab_entity_of(&self, peer: PeerId) -> String {
-        sdk::fallback_playfab_entity_of(peer)
-    }
-    fn gfwl_active(&self) -> bool {
-        false
-    }
-    fn gfwl_peer_xuid(&self, peer: PeerId) -> u64 {
-        peerparty_protocol::saves::lan_gfwl_xuid(&peer.0)
-    }
-    fn steam_lan_steam_id(&self, peer: PeerId) -> u64 {
-        peerparty_protocol::saves::lan_steam_id(&peer.0)
-    }
-    fn eos_product_user_id(&self, peer: PeerId) -> String {
-        peer.hex()
-    }
-    fn xboxlive_learn(&self, _: u64) {}
-    fn xboxlive_my_xuid(&self) -> Option<u64> {
-        Some(7)
-    }
-    fn xboxlive_peer_of(&self, _: u64) -> Option<PeerId> {
-        None
-    }
-}
-
 struct AltHost;
 
 impl_test_host!(
@@ -438,53 +388,6 @@ impl_test_host!(
     net_enabled: false,
     front: net::Front::Eos,
 );
-
-impl CrossSdkHost for AltHost {
-    fn curl_trace(&self) -> bool {
-        false
-    }
-    fn curl_xcurl_traced(&self) -> bool {
-        false
-    }
-    fn ugs_wanted(&self) -> bool {
-        false
-    }
-    fn demonware_active(&self) -> bool {
-        false
-    }
-    fn demonware_app_ticket(&self, _: u64, _: &[u8]) -> Vec<u8> {
-        Vec::new()
-    }
-    fn demonware_harvest_wanted(&self) -> bool {
-        false
-    }
-    fn demonware_note_lpc_write(&self, _: &str, _: bool) {}
-    fn playfab_lobby_address(&self, _: PeerId, _: u16) -> Option<String> {
-        None
-    }
-    fn playfab_entity_of(&self, peer: PeerId) -> String {
-        sdk::fallback_playfab_entity_of(peer)
-    }
-    fn gfwl_active(&self) -> bool {
-        false
-    }
-    fn gfwl_peer_xuid(&self, peer: PeerId) -> u64 {
-        peerparty_protocol::saves::lan_gfwl_xuid(&peer.0)
-    }
-    fn steam_lan_steam_id(&self, peer: PeerId) -> u64 {
-        peerparty_protocol::saves::lan_steam_id(&peer.0)
-    }
-    fn eos_product_user_id(&self, peer: PeerId) -> String {
-        peer.hex()
-    }
-    fn xboxlive_learn(&self, _: u64) {}
-    fn xboxlive_my_xuid(&self) -> Option<u64> {
-        None
-    }
-    fn xboxlive_peer_of(&self, _: u64) -> Option<PeerId> {
-        None
-    }
-}
 
 #[test]
 fn invite_decision_flags() {
@@ -522,7 +425,7 @@ fn front_catalog_metadata_matches_protocol() {
 
 #[test]
 fn capability_traits_dispatch_through_dyn_host() {
-    let h: &dyn HostServices = &StubHost;
+    let h: &dyn Host = &StubHost;
     assert!(ConfigHost::modes_official(h, "steam"));
     assert!(!ConfigHost::modes_official(h, "eos"));
     assert_eq!(HttpsHost::server(h), Some(Ipv4Addr::LOCALHOST));
@@ -651,41 +554,10 @@ fn noop_host_dispatches_safely_through_scoped_guard() {
 }
 
 #[test]
-fn typed_cross_sdk_and_window_dispatch_through_scoped_host() {
-    assert!(!sdk::curl_trace());
-    assert_eq!(sdk::xboxlive_my_xuid(), None);
+fn window_dispatch_through_scoped_host() {
     assert_eq!(window::game_window(), 0);
-
-    {
-        let _outer = with_test_host(&StubHost);
-        assert!(sdk::curl_trace());
-        assert!(sdk::ugs_wanted());
-        assert_eq!(sdk::xboxlive_my_xuid(), Some(7));
-        assert_eq!(sdk::demonware_app_ticket(1, &[]), vec![1, 2, 3]);
-
-        {
-            let _inner = with_test_host(&AltHost);
-            assert!(!sdk::curl_trace());
-            assert!(!sdk::ugs_wanted());
-            assert_eq!(sdk::xboxlive_my_xuid(), None);
-        }
-
-        assert!(sdk::curl_trace());
-        assert_eq!(sdk::xboxlive_my_xuid(), Some(7));
-
-        {
-            let _cleared = without_test_host();
-            assert!(!sdk::curl_trace());
-            assert_eq!(sdk::xboxlive_my_xuid(), None);
-        }
-
-        assert!(sdk::curl_trace());
-        assert_eq!(sdk::xboxlive_my_xuid(), Some(7));
-    }
-
     let _noop = with_test_host(&NoopHost);
-    assert!(!sdk::curl_trace());
-    assert_eq!(sdk::xboxlive_my_xuid(), None);
+    assert_eq!(window::game_window(), 0);
 }
 
 #[test]

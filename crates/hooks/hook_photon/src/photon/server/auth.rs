@@ -224,7 +224,11 @@ impl Server {
                         && param(&req.params, key::LOBBY_STATS).and_then(Value::as_bool)
                             == Some(true)
                     {
-                        let app = self.conns[&id].app.clone().unwrap_or_default();
+                        let app = self
+                            .conns
+                            .get(&id)
+                            .and_then(|c| c.app.clone())
+                            .unwrap_or_default();
                         let stats = self.lobby_stats(&app, |_, _| true);
                         self.send(
                             id,
@@ -261,12 +265,14 @@ impl Server {
                 vec![],
             )
         } else {
-            let addr = RedactedLanAddr::new(self.conns[&id].addr);
-            self.log(&format!(
-                "photon: {} {addr} sent unsupported operation {}",
-                role.label(),
-                req.code
-            ));
+            if let Some(c) = self.conns.get(&id) {
+                let addr = RedactedLanAddr::new(c.addr);
+                self.log(&format!(
+                    "photon: {} {addr} sent unsupported operation {}",
+                    role.label(),
+                    req.code
+                ));
+            }
             resp(
                 req.code,
                 err::OPERATION_INVALID,
@@ -283,8 +289,10 @@ impl Server {
         for (to, e) in events {
             self.send(to, &Msg::Event(e), 0, true, false);
         }
-        if ret == err::OPERATION_INVALID {
-            let addr = RedactedLanAddr::new(self.conns[&id].addr);
+        if ret == err::OPERATION_INVALID
+            && let Some(c) = self.conns.get(&id)
+        {
+            let addr = RedactedLanAddr::new(c.addr);
             self.log(&format!(
                 "photon: chat client {addr} sent unsupported operation {}",
                 req.code
@@ -331,7 +339,10 @@ impl Server {
     }
 
     pub(super) fn on_get_regions(&mut self, id: u64) {
-        let addr = self.address(&self.conns[&id], Role::Master);
+        let Some(c) = self.conns.get(&id) else {
+            return;
+        };
+        let addr = self.address(c, Role::Master);
         let r = resp(
             op::GET_REGIONS,
             err::OK,
@@ -363,7 +374,9 @@ impl Server {
     /// Luxon `authenticate`, accepting every client, with the user id they asked for or a
     /// random one. Tokens carry the user and room between servers.
     pub(super) fn on_auth(&mut self, id: u64, req: Request, encrypted: bool, now: i64) {
-        let c = &self.conns[&id];
+        let Some(c) = self.conns.get(&id) else {
+            return;
+        };
         let (role, addr, code) = (c.role(), c.addr, req.code);
         let chat = role == Role::Master && c.init_app.eq_ignore_ascii_case("chat");
         if role == Role::Game && c.init_app.eq_ignore_ascii_case("chat") {
@@ -610,8 +623,9 @@ fn new_auth_encryption(sock: usize, params: &Params) -> Encryption {
     let random_key32 = || {
         let mut s = [0u8; 32];
         let r = random_bytes(32);
-        let n = r.len().min(s.len());
-        s[..n].copy_from_slice(&r[..n]);
+        for (dst, src) in s.iter_mut().zip(r.iter()) {
+            *dst = *src;
+        }
         s
     };
     let expected = param(params, key::EXPECTED_PROTOCOL).and_then(Value::as_u8);

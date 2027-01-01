@@ -485,7 +485,8 @@ fn versions_and_callbacks() {
                 has_previous(gi),
                 "v1..v3 recorded in prev_vtables for GetPreviousReading"
             );
-            release(gi);
+            // SAFETY: `gi` is a live `IGameInput` returned by `GameInputCreate`.
+            unsafe { release(gi) };
         }
     }
 }
@@ -536,18 +537,22 @@ fn readings_say_their_device() {
             let mut raw_dev = 0usize;
             // SAFETY: `rv0` is live and `raw_dev` is a valid out-pointer.
             unsafe { get(rv0, &mut raw_dev) };
-            release(rv0);
+            // SAFETY: `rv0` is a live `IGameInputReading` v0 returned by `query`.
+            unsafe { release(rv0) };
             if raw_dev != 0 {
                 assert!(
                     !device_is_controller(raw_dev),
                     "keyboard device isn't classified as a controller"
                 );
-                release(raw_dev);
+                // SAFETY: `raw_dev` is a live `IGameInputDevice` returned by `GetDevice`.
+                unsafe { release(raw_dev) };
             }
         }
-        release(r);
+        // SAFETY: `r` is a live `IGameInputReading` returned by `GetCurrentReading`.
+        unsafe { release(r) };
     }
-    release(gi);
+    // SAFETY: `gi` is a live `IGameInput` returned by `GameInputCreate`.
+    unsafe { release(gi) };
 }
 
 #[test]
@@ -671,7 +676,8 @@ fn held_readings_rejects_stale_insert_after_hidden_bump() {
     let drained = held.drain_and_bump();
     assert_eq!(drained, vec![(GAMEPAD, 0, ptr)]);
     assert!(held.find(GAMEPAD, 0).is_none());
-    release(ptr);
+    // SAFETY: `ptr` is a live fake COM reading owned by this test.
+    unsafe { release(ptr) };
     assert_eq!(reading.refs.load(Ordering::Relaxed), 1);
 }
 

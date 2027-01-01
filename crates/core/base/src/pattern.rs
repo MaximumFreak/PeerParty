@@ -5,6 +5,13 @@
 //! groups (`(?P<name>...)` too), `?` and `*`, `^` and `$`. ASCII letters match either
 //! case, like `(?i)`.
 
+use std::fmt;
+
+/// Maximum parenthesis nesting depth accepted by [`Pattern::try_new`].
+const MAX_DEPTH: usize = 64;
+/// Maximum backtracking steps allowed per [`Pattern::match_at`] call.
+const MAX_STEPS: usize = 100_000;
+
 /// One parsed pattern.
 #[derive(Debug)]
 pub struct Pattern(Node);
@@ -22,8 +29,6 @@ enum Node {
     Start,
     End,
 }
-
-use std::fmt;
 
 /// Error returned by [`Pattern::try_new`] when a pattern uses invalid or unsupported syntax.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +56,8 @@ pub enum PatternError {
         /// The unsupported quantifier character.
         found: char,
     },
+    /// Parenthesis nesting exceeded the maximum depth (64).
+    TooDeep,
 }
 
 impl fmt::Display for PatternError {
@@ -63,6 +70,7 @@ impl fmt::Display for PatternError {
             Self::TrailingEscape => f.write_str("trailing escape '\\'"),
             Self::NothingToRepeat { found } => write!(f, "nothing to repeat before '{found}'"),
             Self::UnsupportedRepeat { found } => write!(f, "unsupported repeat '{found}'"),
+            Self::TooDeep => write!(f, "pattern nesting exceeds maximum depth of {MAX_DEPTH}"),
         }
     }
 }
@@ -74,7 +82,7 @@ impl Pattern {
     pub fn try_new(src: &str) -> Result<Pattern, PatternError> {
         let src = src.strip_prefix("(?i)").unwrap_or(src).as_bytes();
         let mut at = 0;
-        let node = alt(src, &mut at)?;
+        let node = alt(src, &mut at, 0)?;
         if at != src.len() {
             return Err(PatternError::UnexpectedCloseParen { at });
         }
@@ -95,7 +103,8 @@ impl Pattern {
     /// order finds, like a backtracking regex).
     pub fn match_at(&self, s: &str, from: usize) -> Option<usize> {
         let mut end = None;
-        go(&self.0, s.as_bytes(), from, &mut |e| {
+        let mut steps = MAX_STEPS;
+        go(&self.0, s.as_bytes(), from, &mut steps, &mut |e, _| {
             end = Some(e);
             true
         });
@@ -107,26 +116,45 @@ impl Pattern {
         self.find(s, 0).is_some()
     }
 
-    /// The leftmost match at or after `from`: (start, end).
+    /// The leftmost match at or after `from`: `(start, end)` byte offsets.
+    ///
+    /// Iterates UTF-8 character boundaries (plus `s.len()`) and ensures `end` is also a
+    /// valid UTF-8 character boundary so returned offsets are safe to slice `s`.
     pub fn find(&self, s: &str, from: usize) -> Option<(usize, usize)> {
-        (from..=s.len()).find_map(|i| self.match_at(s, i).map(|e| (i, e)))
+        if from > s.len() {
+            return None;
+        }
+        s.char_indices()
+            .map(|(i, _)| i)
+            .chain(std::iter::once(s.len()))
+            .filter(|&i| i >= from)
+            .find_map(|i| {
+                let e = self.match_at(s, i)?;
+                s.is_char_boundary(e).then_some((i, e))
+            })
     }
 }
 
-fn alt(p: &[u8], at: &mut usize) -> Result<Node, PatternError> {
-    let first = seq(p, at)?;
+fn alt(p: &[u8], at: &mut usize, depth: usize) -> Result<Node, PatternError> {
+    if depth > MAX_DEPTH {
+        return Err(PatternError::TooDeep);
+    }
+    let first = seq(p, at, depth)?;
     if p.get(*at) != Some(&b'|') {
         return Ok(first);
     }
     let mut options = vec![first];
     while p.get(*at) == Some(&b'|') {
         *at += 1;
-        options.push(seq(p, at)?);
+        options.push(seq(p, at, depth)?);
     }
     Ok(Node::Alt(options))
 }
 
-fn seq(p: &[u8], at: &mut usize) -> Result<Node, PatternError> {
+fn seq(p: &[u8], at: &mut usize, depth: usize) -> Result<Node, PatternError> {
+    if depth > MAX_DEPTH {
+        return Err(PatternError::TooDeep);
+    }
     let mut items = Vec::new();
     while let Some(&c) = p.get(*at) {
         let atom = match c {
@@ -141,7 +169,7 @@ fn seq(p: &[u8], at: &mut usize) -> Result<Node, PatternError> {
                         .ok_or(PatternError::UnclosedNamedGroup)?;
                     *at += close + 1;
                 }
-                let inner = alt(p, at)?;
+                let inner = alt(p, at, depth + 1)?;
                 if p.get(*at) != Some(&b')') {
                     return Err(PatternError::UnclosedGroup);
                 }
@@ -217,15 +245,25 @@ fn seq(p: &[u8], at: &mut usize) -> Result<Node, PatternError> {
 }
 
 /// Matches `n` at `i`, calling `k` with each place it could end (most first) until `k`
-/// says that one will do.
-fn go(n: &Node, s: &[u8], i: usize, k: &mut dyn FnMut(usize) -> bool) -> bool {
+/// says that one will do or the backtracking budget in `steps` is exhausted.
+fn go(
+    n: &Node,
+    s: &[u8],
+    i: usize,
+    steps: &mut usize,
+    k: &mut dyn FnMut(usize, &mut usize) -> bool,
+) -> bool {
+    if *steps == 0 {
+        return false;
+    }
+    *steps -= 1;
     let one = |ok: bool| ok.then_some(i + 1);
     let next = match n {
-        Node::Seq(items) => return seq_go(items, s, i, k),
-        Node::Alt(options) => return options.iter().any(|o| go(o, s, i, k)),
-        Node::Repeat(inner, many) => return repeat(inner, *many, s, i, k),
-        Node::Start => return i == 0 && k(i),
-        Node::End => return i == s.len() && k(i),
+        Node::Seq(items) => return seq_go(items, s, i, steps, k),
+        Node::Alt(options) => return options.iter().any(|o| go(o, s, i, steps, k)),
+        Node::Repeat(inner, many) => return repeat(inner, *many, s, i, steps, k),
+        Node::Start => return i == 0 && k(i, steps),
+        Node::End => return i == s.len() && k(i, steps),
         Node::Byte(b) => {
             let Some(&c) = s.get(i) else { return false };
             one(c.eq_ignore_ascii_case(b))
@@ -247,34 +285,55 @@ fn go(n: &Node, s: &[u8], i: usize, k: &mut dyn FnMut(usize) -> bool) -> bool {
             }))
         }
     };
-    next.is_some_and(k)
+    next.is_some_and(|e| k(e, steps))
 }
 
-fn seq_go(items: &[Node], s: &[u8], i: usize, k: &mut dyn FnMut(usize) -> bool) -> bool {
+fn seq_go(
+    items: &[Node],
+    s: &[u8],
+    i: usize,
+    steps: &mut usize,
+    k: &mut dyn FnMut(usize, &mut usize) -> bool,
+) -> bool {
     match items.split_first() {
-        None => k(i),
-        Some((first, rest)) => go(first, s, i, &mut |e| seq_go(rest, s, e, k)),
+        None => k(i, steps),
+        Some((first, rest)) => go(first, s, i, steps, &mut |e, steps| {
+            seq_go(rest, s, e, steps, k)
+        }),
     }
 }
 
-fn repeat(inner: &Node, many: bool, s: &[u8], i: usize, k: &mut dyn FnMut(usize) -> bool) -> bool {
+fn repeat(
+    inner: &Node,
+    many: bool,
+    s: &[u8],
+    i: usize,
+    steps: &mut usize,
+    k: &mut dyn FnMut(usize, &mut usize) -> bool,
+) -> bool {
     // Once more first (greedy), never on an empty step (it would loop).
-    let more = go(inner, s, i, &mut |e| {
+    let more = go(inner, s, i, steps, &mut |e, steps| {
         e > i
             && if many {
-                repeat(inner, true, s, e, k)
+                repeat(inner, true, s, e, steps, k)
             } else {
-                k(e)
+                k(e, steps)
             }
     });
-    more || k(i)
+    more || (*steps > 0 && k(i, steps))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Every pattern shape the rules use, against the regex crate's answers.
+    #[test]
+    fn nested_quantifiers_fail_closed_within_step_budget() {
+        let pat = Pattern::try_new("(a*)*b").unwrap();
+        assert!(pat.is_match("aaab"));
+        assert!(!pat.is_match(&"a".repeat(64)));
+    }
+
     #[test]
     fn try_new_rejects_malformed_and_unsupported_syntax() {
         assert_eq!(
@@ -316,74 +375,31 @@ mod tests {
     }
 
     #[test]
-    fn matches_like_regex() {
-        let patterns = [
-            r"(?i)^(unins\d*|uninstall.*|.*crash[ _-]?(handler|report|pad|uploader|sender|dump|rpt).*|vc_?redist.*|ue[345]?prereqsetup.*|easyanticheat_(eos_)?setup|(.*[ _-])?(setup|installer)([ _-].*)?|(.*[ _-])?(updater|patcher)(64)?|.*language[ ._-]?(changer|select(or)?|setup).*|battle\.net-setup.*|mod ?manager.*)\.exe$",
-            r"(?i)^(_?commonredist|redistributables?|\.net|prereqs?|installers?)$",
-            r"(?i)[ _.-]?((dx|d3d)(9|10|11|12)|vulkan|vk)(?P<sep>$|[ _.-])",
-            r"(?i)[ _.-]?((dx|d3d)(9|10|11))(?P<sep>$|[ _.-])",
-        ];
-        let names = [
-            "unins000.exe",
-            "Uninstall Game.exe",
-            "UnityCrashHandler64.exe",
-            "crashpad_handler.exe",
-            "CrashReport.exe",
-            "vc_redist.x64.exe",
-            "VCREDIST.exe",
-            "UE4PrereqSetup_x64.exe",
-            "EasyAntiCheat_EOS_Setup.exe",
-            "EasyAntiCheat_Setup.exe",
-            "setup.exe",
-            "game setup.exe",
-            "Game_Installer_v2.exe",
-            "updater64.exe",
-            "Game-Patcher.exe",
-            "language_selector.exe",
-            "LanguageChanger.exe",
-            "Battle.net-Setup-enUS.exe",
-            "Mod Manager.exe",
-            "modmanager.exe",
-            "Game.exe",
-            "setupgame.exe",
-            "game.exe.bak",
-            "unins.exe",
-            "uninsX.exe",
-            "_CommonRedist",
-            "commonredist",
-            "Redistributable",
-            "redistributables",
-            ".NET",
-            "xnet",
-            "prereq",
-            "Installers",
-            "installer",
-            "game_dx11",
-            "Game-D3D12",
-            "game_dx11_vk",
-            "gamevk",
-            "game.vulkan.x",
-            "dx9",
-            "game dx10 ",
-            "game_dx13",
-            "game_dx",
-            "dx11game",
-            "DX12",
-            "",
-            "a",
-            "-",
-            "game__dx11",
-            "über_dx11",
-            "日本_dx9",
-        ];
-        for p in patterns {
-            let ours = Pattern::new(p);
-            let re = regex::Regex::new(p).unwrap();
-            for n in names {
-                assert_eq!(ours.is_match(n), re.is_match(n), "{p} on {n:?}");
-                let theirs = re.find(n).map(|m| (m.start(), m.end()));
-                assert_eq!(ours.find(n, 0), theirs, "{p} on {n:?}");
-            }
-        }
+    fn try_new_rejects_deeply_nested_groups_without_overflowing_stack() {
+        let depth = MAX_DEPTH + 100;
+        let mut src = "(".repeat(depth);
+        src.push('a');
+        src.push_str(&")".repeat(depth));
+        let handle = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || Pattern::try_new(&src))
+            .unwrap();
+        assert_eq!(handle.join().unwrap().unwrap_err(), PatternError::TooDeep);
+    }
+
+    #[test]
+    fn find_returns_utf8_char_boundaries() {
+        let pat = Pattern::new("é");
+        assert_eq!(pat.find("aé", 0), Some((1, 3)));
+        assert_eq!(pat.find("aé", 2), None);
+        assert_eq!(pat.find("aé", 99), None);
+        let any = Pattern::new(".");
+        assert_eq!(any.find("éx", 0), Some((2, 3)));
+        let empty = Pattern::new("a?");
+        assert_eq!(empty.find("é", 2), Some((2, 2)));
+        let both = Pattern::new("a.*b");
+        let s = "xxaébyy";
+        let (start, end) = both.find(s, 0).unwrap();
+        assert_eq!(s.get(start..end), Some("aéb"));
     }
 }

@@ -17,10 +17,12 @@ pub(super) fn is_wine_xinput_thread_name(name: &[u16]) -> bool {
     const TARGET: &[u8] = b"wine_xinput_hid_update";
     let len = name.iter().position(|c| *c == 0).unwrap_or(name.len());
     len == TARGET.len()
-        && name[..len]
-            .iter()
-            .zip(TARGET.iter())
-            .all(|(a, b)| u8::try_from(*a).is_ok_and(|c| c.to_ascii_lowercase() == *b))
+        && name.get(..len).is_some_and(|prefix| {
+            prefix
+                .iter()
+                .zip(TARGET.iter())
+                .all(|(a, b)| u8::try_from(*a).is_ok_and(|c| c.to_ascii_lowercase() == *b))
+        })
 }
 
 fn thread_desc_fns() -> Option<&'static ThreadDescFns> {
@@ -92,19 +94,22 @@ pub(in crate::input) fn is_wine_xinput_thread() -> bool {
     let (matched, cacheable) = if hr >= 0 && !desc.is_null() {
         let mut buf = [0u16; 64];
         let mut n = 0;
-        while n < buf.len() {
+        for slot in &mut buf {
             // SAFETY: On `hr >= 0`, `GetThreadDescription` returns a NUL-terminated
             // UTF-16 buffer valid until `LocalFree`.
             let c = unsafe { *desc.add(n) };
             if c == 0 {
                 break;
             }
-            buf[n] = c;
+            *slot = c;
             n += 1;
         }
         // SAFETY: `desc` was allocated by `GetThreadDescription` and is freed once here.
         unsafe { (fns.local_free)(desc.cast()) };
-        (is_wine_xinput_thread_name(&buf[..n]), true)
+        (
+            is_wine_xinput_thread_name(buf.get(..n).unwrap_or(&buf)),
+            true,
+        )
     } else {
         if !desc.is_null() {
             // SAFETY: `desc` was allocated by `GetThreadDescription` and is freed once here.

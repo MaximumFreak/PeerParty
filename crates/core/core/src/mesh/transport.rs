@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::conn::{Conn, SEND_QUEUE_MAX, pack_udp_v4};
+use super::conn::{Conn, pack_udp_v4};
 use super::framing::{read_frame_into, read_frame_max, run_writer, write_frame};
 use super::sink::Sink;
 use super::types::{Config, PeerSeq, TransportHandle, WireFrame};
@@ -112,7 +112,7 @@ pub(super) fn handshake(
     // A LAN dial (see `dial`) gives up once LAN discovery is off: before saying who we
     // are, and again before the connection becomes the peer's.
     let lan_off = || lan && !cfg.lan();
-    let (addr, stream_handle, mut reader, mut writer, dgram_tx) = match transport {
+    let (addr, stream_handle, mut reader, mut writer, dgram_tx, is_room_tunnel) = match transport {
         Transport::Tcp(stream) => {
             let addr = stream.peer_addr()?;
             stream.set_nodelay(true)?;
@@ -127,6 +127,7 @@ pub(super) fn handshake(
                 TransportReader::Tcp(reader),
                 TransportWriter::Tcp(writer),
                 None,
+                false,
             )
         }
         Transport::Direct(tunnel) => (
@@ -135,6 +136,7 @@ pub(super) fn handshake(
             TransportReader::Direct(tunnel.rx),
             TransportWriter::Direct(tunnel.tx),
             Some(tunnel.dgram_tx),
+            tunnel.is_room,
         ),
     };
     reader.set_read_timeout(Some(cfg.handshake_timeout))?;
@@ -171,12 +173,14 @@ pub(super) fn handshake(
     else {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "no hello"));
     };
-    if version != VERSION && game == cfg.game && id != cfg.me {
+    let is_room_tunnel = is_room_tunnel || sink.is_room_addr(addr);
+    let game_ok = is_room_tunnel || game == cfg.game;
+    if version != VERSION && game_ok && id != cfg.me {
         // A copy of this game on another PeerParty (the same PC's board, or a tunnel):
         // it dialed us, and our Hello would be of no use to it.
         sink.other_version(id, version);
     }
-    if version != VERSION || game != cfg.game || id == cfg.me || expect.is_some_and(|e| e != id) {
+    if version != VERSION || !game_ok || id == cfg.me || expect.is_some_and(|e| e != id) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "wrong peer or game",
@@ -194,11 +198,15 @@ pub(super) fn handshake(
         .key
         .sign_hello(&cfg.game, (cfg.me, &nonce), (id, &their_nonce));
     write_frame(&mut writer, &Msg::Proof { sig: proof }.encode())?;
+    // Private room tunnels allow different derived game keys (e.g. server vs client or
+    // launcher exe), so each peer's proof is verified against the game it advertised in
+    // its Hello. LAN and public connections strictly require `game == cfg.game`.
+    let verify_game = if is_room_tunnel { &game } else { &cfg.game };
     let proved = match Msg::decode(&read_frame_max(&mut reader, HELLO_MAX)?) {
         Some(Msg::Proof { sig }) => crate::identity_key::hello_proves(
             &their_key,
             &sig,
-            &cfg.game,
+            verify_game,
             (id, &their_nonce),
             (cfg.me, &nonce),
         ),
@@ -226,6 +234,7 @@ pub(super) fn handshake(
         initiator: if expect.is_some() { cfg.me } else { id },
         addr,
         key: their_key,
+        game,
         nonces: (nonce, their_nonce),
         tx: Mutex::new(Some(tx)),
         stream: stream_handle,
@@ -356,7 +365,7 @@ fn spawn_conn_threads(
                 sink_recv.log(&format!(
                     "lan cut {}: it stopped taking data ({} MiB queued)",
                     conn_recv.peer,
-                    SEND_QUEUE_MAX >> 20
+                    conn_recv.send_queue_max() >> 20
                 ));
             }
             sink_recv.disconnected(&conn_recv);

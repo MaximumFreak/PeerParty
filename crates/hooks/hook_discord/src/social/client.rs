@@ -510,36 +510,27 @@ fn complete_pending_search(
         && lan_ref.join(found).is_ok()
     {
         const MAX_PENDING_LOBBY_JOINS: usize = 128;
+        let mut evicted_ops = Vec::new();
         if !st.pending_lobby_joins.contains_key(&found.id) {
             while st.pending_lobby_joins.len() >= MAX_PENDING_LOBBY_JOINS {
                 let Some(oldest) = st.pending_lobby_joins_order.pop_front() else {
                     break;
                 };
                 if let Some(evicted) = st.pending_lobby_joins.remove(&oldest) {
-                    for eop in evicted {
-                        let cb = eop.callback;
-                        st.push_cb(move || {
-                            call_result_u64_cb(
-                                cb,
-                                ClientResultData::err(
-                                    ERROR_TYPE_NETWORK_ERROR,
-                                    HTTP_STATUS_NOT_FOUND,
-                                    "join queue full",
-                                ),
-                                0,
-                            );
-                        });
-                    }
+                    evicted_ops.extend(evicted);
                 }
             }
             st.pending_lobby_joins_order.push_back(found.id.clone());
         }
         const MAX_WAITERS_PER_JOIN: usize = 64;
-        let evicted = st
+        if let Some(eop) = st
             .pending_lobby_joins
             .get_mut(&found.id)
-            .and_then(|v| (v.len() >= MAX_WAITERS_PER_JOIN).then(|| v.remove(0)));
-        if let Some(eop) = evicted {
+            .and_then(|v| (v.len() >= MAX_WAITERS_PER_JOIN).then(|| v.remove(0)))
+        {
+            evicted_ops.push(eop);
+        }
+        for eop in evicted_ops {
             let cb = eop.callback;
             st.push_cb(move || {
                 call_result_u64_cb(

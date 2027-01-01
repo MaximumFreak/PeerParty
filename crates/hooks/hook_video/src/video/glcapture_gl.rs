@@ -347,11 +347,12 @@ pub(super) fn try_register_direct(
         let mut name = 0u32;
         // SAFETY: The OpenGL context is current and `name` is a valid out-pointer.
         unsafe { (f.gen_textures)(1, &mut name) };
-        // SAFETY: `interop` and `ring.textures[idx]` are valid live handles.
+        let tex = ring.textures.get(idx)?;
+        // SAFETY: `interop` and `tex` are valid live handles.
         let obj = unsafe {
             (f.register)(
                 interop,
-                ring.textures[idx].as_raw(),
+                tex.as_raw(),
                 name,
                 TEXTURE_2D,
                 WGL_ACCESS_WRITE_DISCARD_NV,
@@ -360,7 +361,7 @@ pub(super) fn try_register_direct(
         if obj == 0 {
             // SAFETY: Cleans up the failed texture name and any earlier registered slots.
             unsafe { (f.delete_textures)(1, &name) };
-            for &(n, o) in &slots[..idx] {
+            for &(n, o) in slots.iter().take(idx) {
                 // SAFETY: `n` and `o` were created/registered earlier in this loop.
                 unsafe {
                     (f.unregister)(interop, o);

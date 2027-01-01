@@ -4,7 +4,8 @@
 //! truncation, insertions, lying lengths) and pure noise; none may panic, and whatever a
 //! decoder accepts must survive a round trip.
 
-use crate::inet::{crypto, dht, public, relay, stun};
+use crate::crypto;
+use crate::inet::{dht, public, relay, stun};
 use crate::lobby::{Attr, Filter, Lobby, Member, Op, Query, Value};
 use crate::wire::{Beacon, Msg, VERSION};
 use crate::{JoinResult, PeerId};

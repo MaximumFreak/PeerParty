@@ -6,9 +6,12 @@
 //! on process-global statics.
 
 use peerparty_core::sync::{Condvar, traced::Mutex};
-use peerparty_core::{JoinResult, Lobby};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, OnceLock};
+
+#[cfg(test)]
+pub(crate) use crate::util::baas::DEFAULT_MAX_LAN_WAITS as MAX_WAITS;
+pub(crate) use crate::util::baas::LanWaits as Waits;
 
 use super::mpa::MpaState;
 use super::mpsd::MpsdState;
@@ -24,54 +27,6 @@ pub struct Title {
     pub id: u32,
     /// Display name from `DefaultDisplayName`, if non-resource.
     pub name: String,
-}
-
-/// Maximum number of completed searches or joins retained in `Waits`.
-pub(super) const MAX_WAITS: usize = 64;
-
-/// Results of LAN searches and joins, handed from the pump to waiting MPSD requests.
-#[derive(Default)]
-pub(crate) struct Waits {
-    pub(super) searches: std::collections::HashMap<u64, Vec<Lobby>>,
-    search_order: std::collections::VecDeque<u64>,
-    pub(super) joins: std::collections::HashMap<String, JoinResult>,
-    join_order: std::collections::VecDeque<String>,
-}
-
-impl Waits {
-    pub(super) fn record_search(&mut self, search: u64, results: Vec<Lobby>) {
-        crate::util::baas::bounded_fifo_insert(
-            &mut self.searches,
-            &mut self.search_order,
-            search,
-            results,
-            MAX_WAITS,
-            true,
-        );
-    }
-
-    pub(super) fn take_search(&mut self, search: u64) -> Option<Vec<Lobby>> {
-        let val = self.searches.remove(&search)?;
-        self.search_order.retain(|k| *k != search);
-        Some(val)
-    }
-
-    pub(super) fn record_join(&mut self, lobby: String, result: JoinResult) {
-        crate::util::baas::bounded_fifo_insert(
-            &mut self.joins,
-            &mut self.join_order,
-            lobby,
-            result,
-            MAX_WAITS,
-            true,
-        );
-    }
-
-    pub(super) fn take_join(&mut self, lobby: &str) -> Option<JoinResult> {
-        let val = self.joins.remove(lobby)?;
-        self.join_order.retain(|k| k != lobby);
-        Some(val)
-    }
 }
 
 /// Consolidated state for one Xbox Live stand-in instance.

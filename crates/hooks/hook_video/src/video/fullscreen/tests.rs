@@ -2,7 +2,7 @@ use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use super::fit::{RESIZE_SETTLE, STRETCH_SETTLE};
+use super::fit_model::{RESIZE_SETTLE, STRETCH_SETTLE};
 use super::output::{OutputDesc, closest_in_pane};
 use super::state::STATE;
 use super::swapchain::{finish_create, made_swap};
@@ -64,6 +64,26 @@ fn create_for_hwnd_keeps_fullscreen_wish_after_made_swap() {
     finish_create(swap, 0, true, None);
     forget_swap(swap);
     assert!(!STATE.is_wanted(swap));
+}
+
+#[test]
+fn forget_swap_only_clears_stretched_fit_for_its_owner() {
+    let _guard = FullscreenTestGuard::new();
+    let primary = 0x1111_0000usize;
+    let splash = 0x2222_0000usize;
+
+    state::set_stretched(primary, Some((1280, 720)), (1920, 1080));
+    *crate::sys::lock(&STATE.mismatch) = Some((state::pack(1280, 720), Instant::now()));
+
+    // Destroying an unrelated secondary/splash swapchain must not clear the primary's fit.
+    forget_swap(splash);
+    assert_eq!(stretched_size(), Some((1280, 720)));
+    assert!(crate::sys::lock(&STATE.mismatch).is_some());
+
+    // Destroying the owning swapchain clears both stretched_size and mismatch.
+    forget_swap(primary);
+    assert_eq!(stretched_size(), None);
+    assert!(crate::sys::lock(&STATE.mismatch).is_none());
 }
 
 #[test]

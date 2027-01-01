@@ -416,10 +416,11 @@ impl DmabufMsg {
                 let drm_modifier = r.u64()?;
                 let plane_count = r.u8()?;
                 let slot_count = r.u8()?;
+                let (expected_dxgi, bpp) = vk_format_dxgi_and_bpp(vk_format)?;
                 if generation == 0
                     || !(1..=MAX_DIMENSION).contains(&width)
                     || !(1..=MAX_DIMENSION).contains(&height)
-                    || frame_ring::bytes_per_pixel(dxgi_format).is_none()
+                    || expected_dxgi != dxgi_format
                     || !(1..=MAX_PLANES as u8).contains(&plane_count)
                     || !(1..=frame_ring::SLOTS as u8).contains(&slot_count)
                 {
@@ -437,6 +438,15 @@ impl DmabufMsg {
                     .all(|p| p.stride > 0)
                 {
                     return None;
+                }
+                if drm_modifier == DRM_FORMAT_MOD_LINEAR {
+                    let min_stride = u64::from(width).checked_mul(u64::from(bpp))?;
+                    if planes
+                        .first()
+                        .is_none_or(|p| u64::from(p.stride) < min_stride)
+                    {
+                        return None;
+                    }
                 }
                 DmabufMsg::Surface(DmabufSurface {
                     generation,
@@ -778,6 +788,43 @@ mod tests {
         let mut s = sample_surface();
         s.planes[1].stride = 0;
         assert_eq!(DmabufMsg::decode(&DmabufMsg::Surface(s).encode()), None);
+
+        // Mismatched vk_format / dxgi_format pair and unsupported vk_format.
+        let mut s = sample_surface();
+        s.vk_format = 44; // BGRA8 -> expects dxgi 87
+        s.dxgi_format = 28; // RGBA8
+        assert_eq!(DmabufMsg::decode(&DmabufMsg::Surface(s).encode()), None);
+
+        let mut s = sample_surface();
+        s.vk_format = 1; // unsupported VkFormat
+        assert_eq!(DmabufMsg::decode(&DmabufMsg::Surface(s).encode()), None);
+
+        // Valid SRGB twin pair (vk_format 50 -> dxgi 87).
+        let mut s = sample_surface();
+        s.vk_format = 50;
+        s.dxgi_format = 87;
+        assert!(DmabufMsg::decode(&DmabufMsg::Surface(s).encode()).is_some());
+
+        // Linear modifier requires planes[0].stride >= width * bpp.
+        let mut s = sample_surface();
+        s.drm_modifier = DRM_FORMAT_MOD_LINEAR;
+        s.planes[0].stride = s.width * 4 - 1;
+        assert_eq!(DmabufMsg::decode(&DmabufMsg::Surface(s).encode()), None);
+
+        let mut s = sample_surface();
+        s.drm_modifier = DRM_FORMAT_MOD_LINEAR;
+        s.vk_format = 97; // R16G16B16A16_SFLOAT (bpp = 8)
+        s.dxgi_format = 10;
+        s.planes[0].stride = s.width * 4;
+        assert_eq!(DmabufMsg::decode(&DmabufMsg::Surface(s).encode()), None);
+        s.planes[0].stride = s.width * 8;
+        assert!(DmabufMsg::decode(&DmabufMsg::Surface(s).encode()).is_some());
+
+        // Non-linear modifier does not enforce linear plane 0 stride bound.
+        let mut s = sample_surface();
+        s.drm_modifier = 0x0200_0000_0000_0001;
+        s.planes[0].stride = 1;
+        assert!(DmabufMsg::decode(&DmabufMsg::Surface(s).encode()).is_some());
 
         // Invalid frame slot / generation / has_sync_fd byte.
         let mut frame = DmabufMsg::Frame(DmabufFrame {

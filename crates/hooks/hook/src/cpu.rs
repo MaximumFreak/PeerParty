@@ -152,57 +152,72 @@ pub fn init_from_env() {
     STATE.cap.store(cap, Ordering::Release);
     let mut hooked = 0usize;
     if let Some(addr) = get_sys_info
-        && STATE.get_system_info.try_arm_at(
-            addr,
-            get_system_info_hook as GetSystemInfoFn,
-            "cpu",
-            "GetSystemInfo",
-            true,
-        ) == Armed::Hooked
+        // SAFETY: `addr` is the resolved `GetSystemInfo` export matching `GetSystemInfoFn`.
+        && unsafe {
+            STATE.get_system_info.try_arm_at(
+                addr,
+                get_system_info_hook as GetSystemInfoFn,
+                "cpu",
+                "GetSystemInfo",
+                true,
+            )
+        } == Armed::Hooked
     {
         hooked += 1;
     }
     if let Some(addr) = resolve_kernel(c"GetNativeSystemInfo")
-        && STATE.get_native_system_info.try_arm_at(
-            addr,
-            get_native_system_info_hook as GetSystemInfoFn,
-            "cpu",
-            "GetNativeSystemInfo",
-            true,
-        ) == Armed::Hooked
+        // SAFETY: `addr` is the resolved `GetNativeSystemInfo` export matching `GetSystemInfoFn`.
+        && unsafe {
+            STATE.get_native_system_info.try_arm_at(
+                addr,
+                get_native_system_info_hook as GetSystemInfoFn,
+                "cpu",
+                "GetNativeSystemInfo",
+                true,
+            )
+        } == Armed::Hooked
     {
         hooked += 1;
     }
     if let Some(addr) = resolve_kernel(c"GetActiveProcessorCount")
-        && STATE.get_active_processor_count.try_arm_at(
-            addr,
-            get_active_processor_count_hook as GetActiveProcessorCountFn,
-            "cpu",
-            "GetActiveProcessorCount",
-            true,
-        ) == Armed::Hooked
+        // SAFETY: `addr` is the resolved `GetActiveProcessorCount` export matching `GetActiveProcessorCountFn`.
+        && unsafe {
+            STATE.get_active_processor_count.try_arm_at(
+                addr,
+                get_active_processor_count_hook as GetActiveProcessorCountFn,
+                "cpu",
+                "GetActiveProcessorCount",
+                true,
+            )
+        } == Armed::Hooked
     {
         hooked += 1;
     }
     if let Some(addr) = resolve_kernel(c"GetLogicalProcessorInformation")
-        && STATE.get_logical_processor_information.try_arm_at(
-            addr,
-            get_logical_processor_information_hook as GetLogicalProcessorInformationFn,
-            "cpu",
-            "GetLogicalProcessorInformation",
-            true,
-        ) == Armed::Hooked
+        // SAFETY: `addr` is the resolved `GetLogicalProcessorInformation` export matching `GetLogicalProcessorInformationFn`.
+        && unsafe {
+            STATE.get_logical_processor_information.try_arm_at(
+                addr,
+                get_logical_processor_information_hook as GetLogicalProcessorInformationFn,
+                "cpu",
+                "GetLogicalProcessorInformation",
+                true,
+            )
+        } == Armed::Hooked
     {
         hooked += 1;
     }
     if let Some(addr) = resolve_kernel(c"GetLogicalProcessorInformationEx")
-        && STATE.get_logical_processor_information_ex.try_arm_at(
-            addr,
-            get_logical_processor_information_ex_hook as GetLogicalProcessorInformationExFn,
-            "cpu",
-            "GetLogicalProcessorInformationEx",
-            true,
-        ) == Armed::Hooked
+        // SAFETY: `addr` is the resolved `GetLogicalProcessorInformationEx` export matching `GetLogicalProcessorInformationExFn`.
+        && unsafe {
+            STATE.get_logical_processor_information_ex.try_arm_at(
+                addr,
+                get_logical_processor_information_ex_hook as GetLogicalProcessorInformationExFn,
+                "cpu",
+                "GetLogicalProcessorInformationEx",
+                true,
+            )
+        } == Armed::Hooked
     {
         hooked += 1;
     }
@@ -348,7 +363,9 @@ pub fn clamp_logical_processor_info(
 
     let mut write_idx = 0usize;
     for read_idx in 0..entries.len() {
-        let mut entry = entries[read_idx];
+        let Some(mut entry) = entries.get(read_idx).copied() else {
+            continue;
+        };
         let keep = match entry.relationship {
             RELATION_PROCESSOR_CORE
             | RELATION_NUMA_NODE
@@ -359,8 +376,8 @@ pub fn clamp_logical_processor_info(
             }
             _ => true,
         };
-        if keep {
-            entries[write_idx] = entry;
+        if keep && let Some(slot) = entries.get_mut(write_idx) {
+            *slot = entry;
             write_idx += 1;
         }
     }
@@ -427,10 +444,12 @@ pub fn clamp_logical_processor_info_ex(buf: &mut [u8], cap: u32) -> usize {
             break;
         };
         let size = size_u32 as usize;
-        if size < EX_HEADER_SIZE || off + size > buf.len() {
+        if size < EX_HEADER_SIZE || off.checked_add(size).is_none_or(|end| end > buf.len()) {
             break;
         }
-        let rec = &buf[off..off + size];
+        let Some(rec) = buf.get(off..off + size) else {
+            break;
+        };
         if let Some((_, arr_off, count, _)) = affinity_array_bounds(rel, rec) {
             if rel == RELATION_PROCESSOR_CORE {
                 has_core_records = true;
@@ -475,11 +494,13 @@ pub fn clamp_logical_processor_info_ex(buf: &mut [u8], cap: u32) -> usize {
                 break;
             };
             let size = size_u32 as usize;
-            if size < EX_HEADER_SIZE || scan + size > buf.len() {
+            if size < EX_HEADER_SIZE || scan.checked_add(size).is_none_or(|end| end > buf.len()) {
                 break;
             }
             if rel == RELATION_PROCESSOR_CORE {
-                let rec = &buf[scan..scan + size];
+                let Some(rec) = buf.get(scan..scan + size) else {
+                    break;
+                };
                 if let Some((_, arr_off, count, _)) = affinity_array_bounds(rel, rec) {
                     for i in 0..count {
                         if remaining == 0 {
@@ -539,12 +560,14 @@ pub fn clamp_logical_processor_info_ex(buf: &mut [u8], cap: u32) -> usize {
             break;
         };
         let size = size_u32 as usize;
-        if size < EX_HEADER_SIZE || read_off + size > buf.len() {
+        if size < EX_HEADER_SIZE || read_off.checked_add(size).is_none_or(|end| end > buf.len()) {
             break;
         }
 
         let keep = {
-            let rec = &mut buf[read_off..read_off + size];
+            let Some(rec) = buf.get_mut(read_off..read_off + size) else {
+                break;
+            };
             if rel == RELATION_GROUP {
                 clamp_group_relationship(rec, cap, allowed_g0);
                 true
@@ -642,8 +665,9 @@ fn clamp_group_relationship(rec: &mut [u8], cap: u32, allowed_g0: Option<usize>)
             break;
         }
         let g_off = 32 + i * PROCESSOR_GROUP_INFO_SIZE;
-        let g_max = rec[g_off];
-        let g_active = rec[g_off + 1];
+        let (Some(&g_max), Some(&g_active)) = (rec.get(g_off), rec.get(g_off + 1)) else {
+            break;
+        };
         let Some(g_mask) = read_usize(rec, g_off + 40) else {
             break;
         };
@@ -672,8 +696,12 @@ fn clamp_group_relationship(rec: &mut [u8], cap: u32, allowed_g0: Option<usize>)
             .min(u8::MAX as u32) as u8;
             let rem_u8 = remaining.min(u8::MAX as u32) as u8;
             let new_max = g_max.min(rem_u8).max(new_active);
-            rec[g_off] = new_max;
-            rec[g_off + 1] = new_active;
+            if let Some(slot) = rec.get_mut(g_off) {
+                *slot = new_max;
+            }
+            if let Some(slot) = rec.get_mut(g_off + 1) {
+                *slot = new_active;
+            }
             write_usize(rec, g_off + 40, new_mask);
             remaining = remaining.saturating_sub(new_active as u32);
         } else {

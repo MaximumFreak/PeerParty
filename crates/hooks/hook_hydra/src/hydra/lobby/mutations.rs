@@ -5,11 +5,9 @@ use crate::util::baas::attr_str;
 use crate::util::encoding::uuid;
 use crate::util::json::Json;
 
-use super::super::config::{account_id_of, local_identity};
+use super::super::config::local_identity;
 use super::super::{MATCH_NS, ws};
-use super::ops::{
-    broadcast_match_launch, find_remote_lobby, launch_lobby_match, resolve_host_ip, state,
-};
+use super::ops::{broadcast_match_launch, find_remote_lobby, launch_lobby_match, state};
 use super::types::{
     HydraLobby, LobbyMember, MAX_BOTS, MAX_LOBBY_MEMBERS, SEARCH_TIMEOUT, insert_lobby_bounded,
     mark_match_notified,
@@ -203,29 +201,27 @@ pub fn handle_matches(method: &str, path: &str, _body: &Json) -> (u16, Json) {
             for l in found {
                 if l.owner != lan.me()
                     && attr_str(&l, "hydra_mode") == Some(criteria)
-                    && let Some(mid) = attr_str(&l, "hydra_match_id")
-                    && let Some(mkey) = attr_str(&l, "hydra_match_key")
-                    && let Some(port) =
-                        attr_str(&l, "hydra_server_port").and_then(|s| s.parse().ok())
+                    && let Some(info) = super::extract_match_info(&l)
                 {
-                    let host = attr_str(&l, "hydra_server_host")
-                        .map(str::to_string)
-                        .unwrap_or_else(|| resolve_host_ip(Some(l.owner)));
-                    let owner = attr_str(&l, "hydra_leader")
-                        .map(str::to_string)
-                        .unwrap_or_else(|| account_id_of(l.owner));
                     let _ = lan.join(&l);
                     {
                         let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
-                        mark_match_notified(&mut st, mid);
+                        mark_match_notified(&mut st, info.match_id);
                     }
-                    broadcast_match_launch(mid, mkey, &host, port, criteria, &owner);
+                    broadcast_match_launch(
+                        info.match_id,
+                        info.match_key,
+                        &info.host,
+                        info.port,
+                        criteria,
+                        &info.owner_id,
+                    );
                     return (
                         200,
                         Json::obj(vec![
                             ("id", Json::str(&ticket_id)),
                             ("state", Json::str("matched")),
-                            ("match_id", Json::str(mid)),
+                            ("match_id", Json::str(info.match_id)),
                         ]),
                     );
                 }

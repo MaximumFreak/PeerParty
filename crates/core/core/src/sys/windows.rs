@@ -334,12 +334,8 @@ pub fn udp_buffers(sock: &UdpSocket, bytes: i32) {
 /// Drains up to `bufs.len()` immediately-available datagrams from `sock` without blocking
 /// or mutating socket flags, appending `(base_idx + i, len, from)` to `out`.
 ///
-/// On Windows Winsock, `ioctlsocket(FIONREAD)` on a `SOCK_DGRAM` socket returns the total
-/// payload bytes queued across all pending datagrams (never more than what is queued, and
-/// capped at the socket receive buffer). Tracking the remaining unread byte budget lets a
-/// burst drain with a single `FIONREAD` check instead of calling `WSAPoll` before every
-/// `recv_from`, while re-checking whenever the budget reaches zero so `recv_from` never
-/// blocks.
+/// Re-checks `ioctlsocket(FIONREAD)` before each `recv_from` so a blocking UDP socket
+/// never blocks if the queued byte count drifts between reads.
 pub fn recv_batch_nonblocking(
     sock: &UdpSocket,
     bufs: &mut [Vec<u8>],
@@ -351,20 +347,15 @@ pub fn recv_batch_nonblocking(
         return;
     }
     let fd = sock.as_raw_socket() as SOCKET;
-    let mut remaining = 0usize;
     for (i, buf) in bufs.iter_mut().enumerate() {
-        if remaining == 0 {
-            let mut avail = 0u32;
-            // SAFETY: `fd` is a valid socket owned by `sock` and `avail` is writable.
-            if unsafe { ioctlsocket(fd, FIONREAD, &mut avail) } != 0 || avail == 0 {
-                break;
-            }
-            remaining = avail as usize;
+        let mut avail = 0u32;
+        // SAFETY: `fd` is a valid socket owned by `sock` and `avail` is writable.
+        if unsafe { ioctlsocket(fd, FIONREAD, &mut avail) } != 0 || avail == 0 {
+            break;
         }
         match sock.recv_from(buf) {
             Ok((n, from)) => {
                 out.push((base_idx + i, n, from));
-                remaining = remaining.saturating_sub(n);
             }
             Err(_) => break,
         }
@@ -377,23 +368,31 @@ pub fn send_batch(sock: &UdpSocket, pkts: &[(&[u8], SocketAddr)]) -> usize {
     super::send_batch_seq(sock, pkts)
 }
 
-/// with broadcast on. std can't set SO_REUSEADDR before bind, so this builds the socket
-/// with winsock.
+/// A UDP socket on `ip:port` that every copy on this machine can share (`SO_REUSEADDR`:
+/// each gets the broadcasts), with broadcast on. std can't set `SO_REUSEADDR` before bind,
+/// so this builds the socket with winsock.
 pub fn shared_udp_socket(ip: Ipv4Addr, port: u16) -> io::Result<UdpSocket> {
     use windows_sys::Win32::Networking::WinSock::{
         AF_INET, IN_ADDR, INVALID_SOCKET, IPPROTO_UDP, SO_BROADCAST, SO_REUSEADDR, SOCK_DGRAM,
         SOCKADDR, SOCKADDR_IN, SOL_SOCKET, WSADATA, WSAStartup, bind, closesocket, setsockopt,
         socket,
     };
-    // SAFETY: Standard Winsock init/socket/setsockopt/bind sequence; socket is closed on error
-    // and transferred into `UdpSocket` on success.
-    unsafe {
-        let mut data: WSADATA = std::mem::zeroed();
-        // Returns the error itself (WSAGetLastError isn't usable before it succeeds).
-        let ret = WSAStartup(0x0202, &mut data);
-        if ret != 0 {
-            return Err(io::Error::from_raw_os_error(ret));
+    static WSA_INIT: std::sync::OnceLock<Result<(), i32>> = std::sync::OnceLock::new();
+    let wsa = *WSA_INIT.get_or_init(|| {
+        // SAFETY: Standard one-time Winsock initialization with a zeroed `WSADATA` out buffer.
+        unsafe {
+            let mut data: WSADATA = std::mem::zeroed();
+            // Returns the error itself (WSAGetLastError isn't usable before it succeeds).
+            let ret = WSAStartup(0x0202, &mut data);
+            if ret == 0 { Ok(()) } else { Err(ret) }
         }
+    });
+    if let Err(ret) = wsa {
+        return Err(io::Error::from_raw_os_error(ret));
+    }
+    // SAFETY: Winsock is initialized above; socket is closed on error and transferred into
+    // `UdpSocket` on success.
+    unsafe {
         let s = socket(AF_INET as i32, SOCK_DGRAM, IPPROTO_UDP);
         if s == INVALID_SOCKET {
             return Err(io::Error::last_os_error());

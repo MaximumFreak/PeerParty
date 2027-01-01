@@ -383,3 +383,31 @@ fn gamescope_child_demotion_rules_and_xwa_layout() {
         );
     }
 }
+
+#[test]
+fn should_demote_xwayland_window_only_demotes_viewable_session_windows() {
+    use crate::x11::gamescope::should_demote_xwayland_window;
+
+    // Only a viewable window belonging to a tracked PeerParty session PID (and not
+    // PeerParty itself, a peer XID, or Steam) may be demoted.
+    assert!(should_demote_xwayland_window(
+        false, false, false, true, true
+    ));
+    // Unrelated Wine/Proton desktop window (not in session PIDs) must never be demoted.
+    assert!(!should_demote_xwayland_window(
+        false, false, false, false, true
+    ));
+    // Guarded identities / non-viewable windows must not be demoted.
+    assert!(!should_demote_xwayland_window(
+        true, false, false, true, true
+    ));
+    assert!(!should_demote_xwayland_window(
+        false, true, false, true, true
+    ));
+    assert!(!should_demote_xwayland_window(
+        false, false, true, true, true
+    ));
+    assert!(!should_demote_xwayland_window(
+        false, false, false, true, false
+    ));
+}

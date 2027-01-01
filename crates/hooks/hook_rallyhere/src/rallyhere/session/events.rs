@@ -58,20 +58,7 @@ pub fn changes(old: &Lobby, new: &Lobby) -> Vec<&'static str> {
     } else {
         old.owner
     };
-    let view = |l: &Lobby, owner: PeerId| {
-        let mut s = Session::from_lobby(l);
-        s.instance = None;
-        s.browser = None;
-        let mut v = l.clone();
-        v.attrs = s.to_attrs();
-        v.owner = owner;
-        v.members.retain(|m| stayed.contains(&m.id));
-        render(&v).to_string()
-    };
-    if view(old, old_owner) != view(new, new.owner) {
-        out.push(notify::SESSION_UPDATED);
-    }
-    let (so, sn) = (Session::from_lobby(old), Session::from_lobby(new));
+    let (mut so, mut sn) = (Session::from_lobby(old), Session::from_lobby(new));
     // The health is reported every few seconds and isn't a change to tell.
     let steady = |i: &Option<Json>| {
         i.as_ref().map(|i| {
@@ -84,10 +71,26 @@ pub fn changes(old: &Lobby, new: &Lobby) -> Vec<&'static str> {
             )
         })
     };
-    if steady(&so.instance) != steady(&sn.instance) {
+    let instance_changed = steady(&so.instance) != steady(&sn.instance);
+    let browser_changed = so.browser != sn.browser;
+    so.instance = None;
+    so.browser = None;
+    sn.instance = None;
+    sn.browser = None;
+    let view = |l: &Lobby, s: Session, owner: PeerId| {
+        let mut v = l.clone();
+        v.attrs = s.to_attrs();
+        v.owner = owner;
+        v.members.retain(|m| stayed.contains(&m.id));
+        render(&v)
+    };
+    if view(old, so, old_owner) != view(new, sn, new.owner) {
+        out.push(notify::SESSION_UPDATED);
+    }
+    if instance_changed {
         out.push(notify::INSTANCE_UPDATED);
     }
-    if so.browser != sn.browser {
+    if browser_changed {
         out.push(notify::BROWSER_UPDATED);
     }
     out

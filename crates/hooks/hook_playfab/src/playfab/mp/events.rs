@@ -204,7 +204,9 @@ impl State {
                 Vec::new(),
             );
         }
-        let id = self.lobbies[&h].id.clone();
+        let Some(id) = self.lobbies.get(&h).map(|l| l.id.clone()) else {
+            return;
+        };
         for (entity, ty) in d.removed.iter().filter(|(e, _)| *e != me) {
             log!("pfmp-lan {entity} left lobby {id}");
             self.lobby_changes.push(
@@ -301,7 +303,10 @@ pub(super) fn pump(s: &mut State) {
                 };
                 if is_local_departure(lan.me(), member, status) {
                     let removed = (status == MemberStatus::Kicked).then_some(LOCAL_REMOVED);
-                    if matches!(s.lobbies[&h].phase, Phase::Joined) {
+                    if s.lobbies
+                        .get(&h)
+                        .is_some_and(|l| matches!(l.phase, Phase::Joined))
+                    {
                         s.gone(h, removed, None);
                     }
                 } else if let Some(l) = s.lobbies.get_mut(&h) {
@@ -436,12 +441,15 @@ pub(super) fn on_invite(s: &mut State, from: PeerId, connect: &str) {
     let mut text = Strings::default();
     let connection = text.add(connect);
     let lobby_id = text.add(connect.strip_prefix(CONNECT_PREFIX).unwrap_or(connect));
-    log!("pfmp-lan invite from {} to {connect}", api::entity_of(from));
+    log!(
+        "pfmp-lan invite from {} to {connect}",
+        pf_common::entity_of(from)
+    );
     s.lobby_changes.push(
         InviteReceived {
             ty: INVITE_RECEIVED,
             listener: key(&lid, &lty),
-            inviter: key(&api::entity_of(from), ENTITY_TYPE),
+            inviter: key(&pf_common::entity_of(from), ENTITY_TYPE),
             connection,
             lobby_id,
         },

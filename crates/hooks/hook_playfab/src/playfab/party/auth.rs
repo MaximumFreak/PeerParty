@@ -256,15 +256,17 @@ impl State {
         let me = lan.me();
         let mut present = HashSet::new();
         for net in nets {
-            let guid = self.networks[&net].guid.clone();
+            let Some(guid) = self.networks.get(&net).map(|n| n.guid.clone()) else {
+                continue;
+            };
             let Some(mut l) = lan.lobby(&guid) else {
                 continue;
             };
             if lan.is_owner(&guid) {
                 let serving = crate::https::serving();
-                if let Some(attrs) =
-                    verdicts(&l, me, |p| serving.then(|| crate::playfab::entity_of(p)))
-                {
+                if let Some(attrs) = verdicts(&l, me, |p| {
+                    serving.then(|| crate::playfab::common::entity_of(p))
+                }) {
                     l.attrs = attrs;
                     match lan.update(&guid, Some(&l), &[], &[]) {
                         // Our own edit raises no lobby event here, so nothing else would

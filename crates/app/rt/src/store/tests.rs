@@ -368,10 +368,16 @@ fn save_over_preserves_broken_file_as_bad_and_skips_held_path() {
     fs::create_dir_all(&held_path).unwrap();
     ours.save_over_at(&held_path, &base);
     assert!(held_path.is_dir());
-    assert!(
-        !dir.join(format!("held.json.{}.tmp", std::process::id()))
-            .exists()
-    );
+    let held_tmp = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("held.json.tmp.")
+        })
+        .count();
+    assert_eq!(held_tmp, 0, "no temporary file left behind for held path");
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -497,5 +503,116 @@ fn recent_handles_empty_input_and_preserves_key_of_semantics() {
     assert_eq!(
         key_of(Path::new("/games/one/app.exe")),
         key_of(Path::new("/Games/One/App.EXE"))
+    );
+}
+
+#[test]
+fn companion_server_option_serde_omits_none_and_round_trips_some() {
+    let default = GameOptions::default();
+    assert_eq!(default.companion_server, None);
+    assert!(default.companion_servers.is_empty());
+    assert!(!default.has_companion_servers());
+    let json_default = serde_json::to_string(&default).unwrap();
+    assert!(
+        !json_default.contains("companion_server"),
+        "empty companion config should be omitted: {json_default}"
+    );
+    let parsed_missing: GameOptions = serde_json::from_str(r#"{"players": 1}"#).unwrap();
+    assert_eq!(parsed_missing.companion_server, None);
+    assert!(parsed_missing.companion_servers.is_empty());
+
+    // Legacy single-string config remains 100% backwards-compatible on read.
+    let parsed_legacy: GameOptions = serde_json::from_str(
+        r#"{"players": 1, "companion_server": "C:\\Games\\Server\\AppServer.exe"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        parsed_legacy.effective_companion_servers(),
+        vec!["C:\\Games\\Server\\AppServer.exe"]
+    );
+    assert!(parsed_legacy.has_companion_servers());
+    let reserialized = serde_json::to_string(&parsed_legacy).unwrap();
+    assert!(
+        !reserialized.contains(r#""companion_server":"#),
+        "legacy field must not be re-emitted: {reserialized}"
+    );
+
+    // Multi-entry config round-trips, deduplicates case-insensitively, skips empty, and caps.
+    let mut multi = GameOptions::default();
+    assert!(multi.add_companion_server("  C:\\Apps\\BridgeHelper.exe  "));
+    assert!(!multi.add_companion_server("   "));
+    assert!(!multi.add_companion_server("c:\\apps\\bridgehelper.exe"));
+    assert!(multi.add_companion_server("C:\\Apps\\AppServer.exe"));
+    assert!(multi.add_companion_server("C:\\Apps\\Tool3.exe"));
+    assert!(multi.add_companion_server("C:\\Apps\\Tool4.exe"));
+    assert!(!multi.add_companion_server("C:\\Apps\\Tool5.exe"));
+    assert_eq!(multi.companion_servers.len(), MAX_COMPANION_SERVERS);
+
+    let json_multi = serde_json::to_string(&multi).unwrap();
+    assert!(json_multi.contains("companion_servers"), "{json_multi}");
+    let round_trip: GameOptions = serde_json::from_str(&json_multi).unwrap();
+    assert_eq!(round_trip.companion_servers, multi.companion_servers);
+
+    // Remove and clear update the normalized list cleanly.
+    assert_eq!(
+        multi.remove_companion_server(1).as_deref(),
+        Some("C:\\Apps\\AppServer.exe")
+    );
+    assert_eq!(multi.companion_servers.len(), 3);
+    assert_eq!(multi.remove_companion_server(99), None);
+    multi.clear_companion_servers();
+    assert!(!multi.has_companion_servers());
+    assert_eq!(multi.companion_server, None);
+
+    // Merging legacy + list places legacy first, deduplicates, and enforces cap.
+    let merged: GameOptions = serde_json::from_str(
+        r#"{"companion_server": "a.exe", "companion_servers": ["", "A.EXE", "b.exe", "c.exe", "d.exe", "e.exe"]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        merged.effective_companion_servers(),
+        vec!["a.exe", "b.exe", "c.exe", "d.exe"]
+    );
+}
+
+#[test]
+fn legacy_companion_server_migrates_and_survives_unrelated_save() {
+    let legacy_json = r#"{
+        "games": {
+            "c:\\apps\\alpha\\app.exe": {
+                "players": 1,
+                "companion_server": "C:\\Apps\\Alpha\\AppServer.exe"
+            }
+        }
+    }"#;
+    let base = Settings::parse(legacy_json).unwrap();
+    let opts = base.options("c:\\apps\\alpha\\app.exe");
+    assert_eq!(opts.companion_server, None);
+    assert_eq!(
+        opts.companion_servers,
+        vec!["C:\\Apps\\Alpha\\AppServer.exe"]
+    );
+
+    // Editing an unrelated setting and re-serializing must preserve the migrated companion.
+    let mut edited = base.clone();
+    edited.second_delay = 30;
+    let saved = serde_json::to_string(&edited).unwrap();
+    assert!(!saved.contains(r#""companion_server":"#), "{saved}");
+    assert!(saved.contains("companion_servers"), "{saved}");
+    let reloaded = Settings::parse(&saved).unwrap();
+    assert_eq!(
+        reloaded
+            .options("c:\\apps\\alpha\\app.exe")
+            .companion_servers,
+        vec!["C:\\Apps\\Alpha\\AppServer.exe"]
+    );
+
+    // Three-way merge against a legacy disk snapshot also retains the companion.
+    let disk = Settings::parse(legacy_json).unwrap();
+    let merged = edited.merged_with(&base, &disk);
+    assert_eq!(merged.second_delay, 30);
+    assert_eq!(
+        merged.options("c:\\apps\\alpha\\app.exe").companion_servers,
+        vec!["C:\\Apps\\Alpha\\AppServer.exe"]
     );
 }

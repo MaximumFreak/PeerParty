@@ -388,6 +388,18 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
             t.phase = TryPhase::Cooldown { since: now };
             continue;
         };
+        if s.relay.ends.len() >= ENDS_MAX {
+            continue;
+        }
+        let (Some(far_peer), Some(hop_peer)) = (s.peers.get(&far), s.peers.get(&hop)) else {
+            t.phase = TryPhase::Cooldown { since: now };
+            continue;
+        };
+        let (ours, theirs) = far_peer.conn.nonces;
+        let far_trust = far_peer.trust;
+        let far_key = far_peer.conn.key;
+        let far_name = far_peer.name.clone();
+        let hop_trust = hop_peer.trust;
         t.tried.push(hop);
         let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) {
             Ok(l) => l,
@@ -409,14 +421,6 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
         // Our half of the key exchange, and the connection we lost (both handshake
         // numbers, ours first): the far end's answer keys the connection.
         let mine = Ephemeral::new();
-        let (Some(far_peer), Some(hop_peer)) = (s.peers.get(&far), s.peers.get(&hop)) else {
-            continue;
-        };
-        let (ours, theirs) = far_peer.conn.nonces;
-        let far_trust = far_peer.trust;
-        let far_key = far_peer.conn.key;
-        let far_name = far_peer.name.clone();
-        let hop_trust = hop_peer.trust;
         let sig = inner.key.sign_relay(&offer_transcript(
             &inner.game,
             me,

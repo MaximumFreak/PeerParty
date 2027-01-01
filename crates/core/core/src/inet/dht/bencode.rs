@@ -100,6 +100,14 @@ fn parse(d: &[u8], depth: usize) -> Option<(B, &[u8])> {
         b'i' => {
             let end = d.iter().position(|&c| c == b'e')?;
             let s = std::str::from_utf8(d.get(1..end)?).ok()?;
+            if s.is_empty()
+                || s == "-0"
+                || s.starts_with('+')
+                || s.starts_with("-0")
+                || (s.starts_with('0') && s.len() > 1)
+            {
+                return None;
+            }
             Some((B::Int(s.parse().ok()?), d.get(end + 1..)?))
         }
         b'l' => {
@@ -180,12 +188,8 @@ fn push_u64(mut n: u64, out: &mut Vec<u8>) {
     }
 }
 
-fn push_usize(n: usize, out: &mut Vec<u8>) {
-    push_u64(n as u64, out);
-}
-
 fn push_bytes(b: &[u8], out: &mut Vec<u8>) {
-    push_usize(b.len(), out);
+    push_u64(b.len() as u64, out);
     out.push(b':');
     out.extend_from_slice(b);
 }

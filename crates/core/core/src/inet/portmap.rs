@@ -30,7 +30,7 @@ pub const PMP_PORT: u16 = 5351;
 const LEASE: u32 = 7200;
 const SSDP: (Ipv4Addr, u16) = (Ipv4Addr::new(239, 255, 255, 250), 1900);
 #[cfg(test)]
-const UPNP_LEASE: u32 = 3600;
+use upnp::UPNP_LEASE;
 
 /// SSDP-discovered LAN gateways (`(addr, description_url)`), filtered to `gateway` if known.
 pub fn ssdp_search(

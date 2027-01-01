@@ -1,5 +1,10 @@
+use super::connect::{LoopbackConnectParams, connect_loopback};
 use super::messages::*;
 use super::sockets::*;
+use super::state::{CreateOpts, INVALID_PARAM, Listen, MAX_MESSAGE, OK, SEND_RELIABLE, info_of};
+use super::types::{
+    ConfigValue, ConnInfo, Identity, IpAddr, RealTimeStatus, identity_steam_id, ipv4_of,
+};
 use super::utils_lan::*;
 use super::*;
 

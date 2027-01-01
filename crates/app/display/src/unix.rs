@@ -10,11 +10,26 @@
 /// Thread-safe event queue and live key-state bitmap for Unix overlay/shell input.
 pub mod input {
     use peerparty_base::sync::Mutex;
+    use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
     pub use peerparty_input::Input;
 
     static CAPTURED: AtomicBool = AtomicBool::new(false);
+    /// Hook registered by `x11::input` to discard queued forwarded X11 events without
+    /// introducing a `unix <-> x11` module cycle.
+    static DISCARD_HOOK: OnceLock<fn(Option<usize>)> = OnceLock::new();
+
+    /// Registers the X11 forwarded-input discard hook.
+    pub(crate) fn set_discard_hook(f: fn(Option<usize>)) {
+        let _ = DISCARD_HOOK.set(f);
+    }
+
+    fn discard_forwarded(mon: Option<usize>) {
+        if let Some(f) = DISCARD_HOOK.get() {
+            f(mon);
+        }
+    }
     /// Monitor index currently owning captured input (`usize::MAX` = any monitor).
     static CAPTURE_MONITOR: AtomicUsize = AtomicUsize::new(usize::MAX);
     /// Last desktop-space cursor coordinates observed from X11/Wayland pointer events,
@@ -48,7 +63,7 @@ pub mod input {
         let next = mon.unwrap_or(usize::MAX);
         let prev = CAPTURE_MONITOR.swap(next, Ordering::AcqRel);
         if prev != next && is_captured() {
-            crate::x11::discard_input_for_monitor(mon);
+            discard_forwarded(mon);
         }
     }
 
@@ -72,7 +87,7 @@ pub mod input {
             // keys/buttons when capture is unscoped (monitor-scoped callers release
             // fallback state only when the focused game pane itself is blocked).
             let target = capture_monitor();
-            crate::x11::discard_input_for_monitor(target);
+            discard_forwarded(target);
             if target.is_none() {
                 peerparty_input::input_hub::linux_raw::release_x11_fallback();
             }
@@ -239,10 +254,13 @@ pub mod input {
         push_pos_queued(x, y);
     }
 
-    /// Records a monitor-tagged pointer position and queues it when UI input is captured.
+    /// Records a monitor-tagged pointer position and queues it when UI input is captured
+    /// on `monitor` (or unscoped).
     pub fn push_pos_on(monitor: usize, x: i32, y: i32) {
         record_cursor_pos_on(monitor, x, y);
-        push_pos_queued(x, y);
+        if accepts_input_from(monitor) {
+            push_pos_queued(x, y);
+        }
     }
 
     /// Enqueues a mouse button event while UI input is captured.
@@ -299,7 +317,7 @@ pub mod window {
 
 /// Stub Windows Game Bar module on Unix.
 pub mod gamebar {
-    use crate::desktop::Rect;
+    use crate::rect::Rect;
 
     /// No-op placeholder for Windows Game Bar integration on Unix.
     #[derive(Default)]
@@ -427,5 +445,20 @@ mod tests {
         input::record_cursor_pos(640, 360);
         assert_eq!(input::last_cursor_pos_on(0), Some((640, 360)));
         assert_eq!(input::last_cursor_pos_on(1), Some((640, 360)));
+    }
+
+    #[test]
+    fn push_pos_on_ignores_non_captured_monitor_in_queue() {
+        let _guard = input::TEST_LOCK.lock();
+        input::set_capture_monitor(Some(1));
+        input::capture(true);
+        let _ = input::take();
+
+        input::push_pos_on(1, 300, 400);
+        input::push_pos_on(0, 999, 888);
+        let evs = input::take();
+        input::capture(false);
+
+        assert_eq!(evs, vec![input::Input::Pos { x: 300, y: 400 }]);
     }
 }

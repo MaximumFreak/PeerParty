@@ -1,15 +1,22 @@
+use std::io;
 use std::net::TcpStream;
+use std::ptr;
+use std::sync::Arc;
+
+use crate::sys::win::wide;
 
 use super::ca_bundle::{build_ca_bundle_pem, der_to_pem};
-use super::root_store::{CERT_STORE_PROV_SYSTEM_A, CERT_STORE_PROV_SYSTEM_W, MAKING, opens_root};
+use super::mint::make_leaf_cert;
+use super::root_store::{CERT_STORE_PROV_SYSTEM_A, MAKING, opens_root};
 use super::stream::parse_client_hello_sni;
 use super::trust::{is_ours, public_key_info};
 use super::*;
 
+use windows_sys::Win32::Security::Credentials::SecHandle;
 use windows_sys::Win32::Security::Cryptography::{
-    CERT_CHAIN_PARA, CERT_CHAIN_POLICY_PARA, CERT_CHAIN_POLICY_STATUS, CertCloseStore,
-    CertEnumCertificatesInStore, CertFreeCertificateChain, CertGetCertificateChain,
-    CertVerifyCertificateChainPolicy,
+    CERT_CHAIN_PARA, CERT_CHAIN_POLICY_PARA, CERT_CHAIN_POLICY_STATUS, CERT_CONTEXT,
+    CertCloseStore, CertEnumCertificatesInStore, CertFreeCertificateChain, CertGetCertificateChain,
+    CertOpenStore, CertVerifyCertificateChainPolicy,
 };
 
 #[repr(C)]
@@ -97,6 +104,7 @@ fn curls_pin_is_the_certificates_key() {
 
 #[test]
 fn makes_a_certificate_that_only_the_hook_trusts() {
+    crate::register_host_services();
     let cert = cert().expect("certificate");
     assert!(!cert.encoded.is_empty());
     assert_eq!(is_ours(cert.context), Some(cert.engine));

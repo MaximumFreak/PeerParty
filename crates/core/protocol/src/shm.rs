@@ -170,9 +170,9 @@ pub(crate) struct SeqLock<'a>(pub &'a AtomicU32);
 
 impl SeqLock<'_> {
     pub(crate) fn begin_write(&self) -> u32 {
-        let odd = self.0.load(Ordering::Acquire).wrapping_add(1) | 1;
-        self.0.store(odd, Ordering::Release);
-        fence(Ordering::Release);
+        let odd = self.0.load(Ordering::Relaxed).wrapping_add(1) | 1;
+        self.0.store(odd, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
         odd
     }
 
@@ -220,7 +220,7 @@ impl SeqLock<'_> {
         }
         let out = f(seq);
         fence(Ordering::Acquire);
-        (self.0.load(Ordering::Acquire) == seq).then_some(out)
+        (self.0.load(Ordering::Relaxed) == seq).then_some(out)
     }
 
     /// Spins up to `attempts` times while a writer is active or tears a read.
@@ -240,7 +240,7 @@ impl SeqLock<'_> {
             }
             let out = f(seq);
             fence(Ordering::Acquire);
-            if self.0.load(Ordering::Acquire) == seq {
+            if self.0.load(Ordering::Relaxed) == seq {
                 return out;
             }
         }
@@ -284,19 +284,13 @@ impl FrameHeader {
 
     /// Marks a frame as being written; returns the sequence to give `end_write`.
     pub fn begin_write(&self) -> u32 {
-        let seq = self.seq.load(Ordering::Acquire);
-        self.seq.store(seq.wrapping_add(1) | 1, Ordering::Release);
-        fence(Ordering::Release);
-        seq
+        SeqLock(&self.seq).begin_write().wrapping_sub(1)
     }
 
     /// Marks the frame begun at `seq` as complete, skipping `0` on wrap so readers
     /// treating `seq == 0` as "never written" never discard a live frame.
     pub fn end_write(&self, seq: u32) {
-        let odd = seq.wrapping_add(1) | 1;
-        let next = odd.wrapping_add(1);
-        self.seq
-            .store(if next == 0 { 2 } else { next }, Ordering::Release);
+        SeqLock(&self.seq).end_write(seq.wrapping_add(1) | 1);
     }
 
     /// Writes the header's words for a frame. Call between `begin_write` and
@@ -321,21 +315,10 @@ impl FrameHeader {
     /// odd, so no reader takes a half-written frame). Always restores an even sequence
     /// number even if `pixels` unwinds.
     pub fn publish(&self, f: &FrameWrite<'_>, pixels: impl FnOnce()) {
-        struct Guard<'a> {
-            header: &'a FrameHeader,
-            seq: u32,
-        }
-        impl Drop for Guard<'_> {
-            fn drop(&mut self) {
-                self.header.end_write(self.seq);
-            }
-        }
-        let _guard = Guard {
-            header: self,
-            seq: self.begin_write(),
-        };
-        pixels();
-        self.set_frame(f);
+        SeqLock(&self.seq).write(|| {
+            pixels();
+            self.set_frame(f);
+        });
     }
 
     /// Hides the frame (nothing to write when it's hidden already).

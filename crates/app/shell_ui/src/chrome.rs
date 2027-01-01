@@ -379,7 +379,7 @@ impl ShellUi {
                         let (_, resp) = ui.allocate_exact_size(ctx.sr.size(), egui::Sense::click());
                         peerparty_ui_kit::nav::register(ui, &resp);
                         if self.is_auto_zoom_pending() {
-                            take_panel_focus(&resp, &mut self.focus_panel, false);
+                            super::state::take_panel_focus(&resp, &mut self.focus_panel, false);
                         }
                         stage_focused = widgets::is_focused(&resp);
                         stage_hovered = resp.hovered();
@@ -753,15 +753,6 @@ pub fn paint_stage_status_pill(
     );
     painter.galley(pr.center() - gal.size() * 0.5, gal, text_col);
     pr
-}
-
-pub(super) fn take_panel_focus(resp: &egui::Response, flag: &mut bool, scroll: bool) {
-    if std::mem::take(flag) {
-        resp.request_focus();
-        if scroll {
-            resp.scroll_to_me(Some(egui::Align::Center));
-        }
-    }
 }
 
 pub(super) fn average_live_fps(perf: &PerfSnapshot) -> f32 {

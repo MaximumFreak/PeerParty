@@ -7,6 +7,10 @@
     clippy::undocumented_unsafe_blocks,
     clippy::missing_safety_doc
 )]
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
+)]
 
 pub(crate) use peerparty_hook_rt::host::net;
 pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};
@@ -35,10 +39,10 @@ pub(crate) mod saves {
 
 mod video;
 
-pub use peerparty_hook_rt::host::{HostServices as VideoHost, set_host};
+pub use peerparty_hook_rt::host::set_host;
 pub use video::{
     api, attach, attach_split_screen, ensure_viewport_hooks, is_graphics_module, module_loaded,
-    pane_resized, prefer_ingame, set_capture, window_destroyed,
+    module_unloaded, pane_resized, prefer_ingame, set_capture, window_destroyed,
 };
 
 /// Split-screen frame capture controls.

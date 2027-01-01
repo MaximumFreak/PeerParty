@@ -32,10 +32,37 @@ pub fn is_script(path: &Path) -> bool {
 #[error("{0}")]
 pub struct WrapperError(pub String);
 
+/// Maximum size accepted for a `.bat`/`.cmd` wrapper script (1 MiB).
+const MAX_WRAPPER_BYTES: u64 = 1 << 20;
+
 /// Reads the script at `script` (a full path) and finds what it runs.
 pub fn read(script: &Path, args: &[OsString]) -> Result<Wrapped, WrapperError> {
-    let bytes =
-        std::fs::read(script).map_err(|e| WrapperError(format!("{}: {e}", script.display())))?;
+    use std::io::Read;
+    let file = std::fs::File::open(script)
+        .map_err(|e| WrapperError(format!("{}: {e}", script.display())))?;
+    if file
+        .metadata()
+        .map_err(|e| WrapperError(format!("{}: {e}", script.display())))?
+        .len()
+        > MAX_WRAPPER_BYTES
+    {
+        return Err(WrapperError(format!(
+            "{}: script exceeds {} bytes; start the game's .exe instead",
+            script.display(),
+            MAX_WRAPPER_BYTES
+        )));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_WRAPPER_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| WrapperError(format!("{}: {e}", script.display())))?;
+    if bytes.len() as u64 > MAX_WRAPPER_BYTES {
+        return Err(WrapperError(format!(
+            "{}: script exceeds {} bytes; start the game's .exe instead",
+            script.display(),
+            MAX_WRAPPER_BYTES
+        )));
+    }
     let text = String::from_utf8(bytes)
         .unwrap_or_else(|e| e.into_bytes().into_iter().map(|b| b as char).collect());
     parse(script, &text, args, |p| p.is_file())

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use retour::GenericDetour;
 
 use crate::log;
-use crate::sys::hook::{frozen, hook_lock};
+use crate::sys::hook::{hook_lock, try_frozen};
 use crate::sys::lock_order::assert_no_locks_held;
 use crate::sys::pe::Export;
 
@@ -156,11 +156,21 @@ impl<T: retour::Function> RewrapSlot<T> {
         let Some(expected) = self.prologue.get() else {
             return false;
         };
-        if addr == 0 || !crate::sys::read::readable(addr, expected.len()) {
+        if addr == 0 {
+            return false;
+        }
+        #[cfg(windows)]
+        let _pin = crate::sys::win::pin_module_at(addr);
+        if !crate::sys::read::readable(addr, expected.len()) {
             return false;
         }
         let mut now = [0u8; 14];
-        // SAFETY: `readable` verified 14 readable bytes at `addr`.
+        // Residual TOCTOU: for non-module-backed executable memory or loader-lock paths
+        // where `_pin` cannot pin the mapping, another thread could unmap or reprotect the
+        // page between `readable` and `copy_nonoverlapping` (inherent to in-process hooking
+        // without kernel-level guarantees).
+        // SAFETY: `readable` verified 14 readable bytes at `addr`, and `_pin` keeps the
+        // owning module mapped (when module-backed and outside the loader lock).
         unsafe { std::ptr::copy_nonoverlapping(addr as *const u8, now.as_mut_ptr(), now.len()) };
         &now != expected
     }
@@ -184,9 +194,12 @@ where
         if ok {
             let addr = target.to_ptr() as usize;
             self.target.store(addr, Ordering::Release);
+            #[cfg(windows)]
+            let _pin = crate::sys::win::pin_module_at(addr);
             if crate::sys::read::readable(addr, 14) {
                 let mut bytes = [0u8; 14];
-                // SAFETY: `readable` verified 14 readable bytes at `addr`.
+                // SAFETY: `readable` verified 14 readable bytes at `addr`, and `_pin` keeps
+                // the owning module mapped (when module-backed and outside the loader lock).
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         addr as *const u8,
@@ -205,11 +218,16 @@ where
     /// PeerParty's local/LAN traffic can bypass third-party blockers while external calls
     /// still chain cleanly through the other module.
     pub fn rewrap_if_overwritten(&self, outer_detour: T, tag: &str, label: &str) -> bool {
+        let addr = self.target.load(Ordering::Acquire);
+        #[cfg(windows)]
+        let _pin = crate::sys::win::pin_module_at(addr);
         if !self.is_overwritten() {
             return false;
         }
-        let addr = self.target.load(Ordering::Acquire);
-        let armed = self.outer.try_arm_at(addr, outer_detour, tag, label, true);
+        // SAFETY: `self.target` was populated by `Self::arm` from a validated `T` function
+        // pointer, and `_pin` keeps the owning module mapped (when module-backed and outside
+        // the loader lock) across both the overwrite check and detour arming.
+        let armed = unsafe { self.outer.try_arm_at(addr, outer_detour, tag, label, true) };
         if armed == Armed::Hooked {
             log!("{tag}: {label} was patched by another module; re-wrapped for PeerParty traffic");
             true
@@ -251,8 +269,13 @@ where
 
     /// Arms `detour` on the function at `addr` into this slot, returning
     /// [`Armed::Untouched`] if `addr == 0` (see [`try_arm`]).
+    ///
+    /// # Safety
+    /// If non-zero, `addr` must point to an executable function entry with the exact ABI
+    /// and signature of `T`, and `detour` must be safe to install for the lifetime of the
+    /// process.
     #[inline]
-    pub fn try_arm_at(
+    pub unsafe fn try_arm_at(
         &self,
         addr: usize,
         detour: T,
@@ -268,6 +291,31 @@ where
         try_arm_inner(&self.0, target, detour, tag, label, freeze, false)
     }
 
+    /// Arms `detour` on the function at `addr` into a `'static` slot, deferring enable
+    /// into an enclosing [`batch`] so all detours in the batch share one thread-freeze
+    /// pause. Returns [`Armed::Untouched`] if `addr == 0`.
+    ///
+    /// # Safety
+    /// If non-zero, `addr` must point to an executable function entry with the exact ABI
+    /// and signature of `T`, and `detour` must be safe to install for the lifetime of the
+    /// process.
+    #[inline]
+    pub unsafe fn try_arm_at_batched(
+        &'static self,
+        addr: usize,
+        detour: T,
+        tag: &str,
+        label: &str,
+        freeze: bool,
+    ) -> Armed {
+        if addr == 0 {
+            return Armed::Untouched;
+        }
+        // SAFETY: Caller guarantees non-zero `addr` points to a function matching `T`'s ABI.
+        let target: T = unsafe { T::from_ptr(addr as *const ()) };
+        try_arm_inner(&self.0, target, detour, tag, label, freeze, true)
+    }
+
     /// Arms `detour` on `target` without freezing other threads (see [`arm`]).
     #[inline]
     pub fn arm(&self, target: T, detour: T, tag: &str, label: &str) -> bool {
@@ -275,9 +323,15 @@ where
     }
 
     /// Arms `detour` at `addr` without freezing other threads (see [`arm_at`]).
+    ///
+    /// # Safety
+    /// If non-zero, `addr` must point to an executable function entry with the exact ABI
+    /// and signature of `T`, and `detour` must be safe to install for the lifetime of the
+    /// process.
     #[inline]
-    pub fn arm_at(&self, addr: usize, detour: T, tag: &str, label: &str) -> bool {
-        arm_at(&self.0, addr, detour, tag, label)
+    pub unsafe fn arm_at(&self, addr: usize, detour: T, tag: &str, label: &str) -> bool {
+        // SAFETY: Caller guarantees non-zero `addr` points to a function matching `T`'s ABI.
+        unsafe { arm_at(&self.0, addr, detour, tag, label) }
     }
 }
 
@@ -360,8 +414,8 @@ where
     let _g = hook_lock();
     if slot.get().is_some() {
         let target_at = target.to_ptr() as usize;
-        if is_deferred_enable_failed(target_at) {
-            log!("{tag} {label} enable previously failed in deferred batch");
+        if is_enable_failed(target_at) {
+            log!("{tag} {label} enable previously failed");
             return Armed::Failed;
         }
         return untouched(tag, label, None);
@@ -479,18 +533,18 @@ pub fn batch<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-static FAILED_DEFERRED_TARGETS: peerparty_core::sync::traced::Mutex<Vec<usize>> =
-    peerparty_core::sync::traced::Mutex::new("rt.detour.failed_deferred", Vec::new());
+static FAILED_TARGETS: peerparty_core::sync::traced::Mutex<Vec<usize>> =
+    peerparty_core::sync::traced::Mutex::new("rt.detour.failed_targets", Vec::new());
 
-fn record_deferred_enable_failed(at: usize) {
-    let mut list = FAILED_DEFERRED_TARGETS.lock();
+fn record_enable_failed(at: usize) {
+    let mut list = FAILED_TARGETS.lock();
     if !list.contains(&at) {
         list.push(at);
     }
 }
 
-fn is_deferred_enable_failed(at: usize) -> bool {
-    FAILED_DEFERRED_TARGETS.lock().contains(&at)
+fn is_enable_failed(at: usize) -> bool {
+    FAILED_TARGETS.lock().contains(&at)
 }
 
 #[inline(never)]
@@ -500,7 +554,7 @@ fn finish() {
         return;
     }
     assert_no_locks_held("detour::finish");
-    // Warm Wine detection before acquiring HOOK_LOCK so hook::freeze() never calls
+    // Warm Wine detection before acquiring HOOK_LOCK so hook::try_freeze() never calls
     // GetModuleHandleA/GetProcAddress while holding HOOK_LOCK.
     let _ = crate::sys::wine::is_wine();
     let _g = hook_lock();
@@ -508,7 +562,16 @@ fn finish() {
     // Made before the pause: nothing may allocate while the other threads are stopped.
     let mut failed: Vec<Option<retour::Error>> = Vec::with_capacity(list.len());
     let paused = {
-        let guard = crate::sys::hook::freeze(&at);
+        let Ok(guard) = crate::sys::hook::try_freeze(&at) else {
+            for d in &list {
+                record_enable_failed(d.at);
+            }
+            log!(
+                "hooks: timed out freezing threads for {} deferred detour(s); skipping enable",
+                list.len()
+            );
+            return;
+        };
         let paused = guard.is_some();
         for d in &list {
             // SAFETY: Each `d.hook` is a permanent `GenericDetour<T>` paired with its `enable_one::<T>`,
@@ -522,7 +585,7 @@ fn finish() {
     for (d, e) in list.iter().zip(failed) {
         match e {
             Some(e) => {
-                record_deferred_enable_failed(d.at);
+                record_enable_failed(d.at);
                 log!("{} enable failed: {e}", d.name);
             }
             None => n += 1,
@@ -558,10 +621,22 @@ fn enable(
     tag: &str,
     label: &str,
 ) -> Armed {
-    let enabled = if freeze { frozen(at, on) } else { on() };
+    let enabled = if freeze {
+        match try_frozen(at, on) {
+            Ok(res) => res,
+            Err(_) => {
+                record_enable_failed(at);
+                log!("{tag} {label} enable skipped: thread freeze timed out");
+                return Armed::Failed;
+            }
+        }
+    } else {
+        on()
+    };
     match enabled {
         Ok(()) => Armed::Hooked,
         Err(e) => {
+            record_enable_failed(at);
             log!("{tag} {label} enable failed: {e}");
             Armed::Failed
         }
@@ -584,8 +659,13 @@ where
 }
 
 /// `arm` for a function known by its address.
+///
+/// # Safety
+/// If non-zero, `addr` must point to an executable function entry with the exact ABI
+/// and signature of `T`, and `detour` must be safe to install for the lifetime of the
+/// process.
 #[inline]
-pub fn arm_at<T>(
+pub unsafe fn arm_at<T>(
     slot: &OnceLock<GenericDetour<T>>,
     addr: usize,
     detour: T,
@@ -748,7 +828,8 @@ mod tests {
                 "taken"
             );
         }
-        assert!(!arm_at(&SLOT, 0, doubled as F, "test", "nothing"));
+        // SAFETY: `addr == 0` returns `false` without dereferencing any address.
+        assert!(!unsafe { arm_at(&SLOT, 0, doubled as F, "test", "nothing") });
         assert_eq!(hook_one(&[], "test", "missing", |_| true), 0);
     }
 
@@ -777,7 +858,8 @@ mod tests {
         assert_eq!(empty.call_or(99, |h| h.call(1, 2, 3)), 99);
         assert_eq!(empty.call_or_default(|h| h.call(1, 2, 3)), 0);
         assert_eq!(
-            empty.try_arm_at(0, quadrupled as F, "test", "null", false),
+            // SAFETY: `addr == 0` returns `Armed::Untouched` without dereferencing any address.
+            unsafe { empty.try_arm_at(0, quadrupled as F, "test", "null", false) },
             Armed::Untouched
         );
 
@@ -855,122 +937,7 @@ mod tests {
             false,
         );
     }
-
-    #[cfg(windows)]
-    #[inline(never)]
-    extern "system" fn rewrap_target(a: u64, b: u64, c: u64) -> u64 {
-        let (a, b, c) = (
-            std::hint::black_box(a),
-            std::hint::black_box(b),
-            std::hint::black_box(c),
-        );
-        a.wrapping_mul(9_000_017).wrapping_add(b.rotate_left(5)) ^ c.wrapping_mul(19)
-    }
-
-    #[cfg(windows)]
-    static REWRAP_SLOT: RewrapSlot<F> = RewrapSlot::new();
-    #[cfg(windows)]
-    static REWRAP_THIRD: OnceLock<GenericDetour<F>> = OnceLock::new();
-    #[cfg(windows)]
-    static REWRAP_INNER_HITS: std::sync::atomic::AtomicUsize =
-        std::sync::atomic::AtomicUsize::new(0);
-    #[cfg(windows)]
-    static REWRAP_THIRD_HITS: std::sync::atomic::AtomicUsize =
-        std::sync::atomic::AtomicUsize::new(0);
-
-    #[cfg(windows)]
-    thread_local! {
-        static REWRAP_IN_OUTER: Cell<bool> = const { Cell::new(false) };
-    }
-
-    #[cfg(windows)]
-    extern "system" fn rewrap_inner(a: u64, b: u64, c: u64) -> u64 {
-        if REWRAP_IN_OUTER.with(|f| f.get()) {
-            return REWRAP_SLOT.call_real(0, |h| h.call(a, b, c));
-        }
-        REWRAP_INNER_HITS.fetch_add(1, Ordering::Relaxed);
-        REWRAP_SLOT
-            .call_real(0, |h| h.call(a, b, c))
-            .wrapping_add(10)
-    }
-
-    #[cfg(windows)]
-    extern "system" fn rewrap_third_party(a: u64, b: u64, c: u64) -> u64 {
-        REWRAP_THIRD_HITS.fetch_add(1, Ordering::Relaxed);
-        if a == 0 {
-            return 999;
-        }
-        REWRAP_THIRD
-            .get()
-            .map_or(0, |h| h.call(a, b, c))
-            .wrapping_add(100)
-    }
-
-    #[cfg(windows)]
-    extern "system" fn rewrap_outer(a: u64, b: u64, c: u64) -> u64 {
-        if a == 0 {
-            return REWRAP_SLOT
-                .call_real(0, |h| h.call(a, b, c))
-                .wrapping_add(10);
-        }
-        with_reentry_guard(&REWRAP_IN_OUTER, || {
-            REWRAP_SLOT.call_chained(0, |h| h.call(a, b, c))
-        })
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn rewrap_slot_bypasses_third_party_for_own_and_chains_for_other() {
-        let f = rewrap_target as F;
-        let base_local = rewrap_target(0, 2, 3);
-        let base_ext = rewrap_target(7, 2, 3);
-        if !REWRAP_SLOT.arm(f, rewrap_inner as F, "test", "rewrap_target") {
-            return;
-        }
-        assert!(REWRAP_SLOT.is_armed());
-        assert!(!REWRAP_SLOT.is_outer_armed());
-        assert!(!REWRAP_SLOT.is_overwritten());
-        assert_eq!(
-            std::hint::black_box(f)(0, 2, 3),
-            base_local.wrapping_add(10)
-        );
-
-        // Simulate a late-loaded third-party DLL overwriting our prologue.
-        let third_armed = try_arm(
-            &REWRAP_THIRD,
-            f,
-            rewrap_third_party as F,
-            "test",
-            "third_party",
-            false,
-        );
-        if third_armed != Armed::Hooked {
-            return;
-        }
-        assert!(REWRAP_SLOT.is_overwritten());
-        assert_eq!(std::hint::black_box(f)(0, 2, 3), 999);
-
-        // Cooperatively re-wrap on top of the third-party patch.
-        let rewrapped =
-            batch(|| REWRAP_SLOT.rewrap_if_overwritten(rewrap_outer as F, "test", "rewrap_target"));
-        assert!(rewrapped);
-        assert!(REWRAP_SLOT.is_outer_armed());
-        assert!(!REWRAP_SLOT.is_overwritten());
-
-        let inner_before = REWRAP_INNER_HITS.load(Ordering::Relaxed);
-        let third_before = REWRAP_THIRD_HITS.load(Ordering::Relaxed);
-
-        // Local/PeerParty traffic (`a == 0`) bypasses the third-party blocker.
-        assert_eq!(
-            std::hint::black_box(f)(0, 2, 3),
-            base_local.wrapping_add(10)
-        );
-        assert_eq!(REWRAP_THIRD_HITS.load(Ordering::Relaxed), third_before);
-
-        // External traffic (`a != 0`) chains through the third-party hook without
-        // double-running PeerParty's inner detour.
-        assert_eq!(std::hint::black_box(f)(7, 2, 3), base_ext.wrapping_add(100));
-        assert_eq!(REWRAP_THIRD_HITS.load(Ordering::Relaxed), third_before + 1);
-        assert_eq!(REWRAP_INNER_HITS.load(Ordering::Relaxed), inner_before);
-    }
 }
+#[cfg(test)]
+#[path = "detour_tests.rs"]
+mod detour_tests;

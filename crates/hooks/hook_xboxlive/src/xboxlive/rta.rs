@@ -38,10 +38,6 @@ const MSG_EVENT: u64 = 3;
 const ERR_OK: u64 = 0;
 const ERR_INVALID_RESOURCE: u64 = 3;
 
-fn resync_message() -> &'static str {
-    "[4]"
-}
-
 const SUBPROTOCOL: &str = "rta.xboxlive.com.V2";
 const MPSD_CONNECTIONS_URI: &str = "https://sessiondirectory.xboxlive.com/connections";
 
@@ -316,7 +312,7 @@ pub fn serve<S: Read + Write>(mut tls: S, req: &Request, pending: Vec<u8>) {
                 return false;
             }
             if rta.take_resync(conn) {
-                return write_text_frame(s, resync_message());
+                return write_text_frame(s, "[4]");
             }
             true
         },
@@ -494,6 +490,5 @@ mod tests {
         assert!(rta.take_resync(conn));
         // Subsequent call sees the flag already cleared.
         assert!(!rta.take_resync(conn));
-        assert_eq!(resync_message(), "[4]");
     }
 }

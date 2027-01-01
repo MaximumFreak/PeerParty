@@ -221,9 +221,9 @@ pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>
 
 #[cfg(test)]
 mod tests {
-    use super::hub::{MAX_SOCKETS, SOCKET_QUEUE_CAP, broadcast_to_sockets};
+    use super::hub::{MAX_SOCKETS, SOCKET_QUEUE_CAP};
     use super::*;
-    use std::sync::mpsc;
+    use crate::util::ws::WsSocketRegistry;
 
     #[test]
     fn formats_beamable_notification_envelope() {
@@ -238,17 +238,18 @@ mod tests {
 
     #[test]
     fn broadcast_notification_shares_arc_across_max_sockets_and_skips_dropped() {
-        let mut txs = Vec::with_capacity(MAX_SOCKETS);
+        let reg =
+            WsSocketRegistry::<Arc<str>>::new("beamable.ws.test", MAX_SOCKETS, SOCKET_QUEUE_CAP);
         let mut rxs = Vec::with_capacity(MAX_SOCKETS);
-        for i in 0..MAX_SOCKETS {
-            let (tx, rx) = mpsc::sync_channel(SOCKET_QUEUE_CAP);
-            txs.push((i as u64, tx));
+        for _ in 0..MAX_SOCKETS {
+            let (_id, _tx, rx) = reg.register().expect("under MAX_SOCKETS");
             rxs.push(rx);
         }
+        assert!(reg.register().is_none(), "must reject at MAX_SOCKETS");
 
         let body = "a".repeat(4096);
         let expected = format_notification("lobby.update", &body);
-        assert!(broadcast_to_sockets(&txs, "lobby.update", &body).is_empty());
+        reg.broadcast_pruning(&expected);
         let mut first: Option<Arc<str>> = None;
         for rx in &rxs {
             let msg = rx.try_recv().expect("expected broadcast message");
@@ -269,8 +270,7 @@ mod tests {
             .collect();
         let body2 = "b".repeat(4096);
         let expected2 = format_notification("lobby.update", &body2);
-        let dead = broadcast_to_sockets(&txs, "lobby.update", &body2);
-        assert_eq!(dead.len(), MAX_SOCKETS - kept.len());
+        reg.broadcast_pruning(&expected2);
         let mut delivered = Vec::with_capacity(kept.len());
         for rx in &kept {
             let msg = rx.try_recv().expect("active socket should receive msg");
@@ -281,6 +281,8 @@ mod tests {
             assert_eq!(Arc::strong_count(f), kept.len());
             assert!(delivered.iter().all(|m| Arc::ptr_eq(f, m)));
         }
+        // Disconnected receivers were pruned, freeing slots for new connections.
+        assert!(reg.register().is_some());
     }
 
     #[test]

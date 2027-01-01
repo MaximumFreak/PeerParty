@@ -197,44 +197,47 @@ pub fn dispatch_http(method: &str, path: &str, body: &str, host: &str) -> (u16, 
         );
     }
 
-    let method = method.to_ascii_uppercase();
-    match (method.as_str(), lower.as_str()) {
-        ("GET", "/v1/info") => auth::handle_info(host),
-        ("POST", "/v1/loginqueue/getinqueuev1" | "/v1/loginqueue/checkticketv1") => {
-            auth::handle_login_queue()
-        }
-        (
-            "POST",
+    if method.eq_ignore_ascii_case("GET") && lower == "/v1/info" {
+        return auth::handle_info(host);
+    }
+    if method.eq_ignore_ascii_case("POST") {
+        match lower.as_str() {
+            "/v1/loginqueue/getinqueuev1" | "/v1/loginqueue/checkticketv1" => {
+                return auth::handle_login_queue();
+            }
             "/v1/account/authenticateorcreatev2"
             | "/v1/account/authenticateorcreatev1"
             | "/v1/account/authenticatev1"
-            | "/v1/account/refreshv1",
-        ) => auth::handle_authenticate_http(body),
-        ("POST", "/v1/rpc") => {
-            let Some(envelope) = Json::parse(body) else {
-                return (
-                    400,
-                    auth::rpc_error(0, "ERROR_INVALID_REQUEST", "malformed json-rpc body"),
-                );
-            };
-            let (request_id, rpc_type_opt, payload) = auth::extract_rpc_envelope(&envelope);
-            let Some(rpc_type) = rpc_type_opt else {
-                return (
-                    400,
-                    auth::rpc_error(
-                        request_id,
-                        "ERROR_INVALID_REQUEST",
-                        "missing rpc type field",
-                    ),
-                );
-            };
-            dispatch_rpc(request_id, rpc_type, payload, host)
+            | "/v1/account/refreshv1" => {
+                return auth::handle_authenticate_http(body);
+            }
+            "/v1/rpc" => {
+                let Some(envelope) = Json::parse(body) else {
+                    return (
+                        400,
+                        auth::rpc_error(0, "ERROR_INVALID_REQUEST", "malformed json-rpc body"),
+                    );
+                };
+                let (request_id, rpc_type_opt, payload) = auth::extract_rpc_envelope(&envelope);
+                let Some(rpc_type) = rpc_type_opt else {
+                    return (
+                        400,
+                        auth::rpc_error(
+                            request_id,
+                            "ERROR_INVALID_REQUEST",
+                            "missing rpc type field",
+                        ),
+                    );
+                };
+                return dispatch_rpc(request_id, rpc_type, payload, host);
+            }
+            _ => {}
         }
-        _ => (
-            404,
-            auth::rpc_error(0, "ERROR_NOT_FOUND", "pragma endpoint not found"),
-        ),
     }
+    (
+        404,
+        auth::rpc_error(0, "ERROR_NOT_FOUND", "pragma endpoint not found"),
+    )
 }
 
 /// Top-level HTTPS handler registered on PeerParty's local TLS server.

@@ -47,26 +47,17 @@ pub fn compute_stage_rect_for_aspect(
             // drawer have 100% breathing room; tuck the stage cleanly behind the top bar.
             Rect::from_min_size(pos2(screen.x * 0.5, TOP_BAR_H), vec2(1.0, 1.0))
         }
-        ShellTab::Players | ShellTab::Settings => {
-            // Full Players & Settings pages get a generous right-side panel while the
-            // live game stage stays clearly visible beside them.
+        ShellTab::Players | ShellTab::Settings | ShellTab::Inputs | ShellTab::Performance => {
+            // Players & Settings get a wider right-side panel; other side-panel tabs stay compact.
+            let (frac, lo, hi, min_avail_w) = match tab {
+                ShellTab::Players | ShellTab::Settings => (0.48, 440.0, 680.0, 220.0),
+                _ => (0.36, 350.0, 490.0, 240.0),
+            };
             let pad = (screen.x * 0.022).clamp(16.0, 32.0);
             let top = TOP_BAR_H + 16.0;
             let bottom = BOTTOM_BAR_H + 14.0;
-            let panel_w = (screen.x * 0.48).clamp(440.0, 680.0);
-            let avail_w = (screen.x - panel_w - pad * 3.0).max(220.0);
-            let avail_h = (screen.y - top - bottom).max(160.0);
-            let (w, h) = fit_in(avail_w, avail_h, aspect);
-            let x = pad + (avail_w - w) * 0.5;
-            let y = top + (avail_h - h) * 0.5;
-            Rect::from_min_size(pos2(x, y), vec2(w, h))
-        }
-        _ => {
-            let pad = (screen.x * 0.022).clamp(16.0, 32.0);
-            let top = TOP_BAR_H + 16.0;
-            let bottom = BOTTOM_BAR_H + 14.0;
-            let panel_w = (screen.x * 0.36).clamp(350.0, 490.0);
-            let avail_w = (screen.x - panel_w - pad * 3.0).max(240.0);
+            let panel_w = (screen.x * frac).clamp(lo, hi);
+            let avail_w = (screen.x - panel_w - pad * 3.0).max(min_avail_w);
             let avail_h = (screen.y - top - bottom).max(160.0);
             let (w, h) = fit_in(avail_w, avail_h, aspect);
             let x = pad + (avail_w - w) * 0.5;

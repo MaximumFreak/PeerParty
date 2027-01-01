@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for tools/verify.py runner, WSL dispatch, CLI, and diagnostics."""
+"""Unit tests for tools/verify.py runner, WSL dispatch, and CLI flags."""
 
 from __future__ import annotations
 
@@ -102,7 +102,9 @@ class VerifyRunnerTests(unittest.TestCase):
                 mock.patch.object(verify, "detect_actionlint", return_value=False),
                 mock.patch.object(verify, "detect_shellcheck", return_value=False),
                 mock.patch.object(verify, "detect_ruff", return_value=False),
+                mock.patch.object(verify, "detect_mypy", return_value=False),
                 mock.patch.object(verify, "detect_typos", return_value=False),
+                mock.patch.object(verify.shutil, "which", return_value=None),
                 mock.patch.object(verify, "detect_i686_target") as mock_i686,
                 contextlib.redirect_stdout(buf),
             ):
@@ -127,10 +129,10 @@ class VerifyRunnerTests(unittest.TestCase):
                 [
                     "hygiene",
                     "tools-tests",
+                    "check-vendor-retour",
                     "rustfmt",
                     "rustfmt-fuzz",
                     "check-notices",
-                    "check-vendor-retour",
                     "clippy-linux",
                     "doc-check",
                     "bin-check",
@@ -144,12 +146,15 @@ class VerifyRunnerTests(unittest.TestCase):
                     "feature-check-all-peerparty_core",
                     "tests",
                     "doctests",
+                    "vk-layer-build",
+                    "vk-layer-probe",
                 ],
             )
-            self.assertEqual(len(data["warnings"]), 6)
+            self.assertEqual(len(data["warnings"]), 8)
             self.assertTrue(any("cargo-deny" in w for w in data["warnings"]))
             self.assertTrue(any("cargo-machete" in w for w in data["warnings"]))
-            for linter in ("actionlint", "shellcheck", "ruff", "typos"):
+            self.assertTrue(any("naga" in w for w in data["warnings"]))
+            for linter in ("actionlint", "shellcheck", "ruff", "mypy", "typos"):
                 self.assertTrue(any(linter in w for w in data["warnings"]), linter)
 
     def test_main_no_cargo_skips_detectors_and_wsl(self) -> None:
@@ -164,6 +169,7 @@ class VerifyRunnerTests(unittest.TestCase):
             mock.patch.object(verify, "detect_actionlint", return_value=True),
             mock.patch.object(verify, "detect_shellcheck", return_value=True),
             mock.patch.object(verify, "detect_ruff", return_value=True),
+            mock.patch.object(verify, "detect_mypy", return_value=True),
             mock.patch.object(verify, "detect_typos", return_value=True),
             contextlib.redirect_stdout(buf),
         ):
@@ -186,19 +192,11 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertEqual(
             [s["name"] for s in data["steps"]],
             [
-                "fix-ruff-check",
-                "fix-ruff-fmt",
-                "fix-map",
                 "hygiene",
-                "tools-tests",
-                "actionlint",
-                "shellcheck",
-                "ruff",
-                "ruff-format",
-                "typos",
+                "check-vendor-retour",
             ],
         )
-        self.assertEqual(data["warnings"], [])
+        self.assertTrue(all("naga" in w for w in data["warnings"]), data["warnings"])
 
     def test_main_linux_on_windows_dispatches_to_wsl(self) -> None:
         def fake_run(cmd, **kwargs):
@@ -206,7 +204,9 @@ class VerifyRunnerTests(unittest.TestCase):
                 return subprocess.CompletedProcess(
                     cmd, 0, stdout="/mnt/c/repo/PeerParty\n", stderr=""
                 )
-            return subprocess.CompletedProcess(cmd, 0)
+            if "sh" in cmd and "-c" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="python3.12\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"ok": true}\n', stderr="")
 
         buf = io.StringIO()
         with (
@@ -216,21 +216,34 @@ class VerifyRunnerTests(unittest.TestCase):
             contextlib.redirect_stdout(buf),
         ):
             rc = verify.main(
-                ["--linux", "--changed", "--base", "main", "--skip-tests", "--fix", "--json"]
+                [
+                    "--linux",
+                    "--changed",
+                    "--base",
+                    "main",
+                    "--skip-tests",
+                    "--fix",
+                    "--step-timeout",
+                    "42.5",
+                    "--wsl-timeout",
+                    "120",
+                    "--json",
+                ]
             )
         self.assertEqual(rc, 0)
-        self.assertEqual(mock_run.call_count, 2)
+        self.assertEqual(mock_run.call_count, 3)
         wslpath_call = mock_run.call_args_list[0].args[0]
         self.assertEqual(
             wslpath_call[:5], [r"C:\Windows\System32\wsl.exe", "--", "wslpath", "-a", "-u"]
         )
-        dispatch_call = mock_run.call_args_list[1].args[0]
+        dispatch_call = mock_run.call_args_list[2].args[0]
+        self.assertEqual(mock_run.call_args_list[2].kwargs.get("timeout"), 120.0)
         self.assertEqual(
             dispatch_call,
             [
                 r"C:\Windows\System32\wsl.exe",
                 "--",
-                "python3",
+                "python3.12",
                 "/mnt/c/repo/PeerParty/tools/verify.py",
                 "--root",
                 "/mnt/c/repo/PeerParty",
@@ -239,6 +252,8 @@ class VerifyRunnerTests(unittest.TestCase):
                 "main",
                 "--skip-tests",
                 "--fix",
+                "--step-timeout",
+                "42.5",
                 "--json",
             ],
         )
@@ -337,6 +352,7 @@ class VerifyRunnerTests(unittest.TestCase):
                         "line": 1,
                         "message": "broken path",
                         "fix_cmd": "",
+                        "severity": "error",
                     }
                 ],
             }
@@ -386,6 +402,7 @@ class VerifyRunnerTests(unittest.TestCase):
             no_linters=True,
             skip_tests=False,
             strict=True,
+            allow_network=True,
             fix=False,
             keep_going=True,
             as_json=True,
@@ -393,6 +410,7 @@ class VerifyRunnerTests(unittest.TestCase):
         cmd = verify.build_wsl_command(args, wsl_exe="wsl.exe", wsl_root="/mnt/c/repo")
         self.assertIn("--no-linters", cmd)
         self.assertIn("--strict", cmd)
+        self.assertIn("--allow-network", cmd)
         self.assertIn("--keep-going", cmd)
         self.assertIn("--json", cmd)
 
@@ -401,6 +419,7 @@ class VerifyRunnerTests(unittest.TestCase):
         with (
             mock.patch.object(verify.os, "name", "posix"),
             mock.patch.object(verify.sys, "platform", "linux"),
+            mock.patch.object(verify, "detect_changed_files", return_value=None),
             mock.patch.object(verify, "detect_nextest", return_value=False),
             mock.patch.object(verify, "detect_cargo_deny", return_value=False),
             mock.patch.object(verify, "detect_cargo_machete", return_value=False),
@@ -425,9 +444,11 @@ class VerifyRunnerTests(unittest.TestCase):
         out_buf = io.StringIO()
         err_buf = io.StringIO()
         with (
+            mock.patch.object(verify, "detect_changed_files", return_value=None),
             mock.patch.object(verify, "detect_actionlint", return_value=False),
             mock.patch.object(verify, "detect_shellcheck", return_value=False),
             mock.patch.object(verify, "detect_ruff", return_value=False),
+            mock.patch.object(verify, "detect_mypy", return_value=False),
             mock.patch.object(verify, "detect_typos", return_value=False),
             mock.patch.object(verify, "run_steps") as mock_run_steps,
             contextlib.redirect_stdout(out_buf),
@@ -439,13 +460,15 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertEqual(err_buf.getvalue(), "")
         data = json.loads(out_buf.getvalue())
         self.assertFalse(data["ok"])
-        for linter in ("actionlint", "shellcheck", "ruff", "typos"):
+        for linter in ("actionlint", "shellcheck", "ruff", "mypy", "typos"):
             self.assertIn(linter, data["error"])
             self.assertTrue(any(linter in w for w in data["warnings"]), linter)
 
         txt_out = io.StringIO()
         txt_err = io.StringIO()
         with (
+            mock.patch.object(verify, "detect_changed_files", return_value=None),
+            mock.patch.object(verify.shutil, "which", return_value="/usr/bin/naga"),
             contextlib.redirect_stdout(txt_out),
             contextlib.redirect_stderr(txt_err),
         ):
@@ -463,7 +486,10 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertIs(txt_data["fix"], False)
         self.assertIs(txt_data["keep_going"], False)
         self.assertEqual(txt_data["warnings"], [])
-        self.assertEqual([s["name"] for s in txt_data["steps"]], ["hygiene", "tools-tests"])
+        self.assertEqual(
+            [s["name"] for s in txt_data["steps"]],
+            ["hygiene", "tools-tests", "check-vendor-retour", "shaders-check", "check-notices"],
+        )
 
     def test_main_dry_run_json_emits_all_boolean_flags(self) -> None:
         buf = io.StringIO()
@@ -498,115 +524,151 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertIs(data["fix"], False)
         self.assertIs(data["keep_going"], True)
 
-    def test_parse_cargo_diagnostics_and_run_steps_fallback(self) -> None:
-        msg = json.dumps(
+    def test_dispatch_to_wsl_json_timeout_and_non_json_error(self) -> None:
+        args = argparse.Namespace(
+            all=True,
+            changed=False,
+            base="origin/main",
+            no_x86=False,
+            no_cargo=False,
+            skip_deny=False,
+            skip_machete=False,
+            no_linters=False,
+            skip_tests=False,
+            strict=False,
+            fix=False,
+            keep_going=False,
+            as_json=True,
+        )
+        root = pathlib.Path(__file__).resolve().parent.parent
+
+        def fake_timeout(cmd, **kwargs):
+            if "wslpath" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="/mnt/c/repo\n", stderr="")
+            if "sh" in cmd and "-c" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="python3\n", stderr="")
+            raise subprocess.TimeoutExpired(cmd, timeout=5)
+
+        out_timeout = io.StringIO()
+        with (
+            mock.patch.object(verify.shutil, "which", return_value="wsl.exe"),
+            mock.patch.object(verify.subprocess, "run", side_effect=fake_timeout),
+            contextlib.redirect_stdout(out_timeout),
+        ):
+            rc = verify.dispatch_to_wsl(root, args, as_json=True, timeout_s=5)
+        self.assertEqual(rc, 1)
+        data = json.loads(out_timeout.getvalue())
+        self.assertFalse(data["ok"])
+        self.assertIn("timed out", data["error"])
+
+        def fake_crash(cmd, **kwargs):
+            if "wslpath" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="/mnt/c/repo\n", stderr="")
+            if "sh" in cmd and "-c" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="python3\n", stderr="")
+            self.assertEqual(kwargs.get("encoding"), "utf-8")
+            return subprocess.CompletedProcess(cmd, 2, stdout="", stderr="python3: not found\n")
+
+        out_crash = io.StringIO()
+        with (
+            mock.patch.object(verify.shutil, "which", return_value="wsl.exe"),
+            mock.patch.object(verify.subprocess, "run", side_effect=fake_crash),
+            contextlib.redirect_stdout(out_crash),
+        ):
+            rc = verify.dispatch_to_wsl(root, args, as_json=True)
+        self.assertEqual(rc, 1)
+        crash_data = json.loads(out_crash.getvalue())
+        self.assertFalse(crash_data["ok"])
+        self.assertIn("python3: not found", crash_data["error"])
+
+        def fake_non_dict_json(cmd, **kwargs):
+            if "wslpath" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="/mnt/c/repo\n", stderr="")
+            if "sh" in cmd and "-c" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="python3\n", stderr="")
+            self.assertEqual(kwargs.get("encoding"), "utf-8")
+            return subprocess.CompletedProcess(cmd, 0, stdout="[1, 2, 3]\n", stderr="")
+
+        out_non_dict = io.StringIO()
+        with (
+            mock.patch.object(verify.shutil, "which", return_value="wsl.exe"),
+            mock.patch.object(verify.subprocess, "run", side_effect=fake_non_dict_json),
+            contextlib.redirect_stdout(out_non_dict),
+        ):
+            rc = verify.dispatch_to_wsl(root, args, as_json=True)
+        self.assertEqual(rc, 1)
+        non_dict_data = json.loads(out_non_dict.getvalue())
+        self.assertFalse(non_dict_data["ok"])
+        self.assertIn("without valid JSON output", non_dict_data["error"])
+
+        def fake_old_python(cmd, **kwargs):
+            if "wslpath" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="/mnt/c/repo\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+        out_old_py = io.StringIO()
+        with (
+            mock.patch.object(verify.shutil, "which", return_value="wsl.exe"),
+            mock.patch.object(verify.subprocess, "run", side_effect=fake_old_python),
+            contextlib.redirect_stdout(out_old_py),
+        ):
+            rc = verify.dispatch_to_wsl(root, args, as_json=True)
+        self.assertEqual(rc, 1)
+        old_py_data = json.loads(out_old_py.getvalue())
+        self.assertFalse(old_py_data["ok"])
+        self.assertIn("Python 3.11+", old_py_data["error"])
+
+    def test_detect_changed_files_reports_git_failures(self) -> None:
+        root = pathlib.Path(__file__).resolve().parent.parent
+        warnings: list[str] = []
+        strict_errors: list[str] = []
+
+        def fake_git(_root, args, **_kwargs):
+            if args[0] == "diff" and args[1:] == ["--cached", "--name-only"]:
+                return 128, []
+            if args[0] == "ls-files":
+                return 129, []
+            return 0, ["README.md"]
+
+        with mock.patch("verify.common._git_lines", side_effect=fake_git):
+            changed = verify.detect_changed_files(
+                root,
+                "origin/main",
+                warnings=warnings,
+                strict=True,
+                strict_errors=strict_errors,
+            )
+        self.assertEqual(changed, ["README.md"])
+        self.assertTrue(any("diff --cached" in w for w in warnings), warnings)
+        self.assertTrue(any("ls-files" in w for w in warnings), warnings)
+        self.assertEqual(len(strict_errors), 2)
+
+    def test_stdout_only_diag_step_preserves_stderr_without_breaking_json(self) -> None:
+        fake_json = json.dumps(
             {
-                "reason": "compiler-message",
-                "message": {
-                    "level": "error",
-                    "code": {"code": "E0425"},
-                    "message": "cannot find value `x` in this scope",
-                    "spans": [
-                        {
-                            "file_name": "crates/core/base/src/lib.rs",
-                            "line_start": 12,
-                            "is_primary": True,
-                            "suggested_replacement": "y",
-                        }
-                    ],
-                },
+                "ok": False,
+                "count": 1,
+                "resolution_mode": "lockfile-bfs",
+                "errors": ["THIRD-PARTY-NOTICES.md: crate 'alpha 1.0.0' missing"],
             }
         )
-        diag_list = verify.parse_cargo_diagnostics(f"{msg}\n{msg}\nnot json\n")
-        self.assertEqual(len(diag_list), 1)
-        self.assertEqual(
-            diag_list[0],
-            {
-                "file": "crates/core/base/src/lib.rs",
-                "line": 12,
-                "code": "E0425",
-                "message": "cannot find value `x` in this scope",
-                "suggestion": "y",
-            },
-        )
-
-        steps_diag = [
+        steps = [
             verify.Step(
-                "clippy-linux",
+                "check-notices",
                 (
                     sys.executable,
                     "-c",
-                    f"import sys; print({msg!r}); sys.exit(101)",
-                    "--message-format=json",
+                    "import sys; "
+                    f"print({fake_json!r}); "
+                    "print('warning: cargo missing', file=sys.stderr); "
+                    "sys.exit(1)",
                 ),
             )
         ]
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = verify.run_steps(
-                steps_diag,
-                root=pathlib.Path(__file__).resolve().parent.parent,
-                warnings=[],
-                platform_name="linux",
-                as_json=True,
-            )
-        self.assertEqual(rc, 101)
-        data = json.loads(buf.getvalue())
-        self.assertEqual(data["steps"][0]["tail"], "")
-        self.assertEqual(len(data["steps"][0]["diagnostics"]), 1)
-
-        warn_msg = json.dumps(
-            {
-                "reason": "compiler-message",
-                "message": {
-                    "level": "warning",
-                    "code": {"code": "dead_code"},
-                    "message": "function `unused` is never used",
-                    "spans": [
-                        {
-                            "file_name": "crates/core/base/src/lib.rs",
-                            "line_start": 4,
-                            "is_primary": True,
-                        }
-                    ],
-                },
-            }
-        )
-        steps_warn_only = [
-            verify.Step(
-                "clippy-linux",
-                (
-                    sys.executable,
-                    "-c",
-                    f"import sys; print({warn_msg!r}); print('error: linking with cc failed'); sys.exit(101)",
-                    "--message-format=json",
-                ),
-            )
-        ]
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            rc = verify.run_steps(
-                steps_warn_only,
-                root=pathlib.Path(__file__).resolve().parent.parent,
-                warnings=[],
-                platform_name="linux",
-                as_json=True,
-            )
-        self.assertEqual(rc, 101)
-        data = json.loads(buf.getvalue())
-        self.assertEqual(len(data["steps"][0]["diagnostics"]), 1)
-        self.assertIn("error: linking with cc failed", data["steps"][0]["tail"])
-
-        steps_fallback = [
-            verify.Step(
-                "clippy-linux",
-                (sys.executable, "-c", "import sys; print('linker failure'); sys.exit(1)"),
-            )
-        ]
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            rc = verify.run_steps(
-                steps_fallback,
+                steps,
                 root=pathlib.Path(__file__).resolve().parent.parent,
                 warnings=[],
                 platform_name="linux",
@@ -614,131 +676,12 @@ class VerifyRunnerTests(unittest.TestCase):
             )
         self.assertEqual(rc, 1)
         data = json.loads(buf.getvalue())
-        self.assertIn("linker failure", data["steps"][0]["tail"])
-        self.assertNotIn("diagnostics", data["steps"][0])
+        step = data["steps"][0]
+        self.assertEqual(len(step["diagnostics"]), 1)
+        self.assertIn("warning: cargo missing", step["tail"])
 
-    def test_parse_unittest_diagnostics_and_run_steps(self) -> None:
-        root = pathlib.Path(__file__).resolve().parent.parent
-        output = (
-            "test_ok (test_demo.DemoTests.test_ok) ... ok\n"
-            "test_fail (test_demo.DemoTests.test_fail) ... FAIL\n"
-            "test_err (test_demo.DemoTests.test_err) ... ERROR\n"
-            "\n"
-            "======================================================================\n"
-            "FAIL: test_fail (test_demo.DemoTests.test_fail)\n"
-            "----------------------------------------------------------------------\n"
-            "Traceback (most recent call last):\n"
-            f'  File "{root / "tools" / "test_demo.py"}", line 14, in test_fail\n'
-            "    self.assertEqual(1, 2)\n"
-            "AssertionError: 1 != 2\n"
-            "\n"
-            "======================================================================\n"
-            "ERROR: test_err (test_demo.DemoTests.test_err)\n"
-            "----------------------------------------------------------------------\n"
-            "Traceback (most recent call last):\n"
-            f'  File "{root / "tools" / "test_demo.py"}", line 22, in test_err\n'
-            "    raise ValueError('bad input')\n"
-            "ValueError: bad input\n"
-            "----------------------------------------------------------------------\n"
-            "Ran 3 tests in 0.01s\n"
-        )
-        diags = verify.parse_unittest_diagnostics(output, root=root)
-        self.assertEqual(len(diags), 2)
-        self.assertEqual(diags[0]["file"], "tools/test_demo.py")
-        self.assertEqual(diags[0]["line"], 14)
-        self.assertEqual(diags[0]["code"], "AssertionError")
-        self.assertIn("1 != 2", str(diags[0]["message"]))
-        self.assertIn("test_demo.DemoTests.test_fail", str(diags[0]["suggestion"]))
-        self.assertEqual(diags[1]["line"], 22)
-        self.assertEqual(diags[1]["code"], "ValueError")
-
-        short_div_output = (
-            "======================================================================\n"
-            "FAIL: test_div (test_demo.DemoTests.test_div)\n"
-            "----------------------------------------------------------------------\n"
-            "Traceback (most recent call last):\n"
-            f'  File "{root / "tools" / "test_demo.py"}", line 30, in test_div\n'
-            "    assert_text()\n"
-            "--------------------\n"
-            "AssertionError: mismatch after short divider\n"
-            "----------------------------------------------------------------------\n"
-        )
-        short_diags = verify.parse_unittest_diagnostics(short_div_output, root=root)
-        self.assertEqual(len(short_diags), 1)
-        self.assertEqual(short_diags[0]["code"], "AssertionError")
-        self.assertIn("mismatch after short divider", str(short_diags[0]["message"]))
-
-        steps = [
-            verify.Step(
-                "tools-tests",
-                (sys.executable, "-c", f"import sys; print({output!r}); sys.exit(1)"),
-            )
-        ]
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            rc = verify.run_steps(
-                steps,
-                root=root,
-                warnings=[],
-                platform_name="linux",
-                as_json=True,
-            )
-        self.assertEqual(rc, 1)
-        data = json.loads(buf.getvalue())
-        self.assertEqual(data["steps"][0]["tail"], "")
-        self.assertEqual(len(data["steps"][0]["diagnostics"]), 2)
-
-    def test_run_steps_parallel_pre_cargo_preserves_order_and_stops_before_cargo(self) -> None:
-        root = pathlib.Path(__file__).resolve().parent.parent
-        steps = [
-            verify.Step(
-                "hygiene", (sys.executable, "-c", "import time; time.sleep(0.15); print('h')")
-            ),
-            verify.Step("tools-tests", (sys.executable, "-c", "print('t')")),
-            verify.Step("rustfmt", (sys.executable, "-c", "print('r')")),
-            verify.Step("clippy-linux", (sys.executable, "-c", "print('c')")),
-        ]
-        json_buf = io.StringIO()
-        with contextlib.redirect_stdout(json_buf):
-            rc = verify.run_steps(
-                steps,
-                root=root,
-                warnings=[],
-                platform_name="linux",
-                as_json=True,
-            )
-        self.assertEqual(rc, 0)
-        data = json.loads(json_buf.getvalue())
-        self.assertEqual(
-            [s["name"] for s in data["steps"]],
-            ["hygiene", "tools-tests", "rustfmt", "clippy-linux"],
-        )
-
-        fail_steps = [
-            verify.Step("hygiene", (sys.executable, "-c", "import sys; print('bad'); sys.exit(2)")),
-            verify.Step("rustfmt", (sys.executable, "-c", "print('ok')")),
-            verify.Step("clippy-linux", (sys.executable, "-c", "print('should-not-run')")),
-        ]
-        human_buf = io.StringIO()
-        with contextlib.redirect_stdout(human_buf):
-            rc = verify.run_steps(
-                fail_steps,
-                root=root,
-                warnings=[],
-                platform_name="linux",
-                as_json=False,
-                keep_going=False,
-            )
-        self.assertEqual(rc, 2)
-        out = human_buf.getvalue()
-        self.assertIn("[parallel] hygiene, rustfmt", out)
-        self.assertLess(out.index("==> [hygiene]"), out.index("==> [rustfmt]"))
-        self.assertNotIn("should-not-run", out)
-
-    def test_parallel_pre_cargo_steps_includes_cargo_deny_fuzz_and_all_pre_cargo_steps(
-        self,
-    ) -> None:
-        _, steps, _ = verify.build_plan(
+    def test_build_plan_returns_typed_plan_result_with_strict_errors(self) -> None:
+        res = verify.build_plan(
             self.graph,
             platform_name="linux",
             changed_files=None,
@@ -747,52 +690,20 @@ class VerifyRunnerTests(unittest.TestCase):
             skip_tests=True,
             has_nextest=False,
             has_i686_target=False,
-            has_cargo_deny=True,
-            has_cargo_machete=True,
-            has_actionlint=True,
-            has_shellcheck=True,
-            has_ruff=True,
-            has_typos=True,
-            shellcheck_files=(".githooks/pre-push",),
-            check_linters=True,
+            has_cargo_deny=False,
+            has_cargo_machete=False,
+            strict=True,
+            check_linters=False,
             python_exe="python3",
         )
-        from verify import runner as vr
-
-        self.assertIn("cargo-deny-fuzz", vr._PARALLEL_PRE_CARGO_STEPS)
-        self.assertIn("check-vendor-retour", vr._PARALLEL_PRE_CARGO_STEPS)
-        names = [s.name for s in steps]
-        first_cargo = names.index("clippy-linux")
-        pre_cargo = names[:first_cargo]
-        self.assertIn("cargo-deny-fuzz", pre_cargo)
-        self.assertIn("check-vendor-retour", pre_cargo)
-        missing = [n for n in pre_cargo if n not in vr._PARALLEL_PRE_CARGO_STEPS]
-        self.assertEqual(
-            missing, [], f"Pre-Cargo step(s) missing from _PARALLEL_PRE_CARGO_STEPS: {missing}"
-        )
-
-    def test_strict_dry_run_outputs_planned_steps_and_warnings(self) -> None:
-        buf = io.StringIO()
-        with (
-            mock.patch.object(verify.os, "name", "posix"),
-            mock.patch.object(verify.sys, "platform", "linux"),
-            mock.patch.object(verify, "detect_nextest", return_value=False),
-            mock.patch.object(verify, "detect_cargo_deny", return_value=False),
-            mock.patch.object(verify, "detect_cargo_machete", return_value=False),
-            mock.patch.object(verify, "detect_actionlint", return_value=False),
-            mock.patch.object(verify, "detect_shellcheck", return_value=False),
-            mock.patch.object(verify, "detect_ruff", return_value=False),
-            mock.patch.object(verify, "detect_typos", return_value=False),
-            contextlib.redirect_stdout(buf),
-        ):
-            rc = verify.main(["--linux", "--all", "--strict", "--dry-run", "--json"])
-        self.assertEqual(rc, 1)
-        data = json.loads(buf.getvalue())
-        self.assertTrue(data["strict"])
-        self.assertTrue(any("cargo-deny" in w and "(--strict)" in w for w in data["warnings"]))
-        self.assertIn("plan", data)
-        self.assertTrue(any(s["name"] == "hygiene" for s in data["steps"]))
-        self.assertTrue(any(s["name"] == "clippy-linux" for s in data["steps"]))
+        self.assertIsInstance(res, verify.PlanResult)
+        self.assertTrue(any("cargo-deny" in e for e in res.strict_errors))
+        self.assertTrue(any("cargo-machete" in e for e in res.strict_errors))
+        self.assertFalse(any("naga" in e for e in res.strict_errors))
+        plan, steps, warnings = res
+        self.assertIs(plan, res.plan)
+        self.assertIs(steps, res.steps)
+        self.assertIs(warnings, res.warnings)
 
 
 if __name__ == "__main__":

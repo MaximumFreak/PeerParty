@@ -28,9 +28,7 @@ fn state() -> &'static Mutex<SocialState> {
     STATE.get_or_init(|| Mutex::new("lootlocker.social", SocialState::default()))
 }
 
-fn clamp_id(s: &str) -> String {
-    crate::util::baas::clamp_trimmed_chars(s, MAX_ID_LEN)
-}
+use crate::util::baas::clamp_trimmed_chars;
 
 /// Handles `/game/v1/player/friends*` and `/game/player/friends*`.
 pub fn handle_friends(method: &str, clean_path: &str, body: &str) -> (u16, String) {
@@ -108,10 +106,10 @@ pub fn handle_friends(method: &str, clean_path: &str, body: &str) -> (u16, Strin
                 req.get_str("player_ulid")
                     .or_else(|| req.get_str("player_id"))
                     .or_else(|| req.get_str("public_uid"))
-                    .map(clamp_id)
+                    .map(|s| clamp_trimmed_chars(s, MAX_ID_LEN))
                     .unwrap_or_default()
             } else {
-                clamp_id(tail.trim_start_matches('/'))
+                clamp_trimmed_chars(tail.trim_start_matches('/'), MAX_ID_LEN)
             };
             if target.is_empty() {
                 return (400, error_json("missing friend identifier"));
@@ -131,7 +129,7 @@ pub fn handle_friends(method: &str, clean_path: &str, body: &str) -> (u16, Strin
             )
         }
         ("DELETE", rest) if rest.starts_with('/') => {
-            let target = clamp_id(rest.trim_start_matches('/'));
+            let target = clamp_trimmed_chars(rest.trim_start_matches('/'), MAX_ID_LEN);
             if target.is_empty() {
                 return (400, error_json("missing friend identifier"));
             }
@@ -185,7 +183,7 @@ pub fn handle_blocks(method: &str, clean_path: &str) -> (u16, String) {
             )
         }
         ("POST", rest) if rest.starts_with('/') => {
-            let target = clamp_id(rest.trim_start_matches('/'));
+            let target = clamp_trimmed_chars(rest.trim_start_matches('/'), MAX_ID_LEN);
             if target.is_empty() {
                 return (400, error_json("missing player identifier"));
             }
@@ -203,7 +201,7 @@ pub fn handle_blocks(method: &str, clean_path: &str) -> (u16, String) {
             )
         }
         ("DELETE", rest) if rest.starts_with('/') => {
-            let target = clamp_id(rest.trim_start_matches('/'));
+            let target = clamp_trimmed_chars(rest.trim_start_matches('/'), MAX_ID_LEN);
             let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.social");
             st.blocked.remove(&target);
             (204, String::new())

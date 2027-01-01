@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use super::patterns::{
-    is_non_personal_user_dir, is_path_token_start, rewrite_matches, scrub_bearer_tokens,
+    is_non_personal_user_dir, is_path_or_file_uri_start, rewrite_matches, scrub_bearer_tokens,
     scrub_emails, scrub_github_tokens, scrub_ipc_tokens, scrub_room_codes, scrub_sids,
     scrub_user_paths,
 };
@@ -120,16 +120,14 @@ impl LogPii {
                 hostnames.push(short.to_string());
             }
         }
-        hostnames.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-        hostnames.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        sort_dedup_ci(&mut hostnames);
 
         let mut usernames: Vec<String> = candidate_users
             .into_iter()
             .map(|u| u.trim().to_string())
             .filter(|u| u.len() >= 3 && !is_generic_username(u) && !is_non_personal_user_dir(u))
             .collect();
-        usernames.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-        usernames.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        sort_dedup_ci(&mut usernames);
 
         Self {
             home_prefixes,
@@ -137,6 +135,11 @@ impl LogPii {
             usernames,
         }
     }
+}
+
+fn sort_dedup_ci(items: &mut Vec<String>) {
+    items.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    items.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
 }
 
 fn is_bare_root(p: &str) -> bool {
@@ -456,13 +459,13 @@ pub(super) fn replace_path_prefix(s: &str, needle: &str, repl: &str) -> Option<S
     }
     // Drive-letter prefixes (`C:\...`) can sit right after `\\?\`, `\??\`, or `file:///`.
     let drive_prefix = matches!(needle.as_bytes(), [c, b':', ..] if c.is_ascii_alphabetic());
+    let check_file_uri = needle.starts_with('/') || drive_prefix;
     if needle.is_ascii() {
         let nbytes = needle.as_bytes();
         let nlen = nbytes.len();
         let &n0 = nbytes.first()?;
         let n0_lo = n0.to_ascii_lowercase();
         let n0_hi = n0.to_ascii_uppercase();
-        let check_file_uri = needle.starts_with('/') || drive_prefix;
         return rewrite_matches(s, repl, |s, from| {
             let bytes = s.as_bytes();
             let limit = bytes.len().checked_sub(nlen)?;
@@ -479,21 +482,9 @@ pub(super) fn replace_path_prefix(s: &str, needle: &str, repl: &str) -> Option<S
                         .get(i..end)
                         .is_some_and(|slice| slice.eq_ignore_ascii_case(nbytes))
                         && is_path_token_end(s, end)
+                        && is_path_or_file_uri_start(s, i, check_file_uri, drive_prefix)
                     {
-                        let file_uri_start = check_file_uri
-                            && i.checked_sub(7)
-                                .and_then(|st| bytes.get(st..i))
-                                .is_some_and(|p| p.eq_ignore_ascii_case(b"file://"));
-                        let file_uri_drive = drive_prefix
-                            && i.checked_sub(8)
-                                .and_then(|st| bytes.get(st..i))
-                                .is_some_and(|p| p.eq_ignore_ascii_case(b"file:///"));
-                        if is_path_token_start(s, i, drive_prefix)
-                            || file_uri_start
-                            || file_uri_drive
-                        {
-                            return Some((i, end));
-                        }
+                        return Some((i, end));
                     }
                 }
                 i += 1;
@@ -502,18 +493,9 @@ pub(super) fn replace_path_prefix(s: &str, needle: &str, repl: &str) -> Option<S
         });
     }
     rewrite_matches(s, repl, |s, from| {
-        let bytes = s.as_bytes();
         for (off, _) in s.get(from..)?.char_indices() {
             let i = from + off;
-            let file_uri_start = (needle.starts_with('/') || drive_prefix)
-                && i.checked_sub(7)
-                    .and_then(|st| bytes.get(st..i))
-                    .is_some_and(|p| p.eq_ignore_ascii_case(b"file://"));
-            let file_uri_drive = drive_prefix
-                && i.checked_sub(8)
-                    .and_then(|st| bytes.get(st..i))
-                    .is_some_and(|p| p.eq_ignore_ascii_case(b"file:///"));
-            if (is_path_token_start(s, i, drive_prefix) || file_uri_start || file_uri_drive)
+            if is_path_or_file_uri_start(s, i, check_file_uri, drive_prefix)
                 && let Some(len) = match_ci_at(s, i, needle)
                 && is_path_token_end(s, i + len)
             {

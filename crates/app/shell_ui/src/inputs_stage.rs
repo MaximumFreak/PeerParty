@@ -2,9 +2,9 @@ use std::time::Instant;
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 
-use super::inputs::{PaneChip, effective_profiles};
 use super::inputs_stage_chips::{
-    StageDrawCtx, StagePointer, collect_pane_chips, compute_chip_layout,
+    PaneChip, StageDrawCtx, StagePointer, assign_toast_msg, collect_pane_chips,
+    compute_chip_layout, effective_profiles,
 };
 use super::{
     DragPhase, INPUT_DRAG_THRESHOLD, INPUT_DROP_RIPPLE_SECS, INPUT_SNAP_BACK_SECS, InputDrag,
@@ -256,7 +256,7 @@ impl ShellUi {
                             pointer.cursor.y.clamp(rect.top(), rect.bottom()),
                         );
                         self.spawn_drop_ripple(target, Some(clamped));
-                        let msg = crate::shell_impl::assign_toast_msg(&label, target, moved);
+                        let msg = assign_toast_msg(&label, target, moved);
                         self.show_toast(msg, crate::input_widgets::player_color(target));
                     }
                 } else if let Some(src) = finished.from_pane {
@@ -425,7 +425,7 @@ impl ShellUi {
                 device: dev,
             });
             self.spawn_drop_ripple(i, Some(stage.pointer.cursor));
-            let msg = crate::shell_impl::assign_toast_msg(&label, i, moved);
+            let msg = assign_toast_msg(&label, i, moved);
             self.show_toast(msg, col);
             self.inputs_tab.pad_target_pane = None;
             self.cache.dirty = true;

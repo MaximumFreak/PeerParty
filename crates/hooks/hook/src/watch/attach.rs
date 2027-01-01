@@ -247,11 +247,15 @@ fn attach_xgameruntime(m: &Mod, exports: &[pe::Export]) {
 }
 
 fn attach_ws2_32(m: &Mod, exports: &[pe::Export]) {
+    let net_on = crate::net::enabled();
     let vlan_on = crate::net::vlan::enabled();
+    if !net_on && !vlan_on {
+        return;
+    }
     if vlan_on {
         crate::net::vlan::init();
     }
-    let n = if crate::net::skip("dns") && !vlan_on {
+    let n = if (!net_on || crate::net::skip("dns")) && !vlan_on {
         0
     } else {
         crate::net::dns::attach_winsock(exports)
@@ -362,7 +366,10 @@ fn attach_crypt32(m: &Mod, exports: &[pe::Export]) {
 }
 
 fn attach_sspicli(m: &Mod, exports: &[pe::Export]) {
-    if crate::hub::SCHANNEL.iter().any(|s| (s.active_or_wanted)()) {
+    if crate::https::schannel_services()
+        .iter()
+        .any(|s| (s.active_or_wanted)())
+    {
         let n = crate::demonware::schannel::attach(exports);
         log!(
             "schannel {} hooked {n} (SChannel's certificate check, for PeerParty's own hosts only)",
@@ -422,6 +429,9 @@ fn attach_user32(m: &Mod, exports: &[pe::Export]) {
 }
 
 fn attach_dnsapi(m: &Mod, exports: &[pe::Export]) {
+    if !crate::net::enabled() {
+        return;
+    }
     let n = if crate::net::skip("dns") {
         0
     } else {

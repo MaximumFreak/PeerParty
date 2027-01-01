@@ -1,10 +1,10 @@
 //! Lobby property and member getters for PlayFab Multiplayer exports.
 
 use super::super::*;
-use crate::playfab::pf_getter;
+use crate::playfab::common::pf_getter;
 
 fn with_view<R>(lobby: usize, f: impl FnOnce(&View) -> R) -> Option<R> {
-    let s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+    let s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
     s.lobbies.get(&lobby).map(|l| f(&l.view))
 }
 

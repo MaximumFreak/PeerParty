@@ -17,8 +17,8 @@ use peerparty_core::{CloseReason, Event, Lan, SendResult};
 
 use crate::log;
 use crate::net;
-use crate::steam::lan::{bytes, my_steam_id, peer_of, steam_id};
-use crate::steam::obj::{call_real, vtable_group};
+use crate::steam::abi::{bytes, call_real, vtable_group};
+use crate::steam::lan::{my_steam_id, peer_of, steam_id};
 use crate::sys::vtable::vmethod;
 
 mod auth;

@@ -27,7 +27,7 @@
 # and room codes, a PeerParty folder of its own for every job (PEERPARTY_DATA_DIR: identity
 # slots, the peer board, settings), Photon servers on an address of its own
 # (PEERPARTY_PHOTON_IP, 127.81.x.y) and ports claimed for it alone (the same lock files
-# core/src/test_ports.rs uses). The jobs that use the one Steam client take turns across
+# crates/core/core/src/test_ports.rs uses). The jobs that use the one Steam client take turns across
 # runs (a named mutex), as do updates of the kept DLL copies.
 #
 # SDK pairs and Photon run -Jobs at a time (default: half the logical processors, 4 to 8). The Steam tests run one at a time afterwards: they use the real Steam client. EOS and Steam
@@ -45,8 +45,8 @@
 # $Matrix = @{ <PPTEST_* variable> = [ordered]@{ <label> = @(<the DLL>, <files kept
 # beside it>) } } instead: every SDK version and build of it you have.
 # -Label '*pattern*' keeps the builds whose labels match.
-# Usage: tests\run_all.ps1 [-SkipBuild] [-Exe <path>] [-AllBuilds [-Label <pattern>]] [-Only photon,eos_rtc,...] [-Jobs <n>]
-param([switch]$SkipBuild, [string]$Exe = '', [switch]$AllBuilds, [string]$Label = '*', [string[]]$Only = @(), [int]$Jobs = 0)
+# Usage: tests\run_all.ps1 [-SkipBuild] [-Exe <path>] [-AllBuilds [-Label <pattern>]] [-Only photon,eos_rtc,...] [-Jobs <n>] [-RequireSccache]
+param([switch]$SkipBuild, [string]$Exe = '', [switch]$AllBuilds, [string]$Label = '*', [string[]]$Only = @(), [int]$Jobs = 0, [switch]$RequireSccache)
 # PowerShell -File passes `-Only a,b` as a single string; normalize comma-separated entries.
 $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 # cargo and peerparty report on stderr; Windows PowerShell would stop on that.
@@ -69,8 +69,11 @@ if ($Jobs -lt 1) { $Jobs = [Math]::Max(4, [Math]::Min(8, [int]([Environment]::Pr
 # without it (.cargo/config.toml does not set sccache; PowerShell can't set RUSTC_WRAPPER
 # to the empty value that turns it off).
 if (-not $SkipBuild -and -not $Exe -and -not $env:RUSTC_WRAPPER -and -not (Get-Command sccache -ErrorAction SilentlyContinue)) {
-    Write-Error 'sccache is not installed: winget install Mozilla.sccache (or remove rustc-wrapper from your Cargo config)'
-    exit 1
+    if ($RequireSccache) {
+        Write-Error 'sccache is not installed: winget install Mozilla.sccache (or remove rustc-wrapper from your Cargo config)'
+        exit 1
+    }
+    Write-Warning 'sccache is not installed: building with default rustc (install via winget install Mozilla.sccache or pass -RequireSccache to enforce)'
 }
 $nextest = [bool](Get-Command cargo-nextest -ErrorAction SilentlyContinue)
 
@@ -171,7 +174,7 @@ function Test-X86($dll) {
     [BitConverter]::ToUInt16($b, $pe + 4) -eq 0x14C
 }
 
-# Ports for this run alone: a block of core/src/test_ports.rs's (same range, same lock
+# Ports for this run alone: a block of crates/core/core/src/test_ports.rs's (same range, same lock
 # files), held open with no sharing until this script exits, once each of its ports
 # binds for TCP and UDP on 127.0.0.1.
 $script:PortLocks = [System.Collections.Generic.List[object]]::new()
@@ -362,7 +365,7 @@ function Start-SuiteJob($job) {
     $runner = Join-Path $PSScriptRoot 'sdk\run_job.ps1'
     $arg = "-NoProfile -ExecutionPolicy Bypass -File `"$runner`" -Spec `"$spec`""
     $job.Started = Get-Date
-    $job.Proc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $arg -PassThru -NoNewWindow `
+    $job.Proc = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $arg -PassThru -NoNewWindow `
         -RedirectStandardOutput $job.OutFile -RedirectStandardError $job.ErrFile
     if (-not $job.Proc) { throw "couldn't start $($job.Name)" }
     $script:LiveProcs.Add($job.Proc)
@@ -383,11 +386,11 @@ function Finish-SuiteJob($job) {
         $okMarker = if ($job.Kind -eq 'photon_v5') { 'PHOTON_V5_TEST_OK' } else { 'PHOTON_TEST_OK' }
         $defaultDetail = if ($job.Kind -eq 'photon_v5') { 'Realtime v5 UDP + TCP + WebSocket + WSS, SQL lobby, rejoin' } else { 'Realtime UDP + TCP + WebSocket, SQL lobby, rejoin, Chat' }
         $left = @($out | Select-String 'left out$' | ForEach-Object Line) -join '; '
-        if ($job.Proc.ExitCode -eq 0 -and $out -contains $okMarker) {
+        if (($null -eq $job.Proc.ExitCode -or $job.Proc.ExitCode -eq 0) -and $out -contains $okMarker) {
             Note $job.Name 'pass' $(if ($left) { $left } else { $defaultDetail }) $secs
         }
         else {
-            $why = @($out | Select-String 'check failed|timed out|FAIL' | Select-Object -First 1 | ForEach-Object Line)
+            $why = @($out | Select-String 'PHOTON_(V5_)?TEST_FAIL|check failed|timed out|\bFAIL\b' | Select-Object -First 1 | ForEach-Object Line)
             if (-not $why) { $why = @($out | Where-Object { "$_".Trim() } | Select-Object -Last 1) }
             if (-not $why) { $why = @("exit $($job.Proc.ExitCode)") }
             Note $job.Name 'FAIL' ([string]$why[0]) $secs
@@ -473,10 +476,10 @@ function Restore-Hooks {
 function Invoke-CargoTests([string]$name, [string[]]$cargoArgs) {
     $t = Get-Date
     if ($nextest) {
-        cargo nextest run @cargoArgs 2>&1 | Select-String '^\s*Summary|^\s*(FAIL|TIMEOUT|SLOW|SIGSEGV|ABORT|LEAK)\b|panicked|error(\[|:)' | ForEach-Object Line
+        cargo nextest run --profile ci --locked @cargoArgs 2>&1 | Select-String '^\s*Summary|^\s*(FAIL|TIMEOUT|SLOW|SIGSEGV|ABORT|LEAK)\b|panicked|error(\[|:)' | ForEach-Object Line
     }
     else {
-        cargo test @cargoArgs 2>&1 | Select-String '^test result|FAILED|panicked|error(\[|:)' | ForEach-Object Line
+        cargo test --locked @cargoArgs 2>&1 | Select-String '^test result|FAILED|panicked|error(\[|:)' | ForEach-Object Line
     }
     $secs = ((Get-Date) - $t).TotalSeconds
     if ($LASTEXITCODE -eq 0) { Note $name 'pass' '' $secs } else { Note $name 'FAIL' 'see output above' $secs }
@@ -487,8 +490,16 @@ try {
     if (Want 'cargo') {
         # App unit tests never inject: no hook DLLs to build or embed.
         $env:PEERPARTY_HOOKS = 'none'
+        if (-not $env:PEERPARTY_TEST_TURNS) { $env:PEERPARTY_TEST_TURNS = '10' }
         $runner = if ($nextest) { 'cargo nextest' } else { 'cargo test' }
-        Invoke-CargoTests $runner @('--workspace', '--no-fail-fast')
+        if ($nextest) {
+            # Cap nextest concurrency for peerparty_core only so other packages run at full parallelism.
+            Invoke-CargoTests "$runner (core)" @('--test-threads', '6', '-p', 'peerparty_core', '--no-fail-fast')
+            Invoke-CargoTests $runner @('--workspace', '--exclude', 'peerparty_core', '--no-fail-fast')
+        }
+        else {
+            Invoke-CargoTests $runner @('--workspace', '--no-fail-fast')
+        }
         $py = if (Get-Command python -ErrorAction SilentlyContinue) { 'python' } else { 'python3' }
         $plan = & $py (Join-Path $root 'tools\workspace_graph.py') ci-plan --event push --dry-run | ConvertFrom-Json
         if ($LASTEXITCODE -ne 0) {
@@ -504,11 +515,31 @@ try {
                 Invoke-CargoTests "$runner (32-bit)" ($x86Args + @('--lib', '--target', 'i686-pc-windows-msvc'))
             }
         }
-        # nextest doesn't run doctests.
+        # nextest doesn't run doctests. Query workspace_graph.py so exclusions match DOCTEST_EXCLUDE / linux_only_members / filter_doctest_crates.
         $t = Get-Date
-        cargo test --doc --workspace --locked --exclude peerparty_vk_layer 2>&1 | Select-String '^test result|FAILED|panicked|error(\[|:)' | ForEach-Object Line
-        $secs = ((Get-Date) - $t).TotalSeconds
-        if ($LASTEXITCODE -eq 0) { Note 'cargo test --doc' 'pass' '' $secs } else { Note 'cargo test --doc' 'FAIL' 'see output above' $secs }
+        $docQuery = @'
+import json, sys
+sys.path.insert(0, "tools")
+import workspace_graph as wg
+g = wg.load_workspace()
+linux_only = set(g.pkgs_for(g.linux_only_members))
+candidates = [p for p in g.pkgs_for(g.windows_test_members) if p not in wg.DOCTEST_EXCLUDE and p not in linux_only]
+print(json.dumps(wg.filter_doctest_crates(g, candidates)))
+'@
+        $docPkgs = @($docQuery | & $py - | ConvertFrom-Json)
+        if ($LASTEXITCODE -ne 0) {
+            Note 'cargo test --doc' 'FAIL' 'failed to query doctest crates from workspace_graph.py' 0
+        }
+        elseif ($docPkgs.Count -eq 0) {
+            Note 'cargo test --doc' 'pass' 'no doctest crates found' ((Get-Date) - $t).TotalSeconds
+        }
+        else {
+            $docArgs = @()
+            foreach ($pkg in $docPkgs) { $docArgs += @('-p', $pkg) }
+            cargo test --doc --locked @docArgs 2>&1 | Select-String '^test result|FAILED|panicked|error(\[|:)' | ForEach-Object Line
+            $secs = ((Get-Date) - $t).TotalSeconds
+            if ($LASTEXITCODE -eq 0) { Note 'cargo test --doc' 'pass' '' $secs } else { Note 'cargo test --doc' 'FAIL' 'see output above' $secs }
+        }
     }
 
     # Which SDK DLLs this run will load, before the exe build, so a 32-bit one can
@@ -570,13 +601,6 @@ try {
         # Headless WARP D3D11/DXGI GPU capture probe (virtual DXGI swapchain + copy-capture,
         # resize handling, shared-ring delivery, and clean teardown). No hardware GPU or SDK DLL.
         @{ Name = 'warp_capture'; Py = 'warp_capture_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
-        @{ Name = 'party_chat'; Py = 'party_chat_test.py'; Var = 'PPTEST_PARTY_DLL'; Files = @('PartyWin.dll'); File = $true; OptionalDll = $true; Env = @('PEERPARTY_VOICE=0') },
-        @{ Name = 'ugs'; Py = 'ugs_test.py'; Var = $null; Files = @(); File = $false; Env = @('PEERPARTY_UGS=1') },
-        @{ Name = 'pf_rest'; Py = 'pf_rest_test.py'; Var = $null; Files = @(); File = $false; Env = @('PEERPARTY_PLAYFAB=1') },
-        # A starter that starts the game, with a room code set: the game, not the starter,
-        # is this PC's first player. Only loads the DLL: no Steam client needed. Each with
-        # a room of its own (the two run side by side).
-        @{ Name = 'starter'; Dlls = 'steam_own_id'; Py = 'starter_test.py'; Var = 'PPTEST_STARTER_DLL'; Files = @('steam_api64.dll'); File = $true; OptionalDll = $true; Env = @("PEERPARTY_ROOM=starter-$RunId-1", 'PEERPARTY_INET_DHT=0', 'PEERPARTY_INET_STUN=0', 'PEERPARTY_INET_PORTMAP=0'); Roles = @('A') },
         # Headless hook_saves isolation probe (concurrent APPDATA/LOCALAPPDATA writes,
         # GetFileAttributesW/FindFirstFileW/MoveFileExW/DeleteFileW/INI isolation, on-disk
         # per-slot persistence, and clean teardown). No hardware GPU or SDK DLL.
@@ -584,14 +608,21 @@ try {
         # Headless Win32 window/input runtime probe (focus/foreground spoofing, WM_CAPTURECHANGED
         # suppression, WH_KEYBOARD_LL/WH_MOUSE_LL interception, and ClipCursor containment).
         @{ Name = 'window_input_probe'; Py = 'window_input_probe_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
-        # The same with a menu first (5 s): the starter starts its LAN, then gives it up.
+        @{ Name = 'party_chat'; Py = 'party_chat_test.py'; Var = 'PPTEST_PARTY_DLL'; Files = @('PartyWin.dll'); File = $true; OptionalDll = $true; Env = @('PEERPARTY_VOICE=0') },
+        # The same starter with a menu first (5 s): the starter starts its LAN, then gives it up.
         @{ Name = 'starter_menu'; Dlls = 'steam_own_id'; Py = 'starter_test.py'; Var = 'PPTEST_STARTER_DLL'; Files = @('steam_api64.dll'); File = $true; OptionalDll = $true; Env = @("PEERPARTY_ROOM=starter-$RunId-2", 'PEERPARTY_INET_DHT=0', 'PEERPARTY_INET_STUN=0', 'PEERPARTY_INET_PORTMAP=0', 'PPTEST_STARTER_MENU=5'); Roles = @('A') },
         # Headless software GDI OpenGL capture probe (opengl32.dll SwapBuffers hook, readback
         # into the shared-memory frame ring, resize handling, and clean teardown).
         @{ Name = 'opengl_capture'; Py = 'opengl_capture_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
-        # ipfwd tests typed-IP internet stand-in (198.18/15) forwarding between two copies
-        # simulating separate PCs, so skip same-PC virtual LAN (10.240/12).
+        # A starter that starts the game, with a room code set: the game, not the starter,
+        # is this PC's first player. Only loads the DLL: no Steam client needed. Each with
+        # a room of its own (the two run side by side).
+        @{ Name = 'starter'; Dlls = 'steam_own_id'; Py = 'starter_test.py'; Var = 'PPTEST_STARTER_DLL'; Files = @('steam_api64.dll'); File = $true; OptionalDll = $true; Env = @("PEERPARTY_ROOM=starter-$RunId-1", 'PEERPARTY_INET_DHT=0', 'PEERPARTY_INET_STUN=0', 'PEERPARTY_INET_PORTMAP=0'); Roles = @('A') },
+        # ipfwd tests typed-IP internet stand-in (10.240/12 default, 198.18/15 overlap fallback)
+        # forwarding between two copies simulating separate PCs, so skip same-PC virtual LAN.
         @{ Name = 'ipfwd'; Py = 'ipfwd_test.py'; Var = $null; Files = @(); File = $false; Env = @($inet + 'PEERPARTY_SKIP=vlan' + "PPTEST_IPFWD_PORT=$($p1 + 2)"); NeedsRoom = $true; RoleEnv = @("A:PEERPARTY_INET_PORT=$p1", "B:PEERPARTY_INET_PORT=$($p1 + 1)", "B:PEERPARTY_INET_PEERS=127.0.0.1:$p1") },
+        @{ Name = 'pf_rest'; Py = 'pf_rest_test.py'; Var = $null; Files = @(); File = $false; Env = @('PEERPARTY_PLAYFAB=1') },
+        @{ Name = 'ugs'; Py = 'ugs_test.py'; Var = $null; Files = @(); File = $false; Env = @('PEERPARTY_UGS=1') },
         @{ Name = 'eos_rtc'; Py = 'eos_rtc_test.py'; Var = 'PPTEST_EOS_DLL'; Files = @($eos); File = $true; Env = @('PEERPARTY_VOICE=0'); Probe = $true; ProbeOf = 'eos' },
         @{ Name = 'eos_rtc_lobby'; Py = 'eos_rtc_lobby_test.py'; Var = 'PPTEST_EOS_DLL'; Files = @($eos); File = $true; Env = @('PEERPARTY_VOICE=0'); Probe = $true; ProbeOf = 'eos' },
         @{ Name = 'eos_custominvites'; Py = 'eos_custominvites_test.py'; Var = 'PPTEST_EOS_DLL'; Files = @($eos); File = $true; Env = @('PEERPARTY_INVITES=auto'); Probe = $true; ProbeOf = 'eos' },
@@ -662,7 +693,7 @@ try {
         if ($needX86) { Remove-Item Env:\PEERPARTY_HOOKS -ErrorAction SilentlyContinue }
         else { $env:PEERPARTY_HOOKS = 'x64' }
         $t = Get-Date
-        cargo build --profile testexe -p peerparty 2>&1 | Tee-Object -Variable buildOut | Select-Object -Last 4
+        cargo build --locked --profile testexe -p peerparty 2>&1 | Tee-Object -Variable buildOut | Select-Object -Last 4
         if ($LASTEXITCODE -ne 0) {
             $buildOut | Select-String 'error' | Select-Object -Last 20 | ForEach-Object Line
             throw 'testexe build failed'

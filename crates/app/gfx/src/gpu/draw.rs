@@ -111,6 +111,7 @@ impl Renderer {
                     raster_scissor: self.raster_scissor.as_raw(),
                     depth: self.depth.as_raw(),
                     sampler: self.sampler.as_raw(),
+                    sampler_nearest: self.sampler_nearest.as_raw(),
                 },
             );
         }
@@ -223,6 +224,7 @@ impl Renderer {
                     raster_scissor: self.raster_scissor.as_raw(),
                     depth: self.depth.as_raw(),
                     sampler: self.sampler.as_raw(),
+                    sampler_nearest: self.sampler_nearest.as_raw(),
                 },
             );
             // Restore quad VS/topology/layout before cursor pass.
@@ -289,32 +291,35 @@ impl Renderer {
 
     /// Draws a pane's top-left performance HUD bitmap inside its pane rect in Layer 1.
     pub(super) fn draw_pane_hud(&mut self, pane: &mut Pane, stage: Option<StageTransform>) {
-        let Some((tx, ty, tw, th)) = pane
-            .draw
-            .hud
-            .as_ref()
-            .map(|t| (t.x, t.y, t.width, t.height))
-        else {
-            return;
-        };
-        let Some(srv) = self.sync_hud_tex(pane) else {
-            return;
-        };
-        self.draw_pane_bitmap(pane.draw.pane, (tx, ty, tw, th), &srv, stage);
+        self.draw_pane_overlay_bitmap(pane, stage, false);
     }
 
     /// Draws a pane's corner toast inside its pane rect in Layer 1 (zoomed with `stage`
     /// and clipped to the pane so it never overlaps Shell UI or neighbouring panes).
     pub(super) fn draw_pane_toast(&mut self, pane: &mut Pane, stage: Option<StageTransform>) {
-        let Some((tx, ty, tw, th)) = pane
-            .draw
-            .toast
-            .as_ref()
-            .map(|t| (t.x, t.y, t.width, t.height))
-        else {
+        self.draw_pane_overlay_bitmap(pane, stage, true);
+    }
+
+    fn draw_pane_overlay_bitmap(
+        &mut self,
+        pane: &mut Pane,
+        stage: Option<StageTransform>,
+        is_toast: bool,
+    ) {
+        let bmp = if is_toast {
+            pane.draw.toast.as_ref()
+        } else {
+            pane.draw.hud.as_ref()
+        };
+        let Some((tx, ty, tw, th)) = bmp.map(|t| (t.x, t.y, t.width, t.height)) else {
             return;
         };
-        let Some(srv) = self.sync_toast_tex(pane) else {
+        let srv = if is_toast {
+            self.sync_toast_tex(pane)
+        } else {
+            self.sync_hud_tex(pane)
+        };
+        let Some(srv) = srv else {
             return;
         };
         self.draw_pane_bitmap(pane.draw.pane, (tx, ty, tw, th), &srv, stage);

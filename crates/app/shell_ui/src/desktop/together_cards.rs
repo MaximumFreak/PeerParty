@@ -102,7 +102,7 @@ fn room_join_form(
             st.show_code = false;
         }
         st.prompt = InlinePrompt::None;
-        if widgets::nav_mode() {
+        if widgets::nav_mode(ui.ctx()) {
             st.focus_target = Some(CardFocus::Room);
         }
     }
@@ -116,6 +116,65 @@ struct RoomLeaveConfirmArgs<'a> {
     hold_prog: f32,
     g_style: peerparty_input::pad::Style,
     leave_btn_id: &'a mut Option<egui::Id>,
+}
+
+struct DangerConfirmBannerArgs<'a> {
+    space: f32,
+    prompt: &'a str,
+    icon: Option<Icon>,
+    action_label: &'a str,
+    take_focus: bool,
+    pad_mode: bool,
+    hold_prog: f32,
+    g_style: peerparty_input::pad::Style,
+}
+
+fn danger_confirm_banner(
+    ui: &mut egui::Ui,
+    args: DangerConfirmBannerArgs<'_>,
+) -> (egui::Id, bool, bool) {
+    let DangerConfirmBannerArgs {
+        space,
+        prompt,
+        icon,
+        action_label,
+        take_focus,
+        pad_mode,
+        hold_prog,
+        g_style,
+    } = args;
+    ui.add_space(space);
+    let mut btn_id = egui::Id::NULL;
+    let mut confirmed = false;
+    let mut cancelled = false;
+    let conf_out = egui::Frame::new()
+        .fill(theme::BAD.gamma_multiply(0.11))
+        .stroke(egui::Stroke::new(1.0, theme::BAD.gamma_multiply(0.45)))
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(prompt).color(TEXT));
+                let btn = widgets::button(ui, icon, action_label, Kind::Danger);
+                btn_id = btn.id;
+                if pad_mode && widgets::is_focused(&btn) {
+                    widgets::paint_hold_confirm_overlay(ui, btn.rect, 8.0, hold_prog, g_style);
+                }
+                if btn.clicked() {
+                    confirmed = true;
+                }
+                let cancel = widgets::button(ui, None, t!("common.cancel"), Kind::Ghost);
+                if take_focus {
+                    cancel.request_focus();
+                }
+                if cancel.clicked() {
+                    cancelled = true;
+                }
+            });
+        });
+    peerparty_ui_kit::fx::paint_top_hairline(ui.painter(), conf_out.response.rect, 10.0, 20);
+    (btn_id, confirmed, cancelled)
 }
 
 fn room_leave_confirm(ui: &mut egui::Ui, args: RoomLeaveConfirmArgs<'_>) {
@@ -132,50 +191,34 @@ fn room_leave_confirm(ui: &mut egui::Ui, args: RoomLeaveConfirmArgs<'_>) {
         return;
     };
     let take_focus = std::mem::take(leave_focus);
-    ui.add_space(6.0);
-    let conf_out = egui::Frame::new()
-        .fill(theme::BAD.gamma_multiply(0.11))
-        .stroke(egui::Stroke::new(1.0, theme::BAD.gamma_multiply(0.45)))
-        .corner_radius(egui::CornerRadius::same(10))
-        .inner_margin(egui::Margin::symmetric(12, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(t!("together.leave_tip")).color(TEXT));
-                let lr_btn =
-                    widgets::button(ui, Some(Icon::Leave), t!("together.leave"), Kind::Danger);
-                *leave_btn_id = Some(lr_btn.id);
-                if pad_mode && widgets::is_focused(&lr_btn) {
-                    widgets::paint_hold_confirm_overlay(ui, lr_btn.rect, 8.0, hold_prog, g_style);
-                }
-                if lr_btn.clicked() {
-                    st.left = Some(room.to_string());
-                    p.room.clear();
-                    st.show_code = false;
-                    st.prompt = InlinePrompt::None;
-                    if pad_mode || widgets::nav_mode() {
-                        st.focus_target = Some(CardFocus::Room);
-                    }
-                }
-                let cancel = widgets::button(ui, None, t!("common.cancel"), Kind::Ghost);
-                if take_focus {
-                    cancel.request_focus();
-                }
-                if cancel.clicked() {
-                    st.prompt = InlinePrompt::None;
-                    if pad_mode || widgets::nav_mode() {
-                        st.focus_target = Some(CardFocus::Room);
-                    }
-                }
-            });
-        });
-    let lr = conf_out.response.rect;
-    let lhi = egui::Rect::from_min_size(
-        lr.min + egui::vec2(10.0, 1.0),
-        egui::vec2((lr.width() - 20.0).max(0.0), 1.0),
+    let (id, confirmed, cancelled) = danger_confirm_banner(
+        ui,
+        DangerConfirmBannerArgs {
+            space: 6.0,
+            prompt: t!("together.leave_tip"),
+            icon: Some(Icon::Leave),
+            action_label: t!("together.leave"),
+            take_focus,
+            pad_mode,
+            hold_prog,
+            g_style,
+        },
     );
-    ui.painter()
-        .rect_filled(lhi, 0.5, Color32::from_white_alpha(20));
+    *leave_btn_id = Some(id);
+    if confirmed {
+        st.left = Some(room.to_string());
+        p.room.clear();
+        st.show_code = false;
+        st.prompt = InlinePrompt::None;
+        if pad_mode || widgets::nav_mode(ui.ctx()) {
+            st.focus_target = Some(CardFocus::Room);
+        }
+    } else if cancelled {
+        st.prompt = InlinePrompt::None;
+        if pad_mode || widgets::nav_mode(ui.ctx()) {
+            st.focus_target = Some(CardFocus::Room);
+        }
+    }
 }
 
 struct RoomActiveCardArgs<'a> {
@@ -487,51 +530,29 @@ impl App {
                     } = &mut self.together.prompt
                 {
                     let take_focus = std::mem::take(unblock_focus);
-                    ui.add_space(4.0);
-                    let conf_out = egui::Frame::new()
-                        .fill(theme::BAD.gamma_multiply(0.11))
-                        .stroke(egui::Stroke::new(1.0, theme::BAD.gamma_multiply(0.45)))
-                        .corner_radius(egui::CornerRadius::same(10))
-                        .inner_margin(egui::Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(t!("together.unblock_confirm")).color(TEXT));
-                                let ub_btn = widgets::button(
-                                    ui,
-                                    None,
-                                    t!("together.unblock_all"),
-                                    Kind::Danger,
-                                );
-                                unblock_btn_id = Some(ub_btn.id);
-                                if pad_mode && widgets::is_focused(&ub_btn) {
-                                    widgets::paint_hold_confirm_overlay(
-                                        ui,
-                                        ub_btn.rect,
-                                        8.0,
-                                        hold_prog,
-                                        g_style,
-                                    );
-                                }
-                                if ub_btn.clicked() {
-                                    unblock = true;
-                                    self.together.prompt = InlinePrompt::None;
-                                }
-                                let cancel =
-                                    widgets::button(ui, None, t!("common.cancel"), Kind::Ghost);
-                                if take_focus {
-                                    cancel.request_focus();
-                                }
-                                if cancel.clicked() {
-                                    self.together.prompt = InlinePrompt::None;
-                                    if pad_mode || widgets::nav_mode() {
-                                        self.together.focus_target = Some(CardFocus::PublicBlocked);
-                                    }
-                                }
-                            });
-                        });
-                    let cr = conf_out.response.rect;
-                    peerparty_ui_kit::fx::paint_top_hairline(ui.painter(), cr, 10.0, 20);
+                    let (id, confirmed, cancelled) = danger_confirm_banner(
+                        ui,
+                        DangerConfirmBannerArgs {
+                            space: 4.0,
+                            prompt: t!("together.unblock_confirm"),
+                            icon: None,
+                            action_label: t!("together.unblock_all"),
+                            take_focus,
+                            pad_mode,
+                            hold_prog,
+                            g_style,
+                        },
+                    );
+                    unblock_btn_id = Some(id);
+                    if confirmed {
+                        unblock = true;
+                        self.together.prompt = InlinePrompt::None;
+                    } else if cancelled {
+                        self.together.prompt = InlinePrompt::None;
+                        if pad_mode || widgets::nav_mode(ui.ctx()) {
+                            self.together.focus_target = Some(CardFocus::PublicBlocked);
+                        }
+                    }
                 }
             }
         });
@@ -559,7 +580,7 @@ impl App {
                 }
             };
             self.together.refresh(&*self.backend);
-            if self.nav.pad_mode || widgets::nav_mode() {
+            if self.nav.pad_mode || widgets::nav_mode(ui.ctx()) {
                 self.together.focus_target = Some(CardFocus::PublicBlocked);
             }
             self.say(

@@ -123,6 +123,16 @@ pub struct GameOptions {
     pub official_servers: bool,
     /// The key players meet under (`PEERPARTY_GAME`); empty is the exe's name.
     pub game_key: String,
+    /// Paths to companion executables (e.g. local bridge helpers and/or dedicated servers)
+    /// started alongside the game in the same room and game key.
+    ///
+    /// Capped at [`MAX_COMPANION_SERVERS`], deduplicated, and skipping empty entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub companion_servers: Vec<String>,
+    /// Legacy single-entry companion path retained for backwards-compatible deserialization.
+    /// Merged into [`Self::companion_servers`] by [`Self::effective_companion_servers`].
+    #[serde(default, skip_serializing)]
+    pub companion_server: Option<String>,
     /// Players 2–16's saves: "" (each player's own, the default) or "shared" (player
     /// 1's, `PEERPARTY_SEPARATE_SAVES=0`).
     pub save_mode: String,
@@ -143,7 +153,89 @@ pub struct GameOptions {
     pub last_good: Option<LastGoodRun>,
 }
 
+/// Maximum number of companion executables configured per game.
+pub const MAX_COMPANION_SERVERS: usize = 4;
+
+fn normalize_companion_list(items: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in items {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if out
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+        {
+            continue;
+        }
+        out.push(trimmed.to_string());
+        if out.len() >= MAX_COMPANION_SERVERS {
+            break;
+        }
+    }
+    out
+}
+
 impl GameOptions {
+    /// Returns the deduplicated, trimmed list of configured companion executable paths
+    /// (capped at [`MAX_COMPANION_SERVERS`]), merging any legacy `companion_server` entry
+    /// first for backwards compatibility.
+    pub fn effective_companion_servers(&self) -> Vec<String> {
+        let legacy = self.companion_server.iter().cloned();
+        let list = self.companion_servers.iter().cloned();
+        normalize_companion_list(legacy.chain(list))
+    }
+
+    /// Whether at least one non-empty companion executable path is configured.
+    pub fn has_companion_servers(&self) -> bool {
+        !self.effective_companion_servers().is_empty()
+    }
+
+    /// Migrates any legacy `companion_server` entry into `companion_servers`, trims,
+    /// removes empty entries, deduplicates, and caps at [`MAX_COMPANION_SERVERS`].
+    pub fn normalize_companion_servers(&mut self) {
+        self.companion_servers = self.effective_companion_servers();
+        self.companion_server = None;
+    }
+
+    /// Appends a companion executable path if non-empty, not a duplicate, and under
+    /// [`MAX_COMPANION_SERVERS`]. Returns `true` if the list changed.
+    pub fn add_companion_server(&mut self, path: impl Into<String>) -> bool {
+        self.normalize_companion_servers();
+        if self.companion_servers.len() >= MAX_COMPANION_SERVERS {
+            return false;
+        }
+        let candidate = path.into();
+        let trimmed = candidate.trim();
+        if trimmed.is_empty()
+            || self
+                .companion_servers
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+        {
+            return false;
+        }
+        self.companion_servers.push(trimmed.to_string());
+        true
+    }
+
+    /// Removes the companion executable at `index` (after normalizing legacy state).
+    pub fn remove_companion_server(&mut self, index: usize) -> Option<String> {
+        self.normalize_companion_servers();
+        if index < self.companion_servers.len() {
+            Some(self.companion_servers.remove(index))
+        } else {
+            None
+        }
+    }
+
+    /// Clears all configured companion executables, including any legacy entry.
+    pub fn clear_companion_servers(&mut self) {
+        self.companion_servers.clear();
+        self.companion_server = None;
+    }
+
     /// Whether this game launches in a unified split-screen session.
     pub fn uses_split_screen(&self) -> bool {
         self.players >= 2 && self.split_screen
@@ -404,6 +496,8 @@ impl Default for GameOptions {
             screen_off: Vec::new(),
             official_servers: false,
             game_key: String::new(),
+            companion_servers: Vec::new(),
+            companion_server: None,
             save_mode: String::new(),
             seed_saves: false,
             save_paths: Vec::new(),
@@ -658,6 +752,27 @@ impl Prefs {
                 while self.extra_names.last().is_some_and(|n| n.is_empty()) {
                     self.extra_names.pop();
                 }
+            }
+        }
+    }
+}
+
+impl crate::launch_types::SplitScreen {
+    /// Players 3..N with no `--names` of their own get the ones in Settings
+    /// (`Prefs::local_name`); players 1 and 2 have theirs from the environment
+    /// (`PEERPARTY_NAME`, `PEERPARTY_OTHER_NAME`).
+    pub fn fill_names(&mut self, prefs: &Prefs) {
+        let cap = self.instances.min(Self::MAX_INSTANCES);
+        for slot in 2..cap {
+            let saved = prefs.local_name(slot).trim();
+            if saved.is_empty() || self.name(slot).is_some() {
+                continue;
+            }
+            if self.names.len() <= slot as usize {
+                self.names.resize(slot as usize + 1, String::new());
+            }
+            if let Some(entry) = self.names.get_mut(slot as usize) {
+                *entry = saved.chars().take(32).collect();
             }
         }
     }

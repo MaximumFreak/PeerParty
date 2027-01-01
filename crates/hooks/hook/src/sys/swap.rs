@@ -83,6 +83,9 @@ struct SwapState {
     get_proc_for_caller: DetourSlot<GetProcAddressForCallerFn>,
     /// kernelbase's own GetProcAddress, which the import-table detour calls.
     real_get_proc: AtomicUsize,
+    /// Cached base addresses of `kernel32.dll` and `kernelbase.dll` to avoid loader-lock walks.
+    loader_k32: AtomicUsize,
+    loader_kb: AtomicUsize,
     /// Modules whose GetProcAddress imports point here, and modules never to touch.
     iat_done: LazyLock<Mutex<HashSet<usize>>>,
     leave_alone: LazyLock<Mutex<HashSet<usize>>>,
@@ -111,6 +114,8 @@ impl SwapState {
             get_proc: DetourSlot::new(),
             get_proc_for_caller: DetourSlot::new(),
             real_get_proc: AtomicUsize::new(0),
+            loader_k32: AtomicUsize::new(0),
+            loader_kb: AtomicUsize::new(0),
             iat_done: LazyLock::new(init_iat_done),
             leave_alone: LazyLock::new(init_leave_alone),
             inline: OnceLock::new(),
@@ -149,6 +154,12 @@ pub fn on_unload(base: usize) {
     // older generation observes the mismatch while holding each set's lock and refuses
     // to re-insert stale entries after our removals.
     STATE.generation.fetch_add(1, Ordering::AcqRel);
+    let _ = STATE
+        .loader_k32
+        .compare_exchange(base, 0, Ordering::AcqRel, Ordering::Acquire);
+    let _ = STATE
+        .loader_kb
+        .compare_exchange(base, 0, Ordering::AcqRel, Ordering::Acquire);
     crate::sys::lock(&STATE.modules).retain(|m| m.base != base);
     crate::sys::lock(&STATE.iat_done).remove(&base);
     crate::sys::lock(&STATE.leave_alone).remove(&base);
@@ -182,6 +193,52 @@ pub fn leave_alone(base: usize) {
     crate::sys::lock(&STATE.leave_alone).insert(base);
 }
 
+pub(crate) struct SwapHostHooks {
+    pub modules: fn() -> Vec<(usize, String)>,
+    pub modules_full: fn() -> Vec<(usize, String)>,
+    pub looked_up: fn(usize),
+    pub vr_refused: fn(*const u8) -> bool,
+    pub screen_swap_lookup: fn(*const u8, usize) -> usize,
+}
+
+static HOST_HOOKS: std::sync::OnceLock<SwapHostHooks> = std::sync::OnceLock::new();
+
+pub(crate) fn register_host_hooks(hooks: SwapHostHooks) {
+    if HOST_HOOKS.set(hooks).is_err() {
+        crate::log!(
+            "warning: sys::swap::register_host_hooks called more than once; ignoring duplicate"
+        );
+    }
+}
+
+fn watch_modules() -> Vec<(usize, String)> {
+    HOST_HOOKS.get().map(|h| (h.modules)()).unwrap_or_default()
+}
+
+fn watch_modules_full() -> Vec<(usize, String)> {
+    HOST_HOOKS
+        .get()
+        .map(|h| (h.modules_full)())
+        .unwrap_or_default()
+}
+
+fn watch_looked_up(module: usize) {
+    if let Some(h) = HOST_HOOKS.get() {
+        (h.looked_up)(module);
+    }
+}
+
+fn vr_refused(name: *const u8) -> bool {
+    HOST_HOOKS.get().is_some_and(|h| (h.vr_refused)(name))
+}
+
+fn screen_swap_lookup(name: *const u8, addr: usize) -> usize {
+    HOST_HOOKS
+        .get()
+        .map(|h| (h.screen_swap_lookup)(name, addr))
+        .unwrap_or(addr)
+}
+
 /// Points the GetProcAddress imports of every loaded game module here. Modules whose
 /// imports aren't bound yet are tried again on the next pass.
 pub fn patch_get_proc_imports() {
@@ -198,7 +255,9 @@ pub fn patch_get_proc_imports() {
             .to_ascii_lowercase()
     });
     let mut pending = false;
-    for (base, full) in crate::watch::modules_full() {
+    let modules = watch_modules_full();
+    for (base, full) in &modules {
+        let base = *base;
         if crate::sys::lock(&STATE.iat_done).contains(&base)
             || crate::sys::lock(&STATE.leave_alone).contains(&base)
         {
@@ -237,12 +296,13 @@ pub fn patch_get_proc_imports() {
             // Doorstop does this from its DllMain, before the hook loads, to see the
             // runtime's init lookups): its function stays in the chain, called for
             // whatever PeerParty doesn't answer itself.
-            let ours = if is_loader_module(module_of(now)) {
+            let target_mod = module_of(now);
+            let ours = if is_loader_module_in(&modules, target_mod) {
                 detour_get_proc as *const () as usize
             } else {
                 match chain(now) {
                     Some(f) => {
-                        chained.push(module_name(module_of(now)));
+                        chained.push(module_name_in(&modules, target_mod));
                         f
                     }
                     None => {
@@ -290,11 +350,11 @@ fn loader_dll(dll: &str) -> bool {
             .is_some_and(|p| p.eq_ignore_ascii_case(PREFIX))
 }
 
-fn module_name(base: usize) -> String {
-    crate::watch::modules_full()
-        .into_iter()
+fn module_name_in(modules: &[(usize, String)], base: usize) -> String {
+    modules
+        .iter()
         .find(|(b, _)| *b == base)
-        .map(|(_, f)| f)
+        .map(|(_, f)| f.clone())
         .unwrap_or_else(|| format!("{base:#x}"))
 }
 
@@ -305,28 +365,58 @@ fn chain(next: usize) -> Option<usize> {
     let mut free = None;
     for (i, slot) in STATE.chain_next.iter().enumerate() {
         match slot.load(Ordering::Acquire) {
-            n if n == next => return Some(CHAINED[i] as usize),
+            n if n == next => return CHAINED.get(i).map(|&c| c as usize),
             0 if free.is_none() => free = Some(i),
             _ => {}
         }
     }
     let i = free?;
-    STATE.chain_next[i].store(next, Ordering::Release);
-    Some(CHAINED[i] as usize)
+    STATE.chain_next.get(i)?.store(next, Ordering::Release);
+    CHAINED.get(i).map(|&c| c as usize)
 }
 
 fn is_ours(f: usize) -> bool {
     f == detour_get_proc as *const () as usize || CHAINED.iter().any(|c| *c as usize == f)
 }
 
+fn ends_ci(hay: &str, suffix: &[u8]) -> bool {
+    let b = hay.as_bytes();
+    b.len() >= suffix.len()
+        && b.get(b.len() - suffix.len()..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+}
+
+fn is_loader_module_in(modules: &[(usize, String)], module: usize) -> bool {
+    let mut found = false;
+    for &(b, ref full) in modules {
+        let is_k32 = ends_ci(full, br"\kernel32.dll");
+        let is_kb = ends_ci(full, br"\kernelbase.dll");
+        if is_k32 {
+            STATE.loader_k32.store(b, Ordering::Release);
+        } else if is_kb {
+            STATE.loader_kb.store(b, Ordering::Release);
+        }
+        if b == module && (is_k32 || is_kb) {
+            found = true;
+        }
+    }
+    found
+}
+
 fn is_loader_module(module: usize) -> bool {
-    let ends_ci = |hay: &str, suffix: &[u8]| {
-        let b = hay.as_bytes();
-        b.len() >= suffix.len() && b[b.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-    };
-    crate::watch::modules_full().iter().any(|(b, full)| {
-        *b == module && (ends_ci(full, br"\kernel32.dll") || ends_ci(full, br"\kernelbase.dll"))
-    })
+    if module == 0 {
+        return false;
+    }
+    let k32 = STATE.loader_k32.load(Ordering::Acquire);
+    let kb = STATE.loader_kb.load(Ordering::Acquire);
+    if k32 == module || kb == module {
+        return true;
+    }
+    if k32 != 0 && kb != 0 {
+        return false;
+    }
+    let modules = watch_modules_full();
+    is_loader_module_in(&modules, module)
 }
 
 pub fn register(base: usize, name: &str, resolve: Resolver) {
@@ -482,7 +572,11 @@ unsafe extern "system" fn chained_get_proc<const N: usize>(
 ) -> usize {
     // SAFETY: Forwarding the caller's `module` and `name` arguments along with the chained target.
     crate::sys::ffi::catch_ffi(0, || unsafe {
-        get_proc(module, name, STATE.chain_next[N].load(Ordering::Acquire))
+        let next = STATE
+            .chain_next
+            .get(N)
+            .map_or(0, |s| s.load(Ordering::Acquire));
+        get_proc(module, name, next)
     })
 }
 
@@ -497,7 +591,7 @@ unsafe extern "system" fn chained_get_proc<const N: usize>(
 /// must be a valid `GetProcAddressFn` address.
 unsafe fn get_proc(module: usize, name: *const u8, next: usize) -> usize {
     // SAFETY: Preconditions are forwarded from `get_proc`.
-    crate::screen_prefs::swap_lookup(name, unsafe { lookup(module, name, next) })
+    screen_swap_lookup(name, unsafe { lookup(module, name, next) })
 }
 
 /// Performs the inner `GetProcAddress` lookup for `get_proc`.
@@ -509,12 +603,12 @@ unsafe fn get_proc(module: usize, name: *const u8, next: usize) -> usize {
 unsafe fn lookup(module: usize, name: *const u8, next: usize) -> usize {
     {
         let _err = LastErrorGuard::new();
-        crate::watch::looked_up(module);
+        watch_looked_up(module);
         crate::voice::vivox::looked_up(module);
         crate::voice::odin::looked_up(module);
         crate::voice::agora::looked_up(module);
     }
-    if crate::vr::refused(name) {
+    if vr_refused(name) {
         return not_found();
     }
     if let Some(f) = {
@@ -566,12 +660,12 @@ crate::sys::ffi::ffi_fn! {
     ) -> usize {
         {
             let _err = LastErrorGuard::new();
-            crate::watch::looked_up(module);
+            watch_looked_up(module);
             crate::voice::vivox::looked_up(module);
             crate::voice::odin::looked_up(module);
             crate::voice::agora::looked_up(module);
         }
-        if crate::vr::refused(name) {
+        if vr_refused(name) {
             return not_found();
         }
         if let Some(f) = {
@@ -584,7 +678,7 @@ crate::sys::ffi::ffi_fn! {
             return 0;
         };
         // SAFETY: Forwarding `module`, `name`, and `caller` to the original `GetProcAddressForCaller`.
-        crate::screen_prefs::swap_lookup(name, unsafe { hook.call(module, name, caller) })
+        screen_swap_lookup(name, unsafe { hook.call(module, name, caller) })
     }
 }
 
@@ -615,7 +709,7 @@ pub fn patch_imports() {
     if sdks.is_empty() {
         return;
     }
-    for (module, _) in crate::watch::modules() {
+    for (module, _) in watch_modules() {
         if crate::sys::lock(&STATE.leave_alone).contains(&module) {
             continue;
         }

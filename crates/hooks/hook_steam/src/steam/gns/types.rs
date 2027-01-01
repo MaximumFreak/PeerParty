@@ -114,7 +114,8 @@ pub(in crate::steam) unsafe fn identity_steam_id(p: *const Identity) -> Option<u
     }
     // SAFETY: `p` is non-null and the caller guarantees it points to a readable `Identity`.
     let i = unsafe { std::ptr::read_unaligned(p) };
-    (i.kind == IDENTITY_STEAMID).then(|| u64::from_le_bytes(std::array::from_fn(|k| i.data[k])))
+    let (&first8, _) = i.data.split_first_chunk::<8>()?;
+    (i.kind == IDENTITY_STEAMID).then_some(u64::from_le_bytes(first8))
 }
 
 /// # Safety
@@ -145,4 +146,24 @@ pub(in crate::steam) fn ipv4_of(a: &IpAddr) -> Option<std::net::Ipv4Addr> {
     let b = a.ipv6;
     (b[..10].iter().all(|x| *x == 0) && b[10] == 0xff && b[11] == 0xff)
         .then(|| std::net::Ipv4Addr::new(b[12], b[13], b[14], b[15]))
+}
+
+pub(super) fn status_of(state: i32) -> RealTimeStatus {
+    RealTimeStatus {
+        state,
+        ping: 1,
+        quality_local: 1.0,
+        quality_remote: 1.0,
+        out_packets: 0.0,
+        out_bytes: 0.0,
+        in_packets: 0.0,
+        in_bytes: 0.0,
+        send_rate: 100_000_000,
+        pending_unreliable: 0,
+        pending_reliable: 0,
+        sent_unacked: 0,
+        queue_time: 0,
+        max_jitter: 0,
+        reserved: [0; 15],
+    }
 }

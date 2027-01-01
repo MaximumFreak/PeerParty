@@ -899,3 +899,97 @@ fn external_launcher_hands_over_to_in_tree_game_even_after_sdk() {
     assert!(super::types::is_helper_exe_name("UbisoftGameLauncher.exe"));
     assert!(!super::types::is_helper_exe_name("game.exe"));
 }
+
+#[test]
+fn wrapper_launcher_shares_overlay_with_external_library_game() {
+    use super::env::override_block;
+    use super::filter::{game_library_root, is_wrapper_launcher};
+
+    let root = norm_dir(r"Z:\bridge");
+    let r = root.as_deref();
+    let wrapper = norm_path(r"Z:\bridge\app-launcher.exe");
+    let bridge_exe = norm_path(r"Z:\bridge\app_bridge.exe");
+    let non_wrapper = norm_path(r"Z:\bridge\app.exe");
+    let ext_game = norm_path(r"G:\SteamLibrary\steamapps\common\SampleDir\Game.exe");
+    let ext_nested = norm_path(r"G:\SteamLibrary\steamapps\common\SampleDir\bin\Game.x64.exe");
+    let ext_lib = norm_dir(r"G:\SteamLibrary\steamapps\common\SampleDir");
+    let v = |p, me, rt, sdk| verdict(p, "", Some(me), false, (&[], rt, &[]), (sdk, false));
+
+    assert!(is_wrapper_launcher(&wrapper) && is_wrapper_launcher(&bridge_exe));
+    assert!(!is_wrapper_launcher(&non_wrapper));
+    assert_eq!(game_library_root(&ext_game).as_deref(), ext_lib.as_deref());
+    assert_eq!(
+        game_library_root(&ext_nested).as_deref(),
+        ext_lib.as_deref()
+    );
+    let top = norm_path(r"G:\SteamLibrary\steamapps\common\top.exe");
+    let other = norm_path(r"G:\Games\Other\Game.exe");
+    assert_eq!(game_library_root(&top), None);
+    assert_eq!(game_library_root(&other), None);
+
+    // Wrapper launcher spawning external library game returns Share (before & after SDK).
+    for sdk in [false, true] {
+        assert_eq!(v(&ext_game, &wrapper, r, sdk), Ok(Follow::Share));
+        assert_eq!(v(&ext_nested, &bridge_exe, r, sdk), Ok(Follow::Share));
+    }
+    // Same child spawning a grandchild inside its updated library root uses HandOver.
+    let in_lib_parent = norm_path(r"G:\SteamLibrary\steamapps\common\SampleDir\Game.exe");
+    assert_eq!(
+        v(&ext_nested, &in_lib_parent, ext_lib.as_deref(), false),
+        Ok(Follow::HandOver)
+    );
+    // Non-wrapper exes outside game_root and wrappers inside the same library stay rejected.
+    let lib_wrapper = norm_path(r"G:\SteamLibrary\steamapps\common\SampleDir\sub-launcher.exe");
+    assert!(v(&ext_game, &non_wrapper, r, false).is_err());
+    assert!(v(&ext_game, &lib_wrapper, r, false).is_err());
+    // `never_followed` remains strictly blocked inside steamapps\common\<Dir>\.
+    for blocked in [
+        r"G:\SteamLibrary\steamapps\common\SampleDir\start_protected_game.exe",
+        r"G:\SteamLibrary\steamapps\common\SampleDir\CrashReportClient.exe",
+        r"G:\SteamLibrary\steamapps\common\SampleDir\CefSharp.BrowserSubprocess.exe",
+        r"G:\SteamLibrary\steamapps\common\SampleDir\msedgewebview2.exe",
+        r"G:\SteamLibrary\steamapps\common\SampleDir\DXSETUP.exe",
+        r"G:\SteamLibrary\steamapps\common\SampleDir\_CommonRedist\vcredist_x64.exe",
+    ] {
+        let b = norm_path(blocked);
+        assert!(
+            verdict(&b, "", Some(&wrapper), false, (&[], r, &[]), (false, false)).is_err(),
+            "{blocked}"
+        );
+    }
+    // `share_overrides` always sets SHARE_OVERLAY=1 and adds GAME_ROOT for library paths.
+    let lib_ov = super::env::share_overrides(&ext_game);
+    let share_kv = (peerparty_protocol::env::SHARE_OVERLAY, "1".to_string());
+    let root_kv = (
+        peerparty_protocol::env::GAME_ROOT,
+        r"g:\steamlibrary\steamapps\common\sampledir".to_string(),
+    );
+    assert!(lib_ov.contains(&share_kv) && lib_ov.contains(&root_kv));
+    assert_eq!(
+        super::env::share_overrides(r"G:\Games\Other\Game.exe"),
+        vec![share_kv]
+    );
+    let raw = "A=1\0PEERPARTY_PIPE=p\0peerparty_game_root=Z:\\bridge\0PEERPARTY_IPC=tcp\0Z=9\0\0";
+    let wide: Vec<u16> = raw.encode_utf16().collect();
+    // SAFETY: double-NUL-terminated UTF-16 env block.
+    let out = unsafe { override_block(wide.as_ptr(), &lib_ov, |s, o| o.extend(s.encode_utf16())) };
+    let text = String::from_utf16_lossy(&out);
+    let entries: Vec<&str> = text.split('\0').filter(|s| !s.is_empty()).collect();
+    assert!(entries.contains(&"PEERPARTY_PIPE=p") && entries.contains(&"PEERPARTY_IPC=tcp"));
+    assert!(entries.contains(&"PEERPARTY_SHARE_OVERLAY=1"));
+    assert!(
+        entries.contains(&"PEERPARTY_GAME_ROOT=g:\\steamlibrary\\steamapps\\common\\sampledir")
+    );
+    assert!(
+        !entries
+            .iter()
+            .any(|e| e.starts_with("peerparty_game_root="))
+    );
+    let cw: Vec<u16> = "PEERPARTY_ACTIVE=1\0PEERPARTY_SHARE_OVERLAY=1\0\0"
+        .encode_utf16()
+        .collect();
+    // SAFETY: double-NUL-terminated UTF-16 env block.
+    let ct = unsafe { companion_block(cw.as_ptr(), &[], |s, o| o.extend(s.encode_utf16())) };
+    let ct = String::from_utf16_lossy(&ct);
+    assert!(ct.contains("PEERPARTY_ACTIVE=1") && !ct.contains("PEERPARTY_SHARE_OVERLAY="));
+}

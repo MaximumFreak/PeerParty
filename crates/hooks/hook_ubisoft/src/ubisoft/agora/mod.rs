@@ -85,7 +85,11 @@ fn start(ip: Ipv4Addr, port: u16, what: &'static str, serve: fn(TcpStream)) {
 fn my_id() -> u64 {
     crate::net::lan_if_started().map_or(1, |lan| {
         let id = lan.me().0;
-        u64::from_le_bytes(std::array::from_fn(|i| id[i])).max(1)
+        let bytes = id
+            .get(..8)
+            .and_then(|s| <[u8; 8]>::try_from(s).ok())
+            .unwrap_or([0; 8]);
+        u64::from_le_bytes(bytes).max(1)
     })
 }
 

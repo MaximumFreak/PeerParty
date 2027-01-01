@@ -10,7 +10,7 @@ use crate::sys::read;
 
 use super::copy::{copy_fresh, is_empty_dir, replace, size_of_tree, worth_copying};
 use super::guess::{guess_earlier, guess_gfwl};
-use super::state::{BUSY, MAX_COPY, Pair, STATE, lock_sdk};
+use super::state::{BUSY, Busy, MAX_COPY, Pair, STATE, lock_sdk};
 use super::vfs;
 
 /// Where `path`'s save comes from, in the order to try: (root, source, once, fallback),
@@ -222,40 +222,43 @@ fn contains_ascii_ci<T: Copy>(
     if needle_lower.is_empty() || !needle_lower.is_ascii() {
         return true;
     }
+    let Some((&first, rest)) = needle_lower.split_first() else {
+        return true;
+    };
     let n = needle_lower.len();
     if hay.len() < n {
         return false;
     }
-    let first = needle_lower[0];
-    for i in 0..=hay.len() - n {
-        if to_ascii_lower(hay[i]) != Some(first) {
-            continue;
-        }
-        if hay[i + 1..i + n]
-            .iter()
-            .zip(&needle_lower[1..])
-            .all(|(&h, &b)| to_ascii_lower(h) == Some(b))
-        {
-            return true;
-        }
-    }
-    false
+    hay.windows(n).any(|w| {
+        w.split_first().is_some_and(|(&h0, tail)| {
+            to_ascii_lower(h0) == Some(first)
+                && tail
+                    .iter()
+                    .zip(rest)
+                    .all(|(&h, &b)| to_ascii_lower(h) == Some(b))
+        })
+    })
 }
 
 fn is_abs_win_u16(s: &[u16]) -> bool {
-    (s.len() >= 3
-        && s[0] <= 0x7f
-        && (s[0] as u8).is_ascii_alphabetic()
-        && s[1] == b':' as u16
-        && (s[2] == b'\\' as u16 || s[2] == b'/' as u16))
-        || (s.len() >= 2
-            && (s[0] == b'\\' as u16 || s[0] == b'/' as u16)
-            && (s[1] == b'\\' as u16 || s[1] == b'/' as u16))
+    matches!(
+        s,
+        [d, c, sep, ..]
+            if *d <= 0x7f
+                && (*d as u8).is_ascii_alphabetic()
+                && *c == u16::from(b':')
+                && (*sep == u16::from(b'\\') || *sep == u16::from(b'/'))
+    ) || matches!(
+        s,
+        [a, b, ..]
+            if (*a == u16::from(b'\\') || *a == u16::from(b'/'))
+                && (*b == u16::from(b'\\') || *b == u16::from(b'/'))
+    )
 }
 
 fn is_abs_win_u8(s: &[u8]) -> bool {
-    (s.len() >= 3 && s[0].is_ascii_alphabetic() && s[1] == b':' && (s[2] == b'\\' || s[2] == b'/'))
-        || (s.len() >= 2 && (s[0] == b'\\' || s[0] == b'/') && (s[1] == b'\\' || s[1] == b'/'))
+    matches!(s, [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic())
+        || matches!(s, [b'\\' | b'/', b'\\' | b'/', ..])
 }
 
 unsafe fn might_match_raw<T: Copy + Default + PartialEq>(
@@ -277,13 +280,18 @@ unsafe fn might_match_raw<T: Copy + Default + PartialEq>(
     let zero = T::default();
     let mut len = 0usize;
     // SAFETY: `len < max_len` stays inside the readable region reported by `readable_end`.
+    // Residual TOCTOU: another thread could unmap or reprotect the page between
+    // `readable_end` and this dereference. That race is inherent to in-process hooking
+    // of arbitrary caller pointers without kernel-level memory-pinning guarantees.
     while len < max_len && unsafe { *name.add(len) } != zero {
         len += 1;
     }
     if len == 0 || len == max_len {
         return false;
     }
-    // SAFETY: The loop above verified `name[..len]` is mapped and readable (and aligned if required).
+    // SAFETY: The loop above verified `name[..len]` is mapped and readable (and aligned if
+    // required), subject to the same inherent cross-thread page-unmap TOCTOU window noted
+    // above.
     let s = unsafe { std::slice::from_raw_parts(name, len) };
     if !is_abs(s) {
         return true;
@@ -332,7 +340,7 @@ pub(super) fn touch(name: *const u16) {
     if !STATE.active.load(Ordering::Acquire) || name.is_null() || BUSY.with(|b| b.get()) {
         return;
     }
-    BUSY.with(|b| b.set(true));
+    let _busy = Busy::enter();
     let _ = std::panic::catch_unwind(|| {
         // SAFETY: `name` is the non-null UTF-16 path passed to the hooked Win32 API.
         if unsafe { might_match_w(name) }
@@ -341,7 +349,6 @@ pub(super) fn touch(name: *const u16) {
             seen(&path);
         }
     });
-    BUSY.with(|b| b.set(false));
 }
 
 /// As `touch`, for an ANSI path (the system code page).
@@ -349,7 +356,7 @@ pub(super) fn touch_a(name: *const u8) {
     if !STATE.active.load(Ordering::Acquire) || name.is_null() || BUSY.with(|b| b.get()) {
         return;
     }
-    BUSY.with(|b| b.set(true));
+    let _busy = Busy::enter();
     let _ = std::panic::catch_unwind(|| {
         // SAFETY: `name` is the non-null ANSI path passed to the hooked Win32 API.
         if unsafe { might_match_a(name) }
@@ -358,7 +365,6 @@ pub(super) fn touch_a(name: *const u8) {
             seen(&path);
         }
     });
-    BUSY.with(|b| b.set(false));
 }
 
 pub(crate) fn ansi(p: *const u8) -> Option<String> {
@@ -384,5 +390,5 @@ pub(crate) fn ansi(p: *const u8) -> Option<String> {
     let mut w = vec![0u16; n as usize];
     // SAFETY: `p` is readable for `len` bytes and `w` has capacity for `n` UTF-16 code units.
     let n = unsafe { MultiByteToWideChar(CP_ACP, 0, p, len as i32, w.as_mut_ptr(), n) };
-    (n > 0).then(|| String::from_utf16_lossy(&w[..n as usize]))
+    (n > 0).then(|| String::from_utf16_lossy(w.get(..n as usize).unwrap_or(&w)))
 }

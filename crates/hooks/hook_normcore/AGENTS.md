@@ -17,5 +17,5 @@ Normcore Matcher (`*.normcore.io`, port 3000) and native `RealtimeClient` interc
 - **FFI & lock safety:** Wrap all `extern` entry points in `native.rs` with `ffi_fn!` and use `traced::Mutex` with `LockLevel::SdkState`.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_normcore -- -D warnings`
-- `cargo nextest run --locked -p peerparty_hook_normcore`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_normcore -- -D warnings -D dead_code -D unused_imports`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_normcore`

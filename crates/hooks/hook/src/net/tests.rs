@@ -32,6 +32,24 @@ fn front_ends_are_the_catalogs() {
     );
 }
 
+#[test]
+fn share_overlay_disables_networking_and_official_servers() {
+    let mut cfg = crate::config::HookConfig::default();
+    assert!(!super::enabled_for(&cfg));
+    assert!(!super::official_servers_for(&cfg));
+
+    cfg.process.active = true;
+    assert!(super::enabled_for(&cfg));
+    assert!(!super::official_servers_for(&cfg));
+
+    cfg.net.official = true;
+    assert!(super::official_servers_for(&cfg));
+
+    cfg.process.share_overlay = true;
+    assert!(!super::enabled_for(&cfg));
+    assert!(!super::official_servers_for(&cfg));
+}
+
 /// Versions as copies say them, with their commit after.
 #[test]
 fn version_numbers_are_read_from_the_start() {

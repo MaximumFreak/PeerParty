@@ -43,8 +43,6 @@ from _win32_capture import (  # noqa: E402
     write_json_atomic,
 )
 
-NO_WINDOW = 0x08000000
-
 D3D_FEATURE_LEVEL_11_0 = 0xB000
 DXGI_FORMAT_B8G8R8A8_UNORM = 87
 DXGI_FORMAT_B8G8R8A8_TYPELESS = 90
@@ -766,7 +764,6 @@ def run_capture_phase(label, virtual_swapchain):
         init_h=INIT_H,
         resize_w=RESIZE_W,
         resize_h=RESIZE_H,
-        frames_per_phase=FRAMES_PER_PHASE,
         expected_ring_fmt=expected_ring_fmt,
         virtual_log_needle="video: created zero-copy virtual DXGI swapchain (d3d12)",
         check_reports=check_d3d12_reports,

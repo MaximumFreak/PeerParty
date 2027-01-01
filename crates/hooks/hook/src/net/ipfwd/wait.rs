@@ -22,7 +22,7 @@ pub(super) unsafe fn signalled<'a>(
     if all {
         hs
     } else {
-        &hs[r as usize..r as usize + 1]
+        hs.get(r as usize..r as usize + 1).unwrap_or(&[])
     }
 }
 

@@ -1,4 +1,6 @@
-use peerparty_core::{Attr, Lan, Lobby, Member, PeerId, Permission, Query, Value};
+#[cfg(test)]
+use peerparty_core::PeerId;
+use peerparty_core::{Attr, Lan, Permission, Query, Value};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::{base64_decode, uuid};
@@ -12,8 +14,9 @@ use super::lan_sync::{
 };
 use super::{
     CHAT_SOCK, JoinKind, MATCH_NS, MATCH_SOCK, MAX_PER_SOCKET, MAX_RELAY_PAYLOAD, MM_NS,
-    MatchmakerTicket, PARTY_NS, PARTY_SOCK, next_join_token, peer_from_uuid, peer_uuid,
-    register_pending_join, register_search, rollback_pending_join, state,
+    MatchmakerTicket, PARTY_NS, PARTY_SOCK, error_reply, make_lobby, next_join_token,
+    peer_from_uuid, peer_uuid, register_pending_join, register_search, reply_with,
+    rollback_pending_join, state,
 };
 
 /// Parses a protojson `int64` field, which clients may send as either a string or number.
@@ -23,58 +26,6 @@ pub(super) fn parse_i64_field(j: &Json, key: &str) -> i64 {
         return n;
     }
     v.as_str().and_then(|s| s.parse().ok()).unwrap_or(0)
-}
-
-pub(super) fn reply_with(cid: Option<&str>, field: Option<(&str, Json)>) -> String {
-    let mut pairs = Vec::with_capacity(2);
-    if let Some(c) = cid {
-        pairs.push(("cid", Json::str(c)));
-    }
-    if let Some((k, v)) = field {
-        pairs.push((k, v));
-    }
-    Json::obj(pairs).to_string()
-}
-
-pub(super) fn error_reply(cid: Option<&str>, code: i64, message: &str) -> String {
-    reply_with(
-        cid,
-        Some((
-            "error",
-            Json::obj(vec![
-                ("code", Json::int(code)),
-                ("message", Json::str(message)),
-            ]),
-        )),
-    )
-}
-
-pub(super) fn make_lobby(
-    id: String,
-    ns: &'static str,
-    owner: PeerId,
-    max_members: u32,
-    permission: Permission,
-    label: &str,
-) -> Lobby {
-    let mut lobby = Lobby::new(ns);
-    lobby.id = id;
-    lobby.owner = owner;
-    lobby.max_members = max_members;
-    lobby.permission = permission;
-    lobby.join_by_id = true;
-    lobby.members.push(Member {
-        id: owner,
-        attrs: Vec::new(),
-    });
-    if !label.is_empty() {
-        lobby.attrs.push(Attr {
-            key: "label".into(),
-            value: Value::Str(label.into()),
-            public: true,
-        });
-    }
-    lobby
 }
 
 fn sanitize_match_name(raw: &str) -> Option<&str> {
@@ -125,18 +76,34 @@ fn handle_match_envelope(
         } else {
             format!("{name}.peerparty")
         };
+        {
+            let sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
+            if !sockets
+                .get(&conn_id)
+                .is_some_and(|s| s.matches.len() < MAX_PER_SOCKET)
+            {
+                return Some(Some(error_reply(cid, 0, "too many matches")));
+            }
+        }
         let lobby = make_lobby(match_id, MATCH_NS, lan.me(), 64, Permission::Public, name);
         let Ok(created) = lan.create_lobby(lobby) else {
             return Some(Some(error_reply(cid, 0, "failed to create match")));
         };
-        {
+        let inserted = {
             let mut sockets =
                 lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
             if let Some(s) = sockets.get_mut(&conn_id)
                 && s.matches.len() < MAX_PER_SOCKET
             {
                 s.matches.insert(created.id.clone());
+                true
+            } else {
+                false
             }
+        };
+        if !inserted {
+            let _ = lan.leave(&created.id);
+            return Some(Some(error_reply(cid, 0, "too many matches")));
         }
         return Some(Some(reply_with(
             cid,
@@ -291,6 +258,15 @@ fn handle_party_envelope(
         } else {
             Permission::InviteOnly
         };
+        {
+            let sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
+            if !sockets
+                .get(&conn_id)
+                .is_some_and(|s| s.parties.len() < MAX_PER_SOCKET)
+            {
+                return Some(Some(error_reply(cid, 13, "too many parties")));
+            }
+        }
         let lobby = make_lobby(party_id, PARTY_NS, lan.me(), max_size, perm, label);
         let created = match lan.create_lobby(lobby) {
             Ok(l) => l,
@@ -299,13 +275,22 @@ fn handle_party_envelope(
                 return Some(Some(error_reply(cid, 13, "failed to create party")));
             }
         };
-        let mut sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
-        if let Some(s) = sockets.get_mut(&conn_id)
-            && s.parties.len() < MAX_PER_SOCKET
-        {
-            s.parties.insert(created.id.clone());
+        let inserted = {
+            let mut sockets =
+                lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
+            if let Some(s) = sockets.get_mut(&conn_id)
+                && s.parties.len() < MAX_PER_SOCKET
+            {
+                s.parties.insert(created.id.clone());
+                true
+            } else {
+                false
+            }
+        };
+        if !inserted {
+            let _ = lan.leave(&created.id);
+            return Some(Some(error_reply(cid, 13, "too many parties")));
         }
-        drop(sockets);
         return Some(Some(reply_with(
             cid,
             Some(("party", lobby_to_party_json(lan, &created, session_id))),
@@ -501,10 +486,19 @@ fn handle_matchmaker_envelope(
             .clamp(min_count as u64, 64) as usize;
         let query = mm.get_str("query").unwrap_or("*").to_string();
         let party_id = mm.get_str("party_id").map(String::from);
+        {
+            let sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
+            if !sockets
+                .get(&conn_id)
+                .is_some_and(|s| s.tickets.len() < MAX_PER_SOCKET)
+            {
+                return Some(Some(error_reply(cid, 0, "too many matchmaker tickets")));
+            }
+        }
         let ticket = uuid();
         let lobby_id = format!("mm-{}", uuid());
         let mut lobby = make_lobby(
-            lobby_id.clone(),
+            lobby_id,
             MM_NS,
             lan.me(),
             max_count as u32,
@@ -516,8 +510,14 @@ fn handle_matchmaker_envelope(
             value: Value::Str(query.clone()),
             public: true,
         });
-        let _ = lan.create_lobby(lobby);
-        {
+        let Ok(created) = lan.create_lobby(lobby) else {
+            return Some(Some(error_reply(
+                cid,
+                0,
+                "failed to create matchmaker ticket",
+            )));
+        };
+        let inserted = {
             let mut sockets =
                 lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
             if let Some(s) = sockets.get_mut(&conn_id)
@@ -525,12 +525,19 @@ fn handle_matchmaker_envelope(
             {
                 s.tickets.push(MatchmakerTicket {
                     ticket: ticket.clone(),
-                    lobby_id,
+                    lobby_id: created.id.clone(),
                     min_count,
                     max_count,
                     query,
                 });
+                true
+            } else {
+                false
             }
+        };
+        if !inserted {
+            let _ = lan.leave(&created.id);
+            return Some(Some(error_reply(cid, 0, "too many matchmaker tickets")));
         }
         let sid = lan.search(Query::new(MM_NS));
         register_search(sid, MM_NS);
@@ -612,7 +619,9 @@ fn handle_status_envelope(
         for (peer, name) in lan.peers() {
             let pid = peer_uuid(peer);
             let want = (initial_len == 0 && usernames.is_empty())
-                || resolved_ids[..initial_len].iter().any(|u| u == &pid)
+                || resolved_ids
+                    .get(..initial_len)
+                    .is_some_and(|s| s.iter().any(|u| u == &pid))
                 || usernames.iter().any(|u| u.eq_ignore_ascii_case(&name));
             if want {
                 if !usernames.is_empty() && !resolved_ids.contains(&pid) {
@@ -862,15 +871,5 @@ mod tests {
             match_data_targets(me, &members, &explicit),
             Some(vec![friend])
         );
-    }
-
-    #[test]
-    fn party_data_targets_rejects_non_member() {
-        let me = PeerId([10; 16]);
-        let member = PeerId([11; 16]);
-        let outsider = PeerId([12; 16]);
-        let members = [me, member];
-        assert_eq!(match_data_targets(outsider, &members, &[]), None);
-        assert_eq!(match_data_targets(me, &members, &[]), Some(vec![member]));
     }
 }

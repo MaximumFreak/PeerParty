@@ -43,6 +43,9 @@ pub(super) fn pending_relay_bits(server: bool, server_used: bool) -> u8 {
 
 vtable_group! {
     pub fn utils() {
+        "AllocateMessage" fn allocate_message_vmethod(_this: usize, cb: i32) -> *mut Message {
+            allocate_message(cb)
+        }
         "GetRelayNetworkStatus" pub(super) fn relay_status(this: usize, out: *mut u8) -> i32 {
             if !out.is_null() {
                 let b = relay_array();
@@ -212,8 +215,9 @@ pub(super) fn post_to(server: bool, which: i32, id: i32, mut data: Vec<u8>) {
 }
 
 pub(super) fn auth_bytes() -> Vec<u8> {
-    let mut auth = vec![0u8; 260];
-    auth[..4].copy_from_slice(&AVAILABLE.to_le_bytes());
+    let mut auth = Vec::with_capacity(260);
+    auth.extend_from_slice(&AVAILABLE.to_le_bytes());
+    auth.resize(260, 0);
     auth
 }
 
@@ -318,11 +322,11 @@ pub fn tick() {
                 .find(|(_, c)| c.peer == Some(p.peer) && c.socket.as_str() == p.socket.as_ref())
                 .map(|(h, _)| *h);
             if let Some(h) = h
-                && p.data.len() >= 4
+                && let Some((hdr, rest)) = p.data.split_first_chunk::<4>()
                 && let Some(c) = s.conns.get_mut(&h)
             {
-                c.end_reason = i32::from_le_bytes([p.data[0], p.data[1], p.data[2], p.data[3]]);
-                c.end_debug = String::from_utf8_lossy(&p.data[4..]).into_owned();
+                c.end_reason = i32::from_le_bytes(*hdr);
+                c.end_debug = String::from_utf8_lossy(rest).into_owned();
             }
         }
     }
@@ -403,7 +407,7 @@ pub(super) fn find(s: &State, peer: PeerId, socket: &str) -> Option<u32> {
 /// until the game accepts it, or turned away if nothing listens there.
 pub(super) fn incoming(peer: PeerId, socket: &str) {
     let Some(lan) = lan() else { return };
-    let mut parts = socket[PREFIX.len()..].split(':');
+    let mut parts = socket.get(PREFIX.len()..).unwrap_or("").split(':');
     let (kind, port) = (
         parts.next().unwrap_or(""),
         parts.next().and_then(|p| p.parse::<i64>().ok()),

@@ -9,7 +9,8 @@ use crate::desktop::{DesktopState, SnackTone, fx, input_stage, nav, widgets};
 use crate::desktop::{couch_physical_size, couch_target_ppp, couch_zoom_for_native};
 use crate::idle_types::IdleShortcutResult;
 use crate::types::ShellTab;
-use peerparty_input::pad;
+use peerparty_input::input_hub::KbmDeviceInfo;
+use peerparty_input::pad::{self, DeviceInfo};
 use peerparty_rt::t;
 use peerparty_ui_kit::theme::{self, ACCENT};
 
@@ -117,7 +118,7 @@ impl DesktopState {
                     } else {
                         visible.last()
                     } {
-                        widgets::set_nav_mode(true);
+                        widgets::set_nav_mode(ctx, true);
                         self.nav.pad_mode = false;
                         self.select_game(Some(self.lib.entry_key(idx).to_string()));
                         self.lib.scroll_to_selected = true;
@@ -252,6 +253,73 @@ impl DesktopState {
         }
     }
 
+    pub(super) fn draw_details_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        key: String,
+        scope_id: &'static str,
+        trapped: bool,
+    ) {
+        let card_out = egui::Frame::new()
+            .fill(Color32::from_rgba_unmultiplied(
+                theme::SURFACE.r(),
+                theme::SURFACE.g(),
+                theme::SURFACE.b(),
+                248,
+            ))
+            .stroke(egui::Stroke::new(1.0, theme::line_strong()))
+            .corner_radius(egui::CornerRadius::same(14))
+            .shadow(egui::Shadow {
+                offset: [0, 4],
+                blur: 12,
+                spread: 0,
+                color: Color32::from_black_alpha(76),
+            })
+            .inner_margin(Margin::ZERO)
+            .show(ui, |ui| {
+                if trapped {
+                    nav::scope_trapped(ui, scope_id, |ui| self.details(ui, key));
+                } else {
+                    nav::scope(ui, scope_id, |ui| self.details(ui, key));
+                }
+            });
+        peerparty_ui_kit::fx::paint_top_hairline(ui.painter(), card_out.response.rect, 14.0, 26);
+    }
+
+    pub(super) fn run_input_stage_modal(
+        &mut self,
+        ctx: &egui::Context,
+        mut stage: input_stage::InputStage,
+        pads: &[DeviceInfo],
+        active_pad: Option<&DeviceInfo>,
+        kbm: &[KbmDeviceInfo],
+        restore_saved_focus: bool,
+    ) {
+        let key = stage.game_key.clone();
+        let mut o = self.settings.options(&key);
+        let count = usize::from(o.players.clamp(
+            2,
+            peerparty_rt::launch_types::SplitScreen::MAX_INSTANCES as u8,
+        ));
+        let names: Vec<String> = (0..count).map(|i| self.player_name(i as u32)).collect();
+        let (closed, changed) =
+            input_stage::show_modal(ctx, &mut stage, &mut o, &names, pads, active_pad, kbm);
+        if changed {
+            self.settings.games.insert(key, o);
+            self.save_settings();
+        }
+        if closed {
+            if restore_saved_focus && let Some(prev) = self.nav.saved_focus.take() {
+                ctx.memory_mut(|m| m.request_focus(prev));
+            } else if self.nav.pad_mode || widgets::nav_mode(ctx) {
+                self.nav.focus_configure = true;
+            }
+            ctx.request_repaint();
+        } else {
+            self.modals.input_stage = Some(stage);
+        }
+    }
+
     fn draw_details_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, view_ease: f32) {
         let Some(key) = self
             .lib
@@ -280,32 +348,7 @@ impl DesktopState {
                 if panel_ease < 1.0 {
                     ui.multiply_opacity(panel_ease);
                 }
-                let card_out = egui::Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(
-                        theme::SURFACE.r(),
-                        theme::SURFACE.g(),
-                        theme::SURFACE.b(),
-                        248,
-                    ))
-                    .stroke(egui::Stroke::new(1.0, theme::line_strong()))
-                    .corner_radius(egui::CornerRadius::same(14))
-                    .shadow(egui::Shadow {
-                        offset: [0, 4],
-                        blur: 12,
-                        spread: 0,
-                        color: Color32::from_black_alpha(76),
-                    })
-                    .inner_margin(Margin::ZERO)
-                    .show(ui, |ui| {
-                        nav::scope_trapped(ui, "app-details", |ui| self.details(ui, key));
-                    });
-                let pr = card_out.response.rect;
-                let phi = Rect::from_min_size(
-                    pr.min + vec2(14.0, 1.0),
-                    vec2((pr.width() - 28.0).max(0.0), 1.0),
-                );
-                ui.painter()
-                    .rect_filled(phi, 0.5, Color32::from_white_alpha(26));
+                self.draw_details_card(ui, key, "app-details", true);
             });
     }
 
@@ -392,16 +435,9 @@ impl DesktopState {
     }
 
     fn draw_input_stage_modal(&mut self, ctx: &egui::Context) {
-        let Some(mut stage) = self.modals.input_stage.take() else {
+        let Some(stage) = self.modals.input_stage.take() else {
             return;
         };
-        let key = stage.game_key.clone();
-        let mut o = self.settings.options(&key);
-        let count = usize::from(o.players.clamp(
-            2,
-            peerparty_rt::launch_types::SplitScreen::MAX_INSTANCES as u8,
-        ));
-        let names: Vec<String> = (0..count).map(|i| self.player_name(i as u32)).collect();
         let pads = self.nav.pads.devices();
         #[cfg(unix)]
         let stage_front =
@@ -417,29 +453,7 @@ impl DesktopState {
         let kbm = peerparty_input::input_hub::list_kbm_devices_with_wake(move || {
             kbm_ctx.request_repaint();
         });
-        let (closed, changed) = input_stage::show_modal(
-            ctx,
-            &mut stage,
-            &mut o,
-            &names,
-            &pads,
-            active_pad.as_ref(),
-            &kbm,
-        );
-        if changed {
-            self.settings.games.insert(key, o);
-            self.save_settings();
-        }
-        if closed {
-            if let Some(prev) = self.nav.saved_focus.take() {
-                ctx.memory_mut(|m| m.request_focus(prev));
-            } else if self.nav.pad_mode || widgets::nav_mode() {
-                self.nav.focus_configure = true;
-            }
-            ctx.request_repaint();
-        } else {
-            self.modals.input_stage = Some(stage);
-        }
+        self.run_input_stage_modal(ctx, stage, &pads, active_pad.as_ref(), &kbm, true);
     }
 
     fn finish_frame_haptics(&mut self, ctx: &egui::Context) {

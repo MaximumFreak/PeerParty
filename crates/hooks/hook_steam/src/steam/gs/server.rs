@@ -331,7 +331,7 @@ vmethod! {
         };
         let Some(user) = user else {
             let r = call_real!(this, "SendUserConnectAndAuthenticate", fn(u32, *const u8, u32, *mut u64) -> bool, false, ip, data, len, out);
-            crate::steam::obj::passed_on(this, "SendUserConnectAndAuthenticate", || format!("no LAN player at the client's address ({}); steam_api says {r}", peerparty_core::inet::redact::RedactedLanAddr::new(std::net::SocketAddr::from((std::net::Ipv4Addr::from(ip), 0)))));
+            crate::steam::obj::passed_on(this, "SendUserConnectAndAuthenticate", || format!("no LAN player at the client's address ({}); steam_api says {r}", peerparty_core::redact::RedactedLanAddr::new(std::net::SocketAddr::from((std::net::Ipv4Addr::from(ip), 0)))));
             return r;
         };
         if !out.is_null() {
@@ -660,7 +660,7 @@ crate::sys::ffi::ffi_fn! {
             // SAFETY: Forwards to the original `SteamGameServer_RunCallbacks`.
             unsafe { h.call() };
         }
-        let _ = std::panic::catch_unwind(crate::steam::lan::pump);
+        let _ = std::panic::catch_unwind(crate::steam::abi::pump);
         crate::steam::deliver_server();
     }
 }
@@ -690,7 +690,8 @@ pub(super) fn arm<T>(slot: &DetourSlot<T>, addr: usize, detour: T) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    slot.arm_at(addr, detour, "steam-gs", "detour")
+    // SAFETY: Callers pass a resolved Steam GameServer export address matching `T`.
+    unsafe { slot.arm_at(addr, detour, "steam-gs", "detour") }
 }
 
 /// The game server exports `attach` hooks.
@@ -757,7 +758,10 @@ pub fn attach(exports: &[Export]) -> Vec<usize> {
             };
             log!(
                 "steam-gs: {name}'s code is other exports' too ({}{more}): not hooked, since its hook would take their calls for its own; a game server it starts goes unseen by PeerParty",
-                others[..others.len().min(4)].join(", ")
+                others
+                    .get(..others.len().min(4))
+                    .unwrap_or(&others)
+                    .join(", ")
             );
         }
     }

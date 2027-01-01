@@ -32,12 +32,36 @@ fn meet(a: &Lan, b: &Lan) {
     );
 }
 
+struct ShutdownOnDrop<'a>(&'a Lan, &'a Lan);
+
+impl Drop for ShutdownOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.shutdown();
+        self.1.shutdown();
+    }
+}
+
+struct StopOnDrop {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 #[test]
 fn typed_ip_tcp_and_udp_cross_the_mesh() {
     let port = base_port(0);
     let game = format!("fwdtest:{}", std::process::id());
     let a = start(&game, port, "a");
     let b = start(&game, port, "b");
+    let _shutdown = ShutdownOnDrop(&a, &b);
     meet(&a, &b);
     let fa = Forwarder::new(a.clone(), None, quiet);
     let fb = Forwarder::new(b.clone(), None, quiet);
@@ -156,7 +180,10 @@ fn typed_ip_tcp_and_udp_cross_the_mesh() {
         }
         assert!(Instant::now() < deadline, "the datagram never arrived");
     };
-    assert_eq!(fb.udp_from(from), Some(SocketAddrV4::new(sa, pa)));
+    assert_eq!(
+        fb.udp_from(from),
+        Some(SocketAddrV4::new(fb.display_address_of(a.me()), pa))
+    );
     let reply_via = fb.udp_dest(SocketAddrV4::new(sa, pa), pb).unwrap();
     assert_eq!(reply_via, from, "replies should leave by the same alias");
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -187,6 +214,7 @@ fn a_connected_udp_socket_reaches_a_server_on_the_other_pc() {
     let game = format!("fwdtest-connected:{}", std::process::id());
     let a = start(&game, port, "a");
     let b = start(&game, port, "b");
+    let _shutdown = ShutdownOnDrop(&a, &b);
     meet(&a, &b);
     let fa = Forwarder::new(a.clone(), None, quiet);
     let fb = Forwarder::new(b.clone(), None, quiet);
@@ -212,6 +240,10 @@ fn a_connected_udp_socket_reaches_a_server_on_the_other_pc() {
             }
         }
     });
+    let mut echo_guard = StopOnDrop {
+        stop: stop.clone(),
+        handle: Some(echo),
+    };
 
     // A's game: bound, then connected where ipfwd's connect detour sends it.
     let client = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
@@ -248,9 +280,11 @@ fn a_connected_udp_socket_reaches_a_server_on_the_other_pc() {
             got += 1;
         }
     }
-    assert!(got >= 15, "only {got} of 20 answers came back");
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    echo.join().unwrap();
+    if let Some(handle) = echo_guard.handle.take() {
+        handle.join().unwrap();
+    }
+    assert!(got >= 15, "only {got} of 20 answers came back");
 }
 
 #[test]
@@ -259,6 +293,7 @@ fn tcp_peer_dest_of_and_forwarded_tcp_peer_map_both_sides() {
     let game = format!("fwdpeer:{}", std::process::id());
     let a = start(&game, port, "a");
     let b = start(&game, port, "b");
+    let _shutdown = ShutdownOnDrop(&a, &b);
     meet(&a, &b);
     let fa = Forwarder::new(a.clone(), None, quiet);
     let fb = Forwarder::new(b.clone(), None, quiet);

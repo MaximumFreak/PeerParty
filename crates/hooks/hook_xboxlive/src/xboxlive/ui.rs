@@ -27,7 +27,6 @@
 
 use peerparty_core::sync::traced::Mutex;
 use std::collections::{HashMap, VecDeque};
-use std::sync::OnceLock;
 
 use crate::sys::detour::DetourSlot;
 use crate::sys::win::LastErrorGuard;
@@ -36,7 +35,10 @@ use crate::log;
 use crate::sys::pe::Export;
 use crate::sys::win::module_of;
 
-type QueryApi = unsafe extern "system" fn(*const [u8; 16], *const [u8; 16], *mut usize) -> i32;
+use super::gdk_common::{
+    AsyncWork, E_FAIL, QUERY, QueryApi, SLOT_RUN, arm, done, guid, method, set_module, threading,
+};
+
 /// `XGameUiShowMultiplayerActivityGameInviteAsync(this, async, user)`.
 type ActivityInvite = unsafe extern "system" fn(usize, usize, usize) -> i32;
 /// `XGameUiShowSendGameInviteAsync(this, async, user, config, template, session, text, context)`.
@@ -44,17 +46,8 @@ type SendInvite =
     unsafe extern "system" fn(usize, usize, usize, usize, usize, usize, usize, usize) -> i32;
 /// The matching `...Result(this, async)`.
 type InviteResult = unsafe extern "system" fn(usize, usize) -> i32;
-pub(super) type AsyncWork = unsafe extern "system" fn(usize) -> i32;
 /// `XNetworkingVerifyServerCertificate(this, requestHandle, securityInformation)`.
 type VerifyCert = unsafe extern "system" fn(usize, usize, usize) -> i32;
-
-const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> [u8; 16] {
-    let (a, b, c) = (a.to_le_bytes(), b.to_le_bytes(), c.to_le_bytes());
-    [
-        a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], d[0], d[1], d[2], d[3], d[4], d[5], d[6],
-        d[7],
-    ]
-}
 
 const CLSID_UI: [u8; 16] = guid(
     0xdfcd4649,
@@ -102,34 +95,16 @@ const IID_XNETWORKING_2: [u8; 16] = guid(
     0x4658,
     [0xb5, 0xea, 0x44, 0x71, 0x3c, 0x7e, 0x83, 0xb3],
 );
-/// XThreadingImpl's class and interface share one GUID.
-const THREADING: [u8; 16] = guid(
-    0x073b7dcb,
-    0x1fcf,
-    0x4030,
-    [0x94, 0xbe, 0xe3, 0xc9, 0xeb, 0x62, 0x34, 0x28],
-);
-/// XUserImpl's class and base interface share one GUID; newer IXUserImpl interfaces extend it.
+/// XUserImpl's class and base interface share one GUID.
+/// Only hook the base IID because sibling XUser interfaces (e.g. `{CEF4FAC0-...}`)
+/// have distinct vtable layouts whose slots 20..28 point to unrelated functions inside
+/// `xgameruntime.dll`.
 const CLSID_XUSER: [u8; 16] = guid(
     0x01acd177,
     0x91f9,
     0x4763,
     [0xa3, 0x8e, 0xcc, 0xbb, 0x55, 0xce, 0x32, 0xe0],
 );
-const IID_XUSER_EXT: [[u8; 16]; 2] = [
-    guid(
-        0x26f3c674,
-        0xa2fe,
-        0x44fa,
-        [0xb6, 0xc4, 0xa3, 0x23, 0xbc, 0x94, 0xff, 0x53],
-    ),
-    guid(
-        0xcef4fac0,
-        0x7676,
-        0x4a94,
-        [0xa1, 0x19, 0x4c, 0x43, 0xf9, 0xeb, 0x5b, 0x74],
-    ),
-];
 
 // IXGameUiImpl: IUnknown's 3, then ShowMessageDialog Async/Result (3, 4), ShowSendGameInvite
 // Async/Result (5, 6), ... 27 methods in all; IXGameUiImpl2 starts at 30.
@@ -142,12 +117,9 @@ const SLOT_ACTIVITY_RESULT: usize = 31;
 // queries (8-13), then XNetworkingVerifyServerCertificate.
 const SLOT_VERIFY_CERT: usize = 14;
 const SLOT_GET_STATUS: usize = 3;
-pub(super) const SLOT_RUN: usize = 6;
-pub(super) const E_FAIL: i32 = 0x8000_4005_u32 as i32;
 const E_PENDING: i32 = 0x8000_000A_u32 as i32;
 const SEC_INFO_KEEP: usize = 4096;
 
-static QUERY: DetourSlot<QueryApi> = DetourSlot::new();
 static SEND: DetourSlot<SendInvite> = DetourSlot::new();
 static SEND_RESULT: DetourSlot<InviteResult> = DetourSlot::new();
 static ACTIVITY: DetourSlot<ActivityInvite> = DetourSlot::new();
@@ -196,10 +168,8 @@ impl<V> FifoMap<V> {
     }
 }
 
-/// Per-instance GDK UI module base and async-block tracking state.
+/// Per-instance GDK UI async-block tracking state.
 pub(crate) struct UiState {
-    /// xgameruntime.dll's base: every vtable entry hooked must point inside it.
-    module: OnceLock<usize>,
     /// The async blocks PeerParty finished, until the game asks for their result.
     ours: Mutex<FifoMap<()>>,
     /// Async blocks for `XNetworkingQuerySecurityInformationForUrl*` answered by PeerParty.
@@ -210,32 +180,16 @@ pub(crate) struct UiState {
     /// `Some(ptr)` when unique; `None` if a runtime reused the same token across registrations
     /// (kept alive until process exit to avoid freeing a still-active callback).
     hint_regs: Mutex<HashMap<u64, Option<usize>>>,
-    /// `HintReg` wrappers unregistered with `wait == 0`, kept until no callback is in flight
-    /// and a short grace period has passed so an already-dispatched callback cannot UAF.
-    deferred_hint_regs: Mutex<VecDeque<(usize, std::time::Instant)>>,
 }
-
-/// Grace window before freeing a `HintReg` unregistered with `wait == 0` and zero in-flight callbacks.
-pub(super) const HINT_REG_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl UiState {
     pub(crate) fn new() -> Self {
         Self {
-            module: OnceLock::new(),
             ours: Mutex::new("xboxlive.ui.ours", FifoMap::default()),
             sec_info: Mutex::new("xboxlive.ui.sec_info", FifoMap::default()),
             token_sig: Mutex::new("xboxlive.ui.token_sig", FifoMap::default()),
             hint_regs: Mutex::new("xboxlive.ui.hint_regs", HashMap::new()),
-            deferred_hint_regs: Mutex::new("xboxlive.ui.deferred_hint_regs", VecDeque::new()),
         }
-    }
-
-    pub(crate) fn set_module(&self, base: usize) {
-        let _ = self.module.set(base);
-    }
-
-    pub(crate) fn module(&self) -> Option<usize> {
-        self.module.get().copied()
     }
 
     pub(crate) fn mark_ours(&self, async_block: usize) {
@@ -306,31 +260,6 @@ impl UiState {
             _ => None,
         }
     }
-
-    pub(crate) fn defer_hint_reg(&self, ptr: usize, now: std::time::Instant) {
-        let mut deferred =
-            super::lock_sdk(&self.deferred_hint_regs, "xboxlive.ui.deferred_hint_regs");
-        deferred.push_back((ptr, now));
-    }
-
-    pub(crate) fn reap_hint_regs(
-        &self,
-        now: std::time::Instant,
-        can_free: impl Fn(usize) -> bool,
-    ) -> Vec<usize> {
-        let mut deferred =
-            super::lock_sdk(&self.deferred_hint_regs, "xboxlive.ui.deferred_hint_regs");
-        let mut freed = Vec::new();
-        deferred.retain(|&(ptr, retired_at)| {
-            if now.saturating_duration_since(retired_at) >= HINT_REG_GRACE && can_free(ptr) {
-                freed.push(ptr);
-                false
-            } else {
-                true
-            }
-        });
-        freed
-    }
 }
 
 /// xgameruntime.dll loaded (watch.rs).
@@ -339,52 +268,11 @@ pub fn attach(exports: &[Export]) -> usize {
         log!("xgameui QueryApiImpl not exported");
         return 0;
     };
-    super::state().ui.set_module(module_of(e.addr as usize));
+    set_module(module_of(e.addr as usize));
     // SAFETY: `e.addr` is the `QueryApiImpl` export address from `xgameruntime.dll`,
     // matching the `QueryApi` system ABI signature.
     let target: QueryApi = unsafe { std::mem::transmute(e.addr) };
     usize::from(arm(&QUERY, target, query as QueryApi, "QueryApiImpl"))
-}
-
-pub(super) fn arm<T>(slot: &DetourSlot<T>, target: T, detour: T, label: &str) -> bool
-where
-    T: retour::Function + Copy + Send + Sync + 'static,
-{
-    slot.try_arm(target, detour, "xgameui", label, true) == crate::sys::detour::Armed::Hooked
-}
-
-/// # Safety
-///
-/// `obj` must be a valid pointer to a COM-style interface pointer whose vtable has at
-/// least `i + 1` entries.
-unsafe fn slot(obj: usize, i: usize) -> usize {
-    // SAFETY: Per this function's contract, `obj` is a non-null, aligned pointer to a live
-    // COM-style object whose first word is a readable vtable pointer (or null).
-    let vtbl = unsafe { *(obj as *const *const usize) };
-    if vtbl.is_null() {
-        return 0;
-    }
-    // SAFETY: `vtbl` was checked non-null above, and per contract it points to an aligned,
-    // readable function-pointer table containing at least `i + 1` initialized entries.
-    unsafe { *vtbl.add(i) }
-}
-
-/// The method at `i`, if it's xgameruntime's (a sanity check on the slot numbers).
-///
-/// # Safety
-///
-/// `obj` must be a valid pointer to a COM-style interface pointer whose vtable has at
-/// least `i + 1` entries.
-pub(super) unsafe fn method(obj: usize, i: usize) -> Option<usize> {
-    // SAFETY: Forwarded precondition: `obj` is a valid aligned pointer to a COM-style
-    // interface object whose readable vtable contains at least `i + 1` entries.
-    let f = unsafe { slot(obj, i) };
-    (f != 0
-        && super::state()
-            .ui
-            .module()
-            .is_some_and(|m| m != 0 && module_of(f) == m))
-    .then_some(f)
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -431,10 +319,8 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: `obj` is a valid `IXNetworkingImpl*` interface returned by `QueryApiImpl`.
                 unsafe { super::gdk_net::hook_networking(obj) };
             }
-            if clsid_val == CLSID_XUSER
-                && obj != 0
+            if should_hook_xuser(clsid_val, iid_val, obj)
                 && !super::gdk_user::xuser_armed()
-                && (iid_val == CLSID_XUSER || IID_XUSER_EXT.contains(&iid_val))
                 && crate::xboxlive::wanted()
             {
                 // SAFETY: `obj` is a valid `IXUserImpl*` interface returned by `QueryApiImpl`.
@@ -502,7 +388,18 @@ crate::sys::ffi::ffi_fn! {
         let ours = {
             let _err = LastErrorGuard::new();
             if let Some(cert) = server_cert(request) {
-                let matched = crate::https::tls::is_peerparty(cert);
+                // SAFETY: `cert` is non-null and owned until `CertFreeCertificateContext` below;
+                // `pbCertEncoded` and `cbCertEncoded` are checked before forming the slice.
+                let matched = unsafe {
+                    let c = &*cert;
+                    if c.pbCertEncoded.is_null() || c.cbCertEncoded == 0 {
+                        false
+                    } else {
+                        let der =
+                            std::slice::from_raw_parts(c.pbCertEncoded, c.cbCertEncoded as usize);
+                        crate::https::tls::is_peerparty(der)
+                    }
+                };
                 // SAFETY: `cert` was returned by `WinHttpQueryOption(WINHTTP_OPTION_SERVER_CERT_CONTEXT)`
                 // and must be freed via `CertFreeCertificateContext`.
                 unsafe { windows_sys::Win32::Security::Cryptography::CertFreeCertificateContext(cert) };
@@ -583,43 +480,6 @@ unsafe fn hook_methods(obj: usize, extended: bool) {
     }
     if n > 0 {
         log!("xgameui: Xbox invite screens hooked ({n})");
-    }
-}
-
-/// Calls method `i` of the runtime's threading object.
-///
-/// # Safety
-///
-/// Must be called after `QUERY` is armed; `f` receives a valid `IXThreadingImpl` pointer
-/// that is released before returning.
-pub(super) unsafe fn threading<R>(f: impl FnOnce(usize) -> R) -> Option<R> {
-    let mut obj = 0usize;
-    // SAFETY: `THREADING` GUID pointers and `&mut obj` are valid for `QueryApiImpl`.
-    let hr = unsafe { QUERY.get()?.call(&THREADING, &THREADING, &mut obj) };
-    if hr < 0 || obj == 0 {
-        log!("xgameui: no XThreadingImpl ({hr:#x})");
-        return None;
-    }
-    struct ReleaseGuard(usize);
-    impl Drop for ReleaseGuard {
-        fn drop(&mut self) {
-            // SAFETY: `self.0` is a valid COM interface returned by `QueryApiImpl` with `Release` at slot 2.
-            if let Some(rel) = unsafe { method(self.0, 2) } {
-                // SAFETY: `method` verified slot 2 lies in `xgameruntime.dll` and matches `IUnknown::Release`.
-                let release: unsafe extern "system" fn(usize) -> u32 =
-                    unsafe { std::mem::transmute(rel) };
-                // SAFETY: Releases the reference acquired from `QueryApiImpl` above.
-                unsafe { release(self.0) };
-            }
-        }
-    }
-    let _guard = ReleaseGuard(obj);
-    Some(f(obj))
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn done(_async: usize) -> i32 {
-        0
     }
 }
 
@@ -731,9 +591,38 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// Only hook `XUserImpl` on its base IID (`CLSID_XUSER`) with a non-null interface pointer.
+/// Sibling XUser interfaces have different vtable layouts whose slots 20..28 point to
+/// unrelated functions in `xgameruntime.dll`.
+fn should_hook_xuser(clsid_val: [u8; 16], iid_val: [u8; 16], obj: usize) -> bool {
+    clsid_val == CLSID_XUSER && iid_val == CLSID_XUSER && obj != 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_hook_xuser_allows_only_base_clsid_iid_and_nonzero_obj() {
+        let sibling_ext_1 = guid(
+            0x26f3c674,
+            0xa2fe,
+            0x44fa,
+            [0xb6, 0xc4, 0xa3, 0x23, 0xbc, 0x94, 0xff, 0x53],
+        );
+        let sibling_ext_2 = guid(
+            0xcef4fac0,
+            0x7676,
+            0x4a94,
+            [0xa1, 0x19, 0x4c, 0x43, 0xf9, 0xeb, 0x5b, 0x74],
+        );
+        assert!(should_hook_xuser(CLSID_XUSER, CLSID_XUSER, 0x1234));
+        assert!(!should_hook_xuser(CLSID_XUSER, sibling_ext_1, 0x1234));
+        assert!(!should_hook_xuser(CLSID_XUSER, sibling_ext_2, 0x1234));
+        assert!(!should_hook_xuser(CLSID_XUSER, XNETWORKING, 0x1234));
+        assert!(!should_hook_xuser(XNETWORKING, CLSID_XUSER, 0x1234));
+        assert!(!should_hook_xuser(CLSID_XUSER, CLSID_XUSER, 0));
+    }
 
     #[test]
     fn sec_info_and_token_sig_evict_oldest_not_all() {

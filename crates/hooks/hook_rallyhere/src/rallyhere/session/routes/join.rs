@@ -96,18 +96,8 @@ impl Drop for Joining {
 /// A search on the LAN, waited for until `deadline`; empty when nobody answers.
 pub(crate) fn search(lan: &Lan, query: Query, deadline: Instant) -> Vec<Lobby> {
     let key = (lan.me(), lan.search(query));
-    let (m, cv) = &*WAITS;
-    let mut w = crate::sys::lock(m);
-    loop {
-        if let Some(r) = w.take_search(&key) {
-            return r;
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Vec::new();
-        }
-        w = w.wait_timeout(cv, left);
-    }
+    peerparty_hook_rt::util::baas::wait_until(&WAITS, deadline, |w| w.take_search(&key))
+        .unwrap_or_default()
 }
 
 /// The end of a join the LAN is running, waited for until `deadline`.
@@ -117,18 +107,8 @@ pub(in crate::rallyhere::session) fn wait_join(
     deadline: Instant,
 ) -> JoinResult {
     let key = (lan.me(), lobby.to_string());
-    let (m, cv) = &*WAITS;
-    let mut w = crate::sys::lock(m);
-    loop {
-        if let Some(r) = w.take_join(&key) {
-            return r;
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return JoinResult::TimedOut;
-        }
-        w = w.wait_timeout(cv, left);
-    }
+    peerparty_hook_rt::util::baas::wait_until(&WAITS, deadline, |w| w.take_join(&key))
+        .unwrap_or(JoinResult::TimedOut)
 }
 
 /// The leader's copy decides who joins (`Lan::set_join_check`): the session must be
@@ -144,7 +124,7 @@ pub(in crate::rallyhere::session) fn join_check(
         return Some(JoinResult::NotAllowed);
     }
     let want = match secret.trim() {
-        "" => s.teams[0].id,
+        "" => s.teams.first().map_or(0, |t| t.id),
         t => match t.parse::<i64>() {
             Ok(t) => t,
             Err(_) => return Some(JoinResult::WrongSecret),
@@ -284,9 +264,22 @@ pub fn join(world: &World, state: &Mutex<State>, id: &str, body: &Json) -> Reply
         }
         return join_error(result);
     }
+    // `JoinReply` can be processed before the owner's `Msg::State` snapshot arrives.
+    // Wait until our own member entry is present in the lobby before reading the session's
+    // teams and sending our member attributes; otherwise `lan.update` fails with
+    // `LobbyError::NotMember` and drops our player fields silently.
+    let state_deadline = deadline.max(Instant::now() + Duration::from_millis(500));
+    while !lan.lobby(&lobby_id).is_some_and(|l| l.member(me).is_some()) {
+        if Instant::now() >= state_deadline {
+            let _ = lan.leave(&lobby_id);
+            return join_error(JoinResult::TimedOut);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let team = requested_team.unwrap_or_else(|| {
         lan.lobby(&lobby_id)
-            .map_or(0, |l| Session::from_lobby(&l).teams[0].id)
+            .and_then(|l| Session::from_lobby(&l).teams.first().map(|t| t.id))
+            .unwrap_or(0)
     });
     let platform = crate::rallyhere::lock_sdk(state, "rallyhere.state").platform_name();
     let mine = PlayerFields {
@@ -299,9 +292,11 @@ pub fn join(world: &World, state: &Mutex<State>, id: &str, body: &Json) -> Reply
         ),
         joined: Some(now_iso()),
     };
-    let _ = told(lan, &lobby_id, Why::Other, || {
+    if let Err(e) = told(lan, &lobby_id, Why::Other, || {
         lan.update(&lobby_id, None, &mine.to_attrs(), &[])
-    });
+    }) {
+        log!("rallyhere: failed to publish player fields for session {lobby_id}: {e:?}");
+    }
     log!("rallyhere: joined session {lobby_id}");
     Reply::ok(Json::obj(vec![
         ("player_uuid", Json::str(player_uuid(me))),

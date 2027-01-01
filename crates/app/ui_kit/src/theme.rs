@@ -49,6 +49,26 @@ pub const WARN: Color32 = rgb(0xff, 0xbe, 0x55);
 /// Error/destructive status color.
 pub const BAD: Color32 = rgb(0xff, 0x70, 0x70);
 
+/// Distinct accent colors per player slot (scales seamlessly to 16 players).
+pub const PLAYER_COLORS: [Color32; 16] = [
+    Color32::from_rgb(82, 146, 255),  // P1: blue
+    Color32::from_rgb(52, 211, 153),  // P2: emerald
+    Color32::from_rgb(251, 191, 36),  // P3: amber
+    Color32::from_rgb(167, 139, 250), // P4: violet
+    Color32::from_rgb(244, 114, 182), // P5: pink
+    Color32::from_rgb(56, 189, 248),  // P6: sky
+    Color32::from_rgb(251, 146, 60),  // P7: orange
+    Color32::from_rgb(163, 230, 53),  // P8: lime
+    Color32::from_rgb(248, 113, 113), // P9: rose
+    Color32::from_rgb(45, 212, 191),  // P10: teal
+    Color32::from_rgb(192, 132, 252), // P11: purple
+    Color32::from_rgb(250, 204, 21),  // P12: yellow
+    Color32::from_rgb(129, 140, 248), // P13: indigo
+    Color32::from_rgb(74, 222, 128),  // P14: green
+    Color32::from_rgb(251, 113, 133), // P15: coral
+    Color32::from_rgb(34, 211, 238),  // P16: cyan
+];
+
 /// Hairlines: card borders and separators.
 pub fn line() -> Color32 {
     Color32::from_white_alpha(16)
@@ -119,8 +139,20 @@ pub fn have_icon_font() -> bool {
     ICON_FONT.load(Ordering::Relaxed)
 }
 
+const MAX_FONT_BYTES: u64 = 64 << 20;
+
 fn load(f: &crate::sys_fonts::FontFile) -> Option<egui::FontData> {
-    let bytes = std::fs::read(&f.path).ok()?;
+    use std::io::Read;
+    let file = std::fs::File::open(&f.path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_FONT_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(meta.len().min(MAX_FONT_BYTES) as usize);
+    file.take(MAX_FONT_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_FONT_BYTES {
+        return None;
+    }
     let mut d = egui::FontData::from_owned(bytes);
     d.index = f.index;
     Some(d)

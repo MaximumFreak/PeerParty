@@ -155,69 +155,27 @@ pub unsafe fn enumerate(
     let (status, written) = match kind {
         EnumKind::Empty => (ERROR_NO_MORE_FILES, 0u32),
         EnumKind::Presence { items, pos } => {
-            const ENTRY_SIZE: usize = 160;
-            let cap = (buf_len as usize) / ENTRY_SIZE;
-            if *pos < items.len() && (buf.is_null() || cap == 0) {
-                (ERROR_INSUFFICIENT_BUFFER, 0u32)
-            } else {
-                let mut n = 0usize;
-                if !buf.is_null() && cap > 0 {
-                    while *pos < items.len() && n < cap {
-                        let xuid = items[*pos];
-                        // SAFETY: `n < cap` guarantees `(n + 1) * ENTRY_SIZE <= buf_len`.
-                        let dst = unsafe { buf.add(n * ENTRY_SIZE) };
-                        // SAFETY: `dst` has `ENTRY_SIZE` writable bytes inside `buf`.
-                        unsafe {
-                            std::ptr::write_bytes(dst, 0, ENTRY_SIZE);
-                            dst.cast::<u64>().write_unaligned(xuid);
-                            dst.add(8)
-                                .cast::<u32>()
-                                .write_unaligned(0x0000_0001 | 0x0000_0002);
-                        }
-                        *pos += 1;
-                        n += 1;
-                    }
+            write_enum_entries(buf, buf_len, 160, items, pos, |dst, xuid| {
+                // SAFETY: `dst` has 160 writable bytes inside `buf`.
+                unsafe {
+                    dst.cast::<u64>().write_unaligned(*xuid);
+                    dst.add(8)
+                        .cast::<u32>()
+                        .write_unaligned(0x0000_0001 | 0x0000_0002);
                 }
-                let st = if n == 0 {
-                    ERROR_NO_MORE_FILES
-                } else {
-                    ERROR_SUCCESS
-                };
-                (st, u32::try_from(n).unwrap_or(u32::MAX))
-            }
+            })
         }
         EnumKind::Friends { items, pos } => {
-            const ENTRY_SIZE: usize = 200;
-            let cap = (buf_len as usize) / ENTRY_SIZE;
-            if *pos < items.len() && (buf.is_null() || cap == 0) {
-                (ERROR_INSUFFICIENT_BUFFER, 0u32)
-            } else {
-                let mut n = 0usize;
-                if !buf.is_null() && cap > 0 {
-                    while *pos < items.len() && n < cap {
-                        let (xuid, name) = &items[*pos];
-                        // SAFETY: `n < cap` guarantees `(n + 1) * ENTRY_SIZE <= buf_len`.
-                        let dst = unsafe { buf.add(n * ENTRY_SIZE) };
-                        // SAFETY: `dst` has `ENTRY_SIZE` writable bytes inside `buf`.
-                        unsafe {
-                            std::ptr::write_bytes(dst, 0, ENTRY_SIZE);
-                            dst.cast::<u64>().write_unaligned(*xuid);
-                            crate::sys::ffi::copy_cstr(dst.add(8), 16, name);
-                            dst.add(24)
-                                .cast::<u32>()
-                                .write_unaligned(0x0000_0001 | 0x0000_0002);
-                        }
-                        *pos += 1;
-                        n += 1;
-                    }
+            write_enum_entries(buf, buf_len, 200, items, pos, |dst, (xuid, name)| {
+                // SAFETY: `dst` has 200 writable bytes inside `buf`.
+                unsafe {
+                    dst.cast::<u64>().write_unaligned(*xuid);
+                    crate::sys::ffi::copy_cstr(dst.add(8), 16, name);
+                    dst.add(24)
+                        .cast::<u32>()
+                        .write_unaligned(0x0000_0001 | 0x0000_0002);
                 }
-                let st = if n == 0 {
-                    ERROR_NO_MORE_FILES
-                } else {
-                    ERROR_SUCCESS
-                };
-                (st, u32::try_from(n).unwrap_or(u32::MAX))
-            }
+            })
         }
     };
     drop(enums);
@@ -227,6 +185,41 @@ pub unsafe fn enumerate(
     }
     // SAFETY: Caller guarantees `overlapped` is null or a valid 28-byte `XOVERLAPPED`.
     unsafe { complete_overlapped(overlapped, status, written) }
+}
+
+fn write_enum_entries<T>(
+    buf: *mut u8,
+    buf_len: u32,
+    entry_size: usize,
+    items: &[T],
+    pos: &mut usize,
+    mut write_one: impl FnMut(*mut u8, &T),
+) -> (u32, u32) {
+    let cap = (buf_len as usize) / entry_size;
+    if *pos < items.len() && (buf.is_null() || cap == 0) {
+        return (ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    let mut n = 0usize;
+    if !buf.is_null() && cap > 0 {
+        while *pos < items.len() && n < cap {
+            let Some(item) = items.get(*pos) else {
+                break;
+            };
+            // SAFETY: `n < cap` guarantees `(n + 1) * entry_size <= buf_len`.
+            let dst = unsafe { buf.add(n * entry_size) };
+            // SAFETY: `dst` has `entry_size` writable bytes inside `buf`.
+            unsafe { std::ptr::write_bytes(dst, 0, entry_size) };
+            write_one(dst, item);
+            *pos += 1;
+            n += 1;
+        }
+    }
+    let st = if n == 0 {
+        ERROR_NO_MORE_FILES
+    } else {
+        ERROR_SUCCESS
+    };
+    (st, u32::try_from(n).unwrap_or(u32::MAX))
 }
 
 // --- Sessions (backed by PeerParty LAN lobbies) -----------------------------------------

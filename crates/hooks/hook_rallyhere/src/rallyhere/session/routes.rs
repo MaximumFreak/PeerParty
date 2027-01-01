@@ -272,7 +272,9 @@ pub fn patched(l: &Lobby, body: &Json) -> Lobby {
                     s.overrides.len() - 1
                 }
             };
-            let f = &mut s.overrides[i].1;
+            let Some((_, f)) = s.overrides.get_mut(i) else {
+                continue;
+            };
             f.team = Some(id);
             if let Some(st) = p
                 .get("status")

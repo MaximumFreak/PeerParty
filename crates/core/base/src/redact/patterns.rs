@@ -37,11 +37,22 @@ pub(super) fn is_path_token_start(s: &str, i: usize, allow_backslash: bool) -> b
     ) || (allow_backslash && prev == b'\\')
 }
 
-pub(super) fn is_path_or_file_uri_start(s: &str, i: usize) -> bool {
-    is_path_token_start(s, i, false)
-        || i.checked_sub(7)
-            .and_then(|start| s.as_bytes().get(start..i))
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"file://"))
+pub(super) fn is_path_or_file_uri_start(
+    s: &str,
+    i: usize,
+    check_file_uri: bool,
+    drive_prefix: bool,
+) -> bool {
+    let bytes = s.as_bytes();
+    let file_uri_start = check_file_uri
+        && i.checked_sub(7)
+            .and_then(|st| bytes.get(st..i))
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"file://"));
+    let file_uri_drive = drive_prefix
+        && i.checked_sub(8)
+            .and_then(|st| bytes.get(st..i))
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"file:///"));
+    is_path_token_start(s, i, drive_prefix) || file_uri_start || file_uri_drive
 }
 
 pub(super) fn rewrite_matches(
@@ -197,9 +208,11 @@ pub(super) fn scrub_bearer_tokens(s: &str) -> Option<String> {
     })
 }
 
-/// Replaces local IPC auth tokens in `tcp://<host>:<port>#<hex>` URIs.
+/// Replaces local IPC auth tokens in `tcp://<host>:<port>#<hex>` URIs and
+/// `tcp:<ip>:<port>:<hex>` environment strings.
 pub(super) fn scrub_ipc_tokens(s: &str) -> Option<String> {
-    if !s.as_bytes().contains(&b'#') {
+    let bytes = s.as_bytes();
+    if !bytes.contains(&b':') || !bytes.iter().any(|&c| c == b't' || c == b'T') {
         return None;
     }
     rewrite_matches(s, "<token>", |s, from| {
@@ -228,6 +241,47 @@ pub(super) fn scrub_ipc_tokens(s: &str) -> Option<String> {
                     }
                     i = end;
                     continue;
+                }
+            } else if starts_ci(b, i, b"tcp:") {
+                let addr_start = i + 4;
+                let colon_after_host = if b.get(addr_start) == Some(&b'[') {
+                    let mut p = addr_start + 1;
+                    while b
+                        .get(p)
+                        .is_some_and(|c| c.is_ascii_hexdigit() || matches!(*c, b':' | b'.'))
+                    {
+                        p += 1;
+                    }
+                    (b.get(p) == Some(&b']') && b.get(p + 1) == Some(&b':')).then_some(p + 1)
+                } else {
+                    let mut p = addr_start;
+                    while b.get(p).is_some_and(|c| c.is_ascii_digit() || *c == b'.') {
+                        p += 1;
+                    }
+                    (b.get(p) == Some(&b':')).then_some(p)
+                };
+                if let Some(colon1) = colon_after_host {
+                    let port_start = colon1 + 1;
+                    let mut port_end = port_start;
+                    while b.get(port_end).is_some_and(u8::is_ascii_digit) {
+                        port_end += 1;
+                    }
+                    if port_end > port_start
+                        && b.get(port_end) == Some(&b':')
+                        && s.get(addr_start..port_end)
+                            .is_some_and(|addr| addr.parse::<std::net::SocketAddr>().is_ok())
+                    {
+                        let tok_start = port_end + 1;
+                        let mut end = tok_start;
+                        while b.get(end).is_some_and(u8::is_ascii_hexdigit) {
+                            end += 1;
+                        }
+                        if (32..=128).contains(&(end - tok_start))
+                            && !b.get(end).is_some_and(u8::is_ascii_alphanumeric)
+                        {
+                            return Some((tok_start, end));
+                        }
+                    }
                 }
             }
             i += 1;
@@ -290,7 +344,7 @@ fn match_user_path_at(s: &str, i: usize) -> Option<(usize, usize)> {
         .checked_sub(7)
         .and_then(|st| b.get(st..i))
         .is_some_and(|p| p.eq_ignore_ascii_case(b"file://"));
-    let at_token_start = is_path_or_file_uri_start(s, i);
+    let at_token_start = is_path_or_file_uri_start(s, i, true, false);
 
     let (marker_len, is_home_slash) = if sep == b'\\' {
         // Backslash paths never appear in HTTP URLs: accept drive, NT device
@@ -305,15 +359,15 @@ fn match_user_path_at(s: &str, i: usize) -> Option<(usize, usize)> {
             .checked_sub(6)
             .and_then(|st| b.get(st..i).map(|p| (st, p)))
             .is_some_and(|(st, p)| {
-                matches!(p, [b'/', b'm', b'n', b't', b'/', c] if c.is_ascii_alphabetic())
-                    && is_path_or_file_uri_start(s, st)
+                p.get(..5).is_some_and(|m| m.eq_ignore_ascii_case(b"/mnt/"))
+                    && p.get(5).is_some_and(u8::is_ascii_alphabetic)
+                    && is_path_or_file_uri_start(s, st, true, false)
             });
-        let preceded_by_var_or_host = i
-            .checked_sub(4)
-            .is_some_and(|st| b.get(st..i) == Some(b"/var") && is_path_or_file_uri_start(s, st))
-            || i.checked_sub(9).is_some_and(|st| {
-                b.get(st..i) == Some(b"/run/host") && is_path_or_file_uri_start(s, st)
-            });
+        let preceded_by_var_or_host = i.checked_sub(4).is_some_and(|st| {
+            b.get(st..i) == Some(b"/var") && is_path_or_file_uri_start(s, st, true, false)
+        }) || i.checked_sub(9).is_some_and(|st| {
+            b.get(st..i) == Some(b"/run/host") && is_path_or_file_uri_start(s, st, true, false)
+        });
         if preceded_by_drive || preceded_by_wsl_mnt {
             (match_user_marker_ci(b, after_lead)?, false)
         } else if preceded_by_var_or_host {

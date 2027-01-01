@@ -148,10 +148,11 @@ impl Blitter {
                     // SAFETY: `dst_ptr` maps a `w * h * p.bpp` staging buffer and `src.len() >= total`.
                     unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst_ptr, total) };
                 } else if h > 0 {
-                    if (h - 1)
-                        .checked_mul(stride)
-                        .and_then(|o| o.checked_add(row))
-                        .is_none()
+                    if stride < row
+                        || (h - 1)
+                            .checked_mul(stride)
+                            .and_then(|o| o.checked_add(row))
+                            .is_none()
                     {
                         return false;
                     }
@@ -778,8 +779,11 @@ impl Blitter {
             }
             PartialPlan::SkipPass => return,
         };
+        if self.gfx.is_none() {
+            return;
+        }
         // SAFETY: Command buffer `cmd` is currently recording; `pass_target` handles and `render_area` are valid for this render pass.
-        unsafe {
+        let end_pass = unsafe {
             // 3. Transition target into COLOR_ATTACHMENT_OPTIMAL and run one render pass.
             let to_att = image_barrier(
                 pass_target.target,
@@ -793,6 +797,7 @@ impl Blitter {
             let Some(g) = self.gfx.as_ref() else {
                 return;
             };
+            let end_pass = g.f.end_pass;
             let clear = [0.0f32, 0.0, 0.0, 1.0];
             let pb = PassBegin {
                 s_type: 43,
@@ -812,7 +817,8 @@ impl Blitter {
             if let Some((ov_set, ov)) = ov_draw {
                 Self::record_gpu_overlay_draw(cmd, g, pass_target, ov_set, ov);
             }
-        }
+            end_pass
+        };
         if egui_ready {
             self.record_egui_draw(
                 cmd,
@@ -824,10 +830,7 @@ impl Blitter {
         }
         // SAFETY: Matches the active render pass begun above on `cmd` and transitions `pass_target.target` to `final_layout`.
         unsafe {
-            let Some(g) = self.gfx.as_ref() else {
-                return;
-            };
-            (g.f.end_pass)(cmd);
+            end_pass(cmd);
 
             // 4. Transition target out to `final_layout` (PRESENT_SRC or TRANSFER_SRC).
             let (dst_stage, dst_acc) = if pass_target.final_layout == PRESENT_SRC {

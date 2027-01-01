@@ -71,22 +71,23 @@ impl std::fmt::Write for StackFmtBuf {
     }
 }
 
+fn fmt_tagged(buf: &StackFmtBuf, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    let [m0, m1, m2, ..] = crate::mac16(key(), &[buf.as_bytes()]);
+    write!(f, "peer-{m0:02x}{m1:02x}{m2:02x}")
+}
+
 fn fmt_addr(a: SocketAddr, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     if debug() {
         return write!(f, "{a}");
     }
-    let buf = StackFmtBuf::fmt_addr(a);
-    let [m0, m1, m2, ..] = crate::mac16(key(), &[buf.as_bytes()]);
-    write!(f, "peer-{m0:02x}{m1:02x}{m2:02x}")
+    fmt_tagged(&StackFmtBuf::fmt_addr(a), f)
 }
 
 fn fmt_ip(ip: IpAddr, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     if debug() {
         return write!(f, "{ip}");
     }
-    let buf = StackFmtBuf::fmt_ip(ip);
-    let [m0, m1, m2, ..] = crate::mac16(key(), &[buf.as_bytes()]);
-    write!(f, "peer-{m0:02x}{m1:02x}{m2:02x}")
+    fmt_tagged(&StackFmtBuf::fmt_ip(ip), f)
 }
 
 fn fmt_own(a: SocketAddr, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -120,16 +121,6 @@ impl RedactedIp {
 
     /// Returns the underlying IP address for networking operations.
     pub const fn get(self) -> IpAddr {
-        self.0
-    }
-
-    /// Returns the underlying IP address explicitly for networking operations.
-    pub const fn raw(&self) -> IpAddr {
-        self.0
-    }
-
-    /// Returns the underlying IP address for networking operations.
-    pub const fn into_inner(self) -> IpAddr {
         self.0
     }
 }
@@ -179,21 +170,6 @@ macro_rules! define_redacted_addr {
 
             /// Returns the underlying socket address for networking operations.
             pub const fn get(self) -> SocketAddr {
-                self.0
-            }
-
-            /// Returns the underlying socket address explicitly for networking operations.
-            pub const fn raw(&self) -> SocketAddr {
-                self.0
-            }
-
-            /// Returns the underlying socket address for networking operations.
-            pub const fn into_inner(self) -> SocketAddr {
-                self.0
-            }
-
-            /// Returns the underlying socket address for networking operations.
-            pub const fn addr(self) -> SocketAddr {
                 self.0
             }
 

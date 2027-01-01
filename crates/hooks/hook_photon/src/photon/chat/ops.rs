@@ -191,7 +191,8 @@ impl Chat {
             let ok_single = results == [true];
             let extra = if names.len() == 1
                 && ok_single
-                && let Some(ch) = self.channel(app, &names[0])
+                && let Some(first) = names.first()
+                && let Some(ch) = self.channel(app, first)
                 && (ch.publish_subscribers || !ch.props.is_empty())
             {
                 let props = props_value(ch);
@@ -229,29 +230,8 @@ impl Chat {
             .and_then(Value::as_strs)
             .unwrap_or_default();
         for name in &names {
-            if let Some(ch) = self.channels.get_mut(app).and_then(|m| m.get_mut(name))
-                && ch.subscribers.remove(&conn)
-                && ch.publish_subscribers
-            {
-                let still_in = ch.subscribers.iter().any(|s| {
-                    self.users
-                        .get(s)
-                        .is_some_and(|x| x.app == app && x.id == me)
-                });
-                if !still_in {
-                    for s in &ch.subscribers {
-                        out.push((
-                            *s,
-                            event(
-                                ev::USER_UNSUBSCRIBED,
-                                vec![
-                                    (key::CHANNEL, Value::Str(name.clone())),
-                                    (key::USER_ID, Value::Str(me.to_string())),
-                                ],
-                            ),
-                        ));
-                    }
-                }
+            if let Some(ch) = self.channels.get_mut(app).and_then(|m| m.get_mut(name)) {
+                Self::remove_and_notify(ch, conn, &self.users, app, me, name, out);
             }
         }
         self.prune_empty_channels();
@@ -361,7 +341,9 @@ impl Chat {
                 }
             }
         }
-        let u = &self.users[&conn];
+        let Some(u) = self.users.get(&conn) else {
+            return -3;
+        };
         let e = Self::status_event(u, status, message.as_ref());
         for w in self.watchers(app, me) {
             out.push((w, e.clone()));
@@ -384,8 +366,9 @@ impl Chat {
         }
         // Friends already online say so at once; offline friends report OFFLINE (0).
         for f in &friends {
-            if let Some(c) = self.conns_of(app, f).first() {
-                let fu = &self.users[c];
+            if let Some(c) = self.conns_of(app, f).first()
+                && let Some(fu) = self.users.get(c)
+            {
                 out.push((conn, Self::status_event(fu, fu.status, fu.message.as_ref())));
             } else {
                 out.push((

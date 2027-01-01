@@ -23,9 +23,7 @@ on:
         type: string
         default: ""
 
-permissions:
-  contents: read
-  packages: read
+permissions: {}
 
 env:
   CARGO_INCREMENTAL: "0"
@@ -39,12 +37,21 @@ jobs:
     name: Validate Release Tag
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
       make_latest: ${{ steps.meta.outputs.make_latest }}
       title: ${{ steps.meta.outputs.title }}
     steps:
+      - name: Check out Cargo.toml
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: Cargo.toml
+          sparse-checkout-cone-mode: false
+
       - name: Resolve and validate release tag
         id: meta
         shell: bash
@@ -66,6 +73,21 @@ jobs:
           if [ -n "$tag" ]; then
             if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([\-+][0-9A-Za-z.\-]+)?$ ]]; then
               echo "Invalid release tag '$tag'. Use SemVer like v2.0.0, v2.0.0-alpha.1, or v2.0.0-beta.1." >&2
+              exit 1
+            fi
+            normalized_tag="${tag#v}"
+            cargo_ver="$(python3 - << 'EOF'
+          import pathlib, sys, tomllib
+
+          data = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
+          ver = data.get("workspace", {}).get("package", {}).get("version")
+          if not isinstance(ver, str) or not ver.strip():
+              sys.exit("Missing [workspace.package].version in Cargo.toml")
+          print(ver.strip())
+          EOF
+            )"
+            if [ "$normalized_tag" != "$cargo_ver" ]; then
+              echo "Release tag '$tag' (normalized '$normalized_tag') does not match Cargo.toml [workspace.package].version '$cargo_ver'." >&2
               exit 1
             fi
             if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
@@ -105,15 +127,61 @@ jobs:
             echo "title=$title"
           } >> "$GITHUB_OUTPUT"
 
+  deny:
+    name: Supply Chain Check (cargo-deny)
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-deny
+        uses: ./.github/actions/install-cached-tool
+        with:
+          tool: cargo-deny@0.22.3
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
+
+      - name: Run cargo-deny on workspace and fuzz
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo-deny --log-level warn --manifest-path ./Cargo.toml --locked check licenses bans sources advisories
+          # fuzz/deny.toml mirrors root deny.toml, adds NCSA strictly for libfuzzer-sys,
+          # and skips the fuzz-only windows-link@0.2.1 / windows-sys@0.61.2 duplicates pulled via rustix 1.1.7.
+          cargo-deny --log-level warn --manifest-path fuzz/Cargo.toml --config fuzz/deny.toml --locked check advisories bans licenses sources
+
+      - name: Setup pinned Linux Rust toolchain
+        uses: ./.github/actions/setup-rust-linux
+        with:
+          set-minimal-profile: "true"
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
+
+      - name: Run notices and hygiene checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/check_notices.py --strict-metadata --allow-network
+          python3 tools/hygiene_check.py
+
   test-windows:
     name: Release Windows Tests
     needs: prepare
     runs-on: windows-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Rust (Windows, i686)
         uses: ./.github/actions/setup-rust-win
@@ -126,26 +194,10 @@ jobs:
           shared-key: release-win-dev-workspace
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
 
-      - name: Restore cargo-nextest
-        id: nextest_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest.exe
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
-
       - name: Install cargo-nextest
-        if: steps.nextest_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: ./.github/actions/install-nextest
         with:
-          tool: nextest@0.9.154
-
-      - name: Save cargo-nextest
-        if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && steps.nextest_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest.exe
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
 
       - name: Run workspace tests
         shell: pwsh
@@ -182,6 +234,8 @@ jobs:
     needs: prepare
     runs-on: windows-latest
     timeout-minutes: 25
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -190,6 +244,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Rust (Windows, ${{ matrix.arch }})
         uses: ./.github/actions/setup-rust-win
@@ -221,6 +277,8 @@ jobs:
     needs: [prepare, build-hook]
     runs-on: windows-latest
     timeout-minutes: 25
+    permissions:
+      contents: read
     outputs:
       sha256: ${{ steps.verify.outputs.sha256 }}
 
@@ -229,6 +287,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Download shipping hook DLLs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -256,6 +315,7 @@ jobs:
         uses: ./.github/actions/build-win-app
         with:
           profile: release
+          strict-warnings: "true"
 
       - name: Verify embedded hooks, static CRT, and DLL search safety
         id: verify
@@ -266,35 +326,13 @@ jobs:
           dist-dir: dist-win
 
       - name: Summarize and check Windows binary sizes
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $files = @(
-            @{ Label = "peerparty.exe"; Path = "target/release/peerparty.exe"; MaxBytes = 83886080 },
-            @{ Label = "peerparty_hook64.dll"; Path = "hook-dlls/peerparty_hook64.dll"; MaxBytes = 33554432 },
-            @{ Label = "peerparty_hook32.dll"; Path = "hook-dlls/peerparty_hook32.dll"; MaxBytes = 25165824 }
-          )
-          $lines = @("### Windows Binary Sizes (Release)", "", "| Artifact | Bytes | MiB | Budget MiB |", "| --- | ---: | ---: | ---: |")
-          $failures = @()
-          foreach ($f in $files) {
-            $budgetMib = [Math]::Round($f.MaxBytes / 1MB, 2)
-            if (Test-Path -LiteralPath $f.Path) {
-              $bytes = (Get-Item -LiteralPath $f.Path).Length
-              $mib = [Math]::Round($bytes / 1MB, 2)
-              $lines += "| ``$($f.Label)`` | $bytes | $mib | $budgetMib |"
-              if ($bytes -gt $f.MaxBytes) {
-                $failures += "$($f.Label) exceeded budget: $bytes > $($f.MaxBytes) bytes ($mib > $budgetMib MiB)"
-              }
-            } else {
-              $lines += "| ``$($f.Label)`` | _(not found)_ | - | $budgetMib |"
-              $failures += "$($f.Label) not found at $($f.Path)"
-            }
-          }
-          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-          $lines | ForEach-Object { Write-Host $_ }
-          if ($failures.Count -gt 0) {
-            throw ("Binary size budget exceeded:`n" + ($failures -join "`n"))
-          }
+        uses: ./.github/actions/check-binary-sizes
+        with:
+          title: "Windows Binary Sizes (Release)"
+          entries: |
+            peerparty.exe|target/release/peerparty.exe|83886080
+            peerparty_hook64.dll|hook-dlls/peerparty_hook64.dll|33554432
+            peerparty_hook32.dll|hook-dlls/peerparty_hook32.dll|25165824
 
       - name: Run headless Windows runtime probes on shipping binary
         uses: ./.github/actions/run-win-probes
@@ -309,6 +347,8 @@ jobs:
           target: x86_64-pc-windows-msvc
           profile: release
           artifacts: peerparty.exe=${{ steps.verify.outputs.sha256 }}
+          extra-artifacts-dir: hook-dlls
+          require_extra_artifacts: "true"
 
       - name: Upload Windows release binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -318,12 +358,34 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  test-linux:
-    name: Release Linux Tests
+  verify-ci-image:
+    name: Verify Linux CI Image Signature (Cosign)
     needs: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify Linux CI image signature with Cosign
+        uses: ./.github/actions/verify-ci-image
+        with:
+          image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
+
+  test-linux:
+    name: Release Linux Tests
+    needs: [prepare, verify-ci-image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     container:
-      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:fd8f06adbb7e8133a0823a10707bc88b8f19ef777033ca31f008b9843f5ba138
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -332,6 +394,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -362,14 +426,27 @@ jobs:
             echo "No Linux-testable workspace crates discovered" >&2
             exit 1
           fi
+          cargo clippy --locked --no-deps --all-targets "${ARGS[@]}" -- -D warnings -D dead_code -D unused_imports
           cargo nextest run --profile ci --locked "${ARGS[@]}"
+          read -ra PKG_LIST <<< "$PKGS_OUT"
+          DOCTEST_PKGS="$(python3 tools/workspace_graph.py doctest-crates "${PKG_LIST[@]}")"
+          DOCTEST_ARGS=()
+          for pkg in $DOCTEST_PKGS; do
+            DOCTEST_ARGS+=(-p "$pkg")
+          done
+          if [ "${#DOCTEST_ARGS[@]}" -gt 0 ]; then
+            cargo test --doc --locked "${DOCTEST_ARGS[@]}"
+          fi
 
   build-linux:
     name: Build Linux / SteamOS (peerparty)
-    needs: prepare
+    needs: [prepare, verify-ci-image]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     container:
-      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:fd8f06adbb7e8133a0823a10707bc88b8f19ef777033ca31f008b9843f5ba138
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -380,6 +457,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -394,41 +472,19 @@ jobs:
         uses: ./.github/actions/build-linux-app
         with:
           profile: release
+          strict-warnings: "true"
           icon-out: linux-out/peerparty.png
           vk-layer-out-dir: linux-out
           copy-app-to: linux-out/peerparty
 
       - name: Summarize and check Linux binary sizes
-        run: |
-          python3 - << 'EOF'
-          import os, pathlib, sys
-          items = [
-              ("peerparty", pathlib.Path("linux-out/peerparty"), 64 * 1024 * 1024),
-              ("libpeerparty_vk_layer.so", pathlib.Path("linux-out/libpeerparty_vk_layer.so"), 10 * 1024 * 1024),
-              ("libpeerparty_vk_layer32.so", pathlib.Path("linux-out/libpeerparty_vk_layer32.so"), 10 * 1024 * 1024),
-          ]
-          lines = ["### Linux Binary Sizes (Release)", "", "| Artifact | Bytes | MiB | Budget MiB |", "| --- | ---: | ---: | ---: |"]
-          failures = []
-          for label, p, max_bytes in items:
-              budget_mib = max_bytes / (1024 * 1024)
-              if p.is_file():
-                  size = p.stat().st_size
-                  mib = size / (1024 * 1024)
-                  lines.append(f"| `{label}` | {size} | {mib:.2f} | {budget_mib:.2f} |")
-                  if size > max_bytes:
-                      failures.append(f"{label} exceeded budget: {size} > {max_bytes} bytes ({mib:.2f} > {budget_mib:.2f} MiB)")
-              else:
-                  lines.append(f"| `{label}` | _(not found)_ | - | {budget_mib:.2f} |")
-                  failures.append(f"{label} not found at {p}")
-          text = "\n".join(lines) + "\n"
-          print(text)
-          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-          if summary_path:
-              with open(summary_path, "a", encoding="utf-8") as fh:
-                  fh.write(text)
-          if failures:
-              sys.exit("Binary size budget exceeded:\n" + "\n".join(failures))
-          EOF
+        uses: ./.github/actions/check-binary-sizes
+        with:
+          title: "Linux Binary Sizes (Release)"
+          entries: |
+            peerparty|linux-out/peerparty|67108864
+            libpeerparty_vk_layer.so|linux-out/libpeerparty_vk_layer.so|10485760
+            libpeerparty_vk_layer32.so|linux-out/libpeerparty_vk_layer32.so|10485760
 
       - name: Run headless Linux runtime and Vulkan layer probes on shipping binary
         shell: bash
@@ -454,6 +510,8 @@ jobs:
           target: x86_64-unknown-linux-gnu
           profile: release
           artifacts: peerparty=${{ steps.linux_sha.outputs.sha256 }}
+          extra-artifacts-dir: linux-out
+          require_extra_artifacts: "true"
 
       - name: Upload Linux release binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -465,7 +523,7 @@ jobs:
 
   publish:
     name: Package & Publish GitHub Release
-    needs: [prepare, test-windows, test-linux, build-windows, build-linux]
+    needs: [prepare, deny, test-windows, test-linux, build-windows, build-linux]
     if: needs.prepare.outputs.tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -477,6 +535,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Download Windows artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -495,30 +555,29 @@ jobs:
         uses: ./.github/actions/package-appimage
 
       - name: Check Linux AppImage size budget
+        uses: ./.github/actions/check-binary-sizes
+        with:
+          title: "Linux AppImage Size (Release)"
+          entries: |
+            PeerParty-Linux-SteamOS.AppImage|release-assets/PeerParty-Linux-SteamOS.AppImage|134217728
+
+      - name: Stage SBOMs, THIRD-PARTY-NOTICES.md, and SHA256SUMS for attestation and signing
+        shell: bash
         run: |
-          python3 - << 'EOF'
-          import os, pathlib, sys
-          p = pathlib.Path("release-assets/PeerParty-Linux-SteamOS.AppImage")
-          max_bytes = 128 * 1024 * 1024
-          budget_mib = max_bytes / (1024 * 1024)
-          if not p.is_file():
-              sys.exit(f"AppImage not found at {p}")
-          size = p.stat().st_size
-          mib = size / (1024 * 1024)
-          text = (
-              "### Linux AppImage Size (Release)\n\n"
-              "| Artifact | Bytes | MiB | Budget MiB |\n"
-              "| --- | ---: | ---: | ---: |\n"
-              f"| `{p.name}` | {size} | {mib:.2f} | {budget_mib:.2f} |\n"
-          )
-          print(text)
-          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-          if summary_path:
-              with open(summary_path, "a", encoding="utf-8") as fh:
-                  fh.write(text)
-          if size > max_bytes:
-              sys.exit(f"{p.name} exceeded budget: {size} > {max_bytes} bytes ({mib:.2f} > {budget_mib:.2f} MiB)")
-          EOF
+          set -euo pipefail
+          cp linux-bin/peerparty-linux-sbom.cdx.json release-assets/peerparty-linux-sbom.cdx.json
+          cp THIRD-PARTY-NOTICES.md release-assets/THIRD-PARTY-NOTICES.md
+          cat \
+            release-assets/peerparty.exe.sha256 \
+            release-assets/PeerParty-Linux-SteamOS.AppImage.sha256 \
+            > release-assets/SHA256SUMS
+          (
+            cd release-assets
+            sha256sum \
+              peerparty-windows-sbom.cdx.json \
+              peerparty-linux-sbom.cdx.json \
+              THIRD-PARTY-NOTICES.md
+          ) >> release-assets/SHA256SUMS
 
       - name: Generate build provenance attestations
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
@@ -526,9 +585,32 @@ jobs:
           subject-path: |
             release-assets/peerparty.exe
             release-assets/PeerParty-Linux-SteamOS.AppImage
+            release-assets/peerparty-windows-sbom.cdx.json
+            release-assets/peerparty-linux-sbom.cdx.json
+            release-assets/THIRD-PARTY-NOTICES.md
+            release-assets/SHA256SUMS
 
-      - name: Generate SHA256SUMS and sign release assets with Cosign (keyless)
+      - name: Verify SHA256SUMS and sign release assets with Cosign
         uses: ./.github/actions/sign-release-assets
+        with:
+          assets-dir: release-assets
+
+      - name: Archive SBOMs, notices, and Cosign signature bundles
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-compliance-and-signatures
+          path: |
+            release-assets/peerparty.exe.bundle
+            release-assets/PeerParty-Linux-SteamOS.AppImage.bundle
+            release-assets/peerparty-windows-sbom.cdx.json
+            release-assets/peerparty-windows-sbom.cdx.json.bundle
+            release-assets/peerparty-linux-sbom.cdx.json
+            release-assets/peerparty-linux-sbom.cdx.json.bundle
+            release-assets/THIRD-PARTY-NOTICES.md
+            release-assets/THIRD-PARTY-NOTICES.md.bundle
+            release-assets/SHA256SUMS.bundle
+          retention-days: 90
+          if-no-files-found: error
 
       - name: Publish GitHub Release
         env:
@@ -545,23 +627,32 @@ jobs:
           TITLE="${CUSTOM_TITLE:-PeerParty $VERSION}"
           # shellcheck disable=SC2016
           NOTES=$(printf 'SHA-256 checksums:\n- `peerparty.exe`: `%s`\n- `PeerParty-Linux-SteamOS.AppImage`: `%s`\n' "$WIN_SHA" "$LINUX_SHA")
+          # GitHub caps release bodies at 125,000 chars; large releases with
+          # --generate-notes fail with HTTP 422. Pre-generate via the API and
+          # fall back to a concise compare link when it would exceed the cap.
+          GEN_NOTES="$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="$TAG" \
+            -f target_commitish="$TARGET_SHA" \
+            --jq '.body // ""' 2>/dev/null || true)"
+          if [ -n "$GEN_NOTES" ] && [ $(( ${#NOTES} + ${#GEN_NOTES} + 2 )) -le 120000 ]; then
+            NOTES=$(printf '%s\n\n%s\n' "$NOTES" "$GEN_NOTES")
+          else
+            PREV_TAG="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name // ""' 2>/dev/null || true)"
+            if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "$TAG" ]; then
+              NOTES=$(printf '%s\n\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' "$NOTES" "$GITHUB_REPOSITORY" "$PREV_TAG" "$TAG")
+            fi
+          fi
+          NOTES_FILE="$(mktemp)"
+          trap 'rm -f "$NOTES_FILE"' EXIT
+          printf '%s' "$NOTES" > "$NOTES_FILE"
           ARGS=(
             release create "$TAG"
             release-assets/peerparty.exe
-            release-assets/peerparty.exe.sha256
-            release-assets/peerparty.exe.bundle
-            release-assets/peerparty-windows-sbom.cdx.json
             release-assets/PeerParty-Linux-SteamOS.AppImage
-            release-assets/PeerParty-Linux-SteamOS.AppImage.sha256
-            release-assets/PeerParty-Linux-SteamOS.AppImage.bundle
             release-assets/SHA256SUMS
-            release-assets/SHA256SUMS.bundle
-            linux-bin/peerparty-linux-sbom.cdx.json
-            THIRD-PARTY-NOTICES.md
             --target "$TARGET_SHA"
             --title "$TITLE"
-            --generate-notes
-            --notes "$NOTES"
+            --notes-file "$NOTES_FILE"
           )
           if [ "$PRERELEASE" = "true" ]; then
             ARGS+=(--prerelease)

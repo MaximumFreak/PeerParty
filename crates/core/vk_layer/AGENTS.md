@@ -27,4 +27,4 @@ Native Linux Vulkan implicit capture layer (`libpeerparty_vk_layer.so`) for zero
 ## Verification
 - Linux CI builds and runs `tests/linux_runtime_probe.py --vk-layer target/debug/libpeerparty_vk_layer.so` under Lavapipe.
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_vk_layer -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_vk_layer`
+- `cargo nextest run --profile ci --locked -p peerparty_vk_layer`

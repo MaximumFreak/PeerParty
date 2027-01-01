@@ -15,6 +15,7 @@ pub(crate) mod lobby;
 pub(crate) mod rollback;
 pub(crate) mod social;
 pub mod ws;
+mod ws_hub;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -66,6 +67,10 @@ pub fn wanted() -> bool {
     }
 }
 
+fn ensure_lobby_callbacks() {
+    ws_hub::register_lobby_callbacks(lobby::on_invite_packet, lobby::on_lan_lobby_updated);
+}
+
 /// Redirects WB Games Hydra hosts to PeerParty's local loopback HTTPS/WSS server.
 pub fn redirect(host: &str) -> Option<String> {
     if !crate::net::enabled()
@@ -77,6 +82,7 @@ pub fn redirect(host: &str) -> Option<String> {
         return None;
     }
     let ip = crate::https::server()?;
+    ensure_lobby_callbacks();
     ws::ensure_pump_started();
     if !ACTIVE.swap(true, Ordering::AcqRel) {
         crate::log!("hydra stand-in active on {ip} (host {host})");
@@ -186,6 +192,7 @@ fn dispatch(method: &str, path: &str, host: &str, body: &Json, allow_batch: bool
 
 /// Top-level HTTPS/HTTP request handler for WB Games Hydra endpoints.
 pub fn handle(req: &Request) -> HttpResponse {
+    ensure_lobby_callbacks();
     ws::ensure_pump_started();
     let method = effective_method(req);
     let host = req.header("host").unwrap_or("wb-hydra.wbgames.com");
@@ -334,6 +341,19 @@ mod tests {
                 resp.status
             );
         }
+    }
+
+    #[test]
+    fn handle_registers_lobby_callbacks_without_redirect() {
+        let req = Request {
+            method: "GET".into(),
+            path: "/accounts/me".into(),
+            headers: vec![("Host".into(), "wb-hydra.wbgames.com".into())],
+            body: Vec::new(),
+        };
+        let resp = handle(&req);
+        assert_eq!(resp.status, 200);
+        assert!(ws_hub::lobby_callbacks_registered());
     }
 
     #[test]

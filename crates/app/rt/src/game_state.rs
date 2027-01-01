@@ -58,8 +58,9 @@ pub struct GameState {
     pub me_slot: u32,
     /// This copy's own routable private / virtual LAN IP (never a public internet address).
     pub me_ip: String,
-    /// Single-copy internet stand-in (`198.18/15`) friends over the internet type to reach us
-    /// (empty in virtual LAN mode, where `me_ip` in `10.240/12` works for everyone).
+    /// Single-copy internet stand-in (`10.240/12` by default, or `198.18/15` on overlap
+    /// fallback) friends over the internet type to reach us (empty in virtual LAN mode,
+    /// where `me_ip` in `10.240/12` works for everyone).
     pub me_stand_in: String,
     /// True when started in Official Servers mode (PeerParty's SDK networking is off).
     pub official_servers: bool,
@@ -299,7 +300,7 @@ fn parse_ipv4_quad(b: &[u8], i: usize) -> Option<(std::net::Ipv4Addr, usize)> {
 }
 
 /// Another player or dedicated server discovered for the current game.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Peer {
     /// Peer identifier hex string.
     pub id: String,
@@ -324,12 +325,81 @@ pub struct Peer {
     pub fp: String,
     /// The player muted their voice here (the overlay's "Mute their voice").
     pub muted: bool,
+    /// Open listening game ports reported by trusted peers (LAN / Room only; empty for
+    /// public strangers and older hooks). Each entry is `(tcp, port)`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<(bool, u16)>,
+}
+
+const MAX_PEER_PORTS: usize = 8;
+
+/// Strictly parses a compact listening-ports string (`"t:30814,u:30814"`).
+fn parse_ports(raw: &str) -> Vec<(bool, u16)> {
+    let mut out = Vec::new();
+    for item in raw.split(',') {
+        let item = item.trim();
+        let (tcp, rest) = if let Some(rest) = item.strip_prefix("t:") {
+            (true, rest)
+        } else if let Some(rest) = item.strip_prefix("u:") {
+            (false, rest)
+        } else {
+            continue;
+        };
+        if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(port) = rest.parse::<u16>()
+            && port != 0
+        {
+            out.push((tcp, port));
+        }
+    }
+    out.sort_unstable_by_key(|&(tcp, port)| (!tcp, port));
+    out.dedup();
+    out.truncate(MAX_PEER_PORTS);
+    out
 }
 
 impl Peer {
     /// Returns `true` if this peer was discovered via public internet sessions.
     pub fn public(&self) -> bool {
         self.via == "public"
+    }
+
+    /// Primary listening port to append to a Direct Connect address (prefers TCP first).
+    pub fn primary_port(&self) -> Option<u16> {
+        if self.public() {
+            return None;
+        }
+        self.ports
+            .iter()
+            .find(|(tcp, p)| *tcp && *p != 0)
+            .or_else(|| self.ports.iter().find(|(_, p)| *p != 0))
+            .map(|(_, p)| *p)
+    }
+
+    /// Formats a Direct Connect address as `ip:port` (or `[ip]:port` for IPv6) when a
+    /// trusted listening port is known, otherwise `ip`.
+    pub fn connect_addr(&self, ip: &str) -> String {
+        match self.primary_port() {
+            Some(port) if ip.contains(':') && !ip.starts_with('[') => format!("[{ip}]:{port}"),
+            Some(port) => format!("{ip}:{port}"),
+            None => ip.to_string(),
+        }
+    }
+
+    /// Human-readable summary of all open listening ports (e.g. `"TCP 30814, UDP 30814"`).
+    pub fn ports_summary(&self) -> Option<String> {
+        if self.public() || self.ports.is_empty() {
+            return None;
+        }
+        let parts: Vec<String> = self
+            .ports
+            .iter()
+            .filter(|(_, p)| *p != 0)
+            .map(|(tcp, p)| format!("{} {p}", if *tcp { "TCP" } else { "UDP" }))
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(", "))
     }
 
     /// The address to show: a LAN peer's private address only. Anything else, or
@@ -467,18 +537,27 @@ impl GameState {
                 .unwrap_or(false),
             peers: arr(v, "peers")
                 .iter()
-                .map(|p| Peer {
-                    id: s(p, "id"),
-                    name: s(p, "name"),
-                    status: s(p, "status"),
-                    with_me: p.get("with_me").and_then(Value::as_bool).unwrap_or(false),
-                    ip: s(p, "ip"),
-                    same_build: p.get("same_build").and_then(Value::as_bool).unwrap_or(true),
-                    server: p.get("server").and_then(Value::as_bool).unwrap_or(false),
-                    this_pc: p.get("this_pc").and_then(Value::as_bool).unwrap_or(false),
-                    via: s(p, "via"),
-                    fp: s(p, "fp"),
-                    muted: p.get("muted").and_then(Value::as_bool).unwrap_or(false),
+                .map(|p| {
+                    let via = s(p, "via");
+                    let ports = if via == "public" {
+                        Vec::new()
+                    } else {
+                        parse_ports(&s(p, "ports"))
+                    };
+                    Peer {
+                        id: s(p, "id"),
+                        name: s(p, "name"),
+                        status: s(p, "status"),
+                        with_me: p.get("with_me").and_then(Value::as_bool).unwrap_or(false),
+                        ip: s(p, "ip"),
+                        same_build: p.get("same_build").and_then(Value::as_bool).unwrap_or(true),
+                        server: p.get("server").and_then(Value::as_bool).unwrap_or(false),
+                        this_pc: p.get("this_pc").and_then(Value::as_bool).unwrap_or(false),
+                        via,
+                        fp: s(p, "fp"),
+                        muted: p.get("muted").and_then(Value::as_bool).unwrap_or(false),
+                        ports,
+                    }
                 })
                 .collect(),
             voice: VoiceState {
@@ -742,5 +821,58 @@ mod tests {
         for (input, want) in cases {
             assert_eq!(no_ip(input), want, "input: {input}");
         }
+    }
+
+    #[test]
+    fn peer_ports_serde_backwards_compat_and_helpers() {
+        let mut peer = Peer {
+            id: "0102".into(),
+            name: "Host".into(),
+            status: String::new(),
+            with_me: false,
+            ip: "198.18.0.2".into(),
+            same_build: true,
+            server: false,
+            this_pc: false,
+            via: "room".into(),
+            fp: String::new(),
+            muted: false,
+            ports: Vec::new(),
+        };
+
+        // Empty ports are omitted from serialized JSON.
+        let json_empty = serde_json::to_string(&peer).expect("serialize empty ports");
+        assert!(!json_empty.contains("\"ports\""));
+        assert_eq!(peer.connect_addr("198.18.0.2"), "198.18.0.2");
+        assert_eq!(peer.ports_summary(), None);
+
+        // Older JSON without `ports` deserializes cleanly.
+        let back_empty: Peer = serde_json::from_str(&json_empty).expect("deserialize empty ports");
+        assert!(back_empty.ports.is_empty());
+
+        // Populated ports round-trip and prefer TCP first.
+        peer.ports = vec![(true, 30814), (false, 27015)];
+        let json_full = serde_json::to_string(&peer).expect("serialize populated ports");
+        assert!(json_full.contains("\"ports\""));
+        let back_full: Peer = serde_json::from_str(&json_full).expect("deserialize full ports");
+        assert_eq!(back_full.ports, vec![(true, 30814), (false, 27015)]);
+        assert_eq!(back_full.connect_addr("198.18.0.2"), "198.18.0.2:30814");
+        assert_eq!(back_full.connect_addr("fd00::1"), "[fd00::1]:30814");
+        assert_eq!(back_full.connect_addr("[fd00::1]"), "[fd00::1]:30814");
+        assert_eq!(
+            back_full.ports_summary().as_deref(),
+            Some("TCP 30814, UDP 27015")
+        );
+
+        // `GameState::from_json` parses trusted ports and drops ports on public peers.
+        let st = GameState::from_json(&serde_json::json!({
+            "peers": [
+                {"id": "aa", "name": "RoomHost", "via": "room", "ports": "u:30814,t:27015"},
+                {"id": "bb", "name": "Stranger", "via": "public", "ports": "t:27015"}
+            ]
+        }));
+        assert_eq!(st.peers[0].ports, vec![(true, 27015), (false, 30814)]);
+        assert_eq!(st.peers[1].ports, Vec::<(bool, u16)>::new());
+        assert_eq!(st.peers[1].connect_addr("198.18.0.9"), "198.18.0.9");
     }
 }

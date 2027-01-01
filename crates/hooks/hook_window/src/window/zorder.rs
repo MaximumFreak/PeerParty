@@ -227,8 +227,22 @@ crate::sys::ffi::ffi_fn! {
         let sink_helper = !is_contained && !leaving && is_sinkable_helper_window(h);
         if show_leaves_front(cmd) {
             hand_foreground_on_leaving(h, false);
-        } else if (is_contained && matches!(cmd, SW_SHOWNOACTIVATE | 8))
-            || (sink_helper && matches!(cmd, 1 | 3 | 4 | 5 | 8 | 9 | 10))
+        } else if (is_contained
+            && matches!(
+                cmd,
+                SW_SHOWNOACTIVATE | windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNA
+            ))
+            || (sink_helper
+                && matches!(
+                    cmd,
+                    windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL
+                        | SW_MAXIMIZE_CMD
+                        | SW_SHOWNOACTIVATE
+                        | windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW
+                        | windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNA
+                        | windows_sys::Win32::UI::WindowsAndMessaging::SW_RESTORE
+                        | windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWDEFAULT
+                ))
         {
             // Atomically show behind the compositor when not minimized so `ShowWindow` never
             // promotes a newly shown window to `HWND_TOP` above the fullscreen compositor.

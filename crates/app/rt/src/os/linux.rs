@@ -17,6 +17,29 @@ pub fn xdg_dir(var: &str, fallback: &str) -> Option<PathBuf> {
         .or_else(|| home().map(|h| h.join(fallback)))
 }
 
+#[cfg(unix)]
+fn is_owned_private_dir(path: &Path, uid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    path.is_absolute()
+        && std::fs::symlink_metadata(path)
+            .is_ok_and(|m| m.file_type().is_dir() && m.uid() == uid && (m.mode() & 0o077) == 0)
+}
+
+/// Resolves the user's existing tmpfs runtime directory (`$XDG_RUNTIME_DIR`, or
+/// `/run/user/<euid>` if it exists as a private directory owned by the effective user).
+#[cfg(unix)]
+pub fn existing_runtime_dir() -> Option<PathBuf> {
+    let uid = effective_user_id();
+    if let Some(v) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(v);
+        if is_owned_private_dir(&p, uid) {
+            return Some(p);
+        }
+    }
+    let p = PathBuf::from(format!("/run/user/{uid}"));
+    is_owned_private_dir(&p, uid).then_some(p)
+}
+
 /// Where this run's private files go (control sockets, launcher lock):
 /// `$XDG_RUNTIME_DIR/peerparty`, only this user's (mode 0700), made if need be. Without
 /// a runtime folder, a folder of this user's own in the temp folder.
@@ -164,6 +187,7 @@ fn make_private_dir(dir: &Path) -> PathBuf {
                                 .insert(dir.to_path_buf(), candidate.clone());
                             return candidate;
                         }
+                        let _ = std::fs::remove_dir(&candidate);
                     }
                     Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
                     Err(_) => break,
@@ -233,6 +257,41 @@ fn ensure_owned_private_dir(dir: &Path) -> bool {
 /// The program process `pid` runs (`/proc/<pid>/exe`).
 pub fn process_exe(pid: u32) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
+/// Parses the parent PID (`ppid`, field 4) from a Linux `/proc/<pid>/stat` line, handling
+/// process names that contain spaces or nested parentheses.
+pub fn parse_proc_ppid(stat: &str) -> Option<u32> {
+    let after_comm = stat.rsplit_once(')')?.1;
+    after_comm
+        .split_whitespace()
+        .nth(1)?
+        .parse::<u32>()
+        .ok()
+        .filter(|&p| p > 0)
+}
+
+/// Collects all descendant PIDs of `root_pid` from a `ppid -> children` map, skipping
+/// PIDs `<= 1`, `self_pid`, and cycles.
+pub fn collect_descendants(
+    root_pid: u32,
+    self_pid: u32,
+    children: &std::collections::HashMap<u32, Vec<u32>>,
+) -> Vec<u32> {
+    let mut stack = vec![root_pid];
+    let mut seen = std::collections::HashSet::from([root_pid]);
+    let mut out = Vec::new();
+    while let Some(p) = stack.pop() {
+        if let Some(kids) = children.get(&p) {
+            for &k in kids {
+                if k > 1 && k != self_pid && seen.insert(k) {
+                    out.push(k);
+                    stack.push(k);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Every running process's id (`/proc`).

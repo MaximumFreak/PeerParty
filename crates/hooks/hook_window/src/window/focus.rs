@@ -627,14 +627,13 @@ crate::sys::ffi::ffi_fn! {
         let _focus_gain = should_suppress_focus_click_buttons(m, w, spoof)
             .then(crate::input::suppress_focus_click_buttons);
         let rc = call(m, w, l);
-        if me.is_some_and(|x| x.owed_active) {
+        if m != WM_NCDESTROY && me.is_some_and(|x| x.owed_active) {
             tell_active_owed(h as usize);
         }
         if m == WM_NCDESTROY {
             // The window's last message: its entry goes (a later window may get its handle).
             lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped").retain(|x| x.hwnd != h as usize);
             forget_window(h as usize);
-            crate::video::window_destroyed(h as usize);
         }
         rc
     }

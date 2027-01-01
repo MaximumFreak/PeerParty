@@ -15,11 +15,11 @@
 //! another platform.
 
 pub(crate) mod accounts;
+mod wire;
 
-use crate::https::{HttpsService, SchannelService};
-use crate::invite::InviteCarrier;
-use crate::net::dns::DnsService;
-use crate::overlay::OverlayListener;
+use crate::service_types::{
+    DnsService, HttpsService, InviteCarrier, OverlayListener, SchannelService,
+};
 
 pub static DNS: &[&DnsService] = &[
     &crate::playfab::DNS,
@@ -126,10 +126,16 @@ pub(crate) static OVERLAY: &[&OverlayListener] = &[
     &crate::discord::OVERLAY,
 ];
 
+/// Registers the static hub tables and cross-module callbacks with the runtime subsystems (idempotent).
+pub(crate) fn init_tables() {
+    wire::init_infra_hooks();
+    wire::init_sdk_bridge_hooks();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::Front;
+    use crate::service_types::Front;
     use peerparty_protocol::catalog;
 
     #[test]

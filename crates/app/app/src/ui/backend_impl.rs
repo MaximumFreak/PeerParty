@@ -236,7 +236,7 @@ impl SavesBackend for AppBackendImpl {
 
 impl SessionBackend for AppBackendImpl {
     fn crt_quote(&self, arg: &str) -> String {
-        session::crt_quote(arg)
+        crate::crt_quote(arg)
     }
 
     fn spawn_session(

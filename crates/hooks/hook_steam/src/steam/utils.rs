@@ -55,6 +55,17 @@ pub(super) unsafe fn take_result(
     true
 }
 
+fn pop_injected(call: u64) -> Option<crate::steam::state::Pending> {
+    let found = {
+        let mut q = crate::sys::lock(&STATE.inject);
+        q.iter()
+            .position(|p| p.call == call)
+            .and_then(|i| q.remove(i))
+    }?;
+    lock_sdk(&STATE.result_objs, "steam.result_objs").remove(&call);
+    Some(found)
+}
+
 /// Single-lock combined `polled(call)` + `take_result(call, ...)` for `ISteamUtils::GetAPICallResult`.
 /// Checks `STATE.completed` once; only touches `STATE.inject` / `STATE.result_objs` on miss.
 ///
@@ -68,33 +79,13 @@ pub(super) unsafe fn take_polled_result(
     expected: i32,
     failed: *mut bool,
 ) -> bool {
-    {
-        let mut completed = crate::sys::lock(&STATE.completed);
-        if let std::collections::hash_map::Entry::Occupied(entry) = completed.entry(call) {
-            if entry.get().0 != expected {
-                if !failed.is_null() {
-                    // SAFETY: caller guarantees non-null `failed` is writable.
-                    unsafe { *failed = true };
-                }
-                return false;
-            }
-            let (_, data) = entry.remove();
-            drop(completed);
-            // SAFETY: forwarded from caller's `take_polled_result` contract.
-            unsafe { copy_result(&data, buf, cub, failed) };
-            return true;
-        }
+    if crate::sys::lock(&STATE.completed).contains_key(&call) {
+        // SAFETY: forwarded from caller's `take_polled_result` contract.
+        return unsafe { take_result(call, buf, cub, expected, failed) };
     }
-    let found = {
-        let mut q = crate::sys::lock(&STATE.inject);
-        q.iter()
-            .position(|p| p.call == call)
-            .and_then(|i| q.remove(i))
-    };
-    let Some(p) = found else {
+    let Some(p) = pop_injected(call) else {
         return false;
     };
-    lock_sdk(&STATE.result_objs, "steam.result_objs").remove(&call);
     if p.id != expected {
         store_completed(call, p.id, p.data);
         if !failed.is_null() {
@@ -116,15 +107,8 @@ pub(super) fn polled(call: u64) -> bool {
     if crate::sys::lock(&STATE.completed).contains_key(&call) {
         return true;
     }
-    let found = {
-        let mut q = crate::sys::lock(&STATE.inject);
-        q.iter()
-            .position(|p| p.call == call)
-            .and_then(|i| q.remove(i))
-    };
-    match found {
+    match pop_injected(call) {
         Some(p) => {
-            lock_sdk(&STATE.result_objs, "steam.result_objs").remove(&call);
             store_completed(call, p.id, p.data);
             true
         }

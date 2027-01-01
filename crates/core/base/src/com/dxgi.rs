@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use windows_sys::Win32::Foundation::{HANDLE, HWND};
 
 use super::d3d11::types::{ID3D11Device, ID3D11Texture2D};
-use super::{ComIid, ComInterface, ComPtr, E_POINTER, Guid, finish_out};
+use super::{ComIid, ComInterface, ComPtr, Guid, finish_out};
 
 /// Win32 `LUID` (locally unique adapter identifier).
 #[repr(C)]
@@ -243,20 +243,8 @@ impl ComPtr<IDXGIResource1> {
     /// `IDXGIResource1::CreateSharedHandle` (slot 13).
     #[inline]
     pub fn create_shared_handle(&self, access: u32) -> Result<*mut c_void, i32> {
-        let mut handle: *mut c_void = std::ptr::null_mut();
-        // SAFETY: `self.ptr` is a valid `IDXGIResource1` whose vtable slot 13 is `CreateSharedHandle`, and all borrowed arguments/out-pointers stay valid for the call.
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, usize, u32, usize, *mut *mut c_void) -> i32 =
-                std::mem::transmute(self.vtable_slot(13));
-            f(self.as_raw(), 0, access, 0, &mut handle)
-        };
-        if hr < 0 {
-            return Err(hr);
-        }
-        if handle.is_null() {
-            return Err(E_POINTER);
-        }
-        Ok(handle)
+        // SAFETY: `self.ptr` is a valid `IDXGIResource1` whose vtable slot 13 is `CreateSharedHandle`.
+        unsafe { super::create_shared_handle_at(self, 13, access) }
     }
 }
 

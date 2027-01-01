@@ -181,7 +181,7 @@ struct GlContextEntry {
 struct GlInner {
     client: Option<DmabufClient>,
     client_attempted: bool,
-    vk_alloc: Option<GlxVkAllocator>,
+    vk_alloc: Option<Arc<Mutex<GlxVkAllocator>>>,
     vk_alloc_attempted: bool,
     contexts: HashMap<usize, GlContextEntry>,
 }
@@ -230,9 +230,14 @@ pub(super) fn take_context_capture(ctx_key: usize) -> Option<GlSurfaceCapture> {
 }
 
 pub(super) unsafe fn destroy_detached_capture(mut cap: GlSurfaceCapture) {
-    let inner = gl_state().inner.lock();
-    // SAFETY: Caller detached `cap` on context destruction; only external non-GL resources are freed.
-    unsafe { cap.destroy_external_only(inner.vk_alloc.as_ref()) };
+    let vk_alloc = {
+        let inner = gl_state().inner.lock();
+        inner.vk_alloc.clone()
+    };
+    let alloc_guard = vk_alloc.as_deref().map(Mutex::lock);
+    // SAFETY: Caller detached `cap` on context destruction; only external non-GL resources are
+    // freed, and `gl_state().inner` is released before `vkDeviceWaitIdle`.
+    unsafe { cap.destroy_external_only(alloc_guard.as_deref()) };
 }
 
 #[cfg(test)]

@@ -1,0 +1,482 @@
+//! Split-screen session spawning and CPU/slot orchestration on Windows.
+
+use std::env;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use peerparty_host::{self as host, SessionLaunch};
+use peerparty_protocol::env as penv;
+
+use super::env_spec::{
+    Target, copy_spec, follow_all_env, is_fake_epic_launcher_stub, pane_env_defaults,
+    resolve_player_name, solo_inputs, unity_log_for,
+};
+use super::inject::{
+    StartInjectedArgs, listen_for_close_with, pe_machine, quote, same_path, seed_compositor_hwnd,
+    start_injected, strip_verbatim, working_dir,
+};
+use super::session::{
+    SESSION_EXIT_WAIT_TIMEOUT, SessionCopy, is_unified_launch_canceled, session_exit,
+};
+use crate::backend::windows::{cpu, tree, wrapper};
+use crate::launch::{self, ChildEnv, Exited, LaunchError, SplitScreen};
+use crate::ui::store::Prefs;
+
+/// Starts `split.instances` copies of `t` inside one unified `SessionHost` (`run_session`).
+pub fn start_session(
+    t: Target,
+    base_env: ChildEnv,
+    split: &SplitScreen,
+    prefs: Prefs,
+    log_dir: &Path,
+    root: Option<&Path>,
+) -> Result<Exited, LaunchError> {
+    launch::set_log_dir(log_dir);
+    if t.packaged() {
+        return Err(LaunchError::Other(
+            "split-screen sessions aren't supported for packaged Microsoft Store games yet".into(),
+        ));
+    }
+    let count = split.instances.clamp(1, SplitScreen::MAX_INSTANCES);
+    let split = &solo_inputs(split, count);
+    let exe = t.exe;
+    let (machine, console) = pe_machine(&exe)?;
+    let x86 = match machine {
+        0x8664 => false,
+        0x014c => true,
+        m => return Err(LaunchError::Machine(m)),
+    };
+    let dll = crate::hooks::extract(x86).map_err(|e| LaunchError::Other(e.to_string()))?;
+    let inherited = env::current_dir().ok().map(|p| strip_verbatim(&p));
+    let (cwd, cwd_why) = working_dir(&exe, t.cwd.as_deref(), root, inherited.as_deref());
+    if let Some(why) = cwd_why
+        && !same_path(&cwd, exe.parent().unwrap_or(Path::new(".")))
+    {
+        launch::shell_note(&format!("working folder is {} ({why})", cwd.display()));
+    }
+    let stamp = {
+        let [y, mo, d, h, mi, s] = crate::platform::local_time();
+        format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}")
+    };
+
+    // Enable DPI awareness before measuring the monitors so every game starts with the
+    // exact physical pane dimensions and DPI of its hosting monitor in `PEERPARTY_INSTANCE`.
+    let monitors = host::initial_session_monitors(split.monitor);
+    let bounds = monitors
+        .first()
+        .copied()
+        .ok_or_else(|| LaunchError::Other("no monitors found".into()))?;
+    // How the session's window shows the copies: the environment's or the game's setting
+    // (`settings_env` put the game's in the environment unless one was there).
+    let compositor = base_env
+        .get(penv::COMPOSITOR)
+        .map(|v| v.to_string_lossy().into_owned());
+    let dwm = compositor
+        .as_deref()
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("dwm"));
+    let pixels = host::pixel_frames(compositor.as_deref());
+    launch::shell_note(&format!(
+        "the session's window shows {}",
+        if dwm {
+            "the copies' windows (PEERPARTY_COMPOSITOR=dwm)"
+        } else if pixels {
+            "the copies' frames, read back as pixels (PEERPARTY_COMPOSITOR=pixels)"
+        } else {
+            "the copies' frames, drawn on the GPU"
+        }
+    ));
+    let want_companion = split.companion || penv::env_bool(penv::COMPANION).unwrap_or(false);
+    let (spawn_monitors, slots) = host::resolve_initial_launch_layout(
+        &split.layout,
+        &monitors,
+        count as usize,
+        want_companion,
+    );
+    let slot_bounds = |s: usize| -> host::MonitorBounds {
+        let m = slots
+            .get(s)
+            .map_or(0, |sl| usize::from(sl.monitor))
+            .min(spawn_monitors.len().saturating_sub(1));
+        spawn_monitors.get(m).copied().unwrap_or(bounds)
+    };
+    let panes: Vec<peerparty_protocol::session::PaneRect> = slots
+        .iter()
+        .enumerate()
+        .map(|(i, sl)| {
+            let b = slot_bounds(i);
+            sl.rect.to_pane_rect(b.width, b.height)
+        })
+        .collect();
+
+    // Fair-share CPU core partitioning (soft Windows CPU Sets + reported logical core cap)
+    // and GPU VRAM budget sharing, unless turned off in settings.
+    let (cpu_sets, cpu_cores) = compute_cpu_balance(split.no_cpu_balance, count);
+
+    let ctx = SpawnCtx {
+        exe: exe.clone(),
+        args: t.args,
+        cwd: cwd.to_path_buf(),
+        base_env,
+        split: split.clone(),
+        dll,
+        x86,
+        console,
+        log_dir: log_dir.to_path_buf(),
+        root: root.map(Path::to_path_buf),
+        stamp,
+        monitors: spawn_monitors.clone(),
+        slots: slots.clone(),
+        dwm,
+        count,
+        cpu_sets,
+        cpu_cores,
+    };
+
+    let all_inputs: Vec<launch::SlotInput> = (0..count).map(|s| split.input(s)).collect();
+    if is_unified_launch_canceled() {
+        return Ok(Exited(Some(0)));
+    }
+    // Run the initial controller scan synchronously before launching copy 0 so every
+    // pre-created InputBlock carries its real pre-seated pad (with correlated `&IG_`
+    // hid_key) or cloaked standby anchor before instruction 0.
+    let mut prewarmed_input = Some(host::PrewarmedInput::prepare(&all_inputs));
+
+    let simultaneous = count <= 1 || split.stagger == launch::StaggerMode::Fixed(0);
+    let initial_count = if simultaneous { count } else { 1 };
+    let copies = std::rc::Rc::new(std::cell::RefCell::new(
+        Vec::<(u32, SessionCopy)>::with_capacity(count as usize),
+    ));
+    let mut launches: Vec<SessionLaunch> = Vec::with_capacity(initial_count as usize);
+
+    for slot in 0..initial_count {
+        if is_unified_launch_canceled() {
+            abort_started_copies(&launches, &copies, log_dir, &exe);
+            return Ok(Exited(Some(0)));
+        }
+        let b = slot_bounds(slot as usize);
+        let pane = panes
+            .get(slot as usize)
+            .map(|p| peerparty_protocol::session::PaneRect {
+                x: b.x.saturating_add(p.x),
+                y: b.y.saturating_add(p.y),
+                width: p.width,
+                height: p.height,
+            });
+        let virt = pane.and_then(|p| {
+            let sl = slots.get(slot as usize)?;
+            let (w, h) = sl.aspect.size_for(p, sl.fit, b.width, b.height);
+            Some(peerparty_protocol::session::scale_dimensions_for(
+                w,
+                h,
+                split.render_scale,
+                count as usize,
+            ))
+        });
+        let initial_snap = prewarmed_input
+            .as_mut()
+            .map(|p| p.initial_snapshot(slot as usize));
+        match ctx.spawn_slot(slot, pane, virt, initial_snap) {
+            Ok((launch, copy)) => {
+                copies.borrow_mut().push((launch.spec.slot, copy));
+                launches.push(launch);
+            }
+            Err(e) => {
+                // The copies started already go: every program of each (a starter may
+                // have started its game by now).
+                abort_started_copies(&launches, &copies, log_dir, &exe);
+                return Err(e);
+            }
+        }
+    }
+
+    let spawner: Option<host::PendingSpawner> = (!simultaneous).then(|| {
+        let copies = copies.clone();
+        Box::new(move |slot, pane, virt, initial_snap| {
+            let (launch, copy) = ctx
+                .spawn_slot(slot, pane, virt, initial_snap)
+                .map_err(|e| host::SessionSpawnError(e.to_string()))?;
+            copies.borrow_mut().push((launch.spec.slot, copy));
+            Ok(launch)
+        }) as host::PendingSpawner
+    });
+
+    launch::remember(&t.listed);
+    // Close all in the launcher's window goes through the session, as its own window's
+    // Close does: each copy asked, then ended after a while.
+    let close_listener = listen_for_close_with(host::close_session);
+    host::run_session(
+        launches,
+        host::SessionLook {
+            layout: split.layout.clone(),
+            bounds,
+            monitors,
+            dwm,
+            pixels,
+            no_kbm: split.no_kbm,
+            stagger: split.stagger,
+            perf: host::SessionPerf {
+                sync: !split.no_sync,
+                render_scale: split.render_scale,
+                upscale: !split.no_upscale,
+                fps: split.fps,
+                vram_budget: !split.no_vram_budget,
+                cpu_balance: !split.no_cpu_balance,
+            },
+            total_count: count as usize,
+            all_inputs,
+            prewarmed_input,
+            audio_per_display: false,
+            audio_outputs: Vec::new(),
+            companion: split.companion,
+            backend: crate::ui::backend(),
+        },
+        spawner,
+        &exe,
+        prefs,
+        false,
+    );
+    drop(close_listener);
+
+    // PeerParty's exit code is the first player's, unless another player's game crashed:
+    // a session is as good as its worst copy.
+    let copies: Vec<(u32, SessionCopy)> = std::mem::take(&mut *copies.borrow_mut());
+    let mut exits = Vec::with_capacity(copies.len());
+    let deadline = Instant::now() + SESSION_EXIT_WAIT_TIMEOUT;
+    for (player, c) in copies {
+        // SAFETY: Each `SessionCopy` owns its unique process/thread/watch handles and
+        // `wait_until` consumes and closes them exactly once.
+        let exited = unsafe { c.wait_until(log_dir, &exe, deadline) };
+        if exited.0 != Some(0) {
+            launch::shell_note(&format!(
+                "player {}'s game ended with {}",
+                player + 1,
+                exited
+                    .0
+                    .map_or("no exit code".into(), |c| format!("exit code {c:#X}"))
+            ));
+        }
+        exits.push(exited);
+    }
+    Ok(session_exit(exits))
+}
+
+pub(super) fn compute_cpu_balance(
+    no_cpu_balance: bool,
+    count: u32,
+) -> (Vec<Vec<u32>>, Option<u32>) {
+    if no_cpu_balance || count < 2 {
+        return (Vec::new(), None);
+    }
+    let all = cpu::query_cpu_sets();
+    let parts = cpu::partition_cpu_sets(&all, count as usize);
+    if !parts.is_empty() {
+        launch::shell_note(&format!(
+            "split screen: balancing CPU cores across {count} copies ({} logical processors partitioned)",
+            all.len()
+        ));
+    }
+    let total = std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(0);
+    (parts, cpu::recommended_worker_cores(total, count))
+}
+
+fn abort_started_copies(
+    launches: &[SessionLaunch],
+    copies: &std::rc::Rc<std::cell::RefCell<Vec<(u32, SessionCopy)>>>,
+    log_dir: &Path,
+    exe: &Path,
+) {
+    for l in launches {
+        if let Some(stop) = &l.stop {
+            stop.force();
+        }
+    }
+    let started: Vec<(u32, SessionCopy)> = std::mem::take(&mut *copies.borrow_mut());
+    let deadline = Instant::now() + SESSION_EXIT_WAIT_TIMEOUT;
+    for (_, c) in started {
+        // SAFETY: Each `SessionCopy` owns its unique process/thread/watch handles and
+        // `wait_until` consumes and closes them exactly once.
+        unsafe { c.wait_until(log_dir, exe, deadline) };
+    }
+}
+
+/// Owned launch context so split-screen copies 2..N can be started on demand by
+/// `SessionHost`'s smart ready-gate stagger queue.
+struct SpawnCtx {
+    exe: PathBuf,
+    args: Vec<OsString>,
+    cwd: PathBuf,
+    base_env: ChildEnv,
+    split: SplitScreen,
+    dll: PathBuf,
+    x86: bool,
+    /// The game is a console program (`pe_machine`): each copy's console has no window.
+    console: bool,
+    log_dir: PathBuf,
+    root: Option<PathBuf>,
+    stamp: String,
+    monitors: Vec<host::MonitorBounds>,
+    slots: Vec<peerparty_protocol::session::PaneSlot>,
+    dwm: bool,
+    count: u32,
+    cpu_sets: Vec<Vec<u32>>,
+    cpu_cores: Option<u32>,
+}
+
+impl SpawnCtx {
+    fn spawn_slot(
+        &self,
+        slot: u32,
+        pane: Option<peerparty_protocol::session::PaneRect>,
+        virt: Option<(u32, u32)>,
+        initial_snap: Option<peerparty_protocol::input_shm::InputSnapshot>,
+    ) -> Result<(SessionLaunch, SessionCopy), LaunchError> {
+        let mut env = self.base_env.clone();
+        let mut spec = copy_spec(&env, &self.split, slot, self.count, self.dwm);
+        let player = spec.slot;
+        if player == 0 {
+            env.remove(penv::COPY_SAVES);
+        }
+        let pipe = host::pipe::Pipe::for_game(env.get(penv::IPC).as_deref()).ok_or_else(|| {
+            LaunchError::Other(format!(
+                "couldn't create IPC pipe for player {}",
+                player + 1
+            ))
+        })?;
+        launch::connect(&mut env, &pipe);
+        // Its saves are that player's from the hook's start (hook saves/mod.rs).
+        env.set(penv::PLAYER_SLOT, player.to_string());
+        pane_env_defaults(&mut env, self.count, self.split.no_vram_budget);
+        if let Some(cores) = self.cpu_cores {
+            env.set_default(penv::CPU_CORES, cores.to_string());
+        }
+        if let Some(pane) = pane {
+            let (vw, vh) = virt.unwrap_or((pane.width, pane.height));
+            let mon = self
+                .slots
+                .get(slot as usize)
+                .map_or(0, |s| usize::from(s.monitor))
+                .min(self.monitors.len().saturating_sub(1));
+            let dpi = self.monitors.get(mon).map_or(96, |b| b.dpi);
+            spec.pane = Some(peerparty_protocol::session::PaneRect {
+                x: pane.x,
+                y: pane.y,
+                width: vw,
+                height: vh,
+            });
+            spec.virtual_width = Some(vw);
+            spec.virtual_height = Some(vh);
+            spec.dpi = Some(dpi);
+        }
+        env.set(penv::INSTANCE, spec.to_json().to_string());
+        // Create the virtual input block before launch so the hook attaches to it at
+        // process start (`PEERPARTY_INPUT_SHM`), closing the startup window before IPC
+        // connects and before starter processes hand off.
+        let mut input_block = host::create_input_block_for_slot(slot, &pipe);
+        if let Some(b) = &mut input_block {
+            if let Some(mut snap) = initial_snap {
+                seed_compositor_hwnd(&mut snap, peerparty_host::persistent_shell_hwnd());
+                b.publish(&snap);
+            }
+            env.set(penv::INPUT_SHM, b.name.clone());
+        }
+
+        let player_name = resolve_player_name(&env, Some(&self.split), player);
+        let expanded_args = wrapper::expand_player_args(&self.args, &player_name, player);
+        let mut line = quote(self.exe.as_os_str());
+        for a in &expanded_args {
+            line.push(" ");
+            line.push(quote(a));
+        }
+        if let Some(unity_log) = unity_log_for(
+            &self.exe,
+            &expanded_args,
+            &self.log_dir,
+            &self.stamp,
+            player + 1,
+            self.count,
+        ) {
+            launch::shell_note(&format!(
+                "player {}'s Unity log is {}",
+                player + 1,
+                unity_log.display()
+            ));
+            line.push(" -logFile ");
+            line.push(quote(unity_log.as_os_str()));
+        }
+        // Each copy has a job of its own: a starter (Unreal's bootstrap, a launcher beside
+        // the game) ends once its game runs, and the copy is the game's programs from the
+        // game's folder (or any followed child when PEERPARTY_FOLLOW=1) until the last of
+        // them ends, as a game started alone is (tree.rs).
+        if is_fake_epic_launcher_stub(&self.exe) {
+            env.set_default(penv::FOLLOW, "1");
+        }
+        let tree = tree::Tree::new(self.root.as_deref(), follow_all_env(&env));
+        let preferred_cpus = self.cpu_sets.get(slot as usize).map(Vec::as_slice);
+        // A console program started from a program without a console gets a new console
+        // window (in Windows Terminal, on Windows 11) over the session's window, where it
+        // only hides the panes, and closing it ends that player's game. Its console stays;
+        // only the window goes.
+        // SAFETY: `self.exe`, `line`, `self.cwd`, and `self.dll` are valid paths for the
+        // target whose machine type matches `self.x86`; `tree` (if any) owns an open job
+        // handle. Returned handles are transferred to `SessionCopy` and closed in `wait_until`.
+        let (pi, loaded) = unsafe {
+            start_injected(StartInjectedArgs {
+                exe: &self.exe,
+                cmdline: &line,
+                cwd: &self.cwd,
+                env: &env,
+                dll: &self.dll,
+                x86: self.x86,
+                no_console_window: self.console,
+                tree: tree.as_ref(),
+                cpu_sets: preferred_cpus,
+                opt_out_bg_throttling: true,
+            })?
+        };
+        launch::shell_note(&format!(
+            "started player {} ({}, pid {}, {})",
+            player + 1,
+            self.exe.display(),
+            pi.dwProcessId,
+            if self.x86 { "x86" } else { "x64" }
+        ));
+        // The copy's own log says so too (hook child.rs `note_own_console`): it isn't
+        // there yet for a `launch::note`.
+        if self.console {
+            launch::shell_note(&format!(
+                "player {}'s game is a console program: its console has no window",
+                player + 1
+            ));
+        }
+        let closer = tree.as_ref().map_or_else(
+            || tree::Closer::process(pi.hProcess),
+            |tr| tr.closer(pi.hProcess),
+        );
+        let fallback = loaded.map(|starter_loaded| tree::FallbackAttach {
+            starter_loaded,
+            dll: self.dll.clone(),
+        });
+        let job_closer = tree.as_ref().map(|tr| tr.closer(pi.hProcess));
+        let watch =
+            tree.and_then(|tr| tr.watch(pi.hProcess, pi.dwProcessId, self.exe.clone(), fallback));
+        let done = watch.as_ref().map_or(pi.hProcess, |w| w.0);
+        let launch = SessionLaunch {
+            process: done,
+            pid: pi.dwProcessId,
+            pipe,
+            spec,
+            input: self.split.input(slot),
+            input_block,
+            stop: Some(Box::new(closer)),
+        };
+        let copy = SessionCopy {
+            pi,
+            watch,
+            job_closer,
+        };
+        Ok((launch, copy))
+    }
+}

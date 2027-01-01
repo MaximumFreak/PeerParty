@@ -91,12 +91,14 @@ pub fn read_fixed_cstr(buf: &[c_char]) -> String {
     let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
     if len <= 256 {
         let mut tmp = [0u8; 256];
-        for (dst, &src) in tmp[..len].iter_mut().zip(&buf[..len]) {
+        let mut written = 0usize;
+        for (dst, &src) in tmp.iter_mut().zip(buf.iter().take(len)) {
             *dst = src as u8;
+            written += 1;
         }
-        String::from_utf8_lossy(&tmp[..len]).into_owned()
+        String::from_utf8_lossy(tmp.get(..written).unwrap_or_default()).into_owned()
     } else {
-        let bytes: Vec<u8> = buf[..len].iter().map(|&b| b as u8).collect();
+        let bytes: Vec<u8> = buf.iter().take(len).map(|&b| b as u8).collect();
         String::from_utf8_lossy(&bytes).into_owned()
     }
 }
@@ -132,10 +134,6 @@ pub fn network_peer_id(peer: PeerId) -> DiscordNetworkPeerId {
 
 pub fn my_user_id() -> DiscordUserId {
     lan().map_or(0x0100_0000_0000_0001, |l| discord_user_id(l.me()))
-}
-
-pub fn my_network_peer_id() -> DiscordNetworkPeerId {
-    my_user_id() as u64
 }
 
 pub fn my_username() -> String {
@@ -587,6 +585,23 @@ pub struct AchievementManagerObj {
     pub core: *mut CoreObject,
 }
 
+#[derive(Default)]
+pub(crate) struct StateOrder {
+    pub(crate) pending_invites: VecDeque<DiscordUserId>,
+    pub(crate) lobbies: VecDeque<DiscordLobbyId>,
+    pub(crate) lan_to_discord_lobby: VecDeque<String>,
+    pub(crate) pending_joins: VecDeque<String>,
+    pub(crate) pending_searches: VecDeque<u64>,
+    pub(crate) lobby_network_connected: VecDeque<DiscordLobbyId>,
+    pub(crate) lobby_channels: VecDeque<(DiscordLobbyId, u8)>,
+    pub(crate) net_peers: VecDeque<DiscordNetworkPeerId>,
+    pub(crate) net_channels: VecDeque<(DiscordNetworkPeerId, u8)>,
+    pub(crate) voice_local_mute: VecDeque<i64>,
+    pub(crate) voice_local_volume: VecDeque<i64>,
+    pub(crate) ids: VecDeque<DiscordUserId>,
+    pub(crate) achievements: VecDeque<i64>,
+}
+
 // ---- Core State & Object ----
 
 pub struct State {
@@ -629,7 +644,7 @@ pub struct State {
     pub voice_local_volume: HashMap<i64, u8>,
     pub achievements: BTreeMap<i64, (u8, String)>,
     pub storage_dir_override: Option<PathBuf>,
-    pub(crate) order: super::state_caps::StateOrder,
+    pub(crate) order: StateOrder,
 }
 
 impl State {
@@ -674,7 +689,7 @@ impl State {
             voice_local_volume: HashMap::new(),
             achievements: BTreeMap::new(),
             storage_dir_override: None,
-            order: super::state_caps::StateOrder::default(),
+            order: StateOrder::default(),
         }
     }
 

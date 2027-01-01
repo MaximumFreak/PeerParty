@@ -115,25 +115,27 @@ pub fn header(kind: u8) -> [u8; 4] {
 
 /// PeerParty's connection data for an allocation (255 bytes).
 pub fn connection_data(id: &AllocId, host: bool, max: u16) -> Vec<u8> {
-    let mut d = vec![0u8; 255];
-    d[..4].copy_from_slice(MAGIC);
-    d[4] = 1;
-    d[5] = if host { 0 } else { 1 };
-    d[6..22].copy_from_slice(id);
-    d[22..24].copy_from_slice(&max.to_le_bytes());
+    let mut d = Vec::with_capacity(255);
+    d.extend_from_slice(MAGIC);
+    d.push(1);
+    d.push(if host { 0 } else { 1 });
+    d.extend_from_slice(id);
+    d.extend_from_slice(&max.to_le_bytes());
+    d.resize(255, 0);
     d
 }
 
 /// (allocation id, is host, connection limit) from PeerParty's connection data.
 pub fn parse_connection_data(d: &[u8]) -> Option<(AllocId, bool, u16)> {
-    if d.len() < 24 || &d[..4] != MAGIC || d[4] != 1 {
+    let header = d.get(..4)?;
+    let &ver = d.get(4)?;
+    if header != MAGIC || ver != 1 {
         return None;
     }
-    Some((
-        d[6..22].try_into().ok()?,
-        d[5] == 0,
-        u16::from_le_bytes([d[22], d[23]]),
-    ))
+    let &role = d.get(5)?;
+    let id: AllocId = d.get(6..22)?.try_into().ok()?;
+    let max_bytes: [u8; 2] = d.get(22..24)?.try_into().ok()?;
+    Some((id, role == 0, u16::from_le_bytes(max_bytes)))
 }
 
 /// A new allocation's key (64 bytes, as Unity's RelayHMACKey).
@@ -437,15 +439,21 @@ impl Server {
         pkt: &[u8],
         now: Instant,
     ) -> Vec<(SocketAddr, Vec<u8>)> {
-        if pkt.len() < 4 || pkt[..3] != header(0)[..3] {
+        let (Some(pkt_hdr), Some(&kind)) = (pkt.get(..3), pkt.get(3)) else {
+            return vec![];
+        };
+        if pkt_hdr != header(0).get(..3).unwrap_or_default() {
             return vec![];
         }
-        match pkt[3] {
+        match kind {
             BIND => {
                 let (Some(data), Some(mac)) = (pkt.get(8..8 + 255), pkt.get(263..295)) else {
                     return vec![];
                 };
-                let nonce = u16::from_le_bytes([pkt[5], pkt[6]]);
+                let Some(nonce_bytes) = pkt.get(5..7).and_then(|b| b.try_into().ok()) else {
+                    return vec![];
+                };
+                let nonce = u16::from_le_bytes(nonce_bytes);
                 let Some((id, _, _)) = parse_connection_data(data) else {
                     return vec![(from, error(&[0; 16], ERR_NOT_FOUND))];
                 };
@@ -548,7 +556,8 @@ impl Server {
                 };
                 let Some(len) = pkt
                     .get(36..38)
-                    .map(|b| u16::from_be_bytes([b[0], b[1]]) as usize)
+                    .and_then(|b| <[u8; 2]>::try_from(b).ok())
+                    .map(|b| u16::from_be_bytes(b) as usize)
                 else {
                     return vec![];
                 };

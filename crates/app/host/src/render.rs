@@ -1,4 +1,4 @@
-pub use peerparty_gfx::render::*;
+pub use peerparty_gfx::render::{Renderer, cursor_shapes};
 
 #[cfg(test)]
 mod tests {

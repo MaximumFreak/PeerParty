@@ -434,3 +434,49 @@ pub(crate) unsafe fn allocate_dmabuf_slot_set(
         surface_planes,
     ))
 }
+
+/// Allocates `SLOTS` DMA-BUF-exportable image slots trying `negotiated` modifiers first
+/// and seamlessly falling back to linear (`&[]`) if unavailable or if allocation fails.
+///
+/// # Safety
+/// Caller must ensure `device` is live, `funcs` matches `device`, and `mem_props` came from
+/// `device`'s physical device.
+pub(crate) unsafe fn allocate_dmabuf_slots_with_fallback(
+    device: vk::VkDevice,
+    funcs: &CaptureFuncs,
+    mem_props: &vk::VkPhysicalDeviceMemoryProperties,
+    spec: &DmabufImageSpec<'_>,
+    can_drm_mod: bool,
+    use_fence_fd: bool,
+    negotiated: &[(u64, u32)],
+) -> Option<ExportedSlotSet> {
+    if !negotiated.is_empty() {
+        // SAFETY: Caller guarantees `device`, `funcs`, and `mem_props` are valid.
+        let tiled = unsafe {
+            allocate_dmabuf_slot_set(
+                device,
+                funcs,
+                mem_props,
+                spec,
+                can_drm_mod,
+                use_fence_fd,
+                negotiated,
+            )
+        };
+        if tiled.is_some() {
+            return tiled;
+        }
+    }
+    // SAFETY: Caller guarantees `device`, `funcs`, and `mem_props` are valid.
+    unsafe {
+        allocate_dmabuf_slot_set(
+            device,
+            funcs,
+            mem_props,
+            spec,
+            can_drm_mod,
+            use_fence_fd,
+            &[],
+        )
+    }
+}

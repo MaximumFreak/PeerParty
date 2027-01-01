@@ -77,7 +77,7 @@ fn commands_are_typed() {
             on: true
         })
     );
-    assert_eq!(peer_of("not hex"), None);
+    assert_eq!(PeerId::from_hex("not hex"), None);
 }
 
 /// Steam's overlay DLL loaded without Steam's overlay env (a game started outside
@@ -147,4 +147,51 @@ fn foreign_overlay_probes_short_circuit() {
     );
     assert!(probed.iter().any(|dll| dll == "GameOverlayRenderer64.dll"));
     assert!(!probed.iter().any(|dll| dll == "GameOverlayRenderer.dll"));
+}
+
+#[test]
+fn seen_on_pc_drops_lock_and_bounds_cache() {
+    let cache = peerparty_core::sync::traced::Mutex::new("test.seen_on_pc", Vec::new());
+    let peer = PeerId::random();
+
+    // First lookup misses, runs without holding `cache`, and inserts.
+    let mut looked_up = false;
+    assert!(seen_on_pc_cached(&cache, peer, || {
+        looked_up = true;
+        // Re-acquiring on the same thread proves the mutex guard was dropped before lookup.
+        assert!(crate::sys::lock(&cache).is_empty());
+        true
+    }));
+    assert!(looked_up);
+
+    // Second lookup hits the cache without running `lookup`.
+    assert!(seen_on_pc_cached(&cache, peer, || {
+        panic!("cached peer should not invoke lookup")
+    }));
+
+    // If another thread inserts the same peer while `lookup` runs, the cached entry wins.
+    let raced = PeerId::random();
+    assert!(!seen_on_pc_cached(&cache, raced, || {
+        crate::sys::lock(&cache).push((raced, false));
+        true
+    }));
+    assert_eq!(
+        crate::sys::lock(&cache)
+            .iter()
+            .filter(|(p, _)| *p == raced)
+            .count(),
+        1
+    );
+
+    // Exceeding 256 entries clears the cache before pushing the new entry.
+    {
+        let mut g = crate::sys::lock(&cache);
+        g.clear();
+        for _ in 0..257 {
+            g.push((PeerId::random(), false));
+        }
+    }
+    let fresh = PeerId::random();
+    assert!(seen_on_pc_cached(&cache, fresh, || true));
+    assert_eq!(crate::sys::lock(&cache).as_slice(), &[(fresh, true)]);
 }

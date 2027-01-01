@@ -6,8 +6,18 @@ use super::{
     CURSOR_BITMAP_MAX_DIM, CURSOR_BITMAP_OFFSET, CURSOR_BITMAP_PIXELS, CURSOR_BITMAP_SLOT_SIZE,
     CURSOR_BMP_VALID, CURSOR_CHANNEL_OFFSET, CURSOR_CHANNEL_SIZE, CURSOR_CLIPPED,
     CURSOR_COALESCING, CURSOR_HAS_CLIP_RECT, CURSOR_HAS_SHAPE, CURSOR_HIDDEN_SHAPE,
-    CURSOR_HIDDEN_SHOW, CURSOR_RECENTERING, INPUT_SHM_SIZE, get, put,
+    CURSOR_HIDDEN_SHOW, CURSOR_RECENTERING, FastMouseBlock, INPUT_SHM_SIZE, get, put,
 };
+
+/// Read-only view over a copy's input shared-memory cursor channels.
+pub trait CursorInputView: Send + Sync {
+    /// Returns the lock-free fast mouse block, if present.
+    fn fast_mouse(&self) -> Option<&FastMouseBlock>;
+    /// Returns the bidirectional cursor and coalesced-move channel, if present.
+    fn cursor_channel(&self) -> Option<&CursorChannel>;
+    /// Returns the shared BGRA cursor bitmap slot, if present.
+    fn cursor_bitmap(&self) -> Option<&CursorBitmapSlot>;
+}
 
 /// Hook -> Host cursor state published lock-free in `CursorChannel` (sub-millisecond,
 /// bypassing the JSON pipe and host tick).

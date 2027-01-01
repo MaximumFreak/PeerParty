@@ -1,9 +1,8 @@
 //! Presentation path helpers and `vkQueuePresentKHR` hook for Linux swapchains.
 
-use std::os::fd::RawFd;
 use std::ptr;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use peerparty_vk_proto::dmabuf::{DmabufHostCaps, DmabufMsg};
 use peerparty_vk_proto::swapchain_lifecycle::{
@@ -15,8 +14,8 @@ use peerparty_vk_proto::vk_swapchain::{
 };
 
 use crate::capture::{
-    CaptureFuncs, CaptureInit, CaptureInitError, PresentAction, PresentCaptureParams,
-    SwapchainCapture, SwapchainMeta, close_fds,
+    CaptureFrameSubmit, CaptureFuncs, CaptureInit, CaptureInitError, PresentAction,
+    PresentCaptureParams, SwapchainCapture, SwapchainMeta, close_fds,
 };
 use crate::ffi::ffi_fn;
 use crate::ipc::DmabufClient;
@@ -28,11 +27,12 @@ use crate::vk;
 
 use super::{
     DeviceInner, DeviceState, QueueLock, SwapchainEntry, devices, dispatch_key,
-    drain_all_device_messages, drain_device_messages, lock_inner_with_client, pace_if_present,
-    with_optional_queue_lock,
+    drain_all_device_messages, drain_device_messages, lock_inner_with_client,
+    merge_present_fence_result, pace_if_present, with_optional_queue_lock,
 };
 
 const MAX_TRANSIENT_CAPTURE_FAILURES: u8 = 3;
+static LOGGED_DROPPED_PNEXT: AtomicBool = AtomicBool::new(false);
 
 pub(in crate::linux) struct RealCaptureResult {
     done_semaphore: Option<vk::VkSemaphore>,
@@ -120,6 +120,28 @@ pub(in crate::linux) enum RealCheckout {
         swap_img: vk::VkImage,
         host_caps: Option<DmabufHostCaps>,
     },
+}
+
+/// Applies buffered host events before marking a sent slot busy; always keeps `done_semaphore`.
+pub(in crate::linux) fn commit_frame_submit_locked(
+    inner: &mut DeviceInner,
+    sc: vk::VkSwapchainKHR,
+    cap: &mut SwapchainCapture,
+    frame_submit: Option<&CaptureFrameSubmit>,
+) -> Option<vk::VkSemaphore> {
+    if let Some(SwapchainEntry::Real(entry)) = inner.swapchains.get_mut(&sc) {
+        entry.apply_pending_events(cap);
+    }
+    let frame = frame_submit?;
+    if let (Some(client), Some(SwapchainEntry::Real(_))) =
+        (inner.client.as_mut(), inner.swapchains.get(&sc))
+    {
+        let fds = frame.has_sync_fd.then_some(frame.sync_fd);
+        if client.send_msg(&frame.frame_msg, fds.as_slice()).is_ok() {
+            cap.mark_slot_host_busy(frame.slot_idx);
+        }
+    }
+    Some(frame.done_semaphore)
 }
 
 fn disconnect_client_and_drain_real(
@@ -354,28 +376,10 @@ unsafe fn execute_real_checkout(
     }
 
     let mut inner = state.inner.lock();
-    {
-        let DeviceInner {
-            client, swapchains, ..
-        } = &mut *inner;
-        if let Some(frame) = frame_submit.as_ref()
-            && let Some(client) = client.as_mut()
-            && matches!(swapchains.get(&sc), Some(SwapchainEntry::Real(_)))
-        {
-            let fds: &[RawFd] = if frame.has_sync_fd {
-                std::slice::from_ref(&frame.sync_fd)
-            } else {
-                &[]
-            };
-            if client.send_msg(&frame.frame_msg, fds).is_ok() {
-                cap.mark_slot_host_busy(frame.slot_idx);
-            }
-            result.done_semaphore = Some(frame.done_semaphore);
-        }
-    }
+    result.done_semaphore =
+        commit_frame_submit_locked(&mut inner, sc, &mut cap, frame_submit.as_ref());
     let socket_dead = inner.client.as_ref().is_none_or(DmabufClient::is_dead);
     if let Some(SwapchainEntry::Real(entry)) = inner.swapchains.get_mut(&sc) {
-        entry.apply_pending_events(&mut cap);
         entry.clear_checkout();
         if socket_dead {
             result.dead_captures.push(cap);
@@ -467,11 +471,11 @@ unsafe fn submit_refused_present_sync(
     wait_count: u32,
     wait_semaphores: *const vk::VkSemaphore,
     present_fence: Option<vk::VkFence>,
-) -> bool {
+) -> (bool, vk::VkResult) {
     let has_waits = consume_waits && wait_count > 0 && !wait_semaphores.is_null();
     let fence = present_fence.unwrap_or(0);
     if !has_waits && fence == 0 {
-        return false;
+        return (false, vk::VK_SUCCESS);
     }
     if has_waits {
         let stages =
@@ -488,16 +492,19 @@ unsafe fn submit_refused_present_sync(
             p_signal_semaphores: ptr::null(),
         };
         // SAFETY: Caller holds the queue lock and guarantees wait semaphores/fence are valid.
-        unsafe { (funcs.queue_submit)(queue, 1, &submit, fence) == vk::VK_SUCCESS }
+        let res = unsafe { (funcs.queue_submit)(queue, 1, &submit, fence) };
+        if res != vk::VK_SUCCESS {
+            eprintln!("peerparty_vk_layer: refused present vkQueueSubmit failed (VkResult={res})");
+            return (false, res);
+        }
+        (true, vk::VK_SUCCESS)
     } else {
         // SAFETY: Caller holds the queue lock and guarantees `fence` is valid.
         let res = unsafe { (funcs.queue_submit)(queue, 0, ptr::null(), fence) };
         if res != vk::VK_SUCCESS {
-            eprintln!(
-                "peerparty_vk_layer: empty vkQueueSubmit for refused present fence failed (VkResult={res})"
-            );
+            eprintln!("peerparty_vk_layer: refused fence submit failed (VkResult={res})");
         }
-        false
+        (false, res)
     }
 }
 
@@ -578,44 +585,31 @@ unsafe fn queue_present_single(
                 }
                 let present_fence = extract_present_fence(present_info.p_next, 0);
                 let qlock = submit_qlock.unwrap_or_else(|| state.queue_lock(queue));
-                let (item_res, pace_ring) = if let Some(prep) = prep {
-                    let submit_res = {
-                        let _qguard = qlock.lock();
-                        let res = record_and_submit_present(
+                let (submit_res, fence_res, had_prep) = {
+                    let _qguard = qlock.lock();
+                    let res = prep.as_ref().and_then(|p| {
+                        record_and_submit_present(
                             state.device(),
                             queue,
                             funcs,
-                            &prep,
+                            p,
                             present_info.p_wait_semaphores,
                             present_info.wait_semaphore_count,
                             false,
-                        );
-                        if res.is_some() {
-                            if let Some(fence) = present_fence {
-                                let fence_res = (funcs.queue_submit)(queue, 0, ptr::null(), fence);
-                                if fence_res != vk::VK_SUCCESS {
-                                    eprintln!(
-                                        "peerparty_vk_layer: empty vkQueueSubmit for virtual present fence failed (VkResult={fence_res})"
-                                    );
-                                }
+                        )
+                    });
+                    let mut fence_res = vk::VK_SUCCESS;
+                    if res.is_some() {
+                        if let Some(fence) = present_fence {
+                            fence_res = (funcs.queue_submit)(queue, 0, ptr::null(), fence);
+                            if fence_res != vk::VK_SUCCESS {
+                                eprintln!(
+                                    "peerparty_vk_layer: empty vkQueueSubmit for virtual present fence failed (VkResult={fence_res})"
+                                );
                             }
-                        } else {
-                            submit_refused_present_sync(
-                                queue,
-                                funcs,
-                                true,
-                                present_info.wait_semaphore_count,
-                                present_info.p_wait_semaphores,
-                                present_fence,
-                            );
                         }
-                        res
-                    };
-                    finish_virtual_present(state, sc, img_idx, submit_res)
-                } else {
-                    {
-                        let _qguard = qlock.lock();
-                        submit_refused_present_sync(
+                    } else {
+                        (_, fence_res) = submit_refused_present_sync(
                             queue,
                             funcs,
                             true,
@@ -624,8 +618,14 @@ unsafe fn queue_present_single(
                             present_fence,
                         );
                     }
+                    (res, fence_res, prep.is_some())
+                };
+                let (raw_res, pace_ring) = if had_prep {
+                    finish_virtual_present(state, sc, img_idx, submit_res)
+                } else {
                     (vk::VK_ERROR_OUT_OF_DATE_KHR, None)
                 };
+                let item_res = merge_present_fence_result(raw_res, fence_res);
                 if !present_info.p_results.is_null() {
                     *present_info.p_results = item_res;
                 }
@@ -704,7 +704,7 @@ impl PresentBatchBackend for LinuxPresentBatchBackend<'_> {
             });
         }
         if let Some(prep) = prep {
-            let (submit_res, consumed_waits) = {
+            let (submit_res, consumed_waits, fence_res) = {
                 let _qguard = self.qlock.lock();
                 // SAFETY: Holding `self.qlock` and all referenced Vulkan handles are valid.
                 let res = unsafe {
@@ -718,21 +718,20 @@ impl PresentBatchBackend for LinuxPresentBatchBackend<'_> {
                         need_signal_sem,
                     )
                 };
+                let mut fence_res = vk::VK_SUCCESS;
                 let consumed = if res.is_some() {
                     if let Some(fence) = present_fence {
                         // SAFETY: Holding `self.qlock` and `fence` is valid.
-                        let fence_res =
+                        fence_res =
                             unsafe { (self.funcs.queue_submit)(self.queue, 0, ptr::null(), fence) };
                         if fence_res != vk::VK_SUCCESS {
-                            eprintln!(
-                                "peerparty_vk_layer: empty vkQueueSubmit for virtual present fence failed (VkResult={fence_res})"
-                            );
+                            eprintln!("peerparty_vk_layer: fence submit failed ({fence_res})");
                         }
                     }
                     true
                 } else {
                     // SAFETY: Holding `self.qlock` and wait semaphores/fence are valid.
-                    unsafe {
+                    let (consumed, refused_res) = unsafe {
                         submit_refused_present_sync(
                             self.queue,
                             self.funcs,
@@ -741,9 +740,11 @@ impl PresentBatchBackend for LinuxPresentBatchBackend<'_> {
                             wait_semaphores,
                             present_fence,
                         )
-                    }
+                    };
+                    fence_res = refused_res;
+                    consumed
                 };
-                (res, consumed)
+                (res, consumed, fence_res)
             };
             let submitted = submit_res.is_some();
             // SAFETY: Completing the virtual present just submitted above.
@@ -754,12 +755,12 @@ impl PresentBatchBackend for LinuxPresentBatchBackend<'_> {
                 self.pace_ring = ring;
             }
             PresentVirtualOutcome {
-                result: res,
+                result: merge_present_fence_result(res, fence_res),
                 consumed_waits,
                 next_semaphore: (submitted && need_signal_sem).then_some(prep.done_semaphore),
             }
         } else {
-            let consumed_waits = {
+            let (consumed_waits, fence_res) = {
                 let _qguard = self.qlock.lock();
                 // SAFETY: Holding `self.qlock` and wait semaphores/fence are valid.
                 unsafe {
@@ -774,7 +775,7 @@ impl PresentBatchBackend for LinuxPresentBatchBackend<'_> {
                 }
             };
             PresentVirtualOutcome {
-                result: vk::VK_ERROR_OUT_OF_DATE_KHR,
+                result: merge_present_fence_result(vk::VK_ERROR_OUT_OF_DATE_KHR, fence_res),
                 consumed_waits,
                 next_semaphore: None,
             }
@@ -792,6 +793,11 @@ impl PresentBatchBackend for LinuxPresentBatchBackend<'_> {
         // SAFETY: `self.present_info.p_next` and `self.real_indices` remain valid for this call.
         let p_next_slice =
             unsafe { PresentPNextSlice::new(self.present_info.p_next, self.real_indices) };
+        if p_next_slice.dropped_non_per_swapchain()
+            && !LOGGED_DROPPED_PNEXT.swap(true, Ordering::Relaxed)
+        {
+            eprintln!("peerparty_vk_layer: dropped leading non-per-swapchain pNext node(s)");
+        }
         let mut sub_present = self.present_info;
         sub_present.p_next = p_next_slice.as_ptr();
         sub_present.swapchain_count = swapchains.len() as u32;

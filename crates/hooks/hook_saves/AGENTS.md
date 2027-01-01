@@ -16,6 +16,6 @@ Save-file isolation, VFS path redirection, registry isolation, and screen-prefer
 - **x64 & x86 parity:** Keep changes clean on both `x86_64-pc-windows-msvc` and `i686-pc-windows-msvc`.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_saves -- -D warnings`
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_saves --target i686-pc-windows-msvc -- -D warnings`
-- `cargo nextest run --locked -p peerparty_hook_saves`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_saves -- -D warnings -D dead_code -D unused_imports`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_saves --target i686-pc-windows-msvc -- -D warnings -D dead_code -D unused_imports`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_saves`

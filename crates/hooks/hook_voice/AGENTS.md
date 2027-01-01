@@ -16,6 +16,6 @@ Shared voice chat engine (WASAPI capture/playback, AEC, Opus codec, device watch
 - **No brittle `.unwrap()`:** Production code avoids `.unwrap()` on fallible lookups/channels.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_voice -- -D warnings`
-- `cargo nextest run --locked -p peerparty_hook_voice`
-- `cargo nextest run --locked -p peerparty_hook_voice --features test-util`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_voice -- -D warnings -D dead_code -D unused_imports`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_voice`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_voice --features test-util`

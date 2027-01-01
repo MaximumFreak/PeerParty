@@ -7,14 +7,20 @@ use crate::sys::detour::DetourSlot;
 use crate::sys::pe::Export;
 use crate::sys::read;
 
-/// Rebinds `$name` to the routed path, kept alive in `$keep`; `Done` returns `$done`.
+/// `ERROR_NO_UNICODE_TRANSLATION`, returned when a redirected path cannot be represented
+/// in the caller's ANSI code page.
+pub(super) const ERROR_NO_UNICODE_TRANSLATION: u32 = 1113;
+
+/// Rebinds `$name` to the routed path, kept alive in `$keep`; `Done` returns `$done`,
+/// and `Unencodable` returns `$unencodable`.
 macro_rules! own {
-    ($f:expr, $name:ident, $intent:expr, $keep:ident, $done:expr) => {
+    ($f:expr, $name:ident, $intent:expr, $keep:ident, $done:expr, $unencodable:expr) => {
         let $keep = ($f)($name, $intent);
         let $name = match &$keep {
             Own::Same => $name,
             Own::To(v) => v.as_ptr(),
             Own::Done => return $done,
+            Own::Unencodable => return $unencodable,
         };
     };
 }
@@ -53,12 +59,20 @@ pub(super) fn one_path_impl<C: PathChar, R>(
     touch_first: bool,
     intent: Intent,
     on_done: impl FnOnce() -> R,
+    on_unencodable: R,
     call: impl FnOnce(*const C) -> R,
 ) -> R {
     if touch_first {
         C::touch(name);
     }
-    own!(C::own, name, intent, keep, on_done());
+    own!(
+        C::own,
+        name,
+        intent,
+        keep,
+        on_done(),
+        fail(ERROR_NO_UNICODE_TRANSLATION, on_unencodable)
+    );
     call(name)
 }
 
@@ -66,25 +80,41 @@ pub(super) fn two_path_impl<C: PathChar, R>(
     first: *const C,
     second: *const C,
     touch_path: Option<*const C>,
-    first_intent: Intent,
-    second_intent: Intent,
+    intents: (Intent, Intent),
     on_done: impl FnOnce() -> R,
+    on_unencodable: R,
     call: impl FnOnce(*const C, *const C) -> R,
 ) -> R {
     if let Some(p) = touch_path {
         C::touch(p);
     }
-    own!(C::own, first, first_intent, keep_1, on_done());
-    own!(C::own, second, second_intent, keep_2, on_done());
+    own!(
+        C::own,
+        first,
+        intents.0,
+        keep_1,
+        on_done(),
+        fail(ERROR_NO_UNICODE_TRANSLATION, on_unencodable)
+    );
+    own!(
+        C::own,
+        second,
+        intents.1,
+        keep_2,
+        on_done(),
+        fail(ERROR_NO_UNICODE_TRANSLATION, on_unencodable)
+    );
     call(first, second)
 }
 
-/// A path the game passed, as the call should get it: None to pass the game's own, else
-/// the new path (NUL-terminated), or `Done` to answer the call without making it.
+/// A path the game passed, as the call should get it: `Same` to pass the game's own,
+/// `To` for the new path (NUL-terminated), `Done` to answer the call without making it,
+/// or `Unencodable` when a redirected path cannot be represented in the call's width.
 pub(super) enum Own<T> {
     Same,
     To(Vec<T>),
     Done,
+    Unencodable,
 }
 
 fn route_str(path: Option<String>, intent: Intent) -> Route {
@@ -106,7 +136,7 @@ pub(crate) fn encode_ansi(p: &str, reject_lossy: bool) -> Option<Vec<u8>> {
             *dst = cu;
             n += 1;
         }
-        &stack[..n]
+        stack.get(..n).unwrap_or(&stack)
     } else {
         heap.extend(p.encode_utf16());
         &heap
@@ -256,7 +286,7 @@ impl PathChar for u8 {
         match r {
             Route::Same => Own::Same,
             Route::Done => Own::Done,
-            Route::To(p) => encode_ansi(&p, false).map_or(Own::Same, Own::To),
+            Route::To(p) => encode_ansi(&p, true).map_or(Own::Unencodable, Own::To),
         }
     }
 
@@ -278,8 +308,10 @@ impl PathChar for u8 {
         })
         .unwrap_or(None);
         BUSY.with(|b| b.set(false));
-        r.and_then(|p| encode_ansi(&p, true))
-            .map_or(Own::Same, Own::To)
+        let Some(p) = r else {
+            return Own::Same;
+        };
+        encode_ansi(&p, true).map_or(Own::Unencodable, Own::To)
     }
 
     fn touch(name: *const Self) {
@@ -353,7 +385,10 @@ pub(super) unsafe fn might_be_screen_ini_w(name: *const u16) -> bool {
         return false;
     }
     let mut ext = [0u8; 16];
-    for (i, slot) in ext[..ext_len].iter_mut().enumerate() {
+    let Some(ext_slice) = ext.get_mut(..ext_len) else {
+        return false;
+    };
+    for (i, slot) in ext_slice.iter_mut().enumerate() {
         // SAFETY: `dot + 1 + i < len < max_units` stays within the readable region.
         let ch = unsafe { name.add(dot + 1 + i).read_unaligned() };
         if ch > 0x7f {
@@ -363,7 +398,7 @@ pub(super) unsafe fn might_be_screen_ini_w(name: *const u16) -> bool {
     }
     crate::saves::screen_learn::TEXT_EXTS
         .iter()
-        .any(|e| e.as_bytes() == &ext[..ext_len])
+        .any(|e| e.as_bytes() == &*ext_slice)
 }
 
 /// A move's source the call moved away (vfs.rs `gone`).

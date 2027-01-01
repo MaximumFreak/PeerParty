@@ -1,6 +1,7 @@
-use peerparty_base::com::d3d11::{ID3D11Device, ID3D11Texture2D, IDXGIFactory1};
+use peerparty_base::com::d3d11::{ID3D11Device, ID3D11Texture2D};
 #[cfg(test)]
 use peerparty_base::com::d3d11::{ID3D11Device5, ID3D11Fence};
+use peerparty_base::com::dxgi::IDXGIFactory1;
 use peerparty_base::com::{ComIid, ComPtr, Guid as BaseGuid};
 
 use super::{

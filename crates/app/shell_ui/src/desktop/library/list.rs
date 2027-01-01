@@ -2,9 +2,7 @@
 
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 
-use super::chrome::{
-    PadPillStyle, QuickPlayStyle, paint_live_badge, paint_pad_pill_chrome, paint_quick_play_button,
-};
+use super::chrome::{PadPillStyle, QuickPlayStyle, paint_pad_pill_chrome, paint_quick_play_button};
 use crate::backend::GameEntry as Game;
 use crate::desktop::{Action, App, IconSlot, fx, hover_in, widgets};
 use peerparty_rt::t;
@@ -51,7 +49,7 @@ impl App {
         let mut need = Vec::new();
         let scroll_to = std::mem::take(&mut self.lib.scroll_to_selected);
         let width = ui.available_width();
-        let list_focused = widgets::nav_mode()
+        let list_focused = widgets::nav_mode(ui.ctx())
             && ui.ctx().memory(|m| m.focused()).is_none()
             && self.modals.input_stage.is_none()
             && !egui::Popup::is_any_open(ui.ctx());
@@ -288,7 +286,7 @@ impl App {
             fx::focus_ring(p, rect, 10.0);
         } else {
             let stroke_col = if sel > 0.01 {
-                let alpha = if widgets::nav_mode() {
+                let alpha = if widgets::nav_mode(ui.ctx()) {
                     0.45 * sel
                 } else {
                     0.65 * sel
@@ -372,83 +370,19 @@ impl App {
             .x
             + 14.0)
             .min(110.0);
-        let players = self.settings.options(key).players;
-        let anticheat = self
-            .lib
-            .compat
-            .get(key)
-            .is_some_and(|c| c.anticheat.is_some());
-        let live_lbl = t!("library.live");
-        let ac_lbl = t!("library.anticheat");
-        let live_w = if running {
-            p.layout_no_wrap(live_lbl.into(), theme::strong(10.5), theme::GOOD)
-                .size()
-                .x
-                + 22.0
-        } else {
-            0.0
-        };
-        let ac_w = if anticheat && !running {
-            (p.layout_no_wrap(ac_lbl.into(), theme::strong(11.0), theme::WARN)
-                .size()
-                .x
-                + 14.0)
-                .min(110.0)
-        } else {
-            0.0
-        };
-        let players_lbl = (!running && ac_w == 0.0 && players > 1).then(|| format!("{players}P"));
-        let pw = if let Some(lbl) = players_lbl.as_deref() {
-            p.layout_no_wrap(lbl.into(), theme::strong(11.0), Color32::WHITE)
-                .size()
-                .x
-                + 14.0
-        } else {
-            0.0
-        };
-        let extra_right = if running {
-            live_w + 6.0
-        } else if ac_w > 0.0 {
-            ac_w + 6.0
-        } else if pw > 0.0 {
-            pw + 6.0
-        } else {
-            0.0
-        };
+        let badge = self.resolve_status_badge(p, key, running, 110.0);
+        let badge_w = badge.width();
+        let extra_right = if badge_w > 0.0 { badge_w + 6.0 } else { 0.0 };
+        let badge_y = rect.center().y - 10.0;
         widgets::badge_capped(
             p,
-            pos2(right_anchor - bw, rect.center().y - 10.0),
+            pos2(right_anchor - bw, badge_y),
             origin,
             TEXT2,
             false,
             110.0,
         );
-        let badge_y = rect.center().y - 10.0;
-        if running {
-            paint_live_badge(
-                p,
-                pos2(right_anchor - bw - 6.0 - live_w, badge_y),
-                live_w,
-                live_lbl,
-            );
-        } else if ac_w > 0.0 {
-            widgets::badge_capped(
-                p,
-                pos2(right_anchor - bw - 6.0 - ac_w, badge_y),
-                ac_lbl,
-                theme::WARN,
-                false,
-                110.0,
-            );
-        } else if let Some(lbl) = players_lbl.as_deref() {
-            widgets::badge(
-                p,
-                pos2(right_anchor - bw - 6.0 - pw, badge_y),
-                lbl,
-                ACCENT,
-                false,
-            );
-        }
+        badge.paint(p, pos2(right_anchor - bw - 6.0 - badge_w, badge_y), 110.0);
         right_anchor - bw - extra_right
     }
 

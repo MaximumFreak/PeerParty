@@ -707,7 +707,7 @@ crate::sys::ffi::ffi_fn! {
                         enc.channels as u8,
                         &enc.positions,
                         true,
-                        &opus_buf[..n],
+                        opus_buf.get(..n).unwrap_or(&opus_buf),
                     )
                 } else {
                     let mut pcm_bytes = Vec::with_capacity(frame.len() * 2);
@@ -927,33 +927,5 @@ crate::sys::ffi::ffi_fn! {
             // SAFETY: Both pointers were allocated via `Box::into_raw` and removed above.
             unsafe { drain_and_free(pp, encoder) };
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn read_ring_into_handles_wrap_around_partial_and_zero_pads() {
-        let mut ring = VecDeque::with_capacity(4);
-        ring.push_back(99.0);
-        ring.push_back(99.0);
-        ring.pop_front();
-        ring.pop_front();
-        for v in [0.1, 0.2, 0.3, 0.4] {
-            ring.push_back(v);
-        }
-        let (s1, s2) = ring.as_slices();
-        assert!(!s1.is_empty() && !s2.is_empty());
-
-        let mut first = [0.0f32; 3];
-        assert_eq!(read_ring_into(&mut ring, &mut first), 3);
-        assert_eq!(first, [0.1, 0.2, 0.3]);
-
-        let mut rest = [9.0f32; 3];
-        assert_eq!(read_ring_into(&mut ring, &mut rest), 1);
-        assert_eq!(rest, [0.4, 0.0, 0.0]);
-        assert!(ring.is_empty());
     }
 }

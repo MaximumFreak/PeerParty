@@ -112,24 +112,31 @@ pub(super) fn steam_id_missing(look: &SteamIdLook, exe: &Path) -> bool {
 }
 
 pub(super) fn load_image_thumbnail(path: &Path, size: u32) -> Option<RgbaImageData> {
-    image::open(path).ok().map(|img| {
-        let img = img.thumbnail(size, size).to_rgba8();
-        RgbaImageData {
+    crate::ui::covers::load_bounded_thumbnail(path, size)
+        .ok()
+        .map(|img| RgbaImageData {
             w: img.width(),
             h: img.height(),
             rgba: img.into_raw(),
-        }
-    })
+        })
 }
 
 pub(super) fn load_icon_rgba(exe: &Path, png: Option<&Path>, size: usize) -> Option<RgbaImageData> {
     if let Some(img) = png.and_then(|p| load_image_thumbnail(p, size as u32)) {
         return Some(img);
     }
-    crate::platform::exe_icon(exe, i32::try_from(size).unwrap_or(64)).map(|r| RgbaImageData {
-        rgba: r.pixels,
-        w: r.width as u32,
-        h: r.height as u32,
+    crate::platform::exe_icon(exe, i32::try_from(size).unwrap_or(64)).and_then(|r| {
+        let (Ok(w), Ok(h)) = (u32::try_from(r.width), u32::try_from(r.height)) else {
+            return None;
+        };
+        if w == 0 || h == 0 {
+            return None;
+        }
+        Some(RgbaImageData {
+            rgba: r.pixels,
+            w,
+            h,
+        })
     })
 }
 

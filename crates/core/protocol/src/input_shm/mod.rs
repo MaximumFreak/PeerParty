@@ -46,7 +46,9 @@ mod snapshot;
 #[cfg(test)]
 mod tests;
 
-pub use cursor::{CursorBitmapMeta, CursorBitmapSlot, CursorChannel, CursorFeedback};
+pub use cursor::{
+    CursorBitmapMeta, CursorBitmapSlot, CursorChannel, CursorFeedback, CursorInputView,
+};
 pub use fast_path::{FastKeyboardBlock, FastMouseBlock, MultiPadWords, MultiPadsBlock};
 pub use snapshot::{
     InputMode, InputSnapshot, PaneProjection, VirtualKeyboard, VirtualMouse, VirtualPad,

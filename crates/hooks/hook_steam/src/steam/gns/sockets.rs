@@ -1,5 +1,20 @@
-use super::messages::*;
-use super::*;
+use super::connect::{
+    LoopbackConnectParams, connect, connect_loopback, find_ip_listener, find_local_listen,
+    ip_listener_server, is_local_ip, ports_presence,
+};
+use super::messages::{receive, receive_conn, send};
+use super::state::{
+    AVAILABLE, CLOSED_BY_PEER, CONNECTED, CONNECTING, CONTROL, CreateOpts, END_APP_GENERIC,
+    INVALID_PARAM, INVALID_STATE, Listen, MAX_LANES, MAX_MESSAGE, NO_CONNECTION, OK,
+    PENDING_AUTH_CLIENT, PENDING_AUTH_SERVER, PREFIX, STATE, State, Wait, info_of, lan, local_id,
+    new_conn, new_handle, nonce, read_create_opts, server_side, set_state, text_into,
+};
+use super::types::{
+    ConfigValue, ConnInfo, Identity, IpAddr, Message, RealTimeStatus, identity_steam_id, ip_addr,
+    ipv4_of, peer_of_identity, status_of, steam_identity,
+};
+use super::{PeerId, c_char, log, my_steam_id, net, vtable_group};
+use std::sync::atomic::Ordering;
 
 // ---- ISteamNetworkingSockets ----
 
@@ -124,6 +139,10 @@ pub(super) fn send_many(n: i32, msgs: *const *mut Message, out: *mut i64, releas
         // SAFETY: Caller passes an array of `n` readable `*mut Message` pointers.
         let m = unsafe { *msgs.add(i) };
         if m.is_null() {
+            if !out.is_null() {
+                // SAFETY: When non-null, `out` points to a writable array of `n` `i64` results.
+                unsafe { *out.add(i) = -(INVALID_PARAM as i64) };
+            }
             continue;
         }
         // SAFETY: `m` is non-null and points to a valid `Message` owned by the caller for this call.
@@ -136,6 +155,13 @@ pub(super) fn send_many(n: i32, msgs: *const *mut Message, out: *mut i64, releas
             Some(body) => send(conn, body, flags, lane),
             None => (INVALID_PARAM, 0),
         };
+        if r == INVALID_PARAM {
+            crate::log_throttled!(5, |_| {
+                log!(
+                    "steam-lan gns SendMessages invalid param: conn={conn:#x} size={size} lane={lane} flags={flags:#x}"
+                );
+            });
+        }
         if !out.is_null() {
             // SAFETY: When non-null, `out` points to a writable array of `n` `i64` results.
             unsafe { *out.add(i) = if r == OK { number } else { -(r as i64) } };
@@ -150,26 +176,6 @@ pub(super) fn send_many(n: i32, msgs: *const *mut Message, out: *mut i64, releas
                 });
             }
         }
-    }
-}
-
-pub(super) fn status_of(state: i32) -> RealTimeStatus {
-    RealTimeStatus {
-        state,
-        ping: 1,
-        quality_local: 1.0,
-        quality_remote: 1.0,
-        out_packets: 0.0,
-        out_bytes: 0.0,
-        in_packets: 0.0,
-        in_bytes: 0.0,
-        send_rate: 100_000_000,
-        pending_unreliable: 0,
-        pending_reliable: 0,
-        sent_unacked: 0,
-        queue_time: 0,
-        max_jitter: 0,
-        reserved: [0; 15],
     }
 }
 
@@ -630,6 +636,6 @@ vtable_group! {
                 None => false,
             }
         }
-        "RunCallbacks" fn run_callbacks(_this: usize) { let _ = std::panic::catch_unwind(crate::steam::lan::pump); }
+        "RunCallbacks" fn run_callbacks(_this: usize) { let _ = std::panic::catch_unwind(crate::steam::abi::pump); }
     }
 }

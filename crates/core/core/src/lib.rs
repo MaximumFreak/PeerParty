@@ -10,8 +10,11 @@
 //!
 //! Nothing here knows about any SDK.
 
-#![deny(clippy::undocumented_unsafe_blocks)]
-#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
+)]
 
 pub mod crypto;
 pub(crate) use peerparty_protocol::env;
@@ -28,7 +31,6 @@ mod lobby;
 mod mesh;
 #[cfg(test)]
 mod proptest_wire;
-pub mod sha1;
 mod sys;
 #[cfg(any(test, feature = "test-util"))]
 #[doc(hidden)]
@@ -38,8 +40,9 @@ mod wire;
 pub use id::{Identity, PeerId, take_slot_from, want_name, want_slot};
 pub use lan::{
     BlockError, ChanInfo, ChanState, ChannelKind, CloseReason, Event, JoinCheck, Lan, LobbyError,
-    MemberStatus, Options, PUBLIC_VALUE_BYTES, PUBLIC_VALUE_BYTES_LONG, Packet, SendOpts,
-    SendResult, Trust, allow_longer_public_values, choose_internet, internet_wanted,
+    MAX_PUBLISHED_PORTS, MemberStatus, Options, PORTS_PRESENCE_KEY, PUBLIC_VALUE_BYTES,
+    PUBLIC_VALUE_BYTES_LONG, Packet, SendOpts, SendResult, Trust, allow_longer_public_values,
+    choose_internet, format_listening_ports, internet_wanted, parse_listening_ports,
 };
 #[cfg(any(test, feature = "test-util"))]
 pub use lan::{TestIntervals, TestTiming};
@@ -47,14 +50,18 @@ pub use lobby::{
     Attr, Filter, Lobby, Member, Op, Permission, Query, Value, find_attr, remove_attr, set_attr,
 };
 pub use mesh::DISCOVERY_PORT;
-#[cfg(feature = "test-util")]
-#[doc(hidden)]
-pub use peerparty_base::force_loopback_for_test;
+pub use peerparty_base::unhex;
 pub use peerparty_base::{
-    com, hash, hex, hmac_sha256, loopback_only, md5, own, redact, sync, unhex, vcall, wide_str,
+    com, hash, hex, hmac_sha256, loopback_only, md5, own, redact, sha1, sync, wide_str,
 };
 pub use sys::{PollInterest, PollReady, poll_tcp_pair};
 pub use wire::JoinResult;
+
+// --- Test & fuzz utilities ---
+
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub use peerparty_base::force_loopback_for_test;
 
 /// Decodes and round-trip encodes a LAN wire message (for fuzz testing).
 #[cfg(feature = "test-util")]

@@ -102,21 +102,23 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
         .unwrap_or_else(crate::platform::logs_dir);
     let runtime_dir = crate::backend::linux::shared_frame_dir();
 
-    // PeerParty's folder too when it was named (portable.rs: `peerparty-data` beside
-    // this program, so the hook keeps its saves there as well).
-    for (k, v) in wine_paths(&[penv::LOG_DIR, penv::GAME_ROOT, penv::DATA_DIR], |k| {
-        env.get(k)
-    }) {
-        env.set(&k, v);
-    }
-    for (k, v) in wine_path_lists(&[penv::SAVE_PATHS, penv::SHARED_SAVE_PATHS], |k| env.get(k)) {
-        env.set(&k, v);
-    }
-    // This program's path means nothing inside Wine; peerparty.exe's does (the hook
-    // starts it for the game's own programs of the other bitness).
-    env.remove(penv::EXE);
     match (t.game, windows_exe()) {
         (Some(game), Some(pp)) => {
+            // PeerParty's folder too when it was named (portable.rs: `peerparty-data` beside
+            // this program, so the hook keeps its saves there as well).
+            for (k, v) in wine_paths(&[penv::LOG_DIR, penv::GAME_ROOT, penv::DATA_DIR], |k| {
+                env.get(k)
+            }) {
+                env.set(&k, v);
+            }
+            for (k, v) in
+                wine_path_lists(&[penv::SAVE_PATHS, penv::SHARED_SAVE_PATHS], |k| env.get(k))
+            {
+                env.set(&k, v);
+            }
+            // This program's path means nothing inside Wine; peerparty.exe's does (the hook
+            // starts it for the game's own programs of the other bitness).
+            env.remove(penv::EXE);
             let pp = crate::backend::linux::proton::stage_windows_exe_for_container(&pp, &data_dir);
             env.set(penv::EXE, linux_to_wine_path(&pp));
             let home = env::var_os("HOME")
@@ -129,22 +131,22 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
             if let Some(rt) = super::container_runtime_mount(&runtime_dir) {
                 host_mounts.push(rt);
             }
+            let merge_compat_mounts_into = |env: &mut ChildEnv, extra: &str| {
+                let merged = {
+                    let existing_os = env.get("STEAM_COMPAT_MOUNTS");
+                    let existing = existing_os.as_deref().map(|s| s.to_string_lossy());
+                    crate::backend::linux::proton::merge_compat_mounts(existing.as_deref(), extra)
+                };
+                if !merged.is_empty() {
+                    env.set("STEAM_COMPAT_MOUNTS", merged);
+                }
+            };
             let merge_host_mounts = |env: &mut ChildEnv| {
                 if let Some(mounts) = crate::backend::linux::proton::compat_mounts_for_paths(
                     home.as_deref().unwrap_or_else(|| Path::new("")),
                     &host_mounts,
                 ) {
-                    let merged = {
-                        let existing_os = env.get("STEAM_COMPAT_MOUNTS");
-                        let existing = existing_os.as_deref().map(|s| s.to_string_lossy());
-                        crate::backend::linux::proton::merge_compat_mounts(
-                            existing.as_deref(),
-                            &mounts,
-                        )
-                    };
-                    if !merged.is_empty() {
-                        env.set("STEAM_COMPAT_MOUNTS", merged);
-                    }
+                    merge_compat_mounts_into(env, &mounts);
                 }
             };
             // Plain `.exe` launch (`game == 0`) with no explicit `PEERPARTY_WINE`: auto-resolve
@@ -163,17 +165,7 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
                     launch::shell_note(&format!("auto-resolved runner: {}", runner.label));
                     for (k, v) in runner.env {
                         if k == "STEAM_COMPAT_MOUNTS" {
-                            let merged = {
-                                let existing_os = env.get("STEAM_COMPAT_MOUNTS");
-                                let existing = existing_os.as_deref().map(|s| s.to_string_lossy());
-                                crate::backend::linux::proton::merge_compat_mounts(
-                                    existing.as_deref(),
-                                    &v,
-                                )
-                            };
-                            if !merged.is_empty() {
-                                env.set("STEAM_COMPAT_MOUNTS", merged);
-                            }
+                            merge_compat_mounts_into(env, &v);
                         } else {
                             // Override inherited Steam Gaming Mode shortcut vars while
                             // still respecting explicit `--set` overrides on `ChildEnv`.
@@ -219,13 +211,7 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
                 }
                 // Preserve `STEAM_COMPAT_INSTALL_PATH` as the game's directory so
                 // `umu-run` does not infer it from `peerparty.exe`'s parent folder.
-                if env
-                    .get("STEAM_COMPAT_INSTALL_PATH")
-                    .is_none_or(|v| v.is_empty())
-                    && let Some(game_dir) = t.exe.parent().filter(|p| !p.as_os_str().is_empty())
-                {
-                    env.set("STEAM_COMPAT_INSTALL_PATH", game_dir);
-                }
+                super::set_compat_install_path_if_unset(env, &t.exe);
                 let current_desktop_os = env.get("XDG_CURRENT_DESKTOP");
                 let session_desktop_os = env.get("XDG_SESSION_DESKTOP");
                 let current_desktop = current_desktop_os.as_deref().map(|s| s.to_string_lossy());
@@ -292,7 +278,7 @@ pub fn start(
     env.apply(&mut cmd);
     // Its own process group: Close all ends the game and everything it started.
     cmd.process_group(0);
-    let mut child = cmd
+    let child = cmd
         .spawn()
         .map_err(|e| LaunchError::os(format!("{}: {e}", Path::new(program).display()), &e))?;
     let pid = child.id();
@@ -304,27 +290,22 @@ pub fn start(
         log_dir.display()
     ));
 
-    let ended = Arc::new(AtomicBool::new(false));
+    let group = ProcessGroup::new(pid);
     let commands = pipe.as_ref().map(|p| p.commands());
-    let closing = ended.clone();
+    let closing = group.clone();
     let _control = control::listen(
         move || {
             commands
                 .as_ref()
                 .is_some_and(|c| c.send(&HostMsg::Invite { to: None }))
         },
-        move || close_group(pid, closing.clone()),
+        move || close_group(closing.clone()),
     );
-    let done = ended.clone();
-    let waiter = std::thread::spawn(move || {
-        let status = child.wait();
-        done.store(true, Ordering::SeqCst);
-        host::notify_ended();
-        status
-    });
+    let waiter_group = group.clone();
+    let waiter = std::thread::spawn(move || waiter_group.wait_and_reap(child));
     match pipe {
         Some(pipe) if prefs.overlay => host::run(
-            ended.clone(),
+            group.ended.clone(),
             pid,
             pipe,
             &t.exe,
@@ -335,8 +316,13 @@ pub fn start(
         // The overlay is off: the hook's messages are only read (and the connection
         // kept for `--invite`).
         Some(pipe) => {
-            while !ended.load(Ordering::SeqCst) {
-                while pipe.rx.try_recv().is_ok() {}
+            const MAX_DRAIN_PER_TICK: usize = 1024;
+            while !group.ended.load(Ordering::SeqCst) {
+                for _ in 0..MAX_DRAIN_PER_TICK {
+                    if pipe.rx.try_recv().is_err() {
+                        break;
+                    }
+                }
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
@@ -389,18 +375,37 @@ pub(super) fn disable_wine_x11_pointer_grab(prefix: &Path) {
     if !user_reg.is_file() {
         return;
     }
-    let Ok(orig) = std::fs::read_to_string(&user_reg) else {
-        return;
+    let orig = match std::fs::read_to_string(&user_reg) {
+        Ok(s) => s,
+        Err(e) => {
+            launch::shell_note(&format!(
+                "wine x11 grab: failed to read {}: {e}",
+                user_reg.display()
+            ));
+            return;
+        }
     };
     let patched = super::patch_wine_user_reg_x11_grab(&orig);
     if patched == orig {
         return;
     }
-    let _ = peerparty_rt::store::atomic_write(&user_reg, patched.as_bytes());
+    if let Err(e) = peerparty_rt::store::atomic_write(&user_reg, patched.as_bytes()) {
+        launch::shell_note(&format!(
+            "wine x11 grab: failed to write {}: {e}",
+            user_reg.display()
+        ));
+    }
 }
 
 pub(super) type Waiter =
     std::thread::JoinHandle<(std::io::Result<std::process::ExitStatus>, Duration)>;
+
+/// Parses process `starttime` (field 22 of `/proc/<pid>/stat`, 19th token after `)`).
+#[cfg(target_os = "linux")]
+fn parse_proc_starttime(stat: &str) -> Option<u64> {
+    let after_comm = stat.rsplit_once(')')?.1;
+    after_comm.split_whitespace().nth(19)?.parse::<u64>().ok()
+}
 
 /// Sends `sig` to any live Linux descendant processes of `root_pid` discovered via `/proc`,
 /// catching children (such as `pressure-vessel` / `setsid` Wine helpers) that moved into a
@@ -412,6 +417,7 @@ pub(super) fn kill_descendants(root_pid: u32, sig: libc::c_int) {
         return;
     };
     let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    let mut start_times: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
     for entry in rd.flatten() {
         let Some(pid) = entry
             .file_name()
@@ -424,14 +430,30 @@ pub(super) fn kill_descendants(root_pid: u32, sig: libc::c_int) {
             continue;
         }
         if let Ok(stat) = std::fs::read_to_string(entry.path().join("stat"))
-            && let Some(ppid) = super::parse_proc_ppid(&stat)
+            && let Some(ppid) = peerparty_rt::os::linux::parse_proc_ppid(&stat)
         {
             children.entry(ppid).or_default().push(pid);
+            if let Some(starttime) = parse_proc_starttime(&stat) {
+                start_times.insert(pid, starttime);
+            }
         }
     }
-    for k in super::collect_descendants(root_pid, self_pid, &children) {
-        // SAFETY: `k` is a positive descendant PID (> 1, != `self_pid`) discovered under `/proc`.
-        unsafe { libc::kill(k as libc::pid_t, sig) };
+    for k in peerparty_rt::os::linux::collect_descendants(root_pid, self_pid, &children) {
+        let Ok(k_pid) = libc::pid_t::try_from(k) else {
+            continue;
+        };
+        let Some(&expected_start) = start_times.get(&k) else {
+            continue;
+        };
+        let Ok(cur_stat) = std::fs::read_to_string(format!("/proc/{k}/stat")) else {
+            continue;
+        };
+        if parse_proc_starttime(&cur_stat) != Some(expected_start) {
+            continue;
+        }
+        // SAFETY: `k_pid` is a positive descendant PID (> 1, != `self_pid`) fitting in
+        // `libc::pid_t` whose `/proc/<pid>/stat` starttime still matches the initial scan.
+        unsafe { libc::kill(k_pid, sig) };
     }
 }
 
@@ -443,13 +465,97 @@ pub(super) fn is_unified_launch_canceled() -> bool {
         && peerparty_rt::shell_state::take_close_asked()
 }
 
-pub(super) fn stop_and_wait_copies(pids: &[(u32, Arc<AtomicBool>)], waiters: Vec<(u32, Waiter)>) {
-    for (pid, ended) in pids {
-        if !ended.load(Ordering::SeqCst) {
-            kill_descendants(*pid, libc::SIGKILL);
-            // SAFETY: `*pid` is a child spawned in its own process group; negating it signals only that group.
-            unsafe { libc::kill(-(*pid as libc::pid_t), libc::SIGKILL) };
+/// Tracks a spawned child process group and serializes signaling against reaping so
+/// `pid` / `-pid` cannot be reused by the kernel while a signaler targets it.
+#[derive(Clone)]
+pub(super) struct ProcessGroup {
+    pub(super) pid: u32,
+    pub(super) ended: Arc<AtomicBool>,
+    reap: Arc<peerparty_core::sync::Mutex<bool>>,
+}
+
+impl ProcessGroup {
+    pub(super) fn new(pid: u32) -> Self {
+        Self {
+            pid,
+            ended: Arc::new(AtomicBool::new(false)),
+            reap: Arc::new(peerparty_core::sync::Mutex::new(false)),
         }
+    }
+
+    /// Sends `sig` to live `/proc` descendants and the process group `-pid` unless
+    /// the child has already been marked ended/reaped. Returns `true` if signaled.
+    pub(super) fn signal(&self, sig: libc::c_int) -> bool {
+        let reaped = self.reap.lock();
+        if *reaped || self.ended.load(Ordering::SeqCst) {
+            return false;
+        }
+        let Ok(leader_pid) = libc::pid_t::try_from(self.pid) else {
+            return false;
+        };
+        if leader_pid <= 0 {
+            return false;
+        }
+        // Collect and signal `/proc` descendants before signaling the group leader so
+        // `pv-adverb` is not reparented away before the PPID walk completes.
+        kill_descendants(self.pid, sig);
+        // SAFETY: `leader_pid` is a positive child PID spawned in its own process group
+        // (`process_group(0)`) and `self.reap` is held, preventing `child.wait()` from
+        // reaping it and letting the kernel reuse the PID / PGID while `kill` runs.
+        unsafe { libc::kill(-leader_pid, sig) };
+        true
+    }
+
+    /// Waits for `child` to exit without reaping (`waitid(..., WEXITED | WNOWAIT)`),
+    /// then marks the group ended and reaps it while holding `self.reap`.
+    pub(super) fn wait_and_reap(
+        &self,
+        mut child: std::process::Child,
+    ) -> std::io::Result<std::process::ExitStatus> {
+        wait_unreaped(self.pid);
+        let status = {
+            let mut reaped = self.reap.lock();
+            *reaped = true;
+            self.ended.store(true, Ordering::SeqCst);
+            child.wait()
+        };
+        host::notify_ended();
+        status
+    }
+}
+
+fn wait_unreaped(pid: u32) {
+    loop {
+        // SAFETY: `siginfo_t` is a plain C struct; zero-initialization is valid before `waitid` writes it.
+        let mut siginfo: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `waitid` blocks until child `pid` exits without reaping it (`WNOWAIT`),
+        // keeping its PID / PGID reserved until the caller acquires `reap` and calls `wait()`.
+        let rc = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut siginfo,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if rc == 0 {
+            break;
+        }
+        let err = std::io::Error::last_os_error();
+        match err.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::ECHILD) => break,
+            _ => {
+                launch::shell_note(&format!("waitid({pid}) failed: {err}"));
+                break;
+            }
+        }
+    }
+}
+
+pub(super) fn stop_and_wait_copies(groups: &[ProcessGroup], waiters: Vec<(u32, Waiter)>) {
+    for group in groups {
+        group.signal(libc::SIGKILL);
     }
     let until = Instant::now() + Duration::from_secs(3);
     for (_, w) in waiters {
@@ -465,63 +571,42 @@ pub(super) fn stop_and_wait_copies(pids: &[(u32, Arc<AtomicBool>)], waiters: Vec
 /// A session that couldn't start every copy: the ones started go (their whole process
 /// groups), and are waited for up to a bounded deadline.
 pub(super) fn abandon(
-    pids: &[(u32, Arc<AtomicBool>)],
+    groups: &[ProcessGroup],
     waiters: Vec<(u32, Waiter)>,
     e: LaunchError,
 ) -> LaunchError {
-    stop_and_wait_copies(pids, waiters);
+    stop_and_wait_copies(groups, waiters);
     e
 }
 
 /// Closes one copy of a session: its process group (the game and what it started).
 pub(super) struct GroupStop {
-    pub(super) pid: u32,
-    pub(super) ended: Arc<AtomicBool>,
+    pub(super) group: ProcessGroup,
 }
 
 impl host::StopCopy for GroupStop {
     fn ask(&self, _known: u64) -> usize {
-        if self.ended.load(Ordering::SeqCst) {
-            return 0;
-        }
         // Signal descendants (`pv-adverb` / Proton / Wine inside `bwrap --new-session`)
         // alongside the process group so `pv-adverb` performs graceful subreaper teardown.
-        kill_descendants(self.pid, libc::SIGTERM);
-        // SAFETY: `self.pid` is a child spawned in its own process group; negating it signals only that group.
-        unsafe { libc::kill(-(self.pid as libc::pid_t), libc::SIGTERM) };
-        1
+        usize::from(self.group.signal(libc::SIGTERM))
     }
 
     fn force(&self) {
-        if !self.ended.load(Ordering::SeqCst) {
-            // Collect and signal `/proc` descendants before killing `bwrap` so
-            // `pv-adverb` is not reparented away before the PPID walk completes.
-            kill_descendants(self.pid, libc::SIGKILL);
-            // SAFETY: `self.pid` is a child spawned in its own process group; negating it signals only that group.
-            unsafe { libc::kill(-(self.pid as libc::pid_t), libc::SIGKILL) };
-        }
+        self.group.signal(libc::SIGKILL);
     }
 }
 
-fn close_group(pid: u32, ended: Arc<AtomicBool>) {
-    if ended.load(Ordering::SeqCst) {
+fn close_group(group: ProcessGroup) {
+    if !group.signal(libc::SIGTERM) {
         return;
     }
-    let group = -(pid as libc::pid_t);
-    kill_descendants(pid, libc::SIGTERM);
-    // SAFETY: `group` is the negated PID of a child spawned with `process_group(0)`.
-    unsafe { libc::kill(group, libc::SIGTERM) };
     std::thread::spawn(move || {
         for _ in 0..50 {
             std::thread::sleep(Duration::from_millis(100));
-            if ended.load(Ordering::SeqCst) {
+            if group.ended.load(Ordering::SeqCst) {
                 return;
             }
         }
-        if !ended.load(Ordering::SeqCst) {
-            kill_descendants(pid, libc::SIGKILL);
-            // SAFETY: `group` is the negated PID of a child spawned with `process_group(0)`.
-            unsafe { libc::kill(group, libc::SIGKILL) };
-        }
+        group.signal(libc::SIGKILL);
     });
 }

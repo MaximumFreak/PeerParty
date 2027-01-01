@@ -213,13 +213,13 @@ pub(super) fn drop_local_session(lobby: &str) -> Vec<PendingJoin> {
 fn deliver_join_token(token: u64, code: i32) {
     let waiting = {
         let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
-        let Some((lobby_id, waiting)) = h.delivering.remove(&token) else {
+        let Some((lobby_id, mut waiting)) = h.delivering.remove(&token) else {
             return;
         };
         if code == SUCCESS {
-            for w in &waiting {
+            for w in &mut waiting {
                 h.sessions.insert(
-                    w.name.clone(),
+                    std::mem::take(&mut w.name),
                     Session {
                         id: lobby_id.clone(),
                         presence: w.presence,

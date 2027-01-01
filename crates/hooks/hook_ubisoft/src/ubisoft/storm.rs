@@ -147,7 +147,10 @@ fn serve_storm_udp(sock: UdpSocket) {
                 continue;
             }
         };
-        for (target, payload) in handle_storm_udp_relay(&buf[..n], peer) {
+        let Some(packet) = buf.get(..n) else {
+            continue;
+        };
+        for (target, payload) in handle_storm_udp_relay(packet, peer) {
             let _ = sock.send_to(&payload, target);
         }
     }
@@ -236,13 +239,13 @@ pub fn serve_ws<S: Read + Write>(
 
     loop {
         let mut cursor = 0;
-        while let Some((fin, opcode, payload, consumed)) = parse_frame(&buf[cursor..]) {
+        while let Some((fin, opcode, payload, consumed)) = buf.get(cursor..).and_then(parse_frame) {
             cursor += consumed;
             last_activity = Instant::now();
             match opcode {
                 OP_PING => {
                     if payload.len() > 125 {
-                        send_ws_close(&mut stream, None);
+                        send_ws_close(&mut stream, Some(1002));
                         return;
                     }
                     let pong = frame(OP_PONG, &payload);
@@ -274,7 +277,10 @@ pub fn serve_ws<S: Read + Write>(
                         frag_op = 0;
                     }
                 }
-                _ => {}
+                _ => {
+                    send_ws_close(&mut stream, Some(1002));
+                    return;
+                }
             }
         }
         if cursor == buf.len() {
@@ -296,7 +302,9 @@ pub fn serve_ws<S: Read + Write>(
                     send_ws_close(&mut stream, Some(1009));
                     return;
                 }
-                buf.extend_from_slice(&tmp[..n]);
+                if let Some(chunk) = tmp.get(..n) {
+                    buf.extend_from_slice(chunk);
+                }
                 last_activity = Instant::now();
             }
             Err(e)
@@ -524,10 +532,10 @@ fn build_session_json(req: &Request, server_ip: Ipv4Addr) -> String {
 fn build_profile_obj(uuid: &str, name: &str) -> String {
     format!(
         r#"{{"profileId":{},"userId":{},"platformType":"uplay","idOnPlatform":{},"nameOnPlatform":{}}}"#,
-        json_str(uuid),
-        json_str(uuid),
-        json_str(uuid),
-        json_str(name),
+        crate::util::json::Json::str(uuid),
+        crate::util::json::Json::str(uuid),
+        crate::util::json::Json::str(uuid),
+        crate::util::json::Json::str(name),
     )
 }
 
@@ -553,8 +561,8 @@ fn build_friends_json() -> String {
             let pid = quazal::pid_from_peer(peer);
             entries.push(format!(
                 r#"{{"pid":{pid},"profileId":{},"nameOnPlatform":{},"state":"Friends"}}"#,
-                json_str(&uuid),
-                json_str(&name),
+                crate::util::json::Json::str(&uuid),
+                crate::util::json::Json::str(&name),
             ));
         }
     }
@@ -808,12 +816,6 @@ fn render_session_json(rec: &quazal::SessionRecord) -> String {
         crate::util::json::push_json_str(&mut out, u);
     }
     out.push('}');
-    out
-}
-
-fn json_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    crate::util::json::push_json_str(&mut out, s);
     out
 }
 

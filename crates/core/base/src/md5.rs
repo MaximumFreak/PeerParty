@@ -120,27 +120,9 @@ pub fn hmac_md5(key: &[u8], data: &[u8]) -> [u8; 16] {
 }
 
 fn finalize_md5(state: &mut [u32; 4], data: &[u8], total_bits: u64) -> [u8; 16] {
-    let (blocks, rem) = data.as_chunks::<64>();
-    for block in blocks {
+    crate::for_each_padded_block(data, total_bits.to_le_bytes(), |block| {
         compress_block(state, block);
-    }
-    let mut tail = [0u8; 128];
-    if let Some(dst) = tail.get_mut(..rem.len()) {
-        dst.copy_from_slice(rem);
-    }
-    if let Some(slot) = tail.get_mut(rem.len()) {
-        *slot = 0x80;
-    }
-    let total_tail_len = if rem.len() < 56 { 64 } else { 128 };
-    if let Some(dst) = tail.get_mut(total_tail_len - 8..total_tail_len) {
-        dst.copy_from_slice(&total_bits.to_le_bytes());
-    }
-    if let Some(active) = tail.get(..total_tail_len) {
-        let (tail_blocks, _) = active.as_chunks::<64>();
-        for block in tail_blocks {
-            compress_block(state, block);
-        }
-    }
+    });
     let mut out = [0u8; 16];
     for (dst, x) in out.as_chunks_mut::<4>().0.iter_mut().zip(state.iter()) {
         *dst = x.to_le_bytes();

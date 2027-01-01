@@ -18,17 +18,17 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
-  pull-requests: read
-  packages: read
+permissions: {}
 
 jobs:
   changes:
     name: Change Plan
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      packages: read
+      pull-requests: read
     outputs:
       test_core: ${{ steps.plan.outputs.test_core }}
       test_hook: ${{ steps.plan.outputs.test_hook }}
@@ -41,25 +41,32 @@ jobs:
       run_deny: ${{ steps.plan.outputs.run_deny }}
       run_machete: ${{ steps.plan.outputs.run_machete }}
       run_tools_tests: ${{ steps.plan.outputs.run_tools_tests }}
+      run_ruff: ${{ steps.plan.outputs.run_ruff }}
       run_release_check: ${{ steps.release_check.outputs.run_release_check }}
       core_pkgs: ${{ steps.plan.outputs.core_pkgs }}
       hook_pkgs: ${{ steps.plan.outputs.hook_pkgs }}
       hook_x86_pkgs: ${{ steps.plan.outputs.hook_x86_pkgs }}
+      hook_x64_shards: ${{ steps.plan.outputs.hook_x64_shards }}
+      hook_x86_shards: ${{ steps.plan.outputs.hook_x86_shards }}
       app_pkgs: ${{ steps.plan.outputs.app_pkgs }}
       linux_app_pkgs: ${{ steps.plan.outputs.linux_app_pkgs }}
       linux_hook_pkgs: ${{ steps.plan.outputs.linux_hook_pkgs }}
-      linux_pkgs: ${{ steps.plan.outputs.linux_pkgs }}
       hook_hash: ${{ steps.plan.outputs.hook_hash }}
-      hooks_cached: ${{ steps.hook_cache.outputs.cache-hit == 'true' }}
+      hook_x64_cached: ${{ steps.hook_cache_x64.outputs.cache-hit == 'true' }}
+      hook_x86_cached: ${{ steps.hook_cache_x86.outputs.cache-hit == 'true' }}
+      hooks_cached: ${{ steps.hook_cache_x64.outputs.cache-hit == 'true' && steps.hook_cache_x86.outputs.cache-hit == 'true' }}
+      ws_cache_bucket: ${{ steps.plan.outputs.ws_cache_bucket }}
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ github.event_name == 'push' && 0 || 2 }}
+          fetch-depth: ${{ github.event_name == 'schedule' && 1 || (github.event_name == 'push' && 0 || 2) }}
+          persist-credentials: false
 
       - name: Detect whether Cargo.toml or Cargo.lock changed for LTO release checks
         id: release_check
+        if: github.event_name != 'schedule'
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -94,35 +101,83 @@ jobs:
 
       - name: Compute affected crates and hook cache key
         id: plan
+        if: github.event_name != 'schedule'
+        shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 tools/workspace_graph.py ci-plan --github-output
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF" = "refs/heads/main" ]; then
+            if [ -n "${BEFORE_SHA:-}" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              CHANGED="$(git diff --name-only "${BEFORE_SHA}..${AFTER_SHA}")"
+              if [ -n "$CHANGED" ]; then
+                export CHANGED
+              fi
+            fi
+          fi
+          python3 tools/workspace_graph.py ci-plan --github-output
+          # 4-hour UTC rolling bucket so main refreshes workspace crate caches cleanly
+          # without waiting for Cargo.lock to change (old buckets prefix-restore and are pruned).
+          utc_hour="$(date -u +%H)"
+          printf 'ws_cache_bucket=b-%s-%02d\n' "$(date -u +%Y%m%d)" "$(( 10#$utc_hour / 4 ))" >> "$GITHUB_OUTPUT"
 
-      - name: Check hook DLL cache
-        id: hook_cache
-        if: steps.plan.outputs.win_full_build == 'true'
+      - name: Check x64 hook DLL cache
+        id: hook_cache_x64
+        if: github.event_name != 'schedule' && steps.plan.outputs.win_full_build == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: hook-dlls
-          key: hooks-testexe-v4-${{ steps.plan.outputs.hook_hash }}
+          path: hook-dlls/peerparty_hook64.dll
+          key: hooks-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}-v8-x64-${{ steps.plan.outputs.hook_hash }}
           lookup-only: true
           enableCrossOsArchive: true
+
+      - name: Check x86 hook DLL cache
+        id: hook_cache_x86
+        if: github.event_name != 'schedule' && steps.plan.outputs.win_full_build == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: hook-dlls/peerparty_hook32.dll
+          key: hooks-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}-v8-x86-${{ steps.plan.outputs.hook_hash }}
+          lookup-only: true
+          enableCrossOsArchive: true
+
+      # Verify the pinned Linux CI container image signature inline before any
+      # container job starts, eliminating a separate serial runner allocation and queue hop.
+      - name: Verify Linux CI image signature with Cosign
+        if: >-
+          (steps.plan.outputs.linux_ci == 'true' && (
+            steps.plan.outputs.linux_app_pkgs != '' ||
+            steps.plan.outputs.linux_full_build == 'true'
+          )) ||
+          github.event_name == 'workflow_dispatch' ||
+          github.event_name == 'schedule' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.release_check.outputs.run_release_check == 'true')
+        uses: ./.github/actions/verify-ci-image
+        with:
+          image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
 
   lint:
     name: Lint, Format & Supply Chain
     needs: changes
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+          persist-credentials: false
 
       - name: Detect lintable file changes & Rust channel
         id: scope
@@ -141,7 +196,6 @@ jobs:
             {
               echo "run_actionlint=true"
               echo "run_shellcheck=true"
-              echo "run_ruff=true"
               echo "run_typos=true"
             } >> "$GITHUB_OUTPUT"
             exit 0
@@ -151,7 +205,6 @@ jobs:
             {
               echo "run_actionlint=true"
               echo "run_shellcheck=true"
-              echo "run_ruff=true"
               echo "run_typos=true"
             } >> "$GITHUB_OUTPUT"
             exit 0
@@ -161,15 +214,10 @@ jobs:
           else
             echo "run_actionlint=false" >> "$GITHUB_OUTPUT"
           fi
-          if grep -qE '(^\.githooks/|\.sh$|^\.github/workflows/ci\.yml$)' <<< "$changed"; then
+          if grep -qE '(^\.githooks/|\.sh$|^\.github/workflows/[^/]+\.yml$|^\.github/actions/[^/]+/action\.yml$)' <<< "$changed"; then
             echo "run_shellcheck=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_shellcheck=false" >> "$GITHUB_OUTPUT"
-          fi
-          if grep -qE '(\.py$|^tools/|^tests/|^\.github/workflows/ci\.yml$|^ruff\.toml$)' <<< "$changed"; then
-            echo "run_ruff=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run_ruff=false" >> "$GITHUB_OUTPUT"
           fi
           if grep -qE '^(\.github/|\.githooks/|crates/|docs/|fuzz/|tests/|tools/|README\.md$|AGENTS\.md$|CONTRIBUTING\.md$|LEGAL\.md$|SECURITY\.md$|CHANGELOG\.md$|(\.|_)?typos\.toml$)' <<< "$changed"; then
             echo "run_typos=true" >> "$GITHUB_OUTPUT"
@@ -177,141 +225,68 @@ jobs:
             echo "run_typos=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Restore pinned Linux Rust toolchain (rustfmt + clippy)
-        id: rustup_cache
+      - name: Setup pinned Linux Rust toolchain (rustfmt + clippy)
         if: needs.changes.outputs.run_fmt == 'true' || needs.changes.outputs.run_fmt_fuzz == 'true' || needs.changes.outputs.run_deny == 'true' || needs.changes.outputs.run_machete == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.rustup/toolchains/${{ steps.scope.outputs.rust_channel }}*
-          key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.scope.outputs.rust_channel }}
-
-      - name: Install pinned Linux Rust toolchain (rustfmt + clippy)
-        if: needs.changes.outputs.run_fmt == 'true' || needs.changes.outputs.run_fmt_fuzz == 'true' || needs.changes.outputs.run_deny == 'true' || needs.changes.outputs.run_machete == 'true'
-        uses: ./.github/actions/install-rustup-toolchain
+        uses: ./.github/actions/setup-rust-linux
         with:
           channel: ${{ steps.scope.outputs.rust_channel }}
           set-minimal-profile: "true"
           check-fmt-clippy: "true"
-
-      - name: Save pinned Linux Rust toolchain (rustfmt + clippy)
-        if: github.ref == 'refs/heads/main' && (needs.changes.outputs.run_fmt == 'true' || needs.changes.outputs.run_fmt_fuzz == 'true' || needs.changes.outputs.run_deny == 'true' || needs.changes.outputs.run_machete == 'true') && steps.rustup_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.rustup/toolchains/${{ steps.scope.outputs.rust_channel }}*
-          key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.scope.outputs.rust_channel }}
-
-      - name: Restore cargo-deny
-        id: deny_cache
-        if: needs.changes.outputs.run_deny == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-deny
-          key: tool-cargo-deny-0.22.3-${{ runner.os }}-${{ runner.arch }}
+          always-run-install: "true"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-deny
-        if: needs.changes.outputs.run_deny == 'true' && steps.deny_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        if: needs.changes.outputs.run_deny == 'true'
+        uses: ./.github/actions/install-cached-tool
         with:
           tool: cargo-deny@0.22.3
-
-      - name: Save cargo-deny
-        if: github.ref == 'refs/heads/main' && needs.changes.outputs.run_deny == 'true' && steps.deny_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-deny
-          key: tool-cargo-deny-0.22.3-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Restore cargo-machete
-        id: machete_cache
-        if: needs.changes.outputs.run_machete == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-machete
-          key: tool-cargo-machete-0.10.1-${{ runner.os }}-${{ runner.arch }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-machete
-        if: needs.changes.outputs.run_machete == 'true' && steps.machete_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        if: needs.changes.outputs.run_machete == 'true'
+        uses: ./.github/actions/install-cached-tool
         with:
           tool: cargo-machete@0.10.1
-
-      - name: Save cargo-machete
-        if: github.ref == 'refs/heads/main' && needs.changes.outputs.run_machete == 'true' && steps.machete_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-machete
-          key: tool-cargo-machete-0.10.1-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Restore ruff
-        id: ruff_cache
-        if: steps.scope.outputs.run_ruff == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/ruff
-          key: tool-ruff-0.17.8-${{ runner.os }}-${{ runner.arch }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install ruff
-        if: steps.scope.outputs.run_ruff == 'true' && steps.ruff_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        if: needs.changes.outputs.run_ruff == 'true'
+        uses: ./.github/actions/install-cached-tool
         with:
           tool: ruff@0.17.8
-
-      - name: Save ruff
-        if: github.ref == 'refs/heads/main' && steps.scope.outputs.run_ruff == 'true' && steps.ruff_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/ruff
-          key: tool-ruff-0.17.8-${{ runner.os }}-${{ runner.arch }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Restore mypy
         id: mypy_cache
-        if: steps.scope.outputs.run_ruff == 'true'
+        if: needs.changes.outputs.run_ruff == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.local/share/mypy-venv
           key: tool-mypy-2.5.0-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install mypy
-        if: steps.scope.outputs.run_ruff == 'true' && steps.mypy_cache.outputs.cache-hit != 'true'
+        if: needs.changes.outputs.run_ruff == 'true' && steps.mypy_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
+          # Pinned in .github/requirements-mypy.txt: mypy==2.5.0
           python3 -m venv "$HOME/.local/share/mypy-venv"
-          "$HOME/.local/share/mypy-venv/bin/pip" install --quiet --no-cache-dir mypy==2.5.0
+          "$HOME/.local/share/mypy-venv/bin/pip" install --quiet --no-cache-dir --require-hashes -r .github/requirements-mypy.txt
 
       - name: Save mypy
-        if: github.ref == 'refs/heads/main' && steps.scope.outputs.run_ruff == 'true' && steps.mypy_cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && needs.changes.outputs.run_ruff == 'true' && steps.mypy_cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.local/share/mypy-venv
           key: tool-mypy-2.5.0-${{ runner.os }}-${{ runner.arch }}
 
-      - name: Restore typos
-        id: typos_cache
-        if: steps.scope.outputs.run_typos == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/typos
-          key: tool-typos-1.53.0-${{ runner.os }}-${{ runner.arch }}
-
       - name: Install typos
-        if: steps.scope.outputs.run_typos == 'true' && steps.typos_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        if: steps.scope.outputs.run_typos == 'true'
+        uses: ./.github/actions/install-cached-tool
         with:
           tool: typos@1.53.0
-
-      - name: Save typos
-        if: github.ref == 'refs/heads/main' && steps.scope.outputs.run_typos == 'true' && steps.typos_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/typos
-          key: tool-typos-1.53.0-${{ runner.os }}-${{ runner.arch }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Restore actionlint
         id: actionlint_cache
@@ -356,13 +331,14 @@ jobs:
           RUN_MACHETE: ${{ needs.changes.outputs.run_machete }}
           RUN_ACTIONLINT: ${{ steps.scope.outputs.run_actionlint }}
           RUN_SHELLCHECK: ${{ steps.scope.outputs.run_shellcheck }}
-          RUN_RUFF: ${{ steps.scope.outputs.run_ruff }}
+          RUN_RUFF: ${{ needs.changes.outputs.run_ruff }}
           RUN_TYPOS: ${{ steps.scope.outputs.run_typos }}
         run: |
           set -euo pipefail
           export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
           export RUSTUP_TOOLCHAIN="$RUST_CHANNEL"
           log_dir="$(mktemp -d)"
+          trap 'rm -rf "$log_dir"' EXIT
           pids=()
           titles=()
 
@@ -387,8 +363,10 @@ jobs:
           fi
           if [ "$RUN_DENY" = "true" ]; then
             start "Supply chain (cargo-deny)" cargo-deny --log-level warn --manifest-path ./Cargo.toml --locked check licenses bans sources advisories
-            start "Supply chain (cargo-deny fuzz)" cargo-deny --log-level warn --manifest-path fuzz/Cargo.toml --config deny.toml --locked check advisories sources
-            start "THIRD-PARTY-NOTICES.md freshness" python3 tools/check_notices.py
+            # fuzz/deny.toml mirrors root deny.toml, adds NCSA strictly for libfuzzer-sys,
+            # and skips the fuzz-only windows-link@0.2.1 / windows-sys@0.61.2 duplicates pulled via rustix 1.1.7.
+            start "Supply chain (cargo-deny fuzz)" cargo-deny --log-level warn --manifest-path fuzz/Cargo.toml --config fuzz/deny.toml --locked check advisories bans licenses sources
+            start "THIRD-PARTY-NOTICES.md freshness" python3 tools/check_notices.py --strict-metadata --allow-network
           fi
           if [ "$RUN_MACHETE" = "true" ]; then
             start "Unused dependencies (cargo-machete)" cargo machete
@@ -405,7 +383,7 @@ jobs:
           if [ "$RUN_RUFF" = "true" ]; then
             start "Python lint (ruff)" ruff check tools tests
             start "Python format (ruff)" ruff format --check tools tests
-            start "Python types (mypy)" "$HOME/.local/share/mypy-venv/bin/mypy" tools
+            start "Python types (mypy)" "$HOME/.local/share/mypy-venv/bin/mypy" tools tests
           fi
           if [ "$RUN_TYPOS" = "true" ]; then
             start "Typo check (typos)" typos \
@@ -433,42 +411,44 @@ jobs:
     if: needs.changes.outputs.test_core == 'true' && needs.changes.outputs.core_pkgs != ''
     runs-on: windows-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Rust (Windows, clippy)
         uses: ./.github/actions/setup-rust-win
         with:
           component: clippy
 
+      - name: Stamp rolling workspace cache bucket
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: stamp
+          bucket: ${{ needs.changes.outputs.ws_cache_bucket }}
+
       - name: Cache Cargo artifacts
+        id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-dev-core
+          shared-key: ci-win-dev-core-ws-v1
+          cache-workspace-crates: true
+          cache-directories: .ci-mtime-cache
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Restore cargo-nextest
-        id: nextest_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore SHA-256-verified source mtimes
+        uses: ./.github/actions/ci-mtime-cache
         with:
-          path: ~/.cargo/bin/cargo-nextest.exe
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
+          mode: restore
 
       - name: Install cargo-nextest
-        if: steps.nextest_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: ./.github/actions/install-nextest
         with:
-          tool: nextest@0.9.154
-
-      - name: Save cargo-nextest
-        if: github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest.exe
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run core & shared Clippy and tests
         shell: pwsh
@@ -489,66 +469,91 @@ jobs:
           cargo nextest run --profile ci --test-threads 6 --locked @coreArgs
           if ($LASTEXITCODE -ne 0) { throw "core/shared nextest failed" }
 
+      - name: Save source mtime manifest for workspace cache
+        if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: save
+
   win-hook-x64:
-    name: Windows Checks & Tests (hook x64)
+    name: Windows Checks & Tests (hook x64 ${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.test_hook == 'true' && needs.changes.outputs.hook_pkgs != ''
     runs-on: windows-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.hook_x64_shards) }}
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Rust (Windows, clippy)
         uses: ./.github/actions/setup-rust-win
         with:
           component: clippy
 
+      - name: Stamp rolling workspace cache bucket
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: stamp
+          bucket: ${{ needs.changes.outputs.ws_cache_bucket }}
+
       - name: Cache Cargo artifacts
+        id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-dev-hook-x64-v1
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: ci-win-dev-hook-x64-ws-v1
+          cache-workspace-crates: true
+          cache-directories: .ci-mtime-cache
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 0 }}
 
-      - name: Restore cargo-nextest
-        id: nextest_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore SHA-256-verified source mtimes
+        uses: ./.github/actions/ci-mtime-cache
         with:
-          path: ~/.cargo/bin/cargo-nextest.exe
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
+          mode: restore
 
       - name: Install cargo-nextest
-        if: steps.nextest_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: ./.github/actions/install-nextest
         with:
-          tool: nextest@0.9.154
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 0 }}
 
-      - name: Save cargo-nextest
-        if: github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest.exe
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Run x64 hook Clippy, rustdoc, and tests
+      - name: Run x64 hook Clippy, rustdoc, and tests (shard ${{ matrix.shard }})
         shell: pwsh
         env:
           PEERPARTY_LOOPBACK: "1"
           HOOK_PKGS: ${{ needs.changes.outputs.hook_pkgs }}
           LINUX_CI: ${{ needs.changes.outputs.linux_ci }}
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ strategy.job-total }}
         run: |
           $ErrorActionPreference = "Stop"
+          $py = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } else { "python3" }
+          $allHookPkgs = @($env:HOOK_PKGS -split '\s+' | Where-Object { $_ })
+          if ($allHookPkgs.Count -eq 0) { throw "No hook workspace crates discovered" }
+          $selectedPkgs = @(
+            ((& $py tools/workspace_graph.py shard-pkgs --shard $env:SHARD_INDEX --total $env:SHARD_TOTAL -- @allHookPkgs) -split '\s+') |
+              Where-Object { $_ }
+          )
+          if ($LASTEXITCODE -ne 0) { throw "Failed to compute x64 hook shard package list" }
+          if ($selectedPkgs.Count -eq 0) {
+            Write-Host "Shard $($env:SHARD_INDEX)/$($env:SHARD_TOTAL) has no assigned hook crates; skipping."
+            exit 0
+          }
+          Write-Host "Shard $($env:SHARD_INDEX)/$($env:SHARD_TOTAL) running $($selectedPkgs.Count)/$($allHookPkgs.Count) crates: $($selectedPkgs -join ' ')"
           $hookArgs = @()
-          foreach ($pkg in ($env:HOOK_PKGS -split '\s+' | Where-Object { $_ })) {
+          foreach ($pkg in $selectedPkgs) {
             $hookArgs += @("-p", $pkg)
           }
-          if ($hookArgs.Count -eq 0) { throw "No hook workspace crates discovered" }
           cargo clippy --locked --no-deps --all-targets @hookArgs -- -D warnings -D dead_code -D unused_imports
           if ($LASTEXITCODE -ne 0) { throw "x64 hook clippy failed" }
           # Cross-platform hook crates in DOC_CRATES_LINUX (e.g. peerparty_hook_rt) run rustdoc/doctests in linux-ci when linux_ci is true.
-          $py = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } else { "python3" }
           $linuxDocPkgs = @(
             ((& $py tools/workspace_graph.py doc-crates-linux) -split '\s+') |
               Where-Object { $_ }
@@ -557,7 +562,7 @@ jobs:
             throw "Failed to load DOC_CRATES_LINUX from tools/workspace_graph"
           }
           $hookDocArgs = @()
-          foreach ($pkg in ($env:HOOK_PKGS -split '\s+' | Where-Object { $_ })) {
+          foreach ($pkg in $selectedPkgs) {
             if ($env:LINUX_CI -eq "true" -and ($linuxDocPkgs -contains $pkg)) { continue }
             $hookDocArgs += @("-p", $pkg)
           }
@@ -572,7 +577,7 @@ jobs:
           # Only invoke `cargo test --doc` for crates that actually contain doc-code blocks,
           # avoiding 15-34s of recompilation for zero doctests while automatically testing any new doctest.
           $candidateDocTestPkgs = @(
-            ($env:HOOK_PKGS -split '\s+') |
+            $selectedPkgs |
               Where-Object { $_ -and $_ -ne "peerparty_hook" -and -not ($env:LINUX_CI -eq "true" -and ($linuxDocPkgs -contains $_)) }
           )
           $hookDocTestArgs = @()
@@ -593,16 +598,30 @@ jobs:
             Write-Host "No Windows-only hook doctests present in selected crates; skipping cargo test --doc."
           }
 
+      - name: Save source mtime manifest for workspace cache
+        if: github.ref == 'refs/heads/main' && matrix.shard == 0 && steps.rust_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: save
+
   win-hook-x86:
-    name: Windows Checks & Tests (hook x86)
+    name: Windows Checks & Tests (hook x86 ${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.hook_x86_pkgs != ''
     runs-on: windows-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.hook_x86_shards) }}
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Rust (Windows, i686 + clippy)
         uses: ./.github/actions/setup-rust-win
@@ -610,50 +629,68 @@ jobs:
           target: i686-pc-windows-msvc
           component: clippy
 
+      - name: Stamp rolling workspace cache bucket
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: stamp
+          bucket: ${{ needs.changes.outputs.ws_cache_bucket }}
+
       - name: Cache Cargo artifacts
+        id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-dev-hook-x86-v1
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: ci-win-dev-hook-x86-ws-v1
+          cache-workspace-crates: true
+          cache-directories: .ci-mtime-cache
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 0 }}
 
-      - name: Restore cargo-nextest
-        id: nextest_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore SHA-256-verified source mtimes
+        uses: ./.github/actions/ci-mtime-cache
         with:
-          path: ~/.cargo/bin/cargo-nextest.exe
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
+          mode: restore
 
       - name: Install cargo-nextest
-        if: steps.nextest_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: ./.github/actions/install-nextest
         with:
-          tool: nextest@0.9.154
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 0 }}
 
-      - name: Save cargo-nextest
-        if: github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest.exe
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Run 32-bit (i686) hook Clippy and unit tests
+      - name: Run 32-bit (i686) hook Clippy and unit tests (shard ${{ matrix.shard }})
         shell: pwsh
         env:
           PEERPARTY_HOOKS: none
           PEERPARTY_LOOPBACK: "1"
           HOOK_X86_PKGS: ${{ needs.changes.outputs.hook_x86_pkgs }}
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ strategy.job-total }}
         run: |
           $ErrorActionPreference = "Stop"
+          $py = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } else { "python3" }
+          $allX86Pkgs = @($env:HOOK_X86_PKGS -split '\s+' | Where-Object { $_ })
+          if ($allX86Pkgs.Count -eq 0) { throw "No x86 hook workspace crates discovered" }
+          $selectedPkgs = @(
+            ((& $py tools/workspace_graph.py shard-pkgs --shard $env:SHARD_INDEX --total $env:SHARD_TOTAL -- @allX86Pkgs) -split '\s+') |
+              Where-Object { $_ }
+          )
+          if ($LASTEXITCODE -ne 0) { throw "Failed to compute x86 hook shard package list" }
+          if ($selectedPkgs.Count -eq 0) {
+            Write-Host "Shard $($env:SHARD_INDEX)/$($env:SHARD_TOTAL) has no assigned x86 crates; skipping."
+            exit 0
+          }
+          Write-Host "Shard $($env:SHARD_INDEX)/$($env:SHARD_TOTAL) running $($selectedPkgs.Count)/$($allX86Pkgs.Count) x86 crates: $($selectedPkgs -join ' ')"
           $x86Args = @()
-          foreach ($pkg in ($env:HOOK_X86_PKGS -split '\s+' | Where-Object { $_ })) {
+          foreach ($pkg in $selectedPkgs) {
             $x86Args += @("-p", $pkg)
           }
-          if ($x86Args.Count -eq 0) { throw "No x86 hook workspace crates discovered" }
           cargo clippy --locked --no-deps --all-targets @x86Args --target i686-pc-windows-msvc -- -D warnings -D dead_code -D unused_imports
           if ($LASTEXITCODE -ne 0) { throw "x86 hook clippy failed" }
           cargo nextest run --profile ci --locked --lib @x86Args --target i686-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "x86 unit tests failed" }
+
+      - name: Save source mtime manifest for workspace cache
+        if: github.ref == 'refs/heads/main' && matrix.shard == 0 && steps.rust_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: save
 
   win-app:
     name: Windows Checks & Tests (app)
@@ -661,44 +698,46 @@ jobs:
     if: needs.changes.outputs.test_app == 'true' && needs.changes.outputs.app_pkgs != ''
     runs-on: windows-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Rust (Windows, clippy)
         uses: ./.github/actions/setup-rust-win
         with:
           component: clippy
 
+      - name: Stamp rolling workspace cache bucket
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: stamp
+          bucket: ${{ needs.changes.outputs.ws_cache_bucket }}
+
       - name: Cache Cargo artifacts
+        id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-dev-app
+          shared-key: ci-win-dev-app-ws-v1
+          cache-workspace-crates: true
+          cache-directories: .ci-mtime-cache
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Restore cargo-nextest
-        id: nextest_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore SHA-256-verified source mtimes
+        uses: ./.github/actions/ci-mtime-cache
         with:
-          path: ~/.cargo/bin/cargo-nextest.exe
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
+          mode: restore
 
       - name: Install cargo-nextest
-        if: steps.nextest_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: ./.github/actions/install-nextest
         with:
-          tool: nextest@0.9.154
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Save cargo-nextest
-        if: github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest.exe
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Run app Clippy, non-test warning check, and tests
+      - name: Run app Clippy, rustdoc, and tests
         shell: pwsh
         env:
           PEERPARTY_HOOKS: none
@@ -747,37 +786,88 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "app doctests failed" }
           }
 
+      - name: Save source mtime manifest for workspace cache
+        if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: save
+
   win-build-hook:
     name: Windows Hook Build (${{ matrix.arch }})
     needs: changes
     if: needs.changes.outputs.win_full_build == 'true' && needs.changes.outputs.hooks_cached != 'true'
     runs-on: windows-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
-        arch: [x64, x86]
+        arch: >-
+          ${{ fromJSON((needs.changes.outputs.hook_x64_cached != 'true' && needs.changes.outputs.hook_x86_cached != 'true')
+            && '["x64","x86"]'
+            || (needs.changes.outputs.hook_x64_cached != 'true' && '["x64"]' || '["x86"]')) }}
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Rust (Windows, ${{ matrix.arch }})
         uses: ./.github/actions/setup-rust-win
         with:
           target: ${{ matrix.arch == 'x86' && 'i686-pc-windows-msvc' || '' }}
 
+      - name: Stamp rolling workspace cache bucket
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: stamp
+          bucket: ${{ needs.changes.outputs.ws_cache_bucket }}
+
       - name: Cache Cargo artifacts
+        id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-testexe-hook-${{ matrix.arch }}-v4
+          shared-key: ci-win-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}-hook-${{ matrix.arch }}-ws-v1
+          cache-workspace-crates: true
+          cache-directories: .ci-mtime-cache
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Restore SHA-256-verified source mtimes
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: restore
 
       - name: Build and verify ${{ matrix.arch }} hook DLL
         uses: ./.github/actions/build-win-hook
         with:
           arch: ${{ matrix.arch }}
-          profile: testexe
+          profile: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}
+
+      - name: Save source mtime manifest for workspace cache
+        if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: save
+
+      - name: Stage ${{ matrix.arch }} hook DLL for cache
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force "hook-dlls" | Out-Null
+          Copy-Item "hook-out/*" "hook-dlls/"
+
+      # Save each arch's hook DLL immediately so rapid pushes/cancellations on main
+      # do not lose completed builds before win-build-app starts.
+      - name: Save ${{ matrix.arch }} hook DLL to content-addressed cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: hook-dlls/${{ matrix.arch == 'x64' && 'peerparty_hook64.dll' || 'peerparty_hook32.dll' }}
+          key: hooks-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}-v8-${{ matrix.arch }}-${{ needs.changes.outputs.hook_hash }}
+          enableCrossOsArchive: true
 
       - name: Upload ${{ matrix.arch }} hook DLL
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -797,18 +887,29 @@ jobs:
       !contains(fromJSON('["failure", "cancelled"]'), needs.win-build-hook.result)
     runs-on: windows-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Restore cached hook DLLs
-        id: restore_hooks
-        if: needs.changes.outputs.hooks_cached == 'true'
+      - name: Restore cached x64 hook DLL
+        if: needs.changes.outputs.hook_x64_cached == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: hook-dlls
-          key: hooks-testexe-v4-${{ needs.changes.outputs.hook_hash }}
+          path: hook-dlls/peerparty_hook64.dll
+          key: hooks-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}-v8-x64-${{ needs.changes.outputs.hook_hash }}
+          enableCrossOsArchive: true
+
+      - name: Restore cached x86 hook DLL
+        if: needs.changes.outputs.hook_x86_cached == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: hook-dlls/peerparty_hook32.dll
+          key: hooks-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}-v8-x86-${{ needs.changes.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Download freshly built hook DLLs
@@ -819,174 +920,124 @@ jobs:
           merge-multiple: true
           path: hook-dlls
 
-      - name: Save hook DLLs to content-addressed cache
-        if: needs.changes.outputs.hooks_cached != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: hook-dlls
-          key: hooks-testexe-v4-${{ needs.changes.outputs.hook_hash }}
-          enableCrossOsArchive: true
-
       - name: Check prebuilt hook DLLs
         id: hooks_check
-        shell: pwsh
-        run: |
-          $haveHooks = (Test-Path "hook-dlls/peerparty_hook64.dll") -and (Test-Path "hook-dlls/peerparty_hook32.dll")
-          if ($haveHooks) {
-            $dir = (Resolve-Path "hook-dlls").Path
-            "PEERPARTY_HOOK_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            "need_i686=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            Write-Host "Using prebuilt hook DLLs from $dir"
-          } else {
-            "need_i686=i686-pc-windows-msvc" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            Write-Warning "Hook DLL cache miss at restore time; falling back to in-job hook compilation."
-          }
+        uses: ./.github/actions/check-prebuilt-hooks
 
       - name: Setup Rust (Windows)
         uses: ./.github/actions/setup-rust-win
         with:
           target: ${{ steps.hooks_check.outputs.need_i686 }}
 
+      - name: Stamp rolling workspace cache bucket
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: stamp
+          bucket: ${{ needs.changes.outputs.ws_cache_bucket }}
+
       - name: Cache Cargo artifacts
+        id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-testexe-app-v2
+          shared-key: ci-win-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}-app-ws-v1
+          cache-workspace-crates: true
+          cache-directories: .ci-mtime-cache
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Restore SHA-256-verified source mtimes
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: restore
+          no-build-sha: ${{ github.event_name == 'pull_request' && '1' || '0' }}
 
       - name: Build app (with non-test warning check)
         uses: ./.github/actions/build-win-app
         with:
-          profile: testexe
+          profile: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}
           channel: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || '' }}
           no-build-sha: ${{ github.event_name == 'pull_request' && '1' || '' }}
           strict-warnings: "true"
 
+      - name: Save source mtime manifest for workspace cache
+        if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: save
+
       - name: Verify embedded hooks, static CRT, and DLL search safety
         uses: ./.github/actions/verify-win-exe
         with:
-          exe: target/testexe/peerparty.exe
-          fallback-profile: testexe
+          exe: target/${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}/peerparty.exe
+          fallback-profile: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}
 
       - name: Summarize and check Windows binary sizes
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $files = @(
-            @{ Label = "peerparty.exe"; Path = "target/testexe/peerparty.exe"; MaxBytes = 83886080 },
-            @{ Label = "peerparty_hook64.dll"; Path = "hook-dlls/peerparty_hook64.dll"; MaxBytes = 33554432 },
-            @{ Label = "peerparty_hook32.dll"; Path = "hook-dlls/peerparty_hook32.dll"; MaxBytes = 25165824 }
-          )
-          $lines = @("### Windows Binary Sizes (CI testexe)", "", "| Artifact | Bytes | MiB | Budget MiB |", "| --- | ---: | ---: | ---: |")
-          $failures = @()
-          foreach ($f in $files) {
-            $budgetMib = [Math]::Round($f.MaxBytes / 1MB, 2)
-            if (Test-Path -LiteralPath $f.Path) {
-              $bytes = (Get-Item -LiteralPath $f.Path).Length
-              $mib = [Math]::Round($bytes / 1MB, 2)
-              $lines += "| ``$($f.Label)`` | $bytes | $mib | $budgetMib |"
-              if ($bytes -gt $f.MaxBytes) {
-                $failures += "$($f.Label) exceeded budget: $bytes > $($f.MaxBytes) bytes ($mib > $budgetMib MiB)"
-              }
-            } else {
-              $lines += "| ``$($f.Label)`` | _(not found)_ | - | $budgetMib |"
-              $failures += "$($f.Label) not found at $($f.Path)"
-            }
-          }
-          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-          $lines | ForEach-Object { Write-Host $_ }
-          if ($failures.Count -gt 0) {
-            throw ("Binary size budget exceeded:`n" + ($failures -join "`n"))
-          }
+        uses: ./.github/actions/check-binary-sizes
+        with:
+          title: "Windows Binary Sizes (CI ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }})"
+          entries: |
+            peerparty.exe|target/${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}/peerparty.exe|83886080
+            peerparty_hook64.dll|hook-dlls/peerparty_hook64.dll|33554432
+            peerparty_hook32.dll|hook-dlls/peerparty_hook32.dll|25165824
 
       - name: Run headless Windows runtime probes
         uses: ./.github/actions/run-win-probes
         with:
-          exe: target/testexe/peerparty.exe
+          exe: target/${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}/peerparty.exe
 
       - name: Upload peerparty.exe build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: peerparty-exe
-          path: target/testexe/peerparty.exe
+          path: target/${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}/peerparty.exe
           retention-days: ${{ github.event_name == 'pull_request' && 3 || 14 }}
           if-no-files-found: error
 
-  linux-core-hooks:
-    name: Linux Checks & Tests (core & hooks)
+  linux-core:
+    name: Linux Checks & Tests (core)
     needs: changes
-    if: >-
-      needs.changes.outputs.linux_ci == 'true' &&
-      (needs.changes.outputs.core_pkgs != '' || needs.changes.outputs.linux_hook_pkgs != '')
+    if: needs.changes.outputs.linux_ci == 'true' && needs.changes.outputs.core_pkgs != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Resolve pinned Rust channel
-        id: rust
-        shell: bash
-        run: |
-          set -euo pipefail
-          channel="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' rust-toolchain.toml | head -n1)"
-          if [ -z "$channel" ]; then
-            echo "Failed to read channel from rust-toolchain.toml" >&2
-            exit 1
-          fi
-          echo "channel=$channel" >> "$GITHUB_OUTPUT"
-          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
-
-      - name: Restore pinned Linux Rust toolchain (rustfmt + clippy)
-        id: toolchain_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.rustup/toolchains/${{ steps.rust.outputs.channel }}*
-          key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.channel }}
+          persist-credentials: false
 
-      - name: Install pinned Linux Rust toolchain (rustfmt + clippy)
-        if: steps.toolchain_cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/install-rustup-toolchain
+      - name: Setup pinned Linux Rust toolchain (rustfmt + clippy)
+        uses: ./.github/actions/setup-rust-linux
         with:
-          channel: ${{ steps.rust.outputs.channel }}
-
-      - name: Save pinned Linux Rust toolchain (rustfmt + clippy)
-        if: github.ref == 'refs/heads/main' && steps.toolchain_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.rustup/toolchains/${{ steps.rust.outputs.channel }}*
-          key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.channel }}
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: ci-linux-dev-core-hooks-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Restore cargo-nextest
-        id: nextest_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Stamp rolling workspace cache bucket
+        uses: ./.github/actions/ci-mtime-cache
         with:
-          path: ~/.cargo/bin/cargo-nextest
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
+          mode: stamp
+          bucket: ${{ needs.changes.outputs.ws_cache_bucket }}
+
+      - name: Cache Cargo artifacts
+        id: rust_cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-linux-dev-core-ws-v1
+          cache-workspace-crates: true
+          cache-directories: .ci-mtime-cache
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Restore SHA-256-verified source mtimes
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: restore
 
       - name: Install cargo-nextest
-        if: steps.nextest_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: ./.github/actions/install-nextest
         with:
-          tool: nextest@0.9.154
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Save cargo-nextest
-        if: github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Run Linux core & pure hook Clippy, docs, and tests
+      - name: Run Linux core Clippy, docs, and tests
         shell: bash
         env:
           PEERPARTY_HOOKS: none
@@ -994,7 +1045,6 @@ jobs:
           PEERPARTY_NO_BUILD_SHA: "1"
           PEERPARTY_TEST_TURNS: "10"
           CORE_PKGS: ${{ needs.changes.outputs.core_pkgs }}
-          LINUX_HOOK_PKGS: ${{ needs.changes.outputs.linux_hook_pkgs }}
         run: |
           set -euo pipefail
           if command -v ld.lld >/dev/null 2>&1; then
@@ -1004,16 +1054,11 @@ jobs:
           for pkg in $CORE_PKGS; do
             CORE_ARGS+=(-p "$pkg")
           done
-          HOOK_ARGS=()
-          for pkg in $LINUX_HOOK_PKGS; do
-            HOOK_ARGS+=(-p "$pkg")
-          done
-          PKGS=("${CORE_ARGS[@]}" "${HOOK_ARGS[@]}")
-          if [ "${#PKGS[@]}" -eq 0 ]; then
-            echo "linux-core-hooks ran with no selected packages" >&2
+          if [ "${#CORE_ARGS[@]}" -eq 0 ]; then
+            echo "linux-core ran with no selected packages" >&2
             exit 1
           fi
-          cargo clippy --locked --no-deps --all-targets "${PKGS[@]}" -- -D warnings -D dead_code -D unused_imports
+          cargo clippy --locked --no-deps --all-targets "${CORE_ARGS[@]}" -- -D warnings -D dead_code -D unused_imports
           LINUX_DOC_PKGS="$(python3 tools/workspace_graph.py doc-crates-linux)"
           if [ -z "$LINUX_DOC_PKGS" ]; then
             echo "Failed to load DOC_CRATES_LINUX from tools/workspace_graph" >&2
@@ -1021,7 +1066,7 @@ jobs:
           fi
           DOC_ARGS=()
           DOC_CANDIDATES=()
-          for pkg in $CORE_PKGS $LINUX_HOOK_PKGS; do
+          for pkg in $CORE_PKGS; do
             case " $LINUX_DOC_PKGS " in
               *" $pkg "*)
                 DOC_ARGS+=(-p "$pkg")
@@ -1032,9 +1077,7 @@ jobs:
           if [ "${#DOC_ARGS[@]}" -gt 0 ]; then
             RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps "${DOC_ARGS[@]}"
           fi
-          if [ "${#CORE_ARGS[@]}" -gt 0 ]; then
-            cargo nextest run --profile ci --test-threads 6 --locked "${CORE_ARGS[@]}"
-          fi
+          cargo nextest run --profile ci --test-threads 6 --locked "${CORE_ARGS[@]}"
           if [ "${#DOC_CANDIDATES[@]}" -gt 0 ]; then
             DOCTEST_PKGS="$(python3 tools/workspace_graph.py doctest-crates "${DOC_CANDIDATES[@]}")"
             DOCTEST_ARGS=()
@@ -1045,12 +1088,8 @@ jobs:
               cargo test --doc --locked "${DOCTEST_ARGS[@]}"
             fi
           fi
-          if [ "${#HOOK_ARGS[@]}" -gt 0 ]; then
-            cargo nextest run --profile ci --locked "${HOOK_ARGS[@]}"
-          fi
 
       - name: Check Tier 0/1 feature matrix
-        if: needs.changes.outputs.core_pkgs != ''
         shell: bash
         run: |
           set -euo pipefail
@@ -1069,14 +1108,125 @@ jobs:
             cargo check --locked -p "$crate" --all-features
           done
 
+      - name: Save source mtime manifest for workspace cache
+        if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: save
+
+  linux-hooks:
+    name: Linux Checks & Tests (pure hooks)
+    needs: changes
+    if: needs.changes.outputs.linux_ci == 'true' && needs.changes.outputs.linux_hook_pkgs != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pinned Linux Rust toolchain (rustfmt + clippy)
+        uses: ./.github/actions/setup-rust-linux
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Stamp rolling workspace cache bucket
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: stamp
+          bucket: ${{ needs.changes.outputs.ws_cache_bucket }}
+
+      - name: Cache Cargo artifacts
+        id: rust_cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-linux-dev-hooks-ws-v1
+          cache-workspace-crates: true
+          cache-directories: .ci-mtime-cache
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Restore SHA-256-verified source mtimes
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: restore
+
+      - name: Install cargo-nextest
+        uses: ./.github/actions/install-nextest
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run Linux pure hook Clippy, docs, and tests
+        shell: bash
+        env:
+          PEERPARTY_HOOKS: none
+          PEERPARTY_LOOPBACK: "1"
+          PEERPARTY_NO_BUILD_SHA: "1"
+          LINUX_HOOK_PKGS: ${{ needs.changes.outputs.linux_hook_pkgs }}
+        run: |
+          set -euo pipefail
+          if command -v ld.lld >/dev/null 2>&1; then
+            export RUSTFLAGS="-C link-arg=-fuse-ld=lld"
+          fi
+          HOOK_ARGS=()
+          for pkg in $LINUX_HOOK_PKGS; do
+            HOOK_ARGS+=(-p "$pkg")
+          done
+          if [ "${#HOOK_ARGS[@]}" -eq 0 ]; then
+            echo "linux-hooks ran with no selected packages" >&2
+            exit 1
+          fi
+          cargo clippy --locked --no-deps --all-targets "${HOOK_ARGS[@]}" -- -D warnings -D dead_code -D unused_imports
+          LINUX_DOC_PKGS="$(python3 tools/workspace_graph.py doc-crates-linux)"
+          if [ -z "$LINUX_DOC_PKGS" ]; then
+            echo "Failed to load DOC_CRATES_LINUX from tools/workspace_graph" >&2
+            exit 1
+          fi
+          DOC_ARGS=()
+          DOC_CANDIDATES=()
+          for pkg in $LINUX_HOOK_PKGS; do
+            case " $LINUX_DOC_PKGS " in
+              *" $pkg "*)
+                DOC_ARGS+=(-p "$pkg")
+                DOC_CANDIDATES+=("$pkg")
+                ;;
+            esac
+          done
+          if [ "${#DOC_ARGS[@]}" -gt 0 ]; then
+            RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps "${DOC_ARGS[@]}"
+          fi
+          if [ "${#DOC_CANDIDATES[@]}" -gt 0 ]; then
+            DOCTEST_PKGS="$(python3 tools/workspace_graph.py doctest-crates "${DOC_CANDIDATES[@]}")"
+            DOCTEST_ARGS=()
+            for pkg in $DOCTEST_PKGS; do
+              DOCTEST_ARGS+=(-p "$pkg")
+            done
+            if [ "${#DOCTEST_ARGS[@]}" -gt 0 ]; then
+              cargo test --doc --locked "${DOCTEST_ARGS[@]}"
+            fi
+          fi
+          cargo nextest run --profile ci --locked "${HOOK_ARGS[@]}"
+
+      - name: Save source mtime manifest for workspace cache
+        if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: save
+
   linux-app:
     name: Linux Checks & Tests (app & vk_layer)
     needs: changes
     if: needs.changes.outputs.linux_ci == 'true' && needs.changes.outputs.linux_app_pkgs != ''
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     # Prebaked Ubuntu 22.04 image with GUI deps, pinned Rust (rust-toolchain.toml), clippy, lld, and cargo-nextest.
     container:
-      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:fd8f06adbb7e8133a0823a10707bc88b8f19ef777033ca31f008b9843f5ba138
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -1085,12 +1235,28 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Stamp rolling workspace cache bucket
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: stamp
+          bucket: ${{ needs.changes.outputs.ws_cache_bucket }}
 
       - name: Cache Cargo artifacts
+        id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-linux-dev-app-v1
+          shared-key: ci-linux-dev-app-ws-v1
+          cache-workspace-crates: true
+          cache-directories: .ci-mtime-cache
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Restore SHA-256-verified source mtimes
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: restore
 
       - name: Install headless Vulkan ICD (Lavapipe)
         if: >-
@@ -1160,13 +1326,22 @@ jobs:
           cargo build --locked -p peerparty_vk_layer
           python3 tests/linux_runtime_probe.py --vk-layer target/debug/libpeerparty_vk_layer.so
 
+      - name: Save source mtime manifest for workspace cache
+        if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: save
+
   linux-build:
     name: Linux Build (SteamOS / x86_64)
     needs: changes
     if: needs.changes.outputs.linux_full_build == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     container:
-      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:fd8f06adbb7e8133a0823a10707bc88b8f19ef777033ca31f008b9843f5ba138
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -1175,54 +1350,54 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Stamp rolling workspace cache bucket
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: stamp
+          bucket: ${{ needs.changes.outputs.ws_cache_bucket }}
 
       - name: Cache Cargo artifacts
+        id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-linux-testexe-app-v3
+          shared-key: ci-linux-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}-app-ws-v1
+          cache-workspace-crates: true
+          cache-directories: .ci-mtime-cache
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Restore SHA-256-verified source mtimes
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: restore
+          no-build-sha: ${{ github.event_name == 'pull_request' && '1' || '0' }}
 
       - name: Build Linux / SteamOS app and Vulkan capture layers (with non-test warning check)
         uses: ./.github/actions/build-linux-app
         with:
-          profile: testexe
+          profile: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}
           channel: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || '' }}
           no-build-sha: ${{ github.event_name == 'pull_request' && '1' || '' }}
           strict-warnings: "true"
           icon-out: linux-out/peerparty.png
           vk-layer-out-dir: linux-out/vk-layer
 
+      - name: Save source mtime manifest for workspace cache
+        if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: save
+
       - name: Summarize and check Linux binary sizes
-        run: |
-          python3 - << 'EOF'
-          import os, pathlib, sys
-          items = [
-              ("peerparty", pathlib.Path("target/testexe/peerparty"), 64 * 1024 * 1024),
-              ("libpeerparty_vk_layer.so", pathlib.Path("linux-out/vk-layer/libpeerparty_vk_layer.so"), 10 * 1024 * 1024),
-              ("libpeerparty_vk_layer32.so", pathlib.Path("linux-out/vk-layer/libpeerparty_vk_layer32.so"), 10 * 1024 * 1024),
-          ]
-          lines = ["### Linux Binary Sizes (CI testexe)", "", "| Artifact | Bytes | MiB | Budget MiB |", "| --- | ---: | ---: | ---: |"]
-          failures = []
-          for label, p, max_bytes in items:
-              budget_mib = max_bytes / (1024 * 1024)
-              if p.is_file():
-                  size = p.stat().st_size
-                  mib = size / (1024 * 1024)
-                  lines.append(f"| `{label}` | {size} | {mib:.2f} | {budget_mib:.2f} |")
-                  if size > max_bytes:
-                      failures.append(f"{label} exceeded budget: {size} > {max_bytes} bytes ({mib:.2f} > {budget_mib:.2f} MiB)")
-              else:
-                  lines.append(f"| `{label}` | _(not found)_ | - | {budget_mib:.2f} |")
-                  failures.append(f"{label} not found at {p}")
-          text = "\n".join(lines) + "\n"
-          print(text)
-          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-          if summary_path:
-              with open(summary_path, "a", encoding="utf-8") as fh:
-                  fh.write(text)
-          if failures:
-              sys.exit("Binary size budget exceeded:\n" + "\n".join(failures))
-          EOF
+        uses: ./.github/actions/check-binary-sizes
+        with:
+          title: "Linux Binary Sizes (CI ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }})"
+          entries: |
+            peerparty|target/${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}/peerparty|67108864
+            libpeerparty_vk_layer.so|linux-out/vk-layer/libpeerparty_vk_layer.so|10485760
+            libpeerparty_vk_layer32.so|linux-out/vk-layer/libpeerparty_vk_layer32.so|10485760
 
       - name: Ensure headless Vulkan ICD (Lavapipe) and xvfb
         uses: ./.github/actions/install-lavapipe
@@ -1232,14 +1407,14 @@ jobs:
         run: |
           set -euo pipefail
           python3 tests/linux_runtime_probe.py \
-            --peerparty target/testexe/peerparty \
+            --peerparty target/${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}/peerparty \
             --vk-layer linux-out/vk-layer/libpeerparty_vk_layer.so
 
       - name: Upload Linux app build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: peerparty-linux-x86_64
-          path: target/testexe/peerparty
+          path: target/${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}/peerparty
           retention-days: ${{ github.event_name == 'pull_request' && 3 || 14 }}
           if-no-files-found: error
 
@@ -1264,14 +1439,17 @@ jobs:
     name: Release Profile Build Check (Linux)
     needs: changes
     if: >-
-      always() && (
+      always() && needs.changes.result == 'success' && (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule' ||
         (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.run_release_check == 'true')
       )
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     container:
-      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:fd8f06adbb7e8133a0823a10707bc88b8f19ef777033ca31f008b9843f5ba138
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -1280,6 +1458,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -1292,27 +1472,39 @@ jobs:
         env:
           PEERPARTY_HOOKS: none
           PEERPARTY_NO_BUILD_SHA: "1"
-          RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+          RUSTFLAGS: "-C link-arg=-fuse-ld=lld -C link-arg=-Wl,-z,relro,-z,now"
         run: cargo build --locked --release -p peerparty --bin peerparty
+
+      - name: Verify Linux release ELF hardening flags
+        shell: bash
+        # --require-cet is omitted because stable rustc does not emit CET IBT+SHSTK notes
+        # on Linux GNU targets (-Zcf-protection=full is nightly-only).
+        run: bash tools/elf_hardening.sh --max-glibc 2.35 target/release/peerparty
 
   win-release-check:
     name: Release Profile Build Check (Windows)
     needs: changes
     if: >-
-      always() && (
+      always() && needs.changes.result == 'success' && (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule' ||
         (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.run_release_check == 'true')
       )
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
+    permissions:
+      contents: read
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Setup Rust (Windows)
+      - name: Setup Rust (Windows, i686)
         uses: ./.github/actions/setup-rust-win
+        with:
+          target: i686-pc-windows-msvc
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -1320,16 +1512,38 @@ jobs:
           shared-key: ci-win-release-check-v1
           save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
 
-      - name: Verify release profile build (lto / codegen-units=1 / strip)
+      - name: Build and verify release-profile x64 hook DLL (full LTO)
+        uses: ./.github/actions/build-win-hook
+        with:
+          arch: x64
+          profile: release
+
+      - name: Build and verify release-profile x86 hook DLL (full LTO)
+        uses: ./.github/actions/build-win-hook
+        with:
+          arch: x86
+          profile: release
+
+      - name: Stage release hook DLLs
         shell: pwsh
-        env:
-          PEERPARTY_HOOKS: none
-          PEERPARTY_NO_BUILD_SHA: "1"
         run: |
           $ErrorActionPreference = "Stop"
-          $env:RUSTFLAGS = "-Ctarget-feature=+crt-static"
-          cargo build --locked --release -p peerparty --bin peerparty
-          if ($LASTEXITCODE -ne 0) { throw "win release build check failed" }
+          New-Item -ItemType Directory -Force "hook-dlls" | Out-Null
+          Copy-Item "hook-out/peerparty_hook*.dll" "hook-dlls/"
+          $dir = (Resolve-Path "hook-dlls").Path
+          "PEERPARTY_HOOK_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Verify release profile build (lto / codegen-units=1 / strip)
+        uses: ./.github/actions/build-win-app
+        with:
+          profile: release
+          no-build-sha: "1"
+
+      - name: Verify embedded hooks, static CRT, PE hardening, and DLL search safety
+        uses: ./.github/actions/verify-win-exe
+        with:
+          exe: target/release/peerparty.exe
+          fallback-profile: release
 
   check:
     name: Build & Test
@@ -1372,7 +1586,8 @@ jobs:
     name: Build & Test (Linux / SteamOS)
     needs:
       - changes
-      - linux-core-hooks
+      - linux-core
+      - linux-hooks
       - linux-app
       - linux-build
     if: always() && github.event_name != 'schedule'
@@ -1403,11 +1618,13 @@ jobs:
 
   publish-nightly:
     name: Publish Rolling Nightly Pre-release
-    needs: [check, check-linux]
+    needs: [changes, check, check-linux]
     if: >-
       always() &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/main' &&
+      needs.changes.outputs.win_full_build == 'true' &&
+      needs.changes.outputs.linux_full_build == 'true' &&
       needs.check.result == 'success' &&
       needs.check-linux.result == 'success'
     runs-on: ubuntu-latest
@@ -1416,6 +1633,7 @@ jobs:
       group: nightly-release
       cancel-in-progress: false
     permissions:
+      actions: write
       contents: write
       id-token: write
       attestations: write
@@ -1450,6 +1668,8 @@ jobs:
       - name: Check out repository
         if: steps.guard.outputs.should_publish == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Download Windows CI binary
         if: steps.guard.outputs.should_publish == 'true'
@@ -1457,6 +1677,30 @@ jobs:
         with:
           name: peerparty-exe
           path: release-assets
+
+      - name: Restore cached x64 hook DLL for SBOM
+        if: steps.guard.outputs.should_publish == 'true' && needs.changes.outputs.hook_x64_cached == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: hook-dlls/peerparty_hook64.dll
+          key: hooks-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}-v8-x64-${{ needs.changes.outputs.hook_hash }}
+          enableCrossOsArchive: true
+
+      - name: Restore cached x86 hook DLL for SBOM
+        if: steps.guard.outputs.should_publish == 'true' && needs.changes.outputs.hook_x86_cached == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: hook-dlls/peerparty_hook32.dll
+          key: hooks-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}-v8-x86-${{ needs.changes.outputs.hook_hash }}
+          enableCrossOsArchive: true
+
+      - name: Download freshly built hook DLLs for SBOM
+        if: steps.guard.outputs.should_publish == 'true' && needs.changes.outputs.hooks_cached != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ci-hooks-*
+          merge-multiple: true
+          path: hook-dlls
 
       - name: Download Linux CI binary
         if: steps.guard.outputs.should_publish == 'true'
@@ -1479,36 +1723,18 @@ jobs:
           name: peerparty-linux-icon
           path: linux-bin
 
-      - name: Compute Windows checksum
-        id: win_sha
-        if: steps.guard.outputs.should_publish == 'true'
-        run: |
-          WIN_SHA="$(sha256sum release-assets/peerparty.exe | awk '{print $1}')"
-          printf "%s  peerparty.exe\n" "$WIN_SHA" > release-assets/peerparty.exe.sha256
-          echo "sha256=$WIN_SHA" >> "$GITHUB_OUTPUT"
-
-      - name: Package Linux AppImage (peerparty + Proton peerparty.exe)
-        id: package
-        if: steps.guard.outputs.should_publish == 'true'
-        uses: ./.github/actions/package-appimage
-
-      - name: Generate build provenance attestations
-        if: steps.guard.outputs.should_publish == 'true'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
-        with:
-          subject-path: |
-            release-assets/peerparty.exe
-            release-assets/PeerParty-Linux-SteamOS.AppImage
-
-      - name: Generate SHA256SUMS and sign nightly assets with Cosign (keyless)
-        if: steps.guard.outputs.should_publish == 'true'
-        uses: ./.github/actions/sign-release-assets
-
-      - name: Update rolling nightly tag and pre-release
+      - name: Package, attest, sign, and update rolling nightly pre-release
         if: steps.guard.outputs.should_publish == 'true'
         uses: ./.github/actions/publish-nightly
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          win-sha: ${{ steps.win_sha.outputs.sha256 }}
-          linux-sha: ${{ steps.package.outputs.sha256 }}
           target-sha: ${{ github.sha }}
+
+      - name: Prune superseded workspace caches
+        if: steps.guard.outputs.should_publish == 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: python3 tools/ci_prune_caches.py

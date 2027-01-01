@@ -86,8 +86,10 @@ impl GameInputReached {
     }
 
     pub(super) fn note(&self, index: usize, reading: usize, newer_only: bool) {
-        if !(newer_only && self.last_handed[index].swap(reading, Ordering::Relaxed) == reading) {
-            self.counts[index].fetch_add(1, Ordering::Relaxed);
+        if let (Some(last), Some(count)) = (self.last_handed.get(index), self.counts.get(index))
+            && !(newer_only && last.swap(reading, Ordering::Relaxed) == reading)
+        {
+            count.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -95,7 +97,7 @@ impl GameInputReached {
         self.last_handed
             .iter()
             .for_each(|l| l.store(0, Ordering::Relaxed));
-        [0, 1, 2].map(|i| self.counts[i].swap(0, Ordering::Relaxed))
+        self.counts.each_ref().map(|c| c.swap(0, Ordering::Relaxed))
     }
 }
 
@@ -224,11 +226,13 @@ impl Drop for DeviceRelay {
         let announced: Vec<(usize, usize, u32)> = self.announced.lock().drain(..).collect();
         for (_, dev, _) in announced {
             if dev != 0 {
-                release(dev);
+                // SAFETY: `dev` is a live `IGameInputDevice` owned by `self.announced`.
+                unsafe { release(dev) };
             }
         }
         if self.gi != 0 {
-            release(self.gi);
+            // SAFETY: `self.gi` is a live `IGameInput` owned by `DeviceRelay`.
+            unsafe { release(self.gi) };
         }
     }
 }
@@ -409,7 +413,8 @@ impl GameInputState {
             crate::input::lock_state(&self.held, "input.gameinput.held").drain_and_bump();
         for (_, _, r) in held {
             if r != 0 {
-                release(r);
+                // SAFETY: `r` is a live held `IGameInputReading` owned by `self.held`.
+                unsafe { release(r) };
             }
         }
         {
@@ -420,7 +425,8 @@ impl GameInputState {
         let seen: Vec<SeenDevice> = self.seen_devices.lock().drain(..).collect();
         for s in seen {
             if s.device != 0 {
-                release(s.device);
+                // SAFETY: `s.device` is a live AddRef'd `IGameInputDevice` owned by `self.seen_devices`.
+                unsafe { release(s.device) };
             }
         }
         let dev_relays: Vec<(usize, Arc<DeviceRelay>)> =

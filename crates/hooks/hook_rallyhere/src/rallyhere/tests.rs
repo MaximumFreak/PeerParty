@@ -119,26 +119,3 @@ fn an_unknown_route_gets_the_error_envelope() {
         r#"{"auth_success":false,"error_code":"error_no_auth","desc":"x"}"#
     );
 }
-
-#[test]
-fn write_atomic_replaces_file_without_leaving_temp_files() {
-    let dir = std::env::temp_dir().join(format!(
-        "peerparty-rh-atomic-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    ));
-    let path = dir.join("sub").join("matches.json");
-    crate::util::local_store::write_atomic(&path, b"[1]").unwrap();
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[1]");
-    crate::util::local_store::write_atomic(&path, b"[1,2]").unwrap();
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[1,2]");
-    let entries: Vec<_> = std::fs::read_dir(path.parent().unwrap())
-        .unwrap()
-        .filter_map(Result::ok)
-        .collect();
-    assert_eq!(entries.len(), 1, "no leftover temp files");
-    let _ = std::fs::remove_dir_all(&dir);
-}

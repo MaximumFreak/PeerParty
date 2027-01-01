@@ -480,3 +480,320 @@ fn tcp_key_borrows_without_string_allocation() {
     assert!(set.remove(tcp_key(&(p, "peerparty-ip:t:7777:1"))));
     assert!(set.is_empty());
 }
+
+#[test]
+fn normalize_addr_maps_ipv4_mapped_ipv6_to_v4() {
+    let mapped_lo = SocketAddr::new(IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped()), 55435);
+    assert_eq!(
+        normalize_addr(mapped_lo),
+        SocketAddr::from((Ipv4Addr::LOCALHOST, 55435))
+    );
+    let native_v6 = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 55435);
+    assert_eq!(normalize_addr(native_v6), native_v6);
+    let v4 = SocketAddr::from((Ipv4Addr::new(192, 168, 1, 5), 7777));
+    assert_eq!(normalize_addr(v4), v4);
+}
+
+#[test]
+fn listening_ports_filters_own_infra_loopback_and_ephemeral_udp() {
+    let _held_tcp = crate::own::tcp(31001);
+    let _held_udp = crate::own::udp(31002);
+    let mut owned = Owned::default();
+    let any4 = |port: u16| Row::of(SocketAddr::from(([0, 0, 0, 0], port)));
+    let any6 = |port: u16| Row::of(SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port));
+    let lo4 = |port: u16| Row::of(SocketAddr::from(([127, 0, 0, 1], port)));
+
+    owned.add(
+        Proto::Tcp,
+        &[
+            any4(55435),
+            any6(55435),
+            any4(27015),
+            any4(31001), // own held TCP port -> excluded
+            any4(5353),  // infra port -> excluded
+            lo4(12345),  // loopback-only -> excluded when requested
+        ],
+    );
+    owned.add(
+        Proto::Udp,
+        &[
+            any4(55435), // high port, but TCP also listens here -> kept
+            any6(55435),
+            any4(51000), // ephemeral UDP without TCP listener -> excluded
+            any4(7777),
+            any4(31002), // own held UDP port -> excluded
+            any4(1900),  // SSDP -> excluded
+            any4(5355),  // LLMNR -> excluded
+            lo4(9999),   // loopback-only -> excluded when requested
+        ],
+    );
+
+    assert_eq!(
+        owned.listening_ports_from(true),
+        vec![(true, 27015), (true, 55435), (false, 7777), (false, 55435)]
+    );
+    assert_eq!(
+        owned.listening_ports_from(false),
+        vec![
+            (true, 12345),
+            (true, 27015),
+            (true, 55435),
+            (false, 7777),
+            (false, 9999),
+            (false, 55435),
+        ]
+    );
+
+    // Unreadable socket tables yield an empty list and fail closed for public peers
+    // while remaining usable on loopback for Room/LAN peers.
+    let unreadable = Owned {
+        ports: HashMap::new(),
+        all: true,
+    };
+    assert!(unreadable.listening_ports_from(true).is_empty());
+    let fallback = unreadable.get(Proto::Tcp, 7777).expect("fallback port");
+    assert!(fallback.kept_local());
+    assert!(fallback.connect_to(true).is_empty());
+    assert_eq!(
+        fallback.connect_to(false),
+        vec![
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ]
+    );
+
+    // Cap at MAX_LISTENING_PORTS (8), keeping TCP listeners ahead of UDP.
+    let mut many = Owned::default();
+    for p in 20000..20012 {
+        many.add(Proto::Udp, &[any4(p)]);
+    }
+    many.add(Proto::Tcp, &[any4(55435)]);
+    let capped = many.listening_ports_from(true);
+    assert_eq!(capped.len(), MAX_LISTENING_PORTS);
+    assert_eq!(capped.first(), Some(&(true, 55435)));
+}
+
+#[test]
+fn off_primary_subnet_lan_peers_get_broadcast_relay() {
+    let primary = Some((
+        Ipv4Addr::new(192, 168, 0, 101),
+        Ipv4Addr::new(255, 255, 255, 0),
+    ));
+    let same_subnet = Some(IpAddr::V4(Ipv4Addr::new(192, 168, 0, 50)));
+    let off_subnet = Some(IpAddr::V4(Ipv4Addr::new(192, 168, 218, 11)));
+    let mapped_same = Some(IpAddr::V6(Ipv4Addr::new(192, 168, 0, 50).to_ipv6_mapped()));
+    let mapped_off = Some(IpAddr::V6(
+        Ipv4Addr::new(192, 168, 218, 11).to_ipv6_mapped(),
+    ));
+    let loopback = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let unspec = Some(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+
+    // Same-subnet LAN peer is already reached by OS 255.255.255.255 broadcast.
+    assert!(!should_relay_peer(
+        false,
+        same_subnet,
+        false,
+        false,
+        primary
+    ));
+    assert!(!should_relay_peer(
+        false,
+        mapped_same,
+        false,
+        false,
+        primary
+    ));
+
+    // Off-primary-subnet LAN peer (secondary NIC / VPN / virtual LAN) needs relay.
+    assert!(should_relay_peer(false, off_subnet, false, false, primary));
+    assert!(should_relay_peer(false, mapped_off, false, false, primary));
+
+    // Loopback, unspecified, missing peer IP, or unknown primary route do not relay when vlan is off.
+    assert!(!should_relay_peer(false, loopback, false, false, primary));
+    assert!(!should_relay_peer(false, unspec, false, false, primary));
+    assert!(!should_relay_peer(false, None, false, false, primary));
+    assert!(!should_relay_peer(false, off_subnet, false, false, None));
+
+    // Local virtual LAN slots never relay even if off-subnet.
+    assert!(!should_relay_peer(false, off_subnet, true, false, primary));
+    assert!(!should_relay_peer(false, off_subnet, true, true, primary));
+
+    // Internet peers always relay; vlan mode relays non-local peers including same-subnet.
+    assert!(should_relay_peer(true, same_subnet, false, false, primary));
+    assert!(should_relay_peer(false, same_subnet, false, true, primary));
+
+    // Subnet mask is respected (same /16 vs different /24).
+    let primary_16 = Some((Ipv4Addr::new(10, 10, 1, 5), Ipv4Addr::new(255, 255, 0, 0)));
+    let peer_10_10 = Some(IpAddr::V4(Ipv4Addr::new(10, 10, 2, 5)));
+    assert!(!should_relay_peer(
+        false, peer_10_10, false, false, primary_16
+    ));
+    let primary_24 = Some((Ipv4Addr::new(10, 10, 1, 5), Ipv4Addr::new(255, 255, 255, 0)));
+    assert!(should_relay_peer(
+        false, peer_10_10, false, false, primary_24
+    ));
+}
+
+#[test]
+fn loopback_lan_peer_does_not_set_has_relay_peers_without_vlan() {
+    fn quiet(_: &str) {}
+    let port = crate::test_ports::claim(1);
+    let game = format!("fwdtest:relayflag:{}", std::process::id());
+    let mk = |name: &str| {
+        Lan::start(crate::Options {
+            game: game.clone(),
+            identity: crate::Identity::ephemeral(name),
+            discovery_port: port,
+            extra_targets: Vec::new(),
+            log: quiet,
+            internet: None,
+            public: None,
+            lan_discovery: true,
+            public_voice: None,
+        })
+        .expect("start")
+    };
+    let a = mk("a");
+    let b = mk("b");
+    let (mut ma, mut mb) = (false, false);
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            a.tick();
+            b.tick();
+            ma |= a.poll().contains(&Event::PeerJoined(b.me()));
+            mb |= b.poll().contains(&Event::PeerJoined(a.me()));
+            ma && mb
+        }),
+        "engines didn't meet"
+    );
+    let fa = Forwarder::new(a.clone(), None, quiet);
+    {
+        let mut st = fa.st.lock();
+        st.primary_net = Some((
+            Ipv4Addr::new(192, 168, 0, 101),
+            Ipv4Addr::new(255, 255, 255, 0),
+        ));
+        st.primary_net_at = Some(Instant::now());
+    }
+    fa.refresh_relay_flags();
+    assert!(
+        !fa.has_relay_peers(),
+        "loopback LAN peer must not trigger broadcast relay when vlan is off"
+    );
+    drop(fa);
+    a.shutdown();
+    b.shutdown();
+}
+
+#[test]
+fn vlan_overlap_detection_matches_rfc1918_conflicts_only() {
+    let net = |ip: [u8; 4], mask: [u8; 4]| (ip, mask);
+    // Unrelated LAN / loopback / backing / unspecified addresses must not trigger fallback.
+    assert!(!ipv4_networks_overlap_vlan(&[]));
+    assert!(!ipv4_networks_overlap_vlan(&[
+        net([192, 168, 1, 10], [255, 255, 255, 0]),
+        net([10, 0, 0, 5], [255, 255, 255, 0]),
+        net([10, 1, 0, 5], [255, 255, 0, 0]),
+        net([10, 239, 255, 1], [255, 255, 255, 0]),
+        net([172, 16, 0, 5], [255, 240, 0, 0]),
+        net([127, 0, 0, 1], [255, 0, 0, 0]),
+        net([127, 100, 0, 1], [255, 255, 255, 255]),
+        net([0, 0, 0, 0], [0, 0, 0, 0]),
+        net([192, 168, 1, 1], [0, 0, 0, 0]),
+    ]));
+    // Direct subnet inside 10.240.0.0/12 overlaps.
+    assert!(ipv4_networks_overlap_vlan(&[net(
+        [10, 240, 0, 1],
+        [255, 255, 255, 0]
+    )]));
+    assert!(ipv4_networks_overlap_vlan(&[net(
+        [10, 241, 5, 2],
+        [255, 255, 255, 0]
+    )]));
+    assert!(ipv4_networks_overlap_vlan(&[net(
+        [10, 255, 255, 1],
+        [255, 255, 255, 0]
+    )]));
+    // Supernet covering 10.240.0.0/12 (e.g. corporate 10.0.0.0/8 VPN) overlaps.
+    assert!(ipv4_networks_overlap_vlan(&[net(
+        [10, 0, 0, 5],
+        [255, 0, 0, 0]
+    )]));
+    // Zero netmask falls back to checking membership in 10.240.0.0/12.
+    assert!(ipv4_networks_overlap_vlan(&[net(
+        [10, 241, 0, 1],
+        [0, 0, 0, 0]
+    )]));
+}
+
+#[test]
+fn rfc1918_stand_in_mode_is_separate_from_vlan_mode_and_fallback_avoids_hijack() {
+    fn quiet(_: &str) {}
+    let lan = Lan::start(crate::Options {
+        game: format!("fwdtest:rfc1918:{}", std::process::id()),
+        identity: crate::Identity::ephemeral("a"),
+        discovery_port: crate::test_ports::claim(1),
+        extra_targets: Vec::new(),
+        log: quiet,
+        internet: None,
+        public: None,
+        lan_discovery: false,
+        public_voice: None,
+    })
+    .expect("start");
+    let f = Forwarder::new(lan.clone(), None, quiet);
+    let peer = PeerId([0x77; 16]);
+    let stand = Forwarder::address_of(peer);
+    let vlan = Forwarder::vlan_address_of(peer);
+    assert!(is_stand_in(stand));
+    assert!(is_vlan_ip(vlan));
+    {
+        let mut cache = f.peer_cache.write();
+        cache.peers = vec![(stand, peer)];
+        cache.vlan_peers = vec![(vlan, peer)];
+        cache.peers_at = Some(Instant::now());
+    }
+
+    // 1. Default RFC 1918 stand-in mode with vlan_mode off: displays and routes 10.240/12
+    // AND keeps 198.18/15 routable, without turning on multi-instance vlan_mode.
+    f.set_vlan_mode(false);
+    f.set_rfc1918_stand_in(true);
+    assert!(!f.vlan_mode());
+    assert!(f.rfc1918_stand_in());
+    assert!(f.routes_vlan_ip());
+    assert_eq!(f.display_address_of(peer), vlan);
+    assert!(f.is_routable_ip(stand));
+    assert!(f.is_routable_ip(vlan));
+    assert_eq!(f.peer_at(stand), Some(peer));
+    assert_eq!(f.peer_at(vlan), Some(peer));
+    assert!(f.udp_dest(SocketAddrV4::new(vlan, 7777), 12345).is_some());
+    assert!(f.udp_dest(SocketAddrV4::new(stand, 7777), 12346).is_some());
+
+    // 2. Fallback mode (local adapter overlaps 10.240/12, vlan_mode off): displays 198.18/15
+    // and does NOT hijack 10.240/12 traffic.
+    f.set_rfc1918_stand_in(false);
+    assert!(!f.vlan_mode());
+    assert!(!f.rfc1918_stand_in());
+    assert!(!f.routes_vlan_ip());
+    assert_eq!(f.display_address_of(peer), stand);
+    assert!(f.is_routable_ip(stand));
+    assert!(!f.is_routable_ip(vlan));
+    assert_eq!(f.peer_at(stand), Some(peer));
+    assert_eq!(f.peer_at(vlan), None);
+    assert!(f.udp_dest(SocketAddrV4::new(vlan, 7777), 12347).is_none());
+    assert!(f.udp_dest(SocketAddrV4::new(stand, 7777), 12348).is_some());
+
+    // 3. Explicit vlan_mode overrides fallback: displays and routes 10.240/12 again.
+    f.set_vlan_mode(true);
+    assert!(f.vlan_mode());
+    assert!(!f.rfc1918_stand_in());
+    assert!(f.routes_vlan_ip());
+    assert_eq!(f.display_address_of(peer), vlan);
+    assert!(f.is_routable_ip(stand));
+    assert!(f.is_routable_ip(vlan));
+    assert_eq!(f.peer_at(vlan), Some(peer));
+    assert_eq!(f.peer_at(stand), Some(peer));
+
+    drop(f);
+    lan.shutdown();
+}

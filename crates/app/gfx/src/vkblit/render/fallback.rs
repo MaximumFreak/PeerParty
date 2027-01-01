@@ -57,23 +57,36 @@ impl Blitter {
             }
             return false;
         };
-        if let Some(slot_pane) = self.panes.get_mut(i) {
-            *slot_pane = Some(PaneImage {
-                frames: frames.clone(),
-                image,
-                image_mem,
-                view,
-                set,
-                raw_gpu: want_raw,
-                shader_mode,
-                bpp,
-                buffers,
-                staged: None,
-                staged_buf: 0,
-                copied: false,
-                layout: UNDEFINED,
-            });
-        }
+        let Some(slot_pane) = self.panes.get_mut(i) else {
+            if let Some(g) = self.gfx.as_ref() {
+                g.free_image_set(self.dev, view, set);
+            }
+            // SAFETY: `image`, `image_mem`, and `buffers` were just created and never bound to any command buffer.
+            unsafe {
+                (self.fx.destroy_image)(self.dev, image, 0);
+                (self.fx.free_mem)(self.dev, image_mem, 0);
+                for (buf, mem, _) in buffers {
+                    (self.fx.destroy_buffer)(self.dev, buf, 0);
+                    (self.fx.free_mem)(self.dev, mem, 0);
+                }
+            }
+            return false;
+        };
+        *slot_pane = Some(PaneImage {
+            frames: frames.clone(),
+            image,
+            image_mem,
+            view,
+            set,
+            raw_gpu: want_raw,
+            shader_mode,
+            bpp,
+            buffers,
+            staged: None,
+            staged_buf: 0,
+            copied: false,
+            layout: UNDEFINED,
+        });
         true
     }
 
@@ -135,8 +148,11 @@ impl Blitter {
                 };
                 let sw = p.frames.width as usize;
                 let sh = p.frames.height as usize;
-                // SAFETY: `p.buffers[p.staged_buf]` is persistently mapped for at least `sw * sh * 4` bytes.
-                let src = unsafe { std::slice::from_raw_parts(buf.2, sw * sh * 4) };
+                let Some(src_len) = sw.checked_mul(sh).and_then(|n| n.checked_mul(4)) else {
+                    continue;
+                };
+                // SAFETY: `p.buffers[p.staged_buf]` is persistently mapped for at least `src_len` bytes.
+                let src = unsafe { std::slice::from_raw_parts(buf.2, src_len) };
                 blit_bgra_cpu(
                     dst,
                     CpuBlitArgs {
@@ -470,8 +486,8 @@ pub(in crate::vkblit) fn clipped_blit_src_rect(
     let cu1 = u0 + fx1 * (u1 - u0);
     let cv1 = v0 + fy1 * (v1 - v0);
 
-    let wi = w as i32;
-    let hi = h as i32;
+    let wi = i32::try_from(w).ok()?;
+    let hi = i32::try_from(h).ok()?;
     let sx0 = ((cu0 * w as f32).round() as i32).clamp(0, wi - 1);
     let sy0 = ((cv0 * h as f32).round() as i32).clamp(0, hi - 1);
     let sx1 = ((cu1 * w as f32).round() as i32).clamp(sx0 + 1, wi);

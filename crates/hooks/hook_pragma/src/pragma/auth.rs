@@ -163,19 +163,9 @@ pub fn response_type_for(req_type: &str) -> String {
     }
 }
 
-/// Deterministic UUID-formatted Pragma Social ID from a `PeerId`.
+/// Deterministic UUID-formatted Pragma Social/Player ID from a `PeerId`.
 pub fn social_id_of(peer: PeerId) -> String {
     guid(&peer.0)
-}
-
-/// Deterministic UUID-formatted Pragma Player ID from a `PeerId`.
-pub fn player_id_of(peer: PeerId) -> String {
-    guid(&peer.0)
-}
-
-/// Reverses `social_id_of` / `player_id_of` (accepts hyphenated UUID or 32-char hex).
-pub fn peer_from_pragma_id(raw: &str) -> Option<PeerId> {
-    crate::util::encoding::peer_from_hex(raw)
 }
 
 /// Deterministic 4-digit discriminator (`"0001"`..`"9999"`) derived from a `PeerId`.
@@ -388,7 +378,7 @@ pub fn issue_auth_payload(body: Option<&Json>) -> Json {
     }
 
     let (peer, social_id, name, disc) = local_identity();
-    let player_id = player_id_of(peer);
+    let player_id = social_id_of(peer);
     let game_tok = make_jwt(&social_id, &player_id, &name, &disc, "game");
     let social_tok = make_jwt(&social_id, &player_id, &name, &disc, "social");
 
@@ -435,7 +425,7 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
         }
         "AccountRpc.GetAccountV1Request" | "AccountRpc.ViewAccountV1Request" => {
             let (peer, social_id, name, disc) = local_identity();
-            let player_id = player_id_of(peer);
+            let player_id = social_id_of(peer);
             let resp_type = response_type_for(rpc_type);
             let acct = account_payload_json(&social_id, &player_id, &name, &disc);
             let body = Json::obj(vec![("pragmaAccount", acct.clone()), ("account", acct)]);
@@ -443,7 +433,7 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
         }
         "AccountRpc.GetDisplayNameForPlayerIdV1Request" => {
             let (peer, _, name, disc) = local_identity();
-            let player_id = player_id_of(peer);
+            let player_id = social_id_of(peer);
             let resp_type = response_type_for(rpc_type);
             let requested = payload
                 .get_str("playerId")
@@ -556,7 +546,7 @@ pub fn resolve_display_name(
     fallback_name: &str,
     fallback_disc: &str,
 ) -> (String, String) {
-    if let Some(target_peer) = peer_from_pragma_id(pragma_id) {
+    if let Some(target_peer) = crate::util::encoding::peer_from_hex(pragma_id) {
         let target_disc = discriminator_of(target_peer);
         if let Some(lan) = crate::net::lan_if_started() {
             if lan.me() == target_peer {
@@ -587,15 +577,13 @@ mod tests {
             0xdc, 0xfe,
         ]);
         let sid = social_id_of(peer);
-        let pid = player_id_of(peer);
         assert_eq!(sid, "01234567-89ab-cdef-1032-547698badcfe");
-        assert_eq!(pid, sid);
-        assert_eq!(peer_from_pragma_id(&sid), Some(peer));
+        assert_eq!(crate::util::encoding::peer_from_hex(&sid), Some(peer));
         assert_eq!(
-            peer_from_pragma_id("0123456789abcdef1032547698badcfe"),
+            crate::util::encoding::peer_from_hex("0123456789abcdef1032547698badcfe"),
             Some(peer)
         );
-        assert_eq!(peer_from_pragma_id("not-a-uuid"), None);
+        assert_eq!(crate::util::encoding::peer_from_hex("not-a-uuid"), None);
         assert_eq!(discriminator_of(peer).len(), 4);
     }
 

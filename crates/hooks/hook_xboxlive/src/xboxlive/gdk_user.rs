@@ -12,11 +12,11 @@ use crate::log;
 use crate::sys::detour::DetourSlot;
 use crate::sys::win::LastErrorGuard;
 
+use super::gdk_common::{E_FAIL, method};
 use super::gdk_net::{
     E_INVALIDARG, HRESULT_INSUFFICIENT_BUFFER, arm_opt, read_url_with_kind, run_local_async,
     url_host,
 };
-use super::ui::{E_FAIL, method};
 
 /// `XUserCheckPrivilege(this, user, options, privilege, hasPrivilege, reason)`.
 type UserCheckPrivilege =

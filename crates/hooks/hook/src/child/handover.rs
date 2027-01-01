@@ -16,9 +16,32 @@ fn grant_event(pid: u32) -> Vec<u16> {
     wide(&format!("Local\\peerparty-follow-{pid}-go"))
 }
 
+/// The marker event a parent creates when following a child in `Follow::Share` mode so
+/// the child knows not to call `take_slot_from(parent_pid)` (the parent retains its LAN
+/// slot and bridge).
+fn share_event(pid: u32) -> Vec<u16> {
+    wide(&format!("Local\\peerparty-follow-{pid}-share"))
+}
+
+/// Whether `pid` was spawned by a parent in `Follow::Share` mode.
+fn is_shared_follow(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::OpenEventW;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    // SAFETY: `share_event(pid)` is a NUL-terminated UTF-16 string live for the call.
+    let h = unsafe { OpenEventW(SYNCHRONIZE, 0, share_event(pid).as_ptr()) };
+    if h.is_null() {
+        return false;
+    }
+    // SAFETY: `h` is a valid open handle returned by `OpenEventW` and closed once.
+    unsafe { CloseHandle(h) };
+    true
+}
+
 /// In the parent, before the child `pid` runs: the event it signals once it is the game
-/// (and its grant, `grant_event`, made with it).
-pub(super) fn make_follow_event(pid: u32) -> Option<usize> {
+/// (and its grant, `grant_event`, made with it), plus an optional `share_event` handle
+/// when `share` is true so the child skips `take_slot_from`.
+pub(super) fn make_follow_event(pid: u32, share: bool) -> Option<(usize, usize)> {
     // SAFETY: `grant_event(pid)` is a NUL-terminated UTF-16 string live for the call.
     let grant = unsafe {
         windows_sys::Win32::System::Threading::CreateEventW(
@@ -57,17 +80,47 @@ pub(super) fn make_follow_event(pid: u32) -> Option<usize> {
         unsafe { windows_sys::Win32::Foundation::CloseHandle(grant) };
         return None;
     }
-    Some(event as usize)
+    let share_ev = if share {
+        // SAFETY: `share_event(pid)` is a NUL-terminated UTF-16 string live for the call.
+        let h = unsafe {
+            windows_sys::Win32::System::Threading::CreateEventW(
+                std::ptr::null(),
+                1,
+                1,
+                share_event(pid).as_ptr(),
+            )
+        };
+        if h.is_null() {
+            log!(
+                "child: no share marker event for pid {pid}: {}",
+                std::io::Error::last_os_error()
+            );
+            0
+        } else {
+            h as usize
+        }
+    } else {
+        0
+    };
+    Some((event as usize, share_ev))
 }
 
 /// In the parent: once the child `pid` signals `event` (it is the game), let the
-/// launcher's pipe go to it. A child that ends without becoming the game ends the wait.
-pub(super) fn hand_over_when_claimed(event: usize, process: usize, pid: u32, image: &str) {
+/// launcher's pipe go to it (or share the overlay while keeping LAN alive when `share`
+/// is true). A child that ends without becoming the game ends the wait.
+pub(super) fn hand_over_when_claimed(
+    event: usize,
+    share_ev: usize,
+    process: usize,
+    pid: u32,
+    image: &str,
+    share: bool,
+) {
     use windows_sys::Win32::Foundation::{
         CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE,
     };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, INFINITE, WaitForMultipleObjects,
+        GetCurrentProcess, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForMultipleObjects,
     };
     // Our own handle to the child: the caller may close the one CreateProcess gave it.
     let mut child: HANDLE = std::ptr::null_mut();
@@ -86,7 +139,32 @@ pub(super) fn hand_over_when_claimed(event: usize, process: usize, pid: u32, ima
             DUPLICATE_SAME_ACCESS,
         )
     } != 0;
-    let child = if dup { child as usize } else { 0 };
+    let child = if dup {
+        child as usize
+    } else if pid != 0 {
+        // SAFETY: `pid` is the child process id from `CreateProcess`.
+        let opened = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        if opened.is_null() { 0 } else { opened as usize }
+    } else {
+        0
+    };
+    if child == 0 {
+        log!(
+            "child: could not duplicate or open process handle for pid {pid}: {}; aborting hand-over waiter",
+            std::io::Error::last_os_error()
+        );
+        let grant = STATE.remove_grant(pid);
+        for h in [event, share_ev]
+            .into_iter()
+            .filter(|&h| h != 0)
+            .chain(grant)
+            .map(|h| h as HANDLE)
+        {
+            // SAFETY: Waiter thread was not spawned, so this function owns `event`, optional `share_ev`, and `grant`.
+            unsafe { CloseHandle(h) };
+        }
+        return;
+    }
     let image = image.to_string();
     if let Err(e) = std::thread::Builder::new()
         .name("peerparty-follow".into())
@@ -94,8 +172,10 @@ pub(super) fn hand_over_when_claimed(event: usize, process: usize, pid: u32, ima
             let mut handles: [HANDLE; 2] = [std::ptr::null_mut(); 2];
             let mut n = 0usize;
             for h in [event, child] {
-                if h != 0 {
-                    handles[n] = h as HANDLE;
+                if h != 0
+                    && let Some(slot) = handles.get_mut(n)
+                {
+                    *slot = h as HANDLE;
                     n += 1;
                 }
             }
@@ -111,24 +191,36 @@ pub(super) fn hand_over_when_claimed(event: usize, process: usize, pid: u32, ima
                         "child: {image} (pid {pid}) looks like the game too, but the overlay went to another program already"
                     );
                 } else {
-                    log!("child: {image} (pid {pid}) is the game: the launcher goes to it");
-                    give_up_lan();
+                    if share {
+                        log!(
+                            "child: {image} (pid {pid}) is the game: sharing the overlay while keeping this process's LAN bridge"
+                        );
+                    } else {
+                        log!("child: {image} (pid {pid}) is the game: the launcher goes to it");
+                        give_up_lan();
+                    }
                     // Its frames aren't the game's: the game's copy of the hook shares its own
                     // into the same ring once it's told to (the session sends it again).
                     if crate::video::capture::enabled() {
                         log!("child: this starter's frames stop going to the split-screen window");
                         crate::video::set_capture(false, None, None, None, false);
                     }
-                    crate::ipc::hand_over();
+                    if share {
+                        crate::ipc::share_with_child();
+                    } else {
+                        crate::ipc::hand_over();
+                    }
                     if let Some(g) = grant {
                         // SAFETY: `g` is a valid event handle removed from `STATE`.
                         unsafe { windows_sys::Win32::System::Threading::SetEvent(g as _) };
                     }
                 }
             }
-            for h in handles[..n]
+            for h in handles
                 .iter()
+                .take(n)
                 .copied()
+                .chain((share_ev != 0).then_some(share_ev as HANDLE))
                 .chain(grant.map(|g| g as HANDLE))
             {
                 // SAFETY: Each handle is owned exclusively by this waiter thread and closed once.
@@ -138,7 +230,7 @@ pub(super) fn hand_over_when_claimed(event: usize, process: usize, pid: u32, ima
     {
         log!("child: could not start hand-over waiter for pid {pid}: {e}");
         let grant = STATE.remove_grant(pid);
-        for h in [event, child]
+        for h in [event, share_ev, child]
             .into_iter()
             .filter(|&h| h != 0)
             .chain(grant)
@@ -296,7 +388,7 @@ pub(super) fn signal_parent_handover() {
     };
     const SYNCHRONIZE: u32 = 0x0010_0000;
     static SIGNALED: AtomicBool = AtomicBool::new(false);
-    if SIGNALED.swap(true, Ordering::AcqRel) {
+    if SIGNALED.load(Ordering::Acquire) {
         return;
     }
     let pid = std::process::id();
@@ -309,10 +401,21 @@ pub(super) fn signal_parent_handover() {
     let grant = unsafe { OpenEventW(SYNCHRONIZE, 0, grant_event(pid).as_ptr()) };
     let parent = parent_process();
     // SAFETY: `event` is a valid open handle owned by this function and closed once.
-    unsafe {
-        SetEvent(event);
-        CloseHandle(event);
+    let signaled = unsafe { SetEvent(event) != 0 };
+    // SAFETY: `event` is a valid open handle owned by this function and closed once.
+    unsafe { CloseHandle(event) };
+    if !signaled {
+        if !grant.is_null() {
+            // SAFETY: `grant` is a valid open handle owned by this function and closed once.
+            unsafe { CloseHandle(grant) };
+        }
+        if let Some(p) = parent {
+            // SAFETY: `p` is a valid open process handle owned by this function and closed once.
+            unsafe { CloseHandle(p as _) };
+        }
+        return;
     }
+    SIGNALED.store(true, Ordering::Release);
     if !grant.is_null() {
         let mut handles = [grant, std::ptr::null_mut()];
         let mut count = 1u32;
@@ -355,8 +458,16 @@ pub fn claim_later() -> bool {
     STATE.mark_followed();
     let event = event as usize;
     let parent = parent_process();
-    // A slot the starter holds is ours once this is the game (`give_up_lan` there).
-    if let Some(p) = parent {
+    // A slot the starter holds is ours once this is the game (`give_up_lan` there),
+    // unless the parent is sharing the overlay while keeping its LAN bridge (`Follow::Share`).
+    let shared = is_shared_follow(std::process::id())
+        || crate::config::HookConfig::global().process.share_overlay;
+    if shared {
+        log!(
+            "child: running in overlay-only mode (Follow::Share); parent launcher keeps networking active"
+        );
+    }
+    if !shared && let Some(p) = parent {
         // SAFETY: `p` is a valid open process handle returned by `parent_process()`.
         let pid = unsafe { windows_sys::Win32::System::Threading::GetProcessId(p as _) };
         if pid != 0 {

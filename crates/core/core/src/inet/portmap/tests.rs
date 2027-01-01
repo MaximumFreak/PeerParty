@@ -1,4 +1,5 @@
 use super::types::Control;
+use super::upnp::{is_chunked, next_element};
 use super::*;
 use crate::sync::Mutex;
 use std::io::{Read, Write};
@@ -141,6 +142,7 @@ fn urls_and_xml() {
     assert_eq!(parse_url("https://10.0.0.1/x"), None);
     assert_eq!(parse_url("http://10.0.0.1/a b"), None);
     assert_eq!(parse_url("http://10.0.0.1/a\r\nX: y"), None);
+    assert_eq!(parse_url("http://10.0.0.1:0/igd.xml"), None);
     let x = "<root><s:service><serviceType>A</serviceType></s:service><service/><service><serviceType> B </serviceType></service></root>";
     assert_eq!(elements(x, "service").len(), 2);
     assert_eq!(element(x, "serviceType"), Some("A"));
@@ -377,6 +379,10 @@ fn complete_handles_chunked_extensions_and_trailers() {
         usize::MAX
     );
     assert!(!complete(huge.as_bytes()));
+
+    // Missing both Transfer-Encoding: chunked and valid Content-Length must wait for EOF.
+    let unframed = b"HTTP/1.1 200 OK\r\n\r\nbody\r\n0\r\n\r\n";
+    assert!(!complete(unframed));
 }
 
 /// The real router: `cargo test -p peerparty_core portmap -- --ignored --nocapture`.
@@ -432,4 +438,57 @@ fn chunked_transfer_encoding_handles_mixed_case_short_and_utf8() {
     let short_te = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gz\r\nContent-Length: 2\r\n\r\nok";
     assert!(complete(short_te));
     assert_eq!(parse_http(short_te).ok(), Some((200, "ok".to_string())));
+
+    assert!(is_chunked("Transfer-Encoding: gzip ,  ChUnKeD "));
+    assert!(!is_chunked("Transfer-Encoding: unchunked"));
+    assert!(!is_chunked("Transfer-Encoding: xchunked, gzip"));
+    assert!(!is_chunked("Transfer-Encoding: chunked2"));
+}
+
+#[test]
+fn next_element_skips_ascii_whitespace_in_closing_tag() {
+    let xml = "<r><a>1</a ><s:b>2</s:b\t\r\n><a>3</a><c>4</c extra></r>";
+    assert_eq!(elements(xml, "a"), vec!["1", "3"]);
+    assert_eq!(element(xml, "b"), Some("2"));
+    assert_eq!(element(xml, "c"), None);
+    let (body, next) = next_element("<a>1</a   ><d>ok</d>", "a").unwrap();
+    assert_eq!(body, "1");
+    assert_eq!(element(&"<a>1</a   ><d>ok</d>"[next..], "d"), Some("ok"));
+}
+
+#[test]
+fn next_element_terminates_linearly_on_many_unclosed_tags() {
+    let xml = "<service></other>".repeat(20_000);
+    let start = Instant::now();
+    assert_eq!(next_element(&xml, "service"), None);
+    assert!(elements(&xml, "service").is_empty());
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "unclosed tag scan took too long: {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn complete_caps_header_scan_at_16kib() {
+    let mut raw = vec![b'A'; 20 << 10];
+    raw.extend_from_slice(b"\r\n\r\nok");
+    assert!(!complete(&raw));
+}
+
+#[test]
+fn http_errors_on_mid_body_timeout_instead_of_truncating() {
+    let l = TcpListener::bind((LO, 0)).unwrap();
+    let addr = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        if let Ok((mut s, _)) = l.accept() {
+            let mut buf = [0u8; 256];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npart");
+            std::thread::sleep(Duration::from_millis(400));
+        }
+    });
+    let req = format!("GET /desc.xml HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    let res = upnp::http(addr, &req, Duration::from_millis(150));
+    assert!(res.is_err(), "expected timeout error, got {res:?}");
 }

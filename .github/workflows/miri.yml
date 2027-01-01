@@ -17,6 +17,7 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - ".github/actions/install-rustup-nightly/**"
+      - ".github/actions/setup-rust-nightly/**"
       - ".github/workflows/miri.yml"
   push:
     branches: [main]
@@ -34,6 +35,7 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - ".github/actions/install-rustup-nightly/**"
+      - ".github/actions/setup-rust-nightly/**"
       - ".github/workflows/miri.yml"
   schedule:
     - cron: "0 6 * * 1"
@@ -47,9 +49,6 @@ permissions:
   contents: read
   pull-requests: read
 
-env:
-  MIRIFLAGS: "-Zmiri-disable-isolation"
-
 jobs:
   plan:
     name: Plan Miri Shards
@@ -62,15 +61,32 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ github.event_name == 'push' && 0 || 1 }}
+          persist-credentials: false
 
       - name: Compute affected Miri shards
         id: plan
+        shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 tools/workspace_graph.py miri-plan --github-output
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF" = "refs/heads/main" ]; then
+            if [ -n "${BEFORE_SHA:-}" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              CHANGED="$(git diff --name-only "${BEFORE_SHA}..${AFTER_SHA}")"
+              if [ -n "$CHANGED" ]; then
+                export CHANGED
+              fi
+            fi
+          fi
+          python3 tools/workspace_graph.py miri-plan --github-output
 
   miri:
     name: Miri (${{ matrix.shard }})
@@ -87,13 +103,16 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Restore pinned nightly toolchain (shared)
-        id: toolchain_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-nightly-v2-${{ runner.os }}-nightly-2026-12-01
+          persist-credentials: false
+
+      - name: Setup pinned nightly toolchain (shared)
+        uses: ./.github/actions/setup-rust-nightly
+        with:
+          toolchain: nightly-2026-12-01
+          component: clippy,miri,rust-src
+          check-component: miri
+          save-if: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && matrix.shard == needs.plan.outputs.first_shard }}
 
       - name: Restore Miri sysroot and target (${{ matrix.shard }})
         id: miri_cache
@@ -105,22 +124,6 @@ jobs:
           key: miri-${{ runner.os }}-nightly-2026-12-01-${{ matrix.shard }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             miri-${{ runner.os }}-nightly-2026-12-01-${{ matrix.shard }}-
-
-      - name: Install pinned nightly toolchain with shared components
-        if: steps.toolchain_cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/install-rustup-nightly
-        with:
-          toolchain: nightly-2026-12-01
-          component: clippy,miri,rust-src
-          check-component: miri
-
-      - name: Save pinned nightly toolchain (shared)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && matrix.shard == needs.plan.outputs.first_shard && steps.toolchain_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-nightly-v2-${{ runner.os }}-nightly-2026-12-01
 
       - name: Setup Miri sysroot
         run: cargo +nightly-2026-12-01 miri setup
@@ -148,7 +151,9 @@ jobs:
         if: matrix.shard == 'hook_rt'
         run: >
           cargo +nightly-2026-12-01 miri test --locked -p peerparty_hook_rt --lib --
-          sys::pe::tests util::ws::tests util::http::tests
+          sys::pe::tests sys::ffi::tests sys::read::pure_tests
+          sys::linux_mem::tests::parse_maps_line
+          util::ws::tests util::http::tests
 
       - name: Miri test peerparty_core (wire, sha1)
         if: matrix.shard == 'core-wire'

@@ -670,18 +670,7 @@ pub(super) fn draw_launching_frame(
         }
     }
     let shapes = ctx.tessellate(out.shapes, ppp);
-    if let Some(g) = env.state.gpu.lock().as_ref() {
-        g.set_underlay(
-            Some(EguiLayer {
-                shapes,
-                pixels_per_point: ppp,
-            }),
-            out.textures_delta,
-        );
-    } else {
-        let mut td = out.textures_delta;
-        td.clear();
-    }
+    super::set_underlay_or_clear(&env.state.gpu, shapes, ppp, out.textures_delta);
 }
 
 /// Morphs the persistent launcher window to borderless fullscreen once at split-screen

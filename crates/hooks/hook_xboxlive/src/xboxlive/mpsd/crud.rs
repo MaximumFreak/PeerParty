@@ -52,7 +52,7 @@ pub(super) fn search_scid(scid: Option<&str>) -> Vec<Lobby> {
 pub(super) fn is_canonical_u64(raw: &str) -> Option<u64> {
     if raw.is_empty()
         || !raw.bytes().all(|b| b.is_ascii_digit())
-        || (raw.len() > 1 && raw.as_bytes()[0] == b'0')
+        || (raw.len() > 1 && raw.starts_with('0'))
     {
         return None;
     }
@@ -60,27 +60,21 @@ pub(super) fn is_canonical_u64(raw: &str) -> Option<u64> {
 }
 
 fn lobby_has_any_xuid(lobby: &Lobby, xuids: &HashSet<u64>) -> bool {
-    if xuids.is_empty() {
-        return false;
-    }
-    lobby.members.iter().any(|m| {
-        xuids.contains(&super::super::xuid_of(m.id))
-            || jattr(&m.attrs, "m")
-                .get("xuid")
-                .as_str()
-                .and_then(is_canonical_u64)
-                .is_some_and(|x| xuids.contains(&x))
-    })
+    !xuids.is_empty() && lobby_has_xuid_matching(lobby, |x| xuids.contains(&x))
 }
 
 fn lobby_has_xuid(lobby: &Lobby, xuid: u64) -> bool {
+    lobby_has_xuid_matching(lobby, |x| x == xuid)
+}
+
+fn lobby_has_xuid_matching(lobby: &Lobby, pred: impl Fn(u64) -> bool) -> bool {
     lobby.members.iter().any(|m| {
-        super::super::xuid_of(m.id) == xuid
+        pred(super::super::xuid_of(m.id))
             || jattr(&m.attrs, "m")
                 .get("xuid")
                 .as_str()
                 .and_then(is_canonical_u64)
-                == Some(xuid)
+                .is_some_and(&pred)
     })
 }
 
@@ -310,9 +304,14 @@ fn respond_session(status: u16, id: &str, lobby: &Lobby) -> HttpResponse {
         text(&m, "branch"),
     );
     let mut view = render_session_body(lobby, 0);
-    let (change_number, etag, _) = super::super::state()
-        .mpsd
-        .record_view(id, &scid, &template, &name, &branch, &view);
+    let (change_number, etag, _) = super::super::state().mpsd.record_view(
+        id,
+        &scid,
+        &template,
+        &name,
+        &branch,
+        std::borrow::Cow::Borrowed(&view),
+    );
     set_field(&mut view, "changeNumber", Json::u64(change_number));
     HttpResponse::json(status, view.to_string()).with_header("ETag", format!("\"{etag}\""))
 }

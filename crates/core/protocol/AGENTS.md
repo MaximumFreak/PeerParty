@@ -20,7 +20,7 @@ Shared dependency-free contract between `app`, `hook`, and `core` (no OS calls, 
 - **Documented unsafe:** Any `unsafe` block/fn (e.g., SHM header access) requires a `// SAFETY:` or `# Safety` note.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_protocol -- -D warnings`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_protocol -- -D warnings -D dead_code -D unused_imports`
 - `RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p peerparty_protocol`
-- `cargo nextest run --locked -p peerparty_protocol`
+- `cargo nextest run --profile ci --locked -p peerparty_protocol`
 - `cargo test --doc --locked -p peerparty_protocol`

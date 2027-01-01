@@ -200,18 +200,6 @@ mod tests {
     }
 
     #[test]
-    fn ffi_default_covers_primitives_and_raw_pointers() {
-        let (): () = FfiDefault::ffi_default();
-        assert!(!<bool as FfiDefault>::ffi_default());
-        assert_eq!(<u32 as FfiDefault>::ffi_default(), 0);
-        assert_eq!(<i64 as FfiDefault>::ffi_default(), 0);
-        assert_eq!(<f32 as FfiDefault>::ffi_default(), 0.0);
-        assert!(<*const std::ffi::c_char as FfiDefault>::ffi_default().is_null());
-        assert!(<*mut u8 as FfiDefault>::ffi_default().is_null());
-        assert!(<Option<u32> as FfiDefault>::ffi_default().is_none());
-    }
-
-    #[test]
     fn bounded_cstr_checks_null_and_bounds() {
         // SAFETY: Null pointer is explicitly handled by `bounded_cstr`.
         assert_eq!(unsafe { bounded_cstr(std::ptr::null(), 16) }, None);

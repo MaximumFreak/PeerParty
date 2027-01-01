@@ -23,8 +23,7 @@ use super::focus::{
 use super::input::{ForwardedInput, drain_input, keysym_to_vk, push_forwarded};
 use super::swapchain::{
     VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR,
-    choose_present_mode, choose_present_mode_for, vsync_divisor_interval,
-    vsync_divisor_interval_for,
+    choose_present_mode_for, vsync_divisor_interval_for,
 };
 use super::{
     Shared, apply_pending_bounds_update, effective_egui_layer, effective_overlay, lock,
@@ -92,15 +91,30 @@ fn peer_xid_guard_registers_and_unregisters() {
 
 #[test]
 fn choose_present_mode_prefers_immediate_then_mailbox_then_fifo() {
-    assert_eq!(choose_present_mode(1, &[0, 1, 2]), VK_PRESENT_MODE_FIFO_KHR);
-    assert_eq!(choose_present_mode(2, &[0, 1, 2]), VK_PRESENT_MODE_FIFO_KHR);
     assert_eq!(
-        choose_present_mode(0, &[2, 1, 0]),
+        choose_present_mode_for(1, &[0, 1, 2], false),
+        VK_PRESENT_MODE_FIFO_KHR
+    );
+    assert_eq!(
+        choose_present_mode_for(2, &[0, 1, 2], false),
+        VK_PRESENT_MODE_FIFO_KHR
+    );
+    assert_eq!(
+        choose_present_mode_for(0, &[2, 1, 0], false),
         VK_PRESENT_MODE_IMMEDIATE_KHR
     );
-    assert_eq!(choose_present_mode(0, &[2, 1]), VK_PRESENT_MODE_MAILBOX_KHR);
-    assert_eq!(choose_present_mode(0, &[2]), VK_PRESENT_MODE_FIFO_KHR);
-    assert_eq!(choose_present_mode(0, &[]), VK_PRESENT_MODE_FIFO_KHR);
+    assert_eq!(
+        choose_present_mode_for(0, &[2, 1], false),
+        VK_PRESENT_MODE_MAILBOX_KHR
+    );
+    assert_eq!(
+        choose_present_mode_for(0, &[2], false),
+        VK_PRESENT_MODE_FIFO_KHR
+    );
+    assert_eq!(
+        choose_present_mode_for(0, &[], false),
+        VK_PRESENT_MODE_FIFO_KHR
+    );
     // Native Wayland VSync always prefers MAILBOX (tear-free, zero FIFO backlog, and
     // avoids KWin/Mesa FIFO `wl_surface.frame` present deadlocks), even for fractional divisors.
     assert_eq!(
@@ -127,26 +141,26 @@ fn choose_present_mode_prefers_immediate_then_mailbox_then_fifo() {
 
 #[test]
 fn vsync_divisor_interval_paces_half_and_third_refresh_rates() {
-    assert_eq!(vsync_divisor_interval(0, 60), None);
-    assert_eq!(vsync_divisor_interval(1, 60), None);
+    assert_eq!(vsync_divisor_interval_for(0, 60, false), None);
+    assert_eq!(vsync_divisor_interval_for(1, 60, false), None);
     // 60 Hz: 1/2 VSync targets 1.5 vblanks (25 ms) so FIFO locks onto vblank 2 (30 FPS).
     assert_eq!(
-        vsync_divisor_interval(2, 60),
+        vsync_divisor_interval_for(2, 60, false),
         Some(Duration::from_micros(25_000))
     );
     // 60 Hz: 1/3 VSync targets 2.5 vblanks (~41.67 ms) so FIFO locks onto vblank 3 (20 FPS).
     assert_eq!(
-        vsync_divisor_interval(3, 60),
+        vsync_divisor_interval_for(3, 60, false),
         Some(Duration::from_micros(41_666))
     );
     // 90 Hz (Steam Deck OLED): 1/2 VSync targets 1.5 vblanks (~16.67 ms -> 45 FPS).
     assert_eq!(
-        vsync_divisor_interval(2, 90),
+        vsync_divisor_interval_for(2, 90, false),
         Some(Duration::from_micros(16_666))
     );
     // 90 Hz: 1/3 VSync targets 2.5 vblanks (~27.78 ms -> 30 FPS).
     assert_eq!(
-        vsync_divisor_interval(3, 90),
+        vsync_divisor_interval_for(3, 90, false),
         Some(Duration::from_micros(27_777))
     );
     // Native Wayland MAILBOX paces exact n/hz periods for all VSync intervals (1..=4)
@@ -179,7 +193,10 @@ fn vsync_divisor_interval_paces_half_and_third_refresh_rates() {
         Some(Duration::from_micros(33_333))
     );
     // Clamps out-of-range refresh rates safely.
-    assert_eq!(vsync_divisor_interval(2, 0), vsync_divisor_interval(2, 30));
+    assert_eq!(
+        vsync_divisor_interval_for(2, 0, false),
+        vsync_divisor_interval_for(2, 30, false)
+    );
 }
 
 #[test]
@@ -381,39 +398,16 @@ fn effective_overlay_prefers_full_overlay_over_toast_fallback() {
 
 #[test]
 fn set_shared_toast_pixels_skips_redundant_clear_and_bumps_generation() {
-    let shared = Shared {
-        want: Mutex::new((0, Vec::new())),
-        live: Mutex::new(Vec::new()),
-        overlay: Mutex::new((0, None)),
-        egui_overlay: Mutex::new(super::EguiOverlayState::default()),
-        egui_toast: Mutex::new(super::EguiOverlayState::default()),
-        supports_gpu_egui: AtomicBool::new(false),
-        host_dmabuf_caps: Mutex::new(None),
-        toast: Mutex::new((0, None)),
-        stage: Mutex::new((0, None)),
-        bounds: Mutex::new(MonitorBounds {
+    let shared = test_shared(
+        MonitorBounds {
             x: 0,
             y: 0,
             width: 1280,
             height: 800,
             dpi: 96,
-        }),
-        pending_bounds: Mutex::new(None),
-        pending_warp: Mutex::new(None),
-        xid: AtomicU64::new(0),
-        live_scale_120: AtomicU32::new(0),
-        click: Mutex::new(None),
-        session_any_visible: AtomicBool::new(false),
-        hide_cursor: AtomicBool::new(false),
-        idle_hide_cursor: AtomicBool::new(false),
-        sync_interval: AtomicU8::new(1),
-        upscale: AtomicBool::new(true),
-        refresh_hz: AtomicU32::new(60),
-        resized: AtomicBool::new(false),
-        close: AtomicBool::new(false),
-        quit: AtomicBool::new(false),
-        wake: None,
-    };
+        },
+        false,
+    );
     assert!(!set_shared_toast_pixels(&shared, None));
     assert_eq!(lock(&shared.toast).0, 0);
     let toast = Arc::new(OverlayPixels {

@@ -18,88 +18,22 @@
 //!    path—learning and immediately answering matches, or negative-caching non-matches.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::IpAddr;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, OnceLock};
 
 use peerparty_core::sync::traced::Mutex;
 
-use crate::config::HookConfig;
 use crate::log;
-use crate::sys::detour::DetourSlot;
-use crate::sys::pe::Export;
-use crate::sys::read;
-use crate::sys::win::LastErrorGuard;
 use crate::util::json::Json;
 
 const MAX_CONFIG_BYTES: usize = 64 * 1024;
 const MAX_HOSTS: usize = 64;
-const MAX_HOST_LEN: usize = 255;
-const MAX_HANDLES: usize = 4096;
 const MAX_PENDING_PROBES: usize = 64;
 const MAX_REJECTED_PROBES: usize = 512;
 const MAX_SCAN_FILES: usize = 200;
 const MAX_SCAN_FILE_BYTES: u64 = 256 * 1024;
-
-type WinHttpConnectFn = unsafe extern "system" fn(usize, *const u16, u16, u32) -> usize;
-type WinHttpOpenRequestFn = unsafe extern "system" fn(
-    usize,
-    *const u16,
-    *const u16,
-    *const u16,
-    *const u16,
-    usize,
-    u32,
-) -> usize;
-
-type InternetConnectAFn = unsafe extern "system" fn(
-    usize,
-    *const i8,
-    u16,
-    *const i8,
-    *const i8,
-    u32,
-    u32,
-    usize,
-) -> usize;
-type InternetConnectWFn = unsafe extern "system" fn(
-    usize,
-    *const u16,
-    u16,
-    *const u16,
-    *const u16,
-    u32,
-    u32,
-    usize,
-) -> usize;
-type HttpOpenRequestAFn = unsafe extern "system" fn(
-    usize,
-    *const i8,
-    *const i8,
-    *const i8,
-    *const i8,
-    *const *const i8,
-    u32,
-    usize,
-) -> usize;
-type HttpOpenRequestWFn = unsafe extern "system" fn(
-    usize,
-    *const u16,
-    *const u16,
-    *const u16,
-    *const u16,
-    *const *const u16,
-    u32,
-    usize,
-) -> usize;
-
-static WINHTTP_CONNECT: DetourSlot<WinHttpConnectFn> = DetourSlot::new();
-static WINHTTP_OPEN: DetourSlot<WinHttpOpenRequestFn> = DetourSlot::new();
-static WININET_CONNECT_A: DetourSlot<InternetConnectAFn> = DetourSlot::new();
-static WININET_CONNECT_W: DetourSlot<InternetConnectWFn> = DetourSlot::new();
-static WININET_OPEN_A: DetourSlot<HttpOpenRequestAFn> = DetourSlot::new();
-static WININET_OPEN_W: DetourSlot<HttpOpenRequestWFn> = DetourSlot::new();
 
 static HAS_LEARNED: AtomicBool = AtomicBool::new(false);
 static HAS_PENDING_PROBES: AtomicBool = AtomicBool::new(false);
@@ -107,7 +41,21 @@ static HAS_REJECTED_PROBES: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static CONFIG_SCANNED: OnceLock<()> = OnceLock::new();
 
-type HandleHosts = (HashMap<usize, String>, VecDeque<usize>);
+#[path = "learn_hooks.rs"]
+mod learn_hooks;
+#[path = "learn_match.rs"]
+mod learn_match;
+#[path = "learn_scan.rs"]
+mod learn_scan;
+
+pub(super) type HandleHosts = (HashMap<usize, String>, VecDeque<usize>);
+
+pub use crate::util::baas::normalize_host;
+pub use learn_hooks::{attach_winhttp, attach_wininet};
+pub use learn_match::{match_signature, sanitize_learned_host, split_http_url};
+#[cfg(test)]
+use learn_scan::extract_hosts_from_config_text;
+pub use learn_scan::scan_game_dir_configs;
 
 struct LearnState {
     /// Service name -> learned exact hostnames (lowercase, no port).
@@ -180,57 +128,57 @@ impl Service {
         }
     }
 
+    fn spec(self) -> Option<&'static BaasLearnSpec> {
+        let name = self.name();
+        BAAS_HOOKS.get()?.specs.iter().find(|s| s.name == name)
+    }
+
     fn enabled(self) -> bool {
         let name = self.name();
-        if !crate::net::enabled() || crate::net::skip(name) || crate::config::modes::official(name)
-        {
+        let Some(hooks) = BAAS_HOOKS.get() else {
+            return false;
+        };
+        if !crate::net::enabled() || crate::net::skip(name) || (hooks.official)(name) {
             return false;
         }
-        let sdk = &HookConfig::global().sdk;
-        match self {
-            Service::Nakama => sdk.nakama != Some(false) && crate::nakama::config::sdk_detected(),
-            Service::BrainCloud => {
-                sdk.braincloud != Some(false) && crate::braincloud::config::sdk_detected()
-            }
-            Service::Colyseus => {
-                sdk.colyseus != Some(false) && crate::colyseus::config::sdk_detected()
-            }
-            Service::AccelByte => {
-                sdk.accelbyte != Some(false) && crate::accelbyte::config::sdk_detected()
-            }
-            Service::LootLocker => {
-                sdk.lootlocker != Some(false) && crate::lootlocker::config::sdk_detected()
-            }
-            Service::Beamable => {
-                sdk.beamable != Some(false) && crate::beamable::config::sdk_detected()
-            }
-            Service::Pragma => sdk.pragma != Some(false) && crate::pragma::config::sdk_detected(),
-        }
+        hooks
+            .specs
+            .iter()
+            .find(|s| s.name == name)
+            .is_some_and(|s| (s.enabled)())
     }
 
     fn is_known_host(self, host: &str) -> bool {
-        match self {
-            Service::Nakama => crate::nakama::config::is_host(host),
-            Service::BrainCloud => crate::braincloud::config::is_host(host),
-            Service::Colyseus => crate::colyseus::config::is_host(host),
-            Service::AccelByte => crate::accelbyte::config::is_host(host),
-            Service::LootLocker => crate::lootlocker::config::is_host(host),
-            Service::Beamable => crate::beamable::config::is_host(host),
-            Service::Pragma => crate::pragma::config::is_host(host),
-        }
+        self.spec().is_some_and(|s| (s.is_known_host)(host))
     }
 
     fn config_path(self) -> Option<PathBuf> {
-        let dir = match self {
-            Service::Nakama => crate::nakama::config::store_dir()?,
-            Service::BrainCloud => crate::braincloud::config::storage_dir(),
-            Service::Colyseus => crate::colyseus::config::store_dir()?,
-            Service::AccelByte => crate::accelbyte::config::store_dir()?,
-            Service::LootLocker => crate::lootlocker::config::store_dir()?,
-            Service::Beamable => crate::beamable::config::storage_dir(),
-            Service::Pragma => crate::pragma::config::storage_dir(),
-        };
-        Some(dir.join("config.json"))
+        (self.spec()?.config_path)()
+    }
+}
+
+/// Data-driven per-SDK descriptor for self-hosted BaaS auto-discovery.
+pub(crate) struct BaasLearnSpec {
+    pub name: &'static str,
+    pub enabled: fn() -> bool,
+    pub is_known_host: fn(&str) -> bool,
+    pub config_path: fn() -> Option<PathBuf>,
+    pub on_offline_probe: Option<fn(Ipv4Addr)>,
+}
+
+pub(crate) struct BaasLearnHooks {
+    pub official: fn(&'static str) -> bool,
+    pub is_service_host: fn(&str) -> bool,
+    pub specs: &'static [BaasLearnSpec],
+}
+
+static BAAS_HOOKS: OnceLock<BaasLearnHooks> = OnceLock::new();
+
+pub(crate) fn register_baas_hooks(hooks: BaasLearnHooks) {
+    if BAAS_HOOKS.set(hooks).is_err() {
+        crate::log!(
+            "warning: https::learn::register_baas_hooks called more than once; ignoring duplicate"
+        );
     }
 }
 
@@ -319,146 +267,6 @@ pub fn is_rejected_probe(host: &str) -> bool {
 /// (either a pending offline probe or a dynamically learned host).
 pub fn needs_dynamic_cert(sni: &str) -> bool {
     is_pending_probe(sni) || is_any_learned(sni)
-}
-
-pub use crate::util::baas::normalize_host;
-
-/// Validates and normalizes an exact hostname eligible for auto-learning.
-/// Rejects empty strings, wildcards, invalid DNS characters, localhost, IP literals,
-/// and single-label hostnames.
-pub fn sanitize_learned_host(raw: &str) -> Option<String> {
-    let h = normalize_host(raw);
-    if h.is_empty() || h.len() > MAX_HOST_LEN || !h.contains('.') {
-        return None;
-    }
-    if h.contains('*')
-        || !h
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
-    {
-        return None;
-    }
-    if h == "localhost" || h.ends_with(".localhost") {
-        return None;
-    }
-    if h.parse::<IpAddr>().is_ok() {
-        return None;
-    }
-    if h.starts_with('.') || h.contains("..") {
-        return None;
-    }
-    Some(h)
-}
-
-/// Splits an `http://`, `https://`, `ws://`, or `wss://` URL into `(authority_host, target)`.
-pub fn split_http_url(url: &str) -> Option<(&str, &str)> {
-    let trimmed = url.trim();
-    let rest = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .or_else(|| trimmed.strip_prefix("wss://"))
-        .or_else(|| trimmed.strip_prefix("ws://"))
-        .or_else(|| {
-            // Case-insensitive scheme check for mixed-case URLs.
-            let (scheme, after) = trimmed.split_once("://")?;
-            if scheme.eq_ignore_ascii_case("https")
-                || scheme.eq_ignore_ascii_case("http")
-                || scheme.eq_ignore_ascii_case("wss")
-                || scheme.eq_ignore_ascii_case("ws")
-            {
-                Some(after)
-            } else {
-                None
-            }
-        })?;
-    let (authority, target) = match rest.find(['/', '?', '#']) {
-        Some(idx) => {
-            let auth = &rest[..idx];
-            let tail = &rest[idx..];
-            if tail.starts_with('/') {
-                (auth, tail)
-            } else {
-                (auth, "/")
-            }
-        }
-        None => (rest, "/"),
-    };
-    // Strip optional userinfo (`user:pass@host`).
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    if host_port.is_empty() {
-        return None;
-    }
-    Some((host_port, target))
-}
-
-fn segment_match(path: &str, prefix: &str) -> bool {
-    if let Some(rest) = path.strip_prefix(prefix) {
-        rest.is_empty() || rest.starts_with('/')
-    } else {
-        false
-    }
-}
-
-/// Matches a request target (path + optional `?query`) against unambiguous SDK signatures.
-pub fn match_signature(target: &str, is_active: impl Fn(Service) -> bool) -> Option<Service> {
-    let (path, query) = target.split_once('?').unwrap_or((target, ""));
-
-    if is_active(Service::Nakama) {
-        let nakama_hit = path.starts_with("/v2/account/authenticate/")
-            || segment_match(path, "/v2/account")
-            || path.starts_with("/v2/rpc/")
-            || segment_match(path, "/v2/match")
-            || segment_match(path, "/v2/storage")
-            || segment_match(path, "/v2/leaderboard")
-            || segment_match(path, "/v2/channel")
-            || segment_match(path, "/v2/friend")
-            || segment_match(path, "/v2/group")
-            || segment_match(path, "/v2/party")
-            || (path == "/ws" && query.split('&').any(|kv| kv.starts_with("token=")));
-        if nakama_hit {
-            return Some(Service::Nakama);
-        }
-    }
-
-    if is_active(Service::BrainCloud) && segment_match(path, "/dispatcherv2") {
-        return Some(Service::BrainCloud);
-    }
-
-    if is_active(Service::Colyseus)
-        && (path.starts_with("/matchmake/joinOrCreate/")
-            || path.starts_with("/matchmake/create/")
-            || path.starts_with("/matchmake/join/")
-            || path.starts_with("/matchmake/joinById/")
-            || path.starts_with("/matchmake/reconnect/"))
-    {
-        return Some(Service::Colyseus);
-    }
-
-    if is_active(Service::AccelByte)
-        && (path.starts_with("/iam/v3/oauth/") || path.starts_with("/session/v1/public/"))
-    {
-        return Some(Service::AccelByte);
-    }
-
-    if is_active(Service::LootLocker)
-        && (path.starts_with("/game/v2/session/") || path.starts_with("/game/v1/player/"))
-    {
-        return Some(Service::LootLocker);
-    }
-
-    if is_active(Service::Beamable)
-        && (path.starts_with("/basic/accounts/") || path.starts_with("/object/accounts/"))
-    {
-        return Some(Service::Beamable);
-    }
-
-    if is_active(Service::Pragma)
-        && (path.starts_with("/v1/account/") || path.starts_with("/v1/game/"))
-    {
-        return Some(Service::Pragma);
-    }
-
-    None
 }
 
 fn parse_existing_hosts(text: &str) -> Vec<String> {
@@ -558,12 +366,10 @@ fn learn_host(svc: Service, host: &str, source: &str) -> bool {
 /// Inspects a `(raw_host, target)` pair before DNS/connect (Layer 1: libcurl / WinHTTP / WinINet).
 /// Returns the matched service if `raw_host` was matched (whether newly learned or already known).
 pub fn inspect_host_and_target(raw_host: &str, target: &str, source: &str) -> Option<Service> {
-    let target_norm = if target.starts_with('/') {
-        target
-    } else {
+    if !target.starts_with('/') {
         return None;
-    };
-    let svc = match_signature(target_norm, |s| s.enabled())?;
+    }
+    let svc = match_signature(target, |s| s.enabled())?;
     let host = sanitize_learned_host(raw_host)?;
     learn_host(svc, &host, source);
     Some(svc)
@@ -588,8 +394,9 @@ pub fn try_offline_probe(raw_host: &str) -> Option<String> {
     if !wanted() {
         return None;
     }
+    let hooks = BAAS_HOOKS.get()?;
     let host = sanitize_learned_host(raw_host)?;
-    if crate::net::dns::is_service_host(&host) {
+    if (hooks.is_service_host)(&host) {
         return None;
     }
     if crate::sys::lock(&STATE.rejected_probes).contains(&host) {
@@ -606,8 +413,14 @@ pub fn try_offline_probe(raw_host: &str) -> Option<String> {
         }
     }
     let ip = crate::https::server()?;
-    if Service::Nakama.enabled() {
-        crate::nakama::ensure_port_7350(ip);
+    for spec in hooks.specs {
+        if !(hooks.official)(spec.name)
+            && !crate::net::skip(spec.name)
+            && (spec.enabled)()
+            && let Some(on_probe) = spec.on_offline_probe
+        {
+            on_probe(ip);
+        }
     }
     crate::log::throttled_key(("https-learn-probe", &host), 1, |_| {
         log!("https-learn: offline DNS failed for {host}; probing locally on {ip}");
@@ -674,244 +487,6 @@ fn ensure_config_scanned() {
             learn_host(svc, &host, "config-scan");
         }
     });
-}
-
-#[path = "learn_scan.rs"]
-mod learn_scan;
-#[cfg(test)]
-use learn_scan::extract_hosts_from_config_text;
-pub use learn_scan::scan_game_dir_configs;
-
-// ---- Layer 1: WinHTTP & WinINet pre-DNS detours ----
-
-fn record_handle_host(map: &LazyLock<Mutex<HandleHosts>>, handle: usize, host: String) {
-    if handle == 0 || host.is_empty() {
-        return;
-    }
-    let mut m = crate::sys::lock(map);
-    let (hosts, order) = &mut *m;
-    crate::util::baas::bounded_fifo_insert(hosts, order, handle, host, MAX_HANDLES, true);
-}
-
-fn lookup_handle_host(map: &LazyLock<Mutex<HandleHosts>>, handle: usize) -> Option<String> {
-    if handle == 0 {
-        return None;
-    }
-    crate::sys::lock(map).0.get(&handle).cloned()
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn detour_winhttp_connect(
-        session: usize,
-        server: *const u16,
-        port: u16,
-        reserved: u32,
-    ) -> usize {
-        // SAFETY: `orig` is the real `WinHttpConnect` detour target; forwards caller arguments verbatim.
-        let h = WINHTTP_CONNECT.call_or(0, |orig| unsafe {
-            orig.call(session, server, port, reserved)
-        });
-        if h != 0 && !server.is_null() {
-            let _err = LastErrorGuard::new();
-            if let Some(host) = read::wstr(server as usize) {
-                record_handle_host(&STATE.winhttp_hosts, h, host);
-            }
-        }
-        h
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn detour_winhttp_open(
-        connection: usize,
-        verb: *const u16,
-        object: *const u16,
-        version: *const u16,
-        referrer: *const u16,
-        accept: usize,
-        flags: u32,
-    ) -> usize {
-        if connection != 0 && !object.is_null() {
-            let _err = LastErrorGuard::new();
-            if let Some(host) = lookup_handle_host(&STATE.winhttp_hosts, connection)
-                && let Some(path) = read::wstr(object as usize)
-            {
-                inspect_host_and_target(&host, &path, "winhttp");
-            }
-        }
-        // SAFETY: `orig` is the real `WinHttpOpenRequest` detour target; forwards caller arguments verbatim.
-        WINHTTP_OPEN.call_or(0, |orig| unsafe {
-            orig.call(connection, verb, object, version, referrer, accept, flags)
-        })
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn detour_wininet_connect_a(
-        internet: usize,
-        server: *const i8,
-        port: u16,
-        user: *const i8,
-        pass: *const i8,
-        service: u32,
-        flags: u32,
-        context: usize,
-    ) -> usize {
-        // SAFETY: `orig` is the real `InternetConnectA` detour target; forwards caller arguments verbatim.
-        let h = WININET_CONNECT_A.call_or(0, |orig| unsafe {
-            orig.call(internet, server, port, user, pass, service, flags, context)
-        });
-        if h != 0 && !server.is_null() {
-            let _err = LastErrorGuard::new();
-            if let Some(host) = read::cstr(server as usize) {
-                record_handle_host(&STATE.wininet_hosts, h, host);
-            }
-        }
-        h
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn detour_wininet_connect_w(
-        internet: usize,
-        server: *const u16,
-        port: u16,
-        user: *const u16,
-        pass: *const u16,
-        service: u32,
-        flags: u32,
-        context: usize,
-    ) -> usize {
-        // SAFETY: `orig` is the real `InternetConnectW` detour target; forwards caller arguments verbatim.
-        let h = WININET_CONNECT_W.call_or(0, |orig| unsafe {
-            orig.call(internet, server, port, user, pass, service, flags, context)
-        });
-        if h != 0 && !server.is_null() {
-            let _err = LastErrorGuard::new();
-            if let Some(host) = read::wstr(server as usize) {
-                record_handle_host(&STATE.wininet_hosts, h, host);
-            }
-        }
-        h
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn detour_wininet_open_a(
-        connect: usize,
-        verb: *const i8,
-        object: *const i8,
-        version: *const i8,
-        referrer: *const i8,
-        accept: *const *const i8,
-        flags: u32,
-        context: usize,
-    ) -> usize {
-        if connect != 0 && !object.is_null() {
-            let _err = LastErrorGuard::new();
-            if let Some(host) = lookup_handle_host(&STATE.wininet_hosts, connect)
-                && let Some(path) = read::cstr(object as usize)
-            {
-                inspect_host_and_target(&host, &path, "wininet");
-            }
-        }
-        // SAFETY: `orig` is the real `HttpOpenRequestA` detour target; forwards caller arguments verbatim.
-        WININET_OPEN_A.call_or(0, |orig| unsafe {
-            orig.call(connect, verb, object, version, referrer, accept, flags, context)
-        })
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn detour_wininet_open_w(
-        connect: usize,
-        verb: *const u16,
-        object: *const u16,
-        version: *const u16,
-        referrer: *const u16,
-        accept: *const *const u16,
-        flags: u32,
-        context: usize,
-    ) -> usize {
-        if connect != 0 && !object.is_null() {
-            let _err = LastErrorGuard::new();
-            if let Some(host) = lookup_handle_host(&STATE.wininet_hosts, connect)
-                && let Some(path) = read::wstr(object as usize)
-            {
-                inspect_host_and_target(&host, &path, "wininet");
-            }
-        }
-        // SAFETY: `orig` is the real `HttpOpenRequestW` detour target; forwards caller arguments verbatim.
-        WININET_OPEN_W.call_or(0, |orig| unsafe {
-            orig.call(connect, verb, object, version, referrer, accept, flags, context)
-        })
-    }
-}
-
-fn attach_export<T>(
-    slot: &DetourSlot<T>,
-    detour: T,
-    exports: &[Export],
-    name: &'static str,
-) -> usize
-where
-    T: retour::Function + Copy + Send + Sync + 'static,
-{
-    if slot.is_armed() {
-        return 0;
-    }
-    let Some(e) = exports.iter().find(|e| e.name == name) else {
-        return 0;
-    };
-    usize::from(slot.arm_at(e.addr as usize, detour, "https-learn", name))
-}
-
-/// Hooks `WinHttpConnect` + `WinHttpOpenRequest` in `winhttp.dll` for pre-DNS host learning.
-pub fn attach_winhttp(exports: &[Export]) -> usize {
-    let mut n = 0;
-    n += attach_export(
-        &WINHTTP_CONNECT,
-        detour_winhttp_connect,
-        exports,
-        "WinHttpConnect",
-    );
-    n += attach_export(
-        &WINHTTP_OPEN,
-        detour_winhttp_open,
-        exports,
-        "WinHttpOpenRequest",
-    );
-    n
-}
-
-/// Hooks `InternetConnectA/W` + `HttpOpenRequestA/W` in `wininet.dll` for pre-DNS host learning.
-pub fn attach_wininet(exports: &[Export]) -> usize {
-    let mut n = 0;
-    n += attach_export(
-        &WININET_CONNECT_A,
-        detour_wininet_connect_a,
-        exports,
-        "InternetConnectA",
-    );
-    n += attach_export(
-        &WININET_CONNECT_W,
-        detour_wininet_connect_w,
-        exports,
-        "InternetConnectW",
-    );
-    n += attach_export(
-        &WININET_OPEN_A,
-        detour_wininet_open_a,
-        exports,
-        "HttpOpenRequestA",
-    );
-    n += attach_export(
-        &WININET_OPEN_W,
-        detour_wininet_open_w,
-        exports,
-        "HttpOpenRequestW",
-    );
-    n
 }
 
 #[cfg(test)]

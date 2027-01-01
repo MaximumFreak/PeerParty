@@ -626,7 +626,7 @@ pub fn encode_wire_message(
     metadata: &BTreeMap<String, String>,
 ) -> Vec<u8> {
     let content_end = content.floor_char_boundary(content.len().min(65535));
-    let content_bytes = &content.as_bytes()[..content_end];
+    let content_bytes = content.as_bytes().get(..content_end).unwrap_or_default();
     let mut out = Vec::with_capacity(30 + content_bytes.len());
     out.extend_from_slice(&channel_id.to_le_bytes());
     out.extend_from_slice(&msg_id.to_le_bytes());
@@ -636,8 +636,14 @@ pub fn encode_wire_message(
     let count = metadata.len().min(64) as u16;
     out.extend_from_slice(&count.to_le_bytes());
     for (k, v) in metadata.iter().take(count as usize) {
-        let kb = &k.as_bytes()[..k.floor_char_boundary(k.len().min(256))];
-        let vb = &v.as_bytes()[..v.floor_char_boundary(v.len().min(1024))];
+        let kb = k
+            .as_bytes()
+            .get(..k.floor_char_boundary(k.len().min(256)))
+            .unwrap_or_default();
+        let vb = v
+            .as_bytes()
+            .get(..v.floor_char_boundary(v.len().min(1024)))
+            .unwrap_or_default();
         out.extend_from_slice(&(kb.len() as u16).to_le_bytes());
         out.extend_from_slice(kb);
         out.extend_from_slice(&(vb.len() as u16).to_le_bytes());
@@ -652,43 +658,44 @@ pub fn decode_wire_message(data: &[u8]) -> Option<WireMessage> {
     if data.len() < 30 {
         return None;
     }
-    let channel_id = u64::from_le_bytes(data[0..8].try_into().ok()?);
-    let msg_id = u64::from_le_bytes(data[8..16].try_into().ok()?);
-    let timestamp = u64::from_le_bytes(data[16..24].try_into().ok()?);
-    let content_len = u32::from_le_bytes(data[24..28].try_into().ok()?) as usize;
+    let channel_id = u64::from_le_bytes(data.get(0..8)?.try_into().ok()?);
+    let msg_id = u64::from_le_bytes(data.get(8..16)?.try_into().ok()?);
+    let timestamp = u64::from_le_bytes(data.get(16..24)?.try_into().ok()?);
+    let content_len = u32::from_le_bytes(data.get(24..28)?.try_into().ok()?) as usize;
     let mut pos: usize = 28;
-    if pos.checked_add(content_len)? > data.len() {
-        return None;
-    }
-    let content = String::from_utf8_lossy(&data[pos..pos + content_len]).into_owned();
-    pos += content_len;
-    if pos + 2 > data.len() {
-        return None;
-    }
-    let meta_count = u16::from_le_bytes(data[pos..pos + 2].try_into().ok()?) as usize;
+    let content_end = pos.checked_add(content_len)?;
+    let content = String::from_utf8_lossy(data.get(pos..content_end)?).into_owned();
+    pos = content_end;
+    let meta_count = u16::from_le_bytes(data.get(pos..pos + 2)?.try_into().ok()?) as usize;
     pos += 2;
     let mut metadata = BTreeMap::new();
     for _ in 0..meta_count.min(64) {
-        if pos + 2 > data.len() {
+        let Some(kl_bytes) = data.get(pos..pos + 2).and_then(|s| s.try_into().ok()) else {
             break;
-        }
-        let kl = u16::from_le_bytes(data[pos..pos + 2].try_into().ok()?) as usize;
+        };
+        let kl = u16::from_le_bytes(kl_bytes) as usize;
         pos += 2;
-        if pos.checked_add(kl).is_none_or(|e| e > data.len()) {
+        let Some(k_end) = pos.checked_add(kl) else {
             break;
-        }
-        let k = String::from_utf8_lossy(&data[pos..pos + kl]).into_owned();
-        pos += kl;
-        if pos + 2 > data.len() {
+        };
+        let Some(k_bytes) = data.get(pos..k_end) else {
             break;
-        }
-        let vl = u16::from_le_bytes(data[pos..pos + 2].try_into().ok()?) as usize;
+        };
+        let k = String::from_utf8_lossy(k_bytes).into_owned();
+        pos = k_end;
+        let Some(vl_bytes) = data.get(pos..pos + 2).and_then(|s| s.try_into().ok()) else {
+            break;
+        };
+        let vl = u16::from_le_bytes(vl_bytes) as usize;
         pos += 2;
-        if pos.checked_add(vl).is_none_or(|e| e > data.len()) {
+        let Some(v_end) = pos.checked_add(vl) else {
             break;
-        }
-        let v = String::from_utf8_lossy(&data[pos..pos + vl]).into_owned();
-        pos += vl;
+        };
+        let Some(v_bytes) = data.get(pos..v_end) else {
+            break;
+        };
+        let v = String::from_utf8_lossy(v_bytes).into_owned();
+        pos = v_end;
         metadata.insert(k, v);
     }
     Some((channel_id, msg_id, timestamp, content, metadata))

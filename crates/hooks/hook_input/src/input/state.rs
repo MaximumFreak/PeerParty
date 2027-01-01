@@ -171,12 +171,18 @@ impl OverlayHotkeyState {
 
     pub(super) fn set(&self, vks: &[u32]) {
         let mut any = false;
-        for i in 0..256 {
+        for (i, ((claimed, sup_raw), sup_msg)) in self
+            .claimed
+            .iter()
+            .zip(&self.suppressed_raw)
+            .zip(&self.suppressed_msg)
+            .enumerate()
+        {
             let on = vks.contains(&(i as u32));
-            self.claimed[i].store(on, Ordering::Relaxed);
+            claimed.store(on, Ordering::Relaxed);
             if !on {
-                self.suppressed_raw[i].store(false, Ordering::Relaxed);
-                self.suppressed_msg[i].store(false, Ordering::Relaxed);
+                sup_raw.store(false, Ordering::Relaxed);
+                sup_msg.store(false, Ordering::Relaxed);
             }
             any |= on;
         }
@@ -206,13 +212,15 @@ impl OverlayHotkeyState {
         if !self.is_claimed(u32::from(vk)) {
             return false;
         }
-        let idx = vk as usize;
+        let Some(sup) = self.suppressed_raw.get(vk as usize) else {
+            return false;
+        };
         if !is_break && shift_down() {
-            self.suppressed_raw[idx].store(true, Ordering::Relaxed);
+            sup.store(true, Ordering::Relaxed);
             return true;
         }
         if is_break {
-            return self.suppressed_raw[idx].swap(false, Ordering::Relaxed);
+            return sup.swap(false, Ordering::Relaxed);
         }
         false
     }
@@ -234,14 +242,15 @@ impl OverlayHotkeyState {
         if !self.is_claimed(vk) {
             return false;
         }
+        let Some(sup) = self.suppressed_msg.get(vk as usize) else {
+            return false;
+        };
         match msg {
             WM_KEYDOWN | WM_SYSKEYDOWN if shift_down() => {
-                self.suppressed_msg[vk as usize].store(true, Ordering::Relaxed);
+                sup.store(true, Ordering::Relaxed);
                 true
             }
-            WM_KEYUP | WM_SYSKEYUP => {
-                self.suppressed_msg[vk as usize].swap(false, Ordering::Relaxed)
-            }
+            WM_KEYUP | WM_SYSKEYUP => sup.swap(false, Ordering::Relaxed),
             _ => false,
         }
     }
@@ -402,11 +411,17 @@ impl XInputRuntimeState {
     }
 
     pub(super) fn reset_shm_fallback(&self) {
-        for i in 0..4 {
-            self.use_shm[i].store(false, Ordering::Release);
-            self.phys_use_shm[i].store(false, Ordering::Release);
-            self.shm_pkt_offset[i].store(0, Ordering::Relaxed);
-            self.dead_since_ms[i].store(0, Ordering::Relaxed);
+        for flag in &self.use_shm {
+            flag.store(false, Ordering::Release);
+        }
+        for flag in &self.phys_use_shm {
+            flag.store(false, Ordering::Release);
+        }
+        for off in &self.shm_pkt_offset {
+            off.store(0, Ordering::Relaxed);
+        }
+        for dead in &self.dead_since_ms {
+            dead.store(0, Ordering::Relaxed);
         }
     }
 

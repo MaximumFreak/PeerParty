@@ -17,11 +17,15 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::log;
-use crate::steam::obj::call_real;
+use crate::steam::abi::call_real;
 use crate::sys::vtable::vmethod;
 
 /// Steam's cap on one file (`k_unMaxCloudFileChunkSize`).
 const MAX_FILE: usize = 100 << 20;
+/// Maximum number of retained uncollected async reads.
+const MAX_ASYNC_READS: usize = 64;
+/// Total retained byte cap for uncollected async reads (`>= MAX_FILE`).
+const MAX_TOTAL_ASYNC_READ_BYTES: usize = 128 << 20;
 /// What the quota says: a later player's files are on this PC's disk.
 const QUOTA: u64 = 1 << 30;
 const RESULT_OK: i32 = 1;
@@ -178,61 +182,57 @@ fn name_of(p: *const c_char) -> Option<String> {
     }
 }
 
-/// The player's files, by the game's names (`a/b.sav`), sorted.
-fn list(dir: &Path) -> Vec<(String, u64)> {
-    fn walk(base: &Path, p: &Path, out: &mut Vec<(String, u64)>) {
-        for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
-            if out.len() >= 10_000 {
-                return;
+fn walk_files(
+    base: &Path,
+    p: &Path,
+    seen: &mut usize,
+    on_file: &mut impl FnMut(&Path, &std::fs::DirEntry),
+) {
+    for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+        if *seen >= 10_000 {
+            return;
+        }
+        let path = e.path();
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            // write_whole's work folder.
+            if e.file_name() != ".peerparty-writing" {
+                walk_files(base, &path, seen, on_file);
             }
-            let path = e.path();
-            let Ok(ft) = e.file_type() else { continue };
-            if ft.is_symlink() {
-                continue;
-            }
-            if ft.is_dir() {
-                // write_whole's work folder.
-                if e.file_name() != ".peerparty-writing" {
-                    walk(base, &path, out);
-                }
-            } else if ft.is_file()
-                && let Ok(meta) = e.metadata()
-                && let Ok(rel) = path.strip_prefix(base)
-            {
-                out.push((rel.to_string_lossy().replace('\\', "/"), meta.len()));
-            }
+        } else if ft.is_file() && path.strip_prefix(base).is_ok() {
+            *seen += 1;
+            on_file(&path, &e);
         }
     }
+}
+
+/// The player's files, by the game's names (`a/b.sav`), sorted.
+fn list(dir: &Path) -> Vec<(String, u64)> {
     let mut out = Vec::new();
-    walk(dir, dir, &mut out);
+    let mut seen = 0;
+    walk_files(dir, dir, &mut seen, &mut |path, e| {
+        if let Ok(meta) = e.metadata()
+            && let Ok(rel) = path.strip_prefix(dir)
+        {
+            out.push((rel.to_string_lossy().replace('\\', "/"), meta.len()));
+        }
+    });
     out.sort();
     out
 }
 
 /// Counts the player's files without allocating names or sorting.
 fn count_files(dir: &Path) -> usize {
-    fn walk(base: &Path, p: &Path, count: &mut usize) {
-        for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
-            if *count >= 10_000 {
-                return;
-            }
-            let path = e.path();
-            let Ok(ft) = e.file_type() else { continue };
-            if ft.is_symlink() {
-                continue;
-            }
-            if ft.is_dir() {
-                // write_whole's work folder.
-                if e.file_name() != ".peerparty-writing" {
-                    walk(base, &path, count);
-                }
-            } else if ft.is_file() && e.metadata().is_ok() && path.strip_prefix(base).is_ok() {
-                *count += 1;
-            }
-        }
-    }
     let mut count = 0;
-    walk(dir, dir, &mut count);
+    let mut seen = 0;
+    walk_files(dir, dir, &mut seen, &mut |_, e| {
+        if e.metadata().is_ok() {
+            count += 1;
+        }
+    });
     count
 }
 
@@ -393,11 +393,17 @@ vmethod! {
         r.extend_from_slice(&[0u8; 4]);
         if result == RESULT_OK {
             let mut reads = crate::steam::lock_sdk(&STATE.reads, "steam.remote.reads");
-            // A game that never collects its reads mustn't keep them all.
-            if reads.len() >= 64
+            // A game that never collects its reads mustn't keep them all (by count or bytes).
+            let mut total_bytes = reads
+                .values()
+                .fold(0usize, |acc, b| acc.saturating_add(b.len()));
+            while (reads.len() >= MAX_ASYNC_READS
+                || total_bytes.saturating_add(got.len()) > MAX_TOTAL_ASYNC_READ_BYTES)
                 && let Some(old) = reads.keys().min().copied()
             {
-                reads.remove(&old);
+                if let Some(removed) = reads.remove(&old) {
+                    total_bytes = total_bytes.saturating_sub(removed.len());
+                }
             }
             reads.insert(call, got);
         }

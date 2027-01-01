@@ -185,7 +185,12 @@ pub(super) fn capture_cursor_bitmap(cursor: isize) -> Option<(u32, u32, i32, i32
                 let sx = ((x as u64 * w as u64) / nw as u64).min(w as u64 - 1) as usize;
                 let src_off = (sy * w as usize + sx) * 4;
                 let dst_off = (y as usize * nw as usize + x as usize) * 4;
-                scaled[dst_off..dst_off + 4].copy_from_slice(&pixels[src_off..src_off + 4]);
+                if let (Some(dst), Some(src)) = (
+                    scaled.get_mut(dst_off..dst_off + 4),
+                    pixels.get(src_off..src_off + 4),
+                ) {
+                    dst.copy_from_slice(src);
+                }
             }
         }
         hx = ((hx as f32 * nw as f32 / w as f32).round() as i32).clamp(0, nw as i32 - 1);

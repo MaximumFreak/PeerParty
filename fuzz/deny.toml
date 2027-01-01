@@ -1,0 +1,89 @@
+[graph]
+targets = [
+    "x86_64-pc-windows-msvc",
+    "i686-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+]
+
+[advisories]
+version = 2
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+ignore = [
+    # Last reviewed: 2026-12-31; next review: 2027-03-31. Re-evaluate on curve25519-dalek > 4.1.3 or if AVX-512 backend / nightly-rustc prod builds are enabled.
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 AVX-512 backend is only compiled on nightly rustc with the AVX-512 feature/target; production and rolling nightly release builds use pinned stable rustc without the AVX-512 backend" },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "0BSD",
+    "Unlicense",
+    "Unicode-3.0",
+    # Strictly for libfuzzer-sys in fuzz targets (never linked into shipping binaries)
+    "NCSA",
+]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+skip = [
+    # Legacy bitflags 1.x pulled by region (vendored retour)
+    { crate = "bitflags@1.3.2", reason = "transitive via region (retour)" },
+    # Dual calloop stacks on Linux Wayland: winit (0.13) vs smithay-clipboard (0.14)
+    { crate = "calloop@0.13.0", reason = "transitive via winit / smithay-client-toolkit 0.19" },
+    { crate = "calloop-wayland-source@0.3.0", reason = "transitive via smithay-client-toolkit 0.19" },
+    # chacha20 0.9 (workspace chacha20poly1305) vs 0.10 (dev-only proptest -> rand 0.10)
+    { crate = "chacha20@0.9.1", reason = "transitive via chacha20poly1305 0.10 (dev-only proptest pulls 0.10)" },
+    # cpufeatures 0.2 (workspace sha2/chacha20 0.9) vs 0.3 (dev-only chacha20 0.10)
+    { crate = "cpufeatures@0.2.17", reason = "transitive via sha2/chacha20 0.9 (dev-only proptest pulls 0.3)" },
+    # Paired with hashbrown 0.15 (petgraph) vs 0.17 (indexmap / wgpu / vello)
+    { crate = "foldhash@0.1.5", reason = "transitive via hashbrown 0.15 (petgraph)" },
+    # Three majors in tree: peerparty_base/rand_core (0.2), ahash (0.3), jobserver (0.4)
+    { crate = "getrandom@0.2.17", reason = "direct/transitive via peerparty_base & rand_core 0.6" },
+    { crate = "getrandom@0.3.4", reason = "transitive via ahash 0.8" },
+    # petgraph uses hashbrown 0.15; indexmap/wgpu/vello use 0.17
+    { crate = "hashbrown@0.15.5", reason = "transitive via petgraph 0.8" },
+    # criterion-plot 0.8 (dev-only benches) uses itertools 0.13; workspace uses 0.15
+    { crate = "itertools@0.13.0", reason = "dev-only transitive via criterion-plot 0.8" },
+    # Paired with rustix 0.38 (winit / calloop 0.13) vs rustix 1.1
+    { crate = "linux-raw-sys@0.4.15", reason = "transitive via rustix 0.38" },
+    # png uses miniz_oxide 0.8; flate2 uses 0.9
+    { crate = "miniz_oxide@0.8.9", reason = "transitive via png 0.18" },
+    # rand_core 0.6 (workspace ed25519/x25519-dalek) vs 0.10 (dev-only proptest -> rand 0.10)
+    { crate = "rand_core@0.6.4", reason = "transitive via curve25519/ed25519/x25519-dalek (dev-only proptest pulls 0.10)" },
+    # naga/wgpu-core use rustc-hash 1.1; type-map uses 2.1
+    { crate = "rustc-hash@1.1.0", reason = "transitive via naga / wgpu-core" },
+    # winit/calloop 0.13 use rustix 0.38; wayland-*/polling/x11rb use 1.1
+    { crate = "rustix@0.38.44", reason = "transitive via winit / calloop 0.13" },
+    # winit uses smithay-client-toolkit 0.19; smithay-clipboard uses 0.20
+    { crate = "smithay-client-toolkit@0.19.2", reason = "transitive via winit 0.30" },
+    # Proc-macro derives split across syn 2.x and syn 3.x
+    { crate = "syn@2.0.119", reason = "transitive via curve25519-dalek / thiserror 1 / zerocopy / zeroize derives" },
+    # calloop 0.13/sctk 0.19 use thiserror 1.x; wgpu/naga/wl-clipboard-rs use 2.x
+    { crate = "thiserror@1.0.69", reason = "transitive via calloop 0.13 / smithay-client-toolkit 0.19" },
+    { crate = "thiserror-impl@1.0.69", reason = "transitive via thiserror 1.0" },
+    # Windows sys bindings split: glutin/region/winit (0.52), rustix 0.38 (0.59), workspace (0.61)
+    { crate = "windows-sys@0.52.0", reason = "transitive via glutin / region / winit" },
+    { crate = "windows-sys@0.59.0", reason = "transitive via rustix 0.38" },
+    # Fuzz-only duplicates pulled via rustix 1.1.7 (windows-sys 0.101.0 -> windows-link 0.101.0)
+    { crate = "windows-link@0.2.1", reason = "fuzz-only duplicate: workspace uses 0.2.1, rustix 1.1.7 pulls windows-sys 0.101.0 -> windows-link 0.101.0" },
+    { crate = "windows-sys@0.61.2", reason = "fuzz-only duplicate: workspace uses 0.61.2, rustix 1.1.7 pulls windows-sys 0.101.0" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-git = []

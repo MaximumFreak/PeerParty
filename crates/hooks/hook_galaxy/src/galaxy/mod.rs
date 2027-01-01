@@ -166,7 +166,7 @@ impl Iface {
 
     /// The layout at `i` in this class's table.
     fn layout_at(self, i: usize) -> Names {
-        Names::new(vt::NAMES, self.table()[i])
+        Names::new(vt::NAMES, self.table().get(i).copied().unwrap_or(&[]))
     }
 
     fn table(self) -> &'static [&'static [u16]] {
@@ -234,6 +234,7 @@ static PROXIES: LazyLock<Mutex<HashMap<(usize, Iface), usize>>> =
     LazyLock::new(|| Mutex::new("galaxy.proxies", HashMap::new()));
 static REALS: LazyLock<Mutex<HashMap<usize, (usize, Iface)>>> =
     LazyLock::new(|| Mutex::new("galaxy.reals", HashMap::new()));
+static WRAP_INIT: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new("galaxy.wrap_init", ()));
 
 fn overrides(iface: Iface) -> Vec<(&'static str, usize)> {
     match iface {
@@ -271,37 +272,42 @@ fn wrap(real: usize, iface: Iface) -> usize {
     if let Some(p) = crate::sys::lock(&PROXIES).get(&(real, iface)) {
         return *p;
     }
-    let Some((names, certain, slots)) = layout(iface) else {
-        return real;
-    };
-    let mine = overrides(iface);
-    // A method of the header's that this version has for certain, when PeerParty has
-    // one; the rest (a newer DLL's methods past the header's too) are passed on as they are.
-    let Some((vtable, ours)) = crate::sys::vtable::build(slots.max(names.len()), |i| {
-        let n = names.get(i).filter(|_| i < certain)?;
-        mine.iter()
-            .find(|(m, _)| m == n)
-            .map(|(_, f)| *f)
-            .or_else(|| old_shape(iface, n))
-    }) else {
-        return real;
-    };
-    let boxed = Box::new(Proxy { vtable, real });
-    let proxy = {
-        // One stand-in per object, even when two threads wrap it at once.
-        let mut proxies = crate::sys::lock(&PROXIES);
-        if let Some(p) = proxies.get(&(real, iface)) {
+    let (proxy, ours, total) = {
+        // Serialize concurrent cache misses so `vtable::build` is never leaked twice.
+        let _init = crate::sys::lock(&WRAP_INIT);
+        if let Some(p) = crate::sys::lock(&PROXIES).get(&(real, iface)) {
             return *p;
         }
-        let proxy = Box::leak(boxed) as *const Proxy as usize;
-        proxies.insert((real, iface), proxy);
-        crate::sys::lock(&REALS).insert(proxy, (real, iface));
-        proxy
+        let Some((names, certain, slots)) = layout(iface) else {
+            return real;
+        };
+        let mine = overrides(iface);
+        // A method of the header's that this version has for certain, when PeerParty has
+        // one; the rest (a newer DLL's methods past the header's too) are passed on as they are.
+        let Some((vtable, ours)) = crate::sys::vtable::build(slots.max(names.len()), |i| {
+            let n = names.get(i).filter(|_| i < certain)?;
+            mine.iter()
+                .find(|(m, _)| m == n)
+                .map(|(_, f)| *f)
+                .or_else(|| old_shape(iface, n))
+        }) else {
+            return real;
+        };
+        let boxed = Box::new(Proxy { vtable, real });
+        let proxy = {
+            // Hold `PROXIES` across the `REALS` insert so fast-path readers never see
+            // a stand-in before `REALS` maps it back to `real`.
+            let mut proxies = crate::sys::lock(&PROXIES);
+            let proxy = Box::leak(boxed) as *const Proxy as usize;
+            proxies.insert((real, iface), proxy);
+            crate::sys::lock(&REALS).insert(proxy, (real, iface));
+            proxy
+        };
+        (proxy, ours, names.len() - 1)
     };
     log!(
-        "galaxy {}: peerparty answers {ours} of its {} methods",
-        iface.class(),
-        names.len() - 1
+        "galaxy {}: peerparty answers {ours} of its {total} methods",
+        iface.class()
     );
     proxy
 }

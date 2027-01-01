@@ -59,7 +59,7 @@ pub struct AudioSink {
     pub is_default: bool,
 }
 
-fn contains_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
+pub(crate) fn contains_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
     haystack
         .as_bytes()
         .windows(needle.len())

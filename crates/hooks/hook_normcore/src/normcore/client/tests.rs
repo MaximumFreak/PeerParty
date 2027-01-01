@@ -27,6 +27,16 @@ fn roundtrips_server_answer_token() {
     assert_eq!(decoded.owner_id, 42);
     assert_eq!(decoded.created_at, 1000);
     assert!(decode_server_answer("not-our-sdp").is_none());
+    let overflow_cid = format!(
+        r#"{{"ppnc":1,"room":"r","lanId":"l","clientId":{},"ownerId":1}}"#,
+        i64::from(i32::MAX) + 1
+    );
+    assert!(decode_server_answer(&overflow_cid).is_none());
+    let overflow_owner = format!(
+        r#"{{"ppnc":1,"room":"r","lanId":"l","clientId":1,"ownerId":{}}}"#,
+        i64::from(i32::MIN) - 1
+    );
+    assert!(decode_server_answer(&overflow_owner).is_none());
 }
 
 #[test]
@@ -48,7 +58,10 @@ fn solo_connect_emits_connected_initial_snapshot_and_echoes_persistence() {
     assert_eq!(cid, -1);
     assert_eq!(len, 0);
     assert!(rel);
-    assert_eq!(take_persistence_data(h).expect("data"), Vec::<u8>::new());
+    assert_eq!(
+        take_persistence_data_if_fits(h, usize::MAX, true).expect("data"),
+        Vec::<u8>::new()
+    );
 
     // Persistence send echoes back to self so Datastore ACKs updateID.
     assert!(send_persistence(h, &[1, 2, 3, 4], true));
@@ -57,7 +70,7 @@ fn solo_connect_emits_connected_initial_snapshot_and_echoes_persistence() {
     assert_eq!(len2, 4);
     assert!(rel2);
     assert_eq!(
-        take_persistence_data(h).expect("echo data"),
+        take_persistence_data_if_fits(h, usize::MAX, true).expect("echo data"),
         vec![1, 2, 3, 4]
     );
 
@@ -81,20 +94,26 @@ fn wire_packets_deliver_remote_persistence_rpc_and_sync_history() {
     assert!(connect(h, &answer));
     // Drain initial snapshot.
     assert!(poll_persistence(h).is_some());
-    let _ = take_persistence_data(h);
+    let _ = take_persistence_data_if_fits(h, usize::MAX, true);
 
     let peer = PeerId([0xAA; 16]);
     let p_pkt = encode_data_msg(MSG_PERSISTENCE, 200, true, "multi-room-1", &[0xDE, 0xAD]);
     on_lan_packet(peer, &p_pkt);
     let (cid, len, rel) = poll_persistence(h).expect("remote persistence");
     assert_eq!((cid, len, rel), (200, 2, true));
-    assert_eq!(take_persistence_data(h).expect("bytes"), vec![0xDE, 0xAD]);
+    assert_eq!(
+        take_persistence_data_if_fits(h, usize::MAX, true).expect("bytes"),
+        vec![0xDE, 0xAD]
+    );
 
     let r_pkt = encode_data_msg(MSG_RPC, 200, false, "multi-room-1", &[0xBE, 0xEF]);
     on_lan_packet(peer, &r_pkt);
     let (rcid, rlen, rrel) = poll_rpc(h).expect("remote rpc");
     assert_eq!((rcid, rlen, rrel), (200, 2, false));
-    assert_eq!(take_rpc_data(h).expect("rpc bytes"), vec![0xBE, 0xEF]);
+    assert_eq!(
+        take_rpc_data_if_fits(h, usize::MAX, true).expect("rpc bytes"),
+        vec![0xBE, 0xEF]
+    );
 
     delete(h);
 }
@@ -162,19 +181,31 @@ fn late_joiner_sync_pins_single_responder_and_orders_history_before_live() {
     // Delivery order: empty initial snapshot, hist_a1, hist_a2, live_pkt.
     let (c0, l0, r0) = poll_persistence(h).expect("initial snapshot");
     assert_eq!((c0, l0, r0), (-1, 0, true));
-    assert_eq!(take_persistence_data(h).expect("snap"), Vec::<u8>::new());
+    assert_eq!(
+        take_persistence_data_if_fits(h, usize::MAX, true).expect("snap"),
+        Vec::<u8>::new()
+    );
 
     let (c1, _, _) = poll_persistence(h).expect("hist 1");
     assert_eq!(c1, 100);
-    assert_eq!(take_persistence_data(h).expect("h1"), vec![0x01]);
+    assert_eq!(
+        take_persistence_data_if_fits(h, usize::MAX, true).expect("h1"),
+        vec![0x01]
+    );
 
     let (c2, _, _) = poll_persistence(h).expect("hist 2");
     assert_eq!(c2, 200);
-    assert_eq!(take_persistence_data(h).expect("h2"), vec![0x02]);
+    assert_eq!(
+        take_persistence_data_if_fits(h, usize::MAX, true).expect("h2"),
+        vec![0x02]
+    );
 
     let (c3, _, _) = poll_persistence(h).expect("live");
     assert_eq!(c3, 100);
-    assert_eq!(take_persistence_data(h).expect("live bytes"), vec![0x99]);
+    assert_eq!(
+        take_persistence_data_if_fits(h, usize::MAX, true).expect("live bytes"),
+        vec![0x99]
+    );
 
     assert!(poll_persistence(h).is_none());
     assert!(room_time(h) >= 5.0 && room_time(h) < 100.0);
@@ -190,7 +221,7 @@ fn disconnect_resets_room_time_and_queues_and_short_buffer_preserves_staged() {
     assert!(connect(h, &answer));
     // Drain initial snapshot.
     assert!(poll_persistence(h).is_some());
-    let _ = take_persistence_data(h);
+    let _ = take_persistence_data_if_fits(h, usize::MAX, true);
 
     assert!(send_persistence(h, &[10, 20, 30, 40], true));
     assert_eq!(poll_persistence(h), Some((55, 4, true)));

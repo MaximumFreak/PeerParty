@@ -10,6 +10,7 @@ use peerparty_protocol::input_shm::{
 };
 use peerparty_protocol::ipc::{HookMsg, HostMsg, NoticeCode, read_line_capped};
 use peerparty_protocol::json::Json;
+use peerparty_protocol::transport::{IpcEndpoint, ShmBacking};
 
 fuzz_target!(|data: &[u8]| {
     let mut buf = Vec::new();
@@ -23,39 +24,45 @@ fuzz_target!(|data: &[u8]| {
             let _ = HookMsg::from_json(&j);
             let _ = HostMsg::from_json(&j);
         }
+        if let Some(ep) = IpcEndpoint::parse(s) {
+            let re = ep.to_env_string();
+            let _ = IpcEndpoint::parse(&re);
+        }
+        if let Some(shm) = ShmBacking::parse(s) {
+            let re = shm.to_env_string();
+            let _ = ShmBacking::parse(&re);
+        }
         let _ = HookMsg::from_line(s);
         let _ = HostMsg::from_line(s);
         let _ = NoticeCode::parse(s);
         let _ = hid_instance(s);
         let _ = kbm_device_key(s);
-        if data.len() >= 4 {
-            let vid = u16::from_le_bytes([data[0], data[1]]);
-            let pid = u16::from_le_bytes([data[2], data[3]]);
+        if let Some([b0, b1, b2, b3]) = data.first_chunk::<4>() {
+            let vid = u16::from_le_bytes([*b0, *b1]);
+            let pid = u16::from_le_bytes([*b2, *b3]);
             let _ = hid_key(vid, pid, s);
             let _ = hid_instance_key(vid, pid, s);
             let _ = wgi_stable_id(s, vid, pid, data.len());
         }
     }
 
-    if data.len() >= 8 {
-        let a = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
-        let b = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
+    if let Some([b0, b1, b2, b3, b4, b5, b6, b7]) = data.first_chunk::<8>() {
+        let a = u32::from_le_bytes([*b0, *b1, *b2, *b3]);
+        let b = u32::from_le_bytes([*b4, *b5, *b6, *b7]);
         let _ = bytes_per_pixel(a);
         let _ = slot_bytes(a, b);
         let _ = pixels_size(a, b);
         let _ = InputMode::from_u32(a);
-        let raw = u64::from_le_bytes([
-            data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7],
-        ]);
+        let raw = u64::from_le_bytes([*b0, *b1, *b2, *b3, *b4, *b5, *b6, *b7]);
         let _ = RingPerfSummary::unpack(raw);
     }
 
-    if data.len() >= 16 {
+    if let Some(bytes) = data.first_chunk::<16>() {
         let proj = PaneProjection {
-            dest_x: i32::from_le_bytes([data[0], data[1], data[2], data[3]]),
-            dest_y: i32::from_le_bytes([data[4], data[5], data[6], data[7]]),
-            dest_w: u32::from_le_bytes([data[8], data[9], data[10], data[11]]),
-            dest_h: u32::from_le_bytes([data[12], data[13], data[14], data[15]]),
+            dest_x: i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+            dest_y: i32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
+            dest_w: u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]),
+            dest_h: u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]),
             ..PaneProjection::default()
         };
         let _ = proj.project_to_client(10, 10, 1280, 720);

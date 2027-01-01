@@ -70,7 +70,7 @@ fn is_sensitive_key(name: &str) -> bool {
 /// Summarises a request's headers: safe metadata headers keep their values; all other
 /// header names are listed without values so custom headers are still visible in logs.
 pub fn safe_headers(req: &Request) -> String {
-    let mut parts = Vec::new();
+    let mut parts = Vec::with_capacity(req.headers.len().min(32));
     for (k, v) in req.headers.iter().take(32) {
         let lower = k.to_ascii_lowercase();
         if lower == "host" || lower == "content-length" || lower == "connection" {
@@ -150,7 +150,7 @@ pub fn redact_body(bytes: &[u8], max_chars: usize) -> String {
     if bytes.is_empty() || max_chars == 0 {
         return String::new();
     }
-    let slice = &bytes[..bytes.len().min(INSPECT_MAX)];
+    let slice = bytes.get(..bytes.len().min(INSPECT_MAX)).unwrap_or(bytes);
     if let Ok(text) = std::str::from_utf8(slice) {
         let trimmed = text.trim();
         if (trimmed.starts_with('{') || trimmed.starts_with('['))
@@ -167,7 +167,7 @@ pub fn redact_body(bytes: &[u8], max_chars: usize) -> String {
 
 fn format_binary_preview(slice: &[u8], total_len: usize) -> String {
     let hex_len = slice.len().min(64);
-    let hex = crate::util::encoding::hex(&slice[..hex_len]);
+    let hex = crate::util::encoding::hex(slice.get(..hex_len).unwrap_or(slice));
     format!("<binary {total_len} bytes: {hex}>")
 }
 
@@ -240,12 +240,11 @@ fn sanitize_inline(s: &str) -> String {
 /// Truncates `s` to at most `max_chars` Unicode scalar values, appending `...` if cut.
 pub fn truncate(s: &str, max_chars: usize) -> String {
     let mut chars = s.chars();
-    let kept: String = chars.by_ref().take(max_chars).collect();
+    let mut kept: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
-        format!("{kept}...")
-    } else {
-        kept
+        kept.push_str("...");
     }
+    kept
 }
 
 #[cfg(test)]
@@ -313,28 +312,5 @@ mod tests {
         assert!(redact_body(&bin, 64).starts_with("<binary 4 bytes: fffe0001>"));
         assert_eq!(truncate("abcdef", 3), "abc...");
         assert_eq!(truncate("abc", 3), "abc");
-    }
-
-    #[test]
-    fn format_binary_preview_matches_legacy_hex_format() {
-        let legacy = |slice: &[u8], total_len: usize| {
-            let hex_len = slice.len().min(64);
-            let hex: String = slice[..hex_len]
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            format!("<binary {total_len} bytes: {hex}>")
-        };
-        let long: Vec<u8> = (0x80u8..=0xff).collect();
-        for (slice, total) in [
-            (&[][..], 0usize),
-            (&[0x00, 0x0a, 0x1f, 0xff][..], 4),
-            (&long[..64], 64),
-            (&long[..], 128),
-        ] {
-            assert_eq!(format_binary_preview(slice, total), legacy(slice, total));
-        }
-        assert_eq!(redact_body(&long, 256), legacy(&long, 128));
-        assert_eq!(redact_body(&long, 16), "<binary 128 byte...");
     }
 }

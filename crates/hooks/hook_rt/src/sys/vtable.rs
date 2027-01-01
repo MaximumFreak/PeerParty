@@ -128,10 +128,12 @@ const STUB: usize = 16;
 pub unsafe fn exec_block(n: usize, each: usize, code: impl Fn(usize) -> Vec<u8>) -> usize {
     #[cfg(windows)]
     {
+        use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
         use windows_sys::Win32::System::Memory::{
             MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc,
             VirtualFree, VirtualProtect,
         };
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
         let Some(size) = n.checked_mul(each).filter(|&s| s > 0) else {
             return 0;
         };
@@ -168,6 +170,11 @@ pub unsafe fn exec_block(n: usize, each: usize, code: impl Fn(usize) -> Vec<u8>)
             unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
             return 0;
         }
+        // SAFETY: `p` covers `size` committed executable bytes in the current process;
+        // flush the instruction cache so CPUs observe the freshly written stub bytes.
+        unsafe {
+            let _ = FlushInstructionCache(GetCurrentProcess(), p.cast(), size);
+        }
         p as usize
     }
     #[cfg(not(windows))]
@@ -177,7 +184,21 @@ pub unsafe fn exec_block(n: usize, each: usize, code: impl Fn(usize) -> Vec<u8>)
     }
 }
 
+/// Diagnostic threshold for distinct `Note` callbacks retaining process-lifetime
+/// executable stub pages (`MAX_SLOTS * NOTE_STUB` = 16 KiB each). Real games register
+/// a small fixed set of static callbacks (typically 1–2); exceeding this likely indicates
+/// a caller passing dynamically generated or uncached callbacks.
+const NOTE_BLOCKS_WARN_THRESHOLD: usize = 64;
+
 /// Consolidated executable stub allocations for vtable forwarding and noting stubs.
+///
+/// Retention bound:
+/// - Executable pages in `forward_base` and `note_blocks` are intentionally retained for
+///   the lifetime of the process because live vtable slots may hold pointers into them
+///   across threads with no teardown point. Distinct `Note` callbacks are deduplicated by
+///   function pointer, so real processes normally allocate 1–2 `note_blocks` entries
+///   (`MAX_SLOTS * NOTE_STUB` bytes each); exceeding [`NOTE_BLOCKS_WARN_THRESHOLD`] emits a
+///   one-time diagnostic warning.
 ///
 /// Lock discipline:
 /// - `forward_base` is a write-once `OnceLock` populated on first stub request.
@@ -240,7 +261,8 @@ pub fn build(
     slots: usize,
     ours: impl FnMut(usize) -> Option<usize>,
 ) -> Option<(*const usize, usize)> {
-    build_noted(slots, ours, None)
+    let (vt, count) = build_noted(slots, ours, None)?;
+    Some((vt.cast::<usize>(), count))
 }
 
 /// What a noting stub calls the first time the game calls a slot PeerParty forwards:
@@ -248,15 +270,37 @@ pub fn build(
 /// arguments kept aside, and must not unwind.
 pub type Note = unsafe extern "C" fn(this: usize, slot: usize);
 
+/// Leaks an owned vtable returned by [`build_noted_owned`] as `*const AtomicUsize` so
+/// slot updates via [`forwarded_atomic`] encode interior-mutable provenance in the type
+/// system without `cast_mut()`.
+pub fn leak_atomic(table: Box<[usize]>) -> *const std::sync::atomic::AtomicUsize {
+    let raw: *mut usize = Box::leak(table).as_mut_ptr();
+    raw.cast::<std::sync::atomic::AtomicUsize>().cast_const()
+}
+
 /// `build`, with `note` (when given) told of the first call to each forwarded slot: those
 /// slots start on a noting stub, which calls `note`, then goes on to the forwarding stub.
-/// `note` puts the forwarding stub in the slot (`forwarded`), so every later call costs
-/// nothing more than an unnoted one.
+/// `note` puts the forwarding stub in the slot (`forwarded_atomic`), so every later call
+/// costs nothing more than an unnoted one.
 pub fn build_noted(
+    slots: usize,
+    ours: impl FnMut(usize) -> Option<usize>,
+    note: Option<Note>,
+) -> Option<(*const std::sync::atomic::AtomicUsize, usize)> {
+    let (table, count) = build_noted_owned(slots, ours, note)?;
+    Some((leak_atomic(table), count))
+}
+
+/// Like [`build_noted`], but returns the vtable as an owned `Box<[usize]>` so callers
+/// that race to insert a proxy into a cache can drop the losing table instead of leaking it.
+///
+/// The returned slice must be leaked via [`Box::leak`] before any proxy referencing it is
+/// exposed to other threads.
+pub fn build_noted_owned(
     slots: usize,
     mut ours: impl FnMut(usize) -> Option<usize>,
     note: Option<Note>,
-) -> Option<(*const usize, usize)> {
+) -> Option<(Box<[usize]>, usize)> {
     if slots > MAX_SLOTS {
         return None;
     }
@@ -275,27 +319,22 @@ pub fn build_noted(
             },
         })
         .collect();
-    Some((
-        Box::leak(table.into_boxed_slice()).as_mut_ptr() as *const usize,
-        count,
-    ))
+    Some((table.into_boxed_slice(), count))
 }
 
-/// Puts the plain forwarding stub in slot `i` of a stand-in vtable that `build_noted`
-/// made, once its first call has been noted.
+/// Puts the plain forwarding stub in slot `i` of a stand-in vtable backed by leaked
+/// [`AtomicUsize`](std::sync::atomic::AtomicUsize) storage (see [`leak_atomic`]).
 ///
 /// # Safety
-/// `vtable` is a table `build_noted` returned, with more than `i` slots.
-pub unsafe fn forwarded(vtable: *const usize, i: usize) {
+/// `vtable` must point to a leaked table with more than `i` initialized atomic slots.
+pub unsafe fn forwarded_atomic(vtable: *const std::sync::atomic::AtomicUsize, i: usize) {
     let Some(base) = stubs() else { return };
     if i >= MAX_SLOTS || vtable.is_null() {
         return;
     }
-    // The tables are leaked heap memory of PeerParty's own: an aligned word, written
-    // atomically, while other threads may be calling through it.
-    // SAFETY: Caller guarantees `vtable` is a leaked table from `build_noted` with `> i` slots;
-    // the slot is word-aligned and updated atomically.
-    let slot = unsafe { std::sync::atomic::AtomicUsize::from_ptr(vtable.add(i) as *mut usize) };
+    // SAFETY: Caller guarantees `vtable` is a leaked `AtomicUsize` table with `> i` slots;
+    // interior mutability is encoded directly in `*const AtomicUsize` (no `cast_mut()`).
+    let slot = unsafe { &*vtable.add(i) };
     slot.store(base + i * STUB, std::sync::atomic::Ordering::Release);
 }
 
@@ -316,6 +355,16 @@ fn note_stubs(note: Note) -> Option<usize> {
         return None;
     }
     blocks.push((f, block));
+    static NOTE_BLOCKS_WARNED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if blocks.len() > NOTE_BLOCKS_WARN_THRESHOLD
+        && !NOTE_BLOCKS_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        eprintln!(
+            "peerparty hook_rt: note_blocks retained {} executable stub blocks (threshold {NOTE_BLOCKS_WARN_THRESHOLD})",
+            blocks.len()
+        );
+    }
     Some(block)
 }
 
@@ -441,10 +490,11 @@ mod tests {
     #[cfg(windows)]
     unsafe extern "C" fn note(this: usize, slot: usize) {
         NOTED.lock().push((this, slot));
-        // SAFETY: `note` is only invoked from `build_noted` stubs on a valid `Proxy`.
-        let vt = unsafe { *(this as *const *const usize) };
+        // SAFETY: `note` is only invoked from `build_noted` stubs on a valid `Proxy`
+        // whose vtable was leaked via `leak_atomic`.
+        let vt = unsafe { *(this as *const *const std::sync::atomic::AtomicUsize) };
         // SAFETY: `vt` came from `build_noted` and `slot` is in bounds.
-        unsafe { forwarded(vt, slot) };
+        unsafe { forwarded_atomic(vt, slot) };
     }
     #[cfg(windows)]
     vmethod! {
@@ -469,7 +519,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(count, 1);
-        let proxy = Proxy { vtable: vt, real };
+        let proxy = Proxy {
+            vtable: vt.cast::<usize>(),
+            real,
+        };
         let this = &proxy as *const Proxy as usize;
         #[cfg(not(target_arch = "x86"))]
         type M = unsafe extern "C" fn(usize, u32) -> usize;
@@ -481,8 +534,9 @@ mod tests {
         type Many = unsafe extern "thiscall" fn(usize, u32, f64, u32, f32, u32, f64) -> usize;
         // SAFETY: `vt` was built by `build_noted` with 3 slots matching `M` and `Many`.
         unsafe {
-            let slot = |i: usize| -> M { std::mem::transmute(*vt.add(i)) };
-            let noting = *vt.add(1);
+            let load = |i: usize| (*vt.add(i)).load(std::sync::atomic::Ordering::Acquire);
+            let slot = |i: usize| -> M { std::mem::transmute(load(i)) };
+            let noting = load(1);
             assert_ne!(
                 noting,
                 forward_stub(1).unwrap(),
@@ -493,9 +547,9 @@ mod tests {
                 real + 25,
                 "the real method, arguments kept"
             );
-            assert_eq!(*vt.add(1), forward_stub(1).unwrap(), "then the plain stub");
+            assert_eq!(load(1), forward_stub(1).unwrap(), "then the plain stub");
             assert_eq!(slot(1)(this, 6), real + 26);
-            let m: Many = std::mem::transmute(*vt.add(2));
+            let m: Many = std::mem::transmute(load(2));
             assert_eq!(
                 m(this, 1, 2.0, 3, 4.0, 5, 6.0),
                 real + 654321,
@@ -522,6 +576,20 @@ mod tests {
             assert_eq!(is_nonzero(0, 0), 0usize);
             assert_eq!(is_nonzero(0, 7), 1usize);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn build_noted_owned_returns_droppable_slice() {
+        let ours_fn = ours as *const () as usize;
+        let (table, count) =
+            build_noted_owned(2, |i| (i == 0).then_some(ours_fn), None).expect("owned vtable");
+        assert_eq!(count, 1);
+        assert_eq!(table.len(), 2);
+        assert_eq!(table.first().copied(), Some(ours_fn));
+        assert_eq!(table.get(1).copied(), forward_stub(1));
+        assert!(build_noted_owned(MAX_SLOTS + 1, |_| None, None).is_none());
+        drop(table);
     }
 
     #[test]

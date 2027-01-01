@@ -101,6 +101,44 @@ class WorkspaceGraph:
     deps: dict[str, frozenset[str]]
     all_deps: dict[str, frozenset[str]]
     rev_deps: dict[str, frozenset[str]]
+    dep_targets: dict[tuple[str, str], frozenset[str]] = dataclasses.field(default_factory=dict)
+    dev_deps: dict[str, frozenset[str]] = dataclasses.field(default_factory=dict)
+    dev_dep_targets: dict[tuple[str, str], frozenset[str]] = dataclasses.field(default_factory=dict)
+
+    def dep_is_target_gated(self, member: str, dep: str) -> bool:
+        """Return True if non-dev dependency `member -> dep` is only active on a target cfg."""
+        targets = self.dep_targets.get((member, dep))
+        return targets is not None and bool(targets) and "always" not in targets
+
+    def deps_for_target(self, member: str, target: str) -> frozenset[str]:
+        """Return non-dev dependencies of `member` active on `target` (`'windows'` or `'unix'`)."""
+        return frozenset(
+            dep
+            for dep in self.deps.get(member, ())
+            if not (targets := self.dep_targets.get((member, dep)))
+            or "always" in targets
+            or target in targets
+        )
+
+    def rev_deps_for_target(self, member: str, target: str) -> frozenset[str]:
+        """Return reverse non-dev dependents of `member` active on `target`."""
+        return frozenset(
+            src
+            for src in self.rev_deps.get(member, ())
+            if member in self.deps_for_target(src, target)
+        )
+
+    def affected_members_for_target(self, changed: Iterable[str], target: str) -> set[str]:
+        """Return the reverse non-dev dependency closure of `changed` active on `target`."""
+        affected = {m for m in changed if m in self.member_set}
+        queue = list(affected)
+        while queue:
+            cur = queue.pop()
+            for dep_by in self.rev_deps_for_target(cur, target):
+                if dep_by not in affected:
+                    affected.add(dep_by)
+                    queue.append(dep_by)
+        return affected
 
     @property
     def member_set(self) -> frozenset[str]:
@@ -191,6 +229,117 @@ class WorkspaceGraph:
         return affected
 
 
+def _tokenize_cfg(expr: str) -> list[str]:
+    return re.findall(r'\(|\)|,|!=|=|"[^"]*"|\'[^\']*\'|[A-Za-z0-9_.-]+', expr)
+
+
+def _eval_cfg_expr(
+    expr: str,
+    *,
+    is_unix: bool,
+    target_arch: str | None = None,
+    features: frozenset[str] | None = None,
+) -> bool | None:
+    """Evaluate a Rust `cfg(...)` predicate using tri-state logic (True/False/None)."""
+    tokens = _tokenize_cfg(expr.strip())
+    if not tokens:
+        return None
+    pos = 0
+    arch_norm = target_arch.lower() if target_arch is not None else None
+    feat_norm = frozenset(f.lower() for f in features) if features is not None else None
+
+    def peek() -> str | None:
+        return tokens[pos] if pos < len(tokens) else None
+
+    def consume() -> str:
+        nonlocal pos
+        tok = tokens[pos]
+        pos += 1
+        return tok
+
+    def parse_atom() -> bool | None:
+        if peek() is None:
+            return None
+        tok = consume().lower()
+        if tok in ("cfg", "all", "any", "not") and peek() == "(":
+            consume()  # '('
+            args: list[bool | None] = []
+            while peek() is not None and peek() != ")":
+                args.append(parse_atom())
+                if peek() == ",":
+                    consume()
+            if peek() == ")":
+                consume()
+            if tok == "cfg":
+                return args[0] if len(args) == 1 else None
+            if tok == "not":
+                if not args or args[0] is None:
+                    return None
+                return not args[0]
+            if tok == "all":
+                if any(a is False for a in args):
+                    return False
+                if all(a is True for a in args):
+                    return True
+                return None
+            if tok == "any":
+                if any(a is True for a in args):
+                    return True
+                if all(a is False for a in args):
+                    return False
+                return None
+        if peek() in ("=", "!="):
+            op = consume()
+            rhs = consume().strip("\"'").lower() if peek() is not None else ""
+            if tok == "target_os":
+                if rhs == "windows":
+                    val: bool | None = not is_unix
+                elif rhs in ("linux", "macos", "freebsd", "openbsd", "netbsd", "android", "ios"):
+                    val = is_unix
+                else:
+                    return None
+                return val if op == "=" else not val
+            if tok == "target_arch":
+                if arch_norm is None:
+                    return None
+                val = rhs == arch_norm
+                return val if op == "=" else not val
+            if tok == "feature":
+                if feat_norm is None:
+                    return None
+                val = rhs in feat_norm
+                return val if op == "=" else not val
+            return None
+        if tok == "windows":
+            return not is_unix
+        if tok == "unix":
+            return is_unix
+        if tok == "linux":
+            return True if is_unix else False
+        return None
+
+    return parse_atom()
+
+
+def classify_target_cfg(cfg_expr: str) -> str:
+    """Classify a Cargo `[target.'...']` key as `'windows'`, `'unix'`, or `'always'`."""
+    s = cfg_expr.strip()
+    if s.startswith("cfg(") and s.endswith(")"):
+        unix_val = _eval_cfg_expr(s, is_unix=True)
+        win_val = _eval_cfg_expr(s, is_unix=False)
+        if unix_val is False and win_val is not False:
+            return "windows"
+        if win_val is False and unix_val is not False:
+            return "unix"
+        return "always"
+    low = s.lower()
+    if "windows" in low and "linux" not in low and "unix" not in low:
+        return "windows"
+    if any(k in low for k in ("linux", "unix", "darwin", "freebsd")):
+        return "unix"
+    return "always"
+
+
 def load_workspace(
     root: pathlib.Path = ROOT_DEFAULT, *, force_fallback: bool = False
 ) -> WorkspaceGraph:
@@ -219,10 +368,15 @@ def load_workspace(
 
     pkg_name: dict[str, str] = {}
     deps: dict[str, set[str]] = {m: set() for m in members}
+    dev_deps: dict[str, set[str]] = {m: set() for m in members}
     all_deps: dict[str, set[str]] = {m: set() for m in members}
     rev_deps: dict[str, set[str]] = {m: set() for m in members}
+    dep_targets: dict[tuple[str, str], set[str]] = {}
+    dev_dep_targets: dict[tuple[str, str], set[str]] = {}
 
-    def collect_table(member: str, tbl: object, *, is_dev: bool) -> None:
+    def collect_table(
+        member: str, tbl: object, *, is_dev: bool, target_tag: str = "always"
+    ) -> None:
         if not isinstance(tbl, dict):
             return
         for dep_key, spec in tbl.items():
@@ -241,8 +395,12 @@ def load_workspace(
             if dep_member and dep_member != member:
                 all_deps[member].add(dep_member)
                 rev_deps[dep_member].add(member)
-                if not is_dev:
+                if is_dev:
+                    dev_deps[member].add(dep_member)
+                    dev_dep_targets.setdefault((member, dep_member), set()).add(target_tag)
+                else:
                     deps[member].add(dep_member)
+                    dep_targets.setdefault((member, dep_member), set()).add(target_tag)
 
     for m in members:
         data = load_toml(root / m / "Cargo.toml", force_fallback=force_fallback)
@@ -257,11 +415,12 @@ def load_workspace(
         collect_table(m, data.get("dev-dependencies"), is_dev=True)
         targets = data.get("target", {})
         if isinstance(targets, dict):
-            for tgt in targets.values():
+            for cfg_expr, tgt in targets.items():
                 if isinstance(tgt, dict):
-                    collect_table(m, tgt.get("dependencies"), is_dev=False)
-                    collect_table(m, tgt.get("build-dependencies"), is_dev=False)
-                    collect_table(m, tgt.get("dev-dependencies"), is_dev=True)
+                    tag = classify_target_cfg(str(cfg_expr))
+                    collect_table(m, tgt.get("dependencies"), is_dev=False, target_tag=tag)
+                    collect_table(m, tgt.get("build-dependencies"), is_dev=False, target_tag=tag)
+                    collect_table(m, tgt.get("dev-dependencies"), is_dev=True, target_tag=tag)
 
     return WorkspaceGraph(
         root=root,
@@ -270,6 +429,9 @@ def load_workspace(
         deps={m: frozenset(v) for m, v in deps.items()},
         all_deps={m: frozenset(v) for m, v in all_deps.items()},
         rev_deps={m: frozenset(v) for m, v in rev_deps.items()},
+        dep_targets={k: frozenset(v) for k, v in dep_targets.items()},
+        dev_deps={m: frozenset(v) for m, v in dev_deps.items()},
+        dev_dep_targets={k: frozenset(v) for k, v in dev_dep_targets.items()},
     )
 
 

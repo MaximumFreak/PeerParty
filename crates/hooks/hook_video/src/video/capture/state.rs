@@ -118,7 +118,9 @@ impl FrameTimeWindow {
         if !(100..=1_000_000).contains(&dt) {
             return None;
         }
-        self.samples[self.cursor] = dt as u32;
+        if let Some(slot) = self.samples.get_mut(self.cursor) {
+            *slot = dt as u32;
+        }
         self.cursor = (self.cursor + 1) % self.samples.len();
         if self.len < self.samples.len() {
             self.len += 1;
@@ -129,19 +131,19 @@ impl FrameTimeWindow {
         self.last_flush_us = now_us;
         let n = self.len;
         let mut sorted = [0u32; 120];
-        sorted[..n].copy_from_slice(&self.samples[..n]);
-        sorted[..n].sort_unstable();
-        let sum: u64 = sorted[..n].iter().map(|&v| u64::from(v)).sum();
+        let (Some(dst), Some(src)) = (sorted.get_mut(..n), self.samples.get(..n)) else {
+            return None;
+        };
+        dst.copy_from_slice(src);
+        dst.sort_unstable();
+        let sum: u64 = dst.iter().map(|&v| u64::from(v)).sum();
         let avg = (sum / n as u64) as u32;
         // True 1% low = average of worst 1% (at least 1 frame) or 99th percentile.
-        let p99_idx = ((n * 99) / 100).min(n - 1);
-        let p99 = sorted[p99_idx];
-        let max = sorted[n - 1];
+        let p99_idx = ((n * 99) / 100).min(n.saturating_sub(1));
+        let p99 = dst.get(p99_idx).copied().unwrap_or(avg);
+        let max = dst.last().copied().unwrap_or(avg);
         // Mean absolute deviation from average (fast, overflow-free, correlates directly with stutter).
-        let mad_sum: u64 = sorted[..n]
-            .iter()
-            .map(|&v| u64::from(v.abs_diff(avg)))
-            .sum();
+        let mad_sum: u64 = dst.iter().map(|&v| u64::from(v.abs_diff(avg))).sum();
         let jitter = (mad_sum / n as u64) as u32;
         Some((avg, p99, max, jitter))
     }

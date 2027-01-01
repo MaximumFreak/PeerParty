@@ -14,7 +14,6 @@ import tempfile
 import textwrap
 import tomllib
 import unittest
-from unittest import mock
 
 _TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
@@ -33,6 +32,8 @@ class LiveWorkspaceTests(unittest.TestCase):
         self.assertEqual(g_std.deps, g_fb.deps)
         self.assertEqual(g_std.all_deps, g_fb.all_deps)
         self.assertEqual(g_std.rev_deps, g_fb.rev_deps)
+        self.assertEqual(g_std.dep_targets, g_fb.dep_targets)
+        self.assertEqual(g_std.dev_deps, g_fb.dev_deps)
         self.assertEqual(g_std.hook_closure, g_fb.hook_closure)
         self.assertEqual(g_std.vk_layer_closure, g_fb.vk_layer_closure)
         self.assertEqual(wg.compute_hook_hash(g_std), wg.compute_hook_hash(g_fb))
@@ -275,10 +276,9 @@ class LiveWorkspaceTests(unittest.TestCase):
         rendered = wg.render_architecture_map(g)
         for m in g.members:
             self.assertIn(f"| `{m}` |", rendered)
-        for m in ("crates/app/ui_kit", "crates/app/scan"):
+        for m in ("crates/app/ui_kit", "crates/app/scan", "crates/app/steamos"):
             self.assertEqual(wg.detect_unsafe_policy(g.root, m), "forbid")
         self.assertEqual(wg.detect_unsafe_policy(g.root, "crates/app/shell_ui"), "forbid (prod)")
-        self.assertEqual(wg.detect_unsafe_policy(g.root, "crates/app/steamos"), "deny")
         for m in (
             "crates/core/base",
             "crates/core/protocol",
@@ -354,6 +354,11 @@ class LiveWorkspaceTests(unittest.TestCase):
                 bucket_pkgs,
                 f"Editing {changed} did not include {expected_pkg} in {bucket}",
             )
+
+        fuzz_deny_plan = wg.compute_ci_plan(
+            g, event_name="pull_request", changed_files=["fuzz/deny.toml"], pr_labels=set()
+        )
+        self.assertTrue(fuzz_deny_plan["run_deny"], "Editing fuzz/deny.toml must set run_deny=True")
 
     def test_vk_shaders_paths_and_markers(self) -> None:
         self.assertTrue(vk_shaders.GLSL.is_dir(), f"Missing GLSL dir: {vk_shaders.GLSL}")
@@ -439,6 +444,138 @@ class LiveWorkspaceTests(unittest.TestCase):
                     ready.append(nxt)
         self.assertEqual(
             seen, len(g.members), "Workspace non-dev dependency graph contains a cycle"
+        )
+
+    def test_check_tier_direction_enforces_tier0_ordering(self) -> None:
+        g = wg.load_workspace()
+        self.assertEqual(wg.check_tier_direction(g), [])
+        self.assertEqual(wg.check_dev_tier_direction(g), [])
+
+        def with_deps(
+            overrides: dict[str, frozenset[str]],
+            *,
+            dev_overrides: dict[str, frozenset[str]] | None = None,
+        ) -> wg.WorkspaceGraph:
+            deps = dict(g.deps)
+            deps.update(overrides)
+            dev_deps = dict(g.dev_deps)
+            if dev_overrides:
+                dev_deps.update(dev_overrides)
+            return wg.WorkspaceGraph(
+                root=g.root,
+                members=g.members,
+                pkg_name=g.pkg_name,
+                deps=deps,
+                all_deps=g.all_deps,
+                rev_deps=g.rev_deps,
+                dep_targets=g.dep_targets,
+                dev_deps=dev_deps,
+            )
+
+        dev_up_errs = wg.check_dev_tier_direction(
+            with_deps(
+                {},
+                dev_overrides={"crates/core/protocol": frozenset({"crates/core/base"})},
+            )
+        )
+        self.assertTrue(
+            any("crates/core/protocol" in e for e in dev_up_errs),
+            dev_up_errs,
+        )
+        self.assertEqual(
+            g.dep_targets.get(("crates/app/host", "crates/app/steamos")),
+            frozenset({"unix"}),
+        )
+
+        proto_errs = wg.check_tier_direction(
+            with_deps({"crates/core/protocol": frozenset({"crates/core/base"})})
+        )
+        self.assertTrue(
+            any("crates/core/protocol" in e and "zero workspace deps" in e for e in proto_errs),
+            proto_errs,
+        )
+
+        base_errs = wg.check_tier_direction(
+            with_deps({"crates/core/base": frozenset({"crates/core/vk_proto"})})
+        )
+        self.assertTrue(
+            any("crates/core/base" in e and "crates/core/vk_proto" in e for e in base_errs),
+            base_errs,
+        )
+
+        vk_errs = wg.check_tier_direction(
+            with_deps({"crates/core/vk_proto": frozenset({"crates/core/base"})})
+        )
+        self.assertTrue(
+            any("crates/core/vk_proto" in e and "crates/core/base" in e for e in vk_errs),
+            vk_errs,
+        )
+
+        core_rt_errs = wg.check_tier_direction(
+            with_deps({"crates/core/core": frozenset({"crates/app/rt"})})
+        )
+        self.assertTrue(
+            any("crates/core/core" in e and "crates/app/rt" in e for e in core_rt_errs),
+            core_rt_errs,
+        )
+
+        for pkg in ("crates/app/input", "crates/app/sys", "crates/app/gfx"):
+            ui_kit_errs = wg.check_tier_direction(
+                with_deps({pkg: frozenset({"crates/app/ui_kit"})})
+            )
+            self.assertTrue(
+                any(pkg in e and "crates/app/ui_kit" in e for e in ui_kit_errs),
+                ui_kit_errs,
+            )
+
+    def test_eval_cfg_expr_arch_and_feature(self) -> None:
+        from workspace_graph.graph import _eval_cfg_expr
+
+        # Unspecified target_arch / features stay tri-state (None).
+        self.assertIsNone(_eval_cfg_expr('target_arch = "x86_64"', is_unix=True))
+        self.assertIsNone(_eval_cfg_expr('feature = "foo"', is_unix=True))
+
+        # Matching / non-matching target_arch and feature predicates.
+        self.assertTrue(
+            _eval_cfg_expr('target_arch = "x86_64"', is_unix=True, target_arch="x86_64")
+        )
+        self.assertFalse(
+            _eval_cfg_expr('target_arch = "x86_64"', is_unix=True, target_arch="aarch64")
+        )
+        self.assertTrue(_eval_cfg_expr('target_arch != "x86"', is_unix=True, target_arch="x86_64"))
+        self.assertTrue(
+            _eval_cfg_expr(
+                'feature = "tray"',
+                is_unix=True,
+                features=frozenset({"tray", "wayland"}),
+            )
+        )
+        self.assertFalse(
+            _eval_cfg_expr(
+                'feature = "tray"',
+                is_unix=True,
+                features=frozenset({"wayland"}),
+            )
+        )
+        self.assertTrue(
+            _eval_cfg_expr(
+                'all(unix, target_arch = "x86_64", feature = "tray")',
+                is_unix=True,
+                target_arch="x86_64",
+                features=frozenset({"tray"}),
+            )
+        )
+        self.assertIsNone(
+            _eval_cfg_expr(
+                'all(unix, target_arch = "x86_64")',
+                is_unix=True,
+            )
+        )
+        self.assertFalse(
+            _eval_cfg_expr(
+                'all(windows, target_arch = "x86_64")',
+                is_unix=True,
+            )
         )
 
     def test_fuzz_workflow_covers_transitive_deps(self) -> None:
@@ -572,6 +709,47 @@ class WorkspaceGraphCliTests(unittest.TestCase):
             self.assertEqual(payload["crate_cycles"], [])
             self.assertEqual(payload["module_cycles"], {"c1": [["alpha", "beta"]]})
 
+            # Inline crate::<mod>:: reference cycle (no `use` statement).
+            (root / "c2" / "src" / "alpha.rs").write_text(
+                "pub fn a() { crate::beta::b(); }\n", encoding="utf-8"
+            )
+            (root / "c2" / "src" / "beta.rs").write_text(
+                "pub fn b() { crate::alpha::a(); }\n", encoding="utf-8"
+            )
+            buf_inline = io.StringIO()
+            with contextlib.redirect_stdout(buf_inline):
+                rc = wg.main(["--root", str(root), "cycles", "--json"])
+            self.assertEqual(rc, 0)
+            payload_inline = json.loads(buf_inline.getvalue())
+            self.assertEqual(
+                payload_inline["module_cycles"],
+                {"c1": [["alpha", "beta"]], "c2": [["alpha", "beta"]]},
+            )
+
+            # Inline super::<mod>:: and self::super::<mod>:: sibling cycles are detected
+            # when include_inline_relative=True, while self::child:: delegation stays acyclic.
+            from workspace_graph.cycles import find_module_cycles
+
+            (root / "c2" / "src" / "alpha.rs").write_text(
+                "mod child;\npub fn a() { self::child::c(); super::beta::b(); }\n",
+                encoding="utf-8",
+            )
+            (root / "c2" / "src" / "alpha").mkdir(parents=True, exist_ok=True)
+            (root / "c2" / "src" / "alpha" / "child.rs").write_text(
+                "pub fn c() { super::a(); }\n", encoding="utf-8"
+            )
+            (root / "c2" / "src" / "beta.rs").write_text(
+                "pub fn b() { self::super::alpha::a(); }\n", encoding="utf-8"
+            )
+            self.assertEqual(
+                find_module_cycles(root, ["c2"], include_inline_relative=False),
+                {},
+            )
+            self.assertEqual(
+                find_module_cycles(root, ["c2"]),
+                {"c2": [["alpha", "beta"]]},
+            )
+
     def test_cycles_strip_nested_comments_and_literals(self) -> None:
         from workspace_graph.cycles import _strip_comments_and_cfg_test
 
@@ -593,6 +771,18 @@ class WorkspaceGraphCliTests(unittest.TestCase):
                 let b = "}";
                 use crate::fake_test::D;
             }
+            #[cfg(any(test, feature = "test-util"))]
+            mod test_util {
+                use crate::fake_any_test::G;
+            }
+            #[cfg(all(unix, test))]
+            mod unix_tests {
+                use crate::fake_unix_test::H;
+            }
+            #[cfg(all(unix, not(test)))]
+            mod unix_prod {
+                use crate::real_not_test::I;
+            }
             use crate::real_mod::E;
             """
         )
@@ -602,36 +792,206 @@ class WorkspaceGraphCliTests(unittest.TestCase):
         self.assertNotIn("fake_multiline", stripped)
         self.assertNotIn("fake_raw", stripped)
         self.assertNotIn("fake_test", stripped)
+        self.assertNotIn("fake_any_test", stripped)
+        self.assertNotIn("fake_unix_test", stripped)
         self.assertNotIn("'", stripped)
+        self.assertIn("use crate::real_not_test::I;", stripped)
         self.assertIn("use crate::real_mod::E;", stripped)
 
-    def test_fetch_pr_files_counts_raw_objects_before_renames(self) -> None:
-        from workspace_graph import cli as wg_cli
-
-        renamed_stdout = "\n".join(
-            json.dumps({"filename": f"new_{i}.rs", "previous_filename": f"old_{i}.rs"})
-            for i in range(2000)
+    def test_cycles_path_attr_extraction_and_resolution(self) -> None:
+        from workspace_graph.cycles import (
+            _extract_path_mod_decls,
+            _resolve_module_map,
+            _resolve_target_module,
+            find_module_cycles,
         )
-        with mock.patch.object(
-            wg_cli.subprocess,
-            "run",
-            return_value=subprocess.CompletedProcess(["gh"], 0, stdout=renamed_stdout, stderr=""),
-        ):
-            files = wg_cli.fetch_pr_files("owner/repo", "123")
-        self.assertIsNotNone(files)
-        assert files is not None
-        self.assertEqual(len(files), 4000)
-        self.assertEqual(files[:2], ["new_0.rs", "old_0.rs"])
 
-        cap_stdout = "\n".join(
-            json.dumps({"filename": f"f_{i}.rs", "previous_filename": None}) for i in range(3000)
+        src = textwrap.dedent(
+            """\
+            // #[path = "commented.rs"] mod commented;
+            /* #[path = "block.rs"] mod block; */
+            let s = r#"#[path = "raw_str.rs"] mod raw_str;"#;
+            #[path = "dispatch.rs"]
+            mod dispatch;
+            #[path = "sub/extra.rs"]
+            #[cfg(unix)]
+            pub(super) mod extra;
+            #[path = r"raw_path.rs"] mod raw_path;
+            #[cfg(test)]
+            #[path = "tests.rs"]
+            mod tests;
+            """
         )
-        with mock.patch.object(
-            wg_cli.subprocess,
-            "run",
-            return_value=subprocess.CompletedProcess(["gh"], 0, stdout=cap_stdout, stderr=""),
-        ):
-            self.assertIsNone(wg_cli.fetch_pr_files("owner/repo", "123"))
+        self.assertEqual(
+            _extract_path_mod_decls(src),
+            [
+                ("dispatch.rs", "dispatch"),
+                ("sub/extra.rs", "extra"),
+                ("raw_path.rs", "raw_path"),
+            ],
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            session = root / "c" / "src" / "inet" / "session"
+            session.mkdir(parents=True)
+            (root / "c" / "Cargo.toml").write_text('[package]\nname = "c"\n', encoding="utf-8")
+            (root / "c" / "src" / "lib.rs").write_text("mod inet;\n", encoding="utf-8")
+            (root / "c" / "src" / "inet" / "mod.rs").write_text("mod session;\n", encoding="utf-8")
+            (session / "mod.rs").write_text("mod registry;\nmod other;\n", encoding="utf-8")
+            (session / "registry.rs").write_text(
+                '#[path = "dispatch.rs"]\n'
+                "mod dispatch;\n"
+                "pub use dispatch::on_packet;\n"
+                "pub struct SessionRegistry;\n",
+                encoding="utf-8",
+            )
+            (session / "dispatch.rs").write_text(
+                "use super::SessionRegistry;\npub fn on_packet() {}\n", encoding="utf-8"
+            )
+            (session / "other.rs").write_text("pub struct Other;\n", encoding="utf-8")
+
+            # Verify dispatch.rs maps to inet::session::registry::dispatch and super:: hits registry.
+            default_mods = {
+                (root / "c" / "src" / "lib.rs").resolve(): "",
+                (root / "c" / "src" / "inet" / "mod.rs").resolve(): "inet",
+                (session / "mod.rs").resolve(): "inet::session",
+                (session / "registry.rs").resolve(): "inet::session::registry",
+                (session / "dispatch.rs").resolve(): "inet::session::dispatch",
+                (session / "other.rs").resolve(): "inet::session::other",
+            }
+            raw_texts = {p: p.read_text(encoding="utf-8") for p in default_mods}
+            resolved = _resolve_module_map(default_mods, raw_texts)
+            dispatch_key = (session / "dispatch.rs").resolve()
+            self.assertEqual(resolved[dispatch_key], "inet::session::registry::dispatch")
+            known = {m for m in resolved.values() if m}
+            self.assertEqual(
+                _resolve_target_module(
+                    "inet::session::registry::dispatch", "super", "SessionRegistry", known
+                ),
+                "inet::session::registry",
+            )
+            self.assertEqual(
+                _resolve_target_module(
+                    "inet::session::registry::dispatch", "super", "super::other::Other", known
+                ),
+                "inet::session::other",
+            )
+
+            # Standard parent/child #[path] pair with relative `use dispatch::...` stays acyclic.
+            self.assertEqual(find_module_cycles(root, ["c"]), {})
+
+            # Sibling/cross-tree cycle through #[path] module is caught with true module path.
+            (session / "other.rs").write_text(
+                "use crate::inet::session::registry::dispatch::on_packet;\npub struct Other;\n",
+                encoding="utf-8",
+            )
+            (session / "dispatch.rs").write_text(
+                "use super::SessionRegistry;\n"
+                "use super::super::other::Other;\n"
+                "pub fn on_packet() {}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                find_module_cycles(root, ["c"]),
+                {"c": [["inet::session::other", "inet::session::registry::dispatch"]]},
+            )
+
+            # Missing target and test #[path] declarations are ignored gracefully.
+            (session / "registry.rs").write_text(
+                '#[path = "missing.rs"]\nmod missing;\n'
+                '#[path = "dispatch.rs"]\nmod dispatch;\n'
+                "pub struct SessionRegistry;\n",
+                encoding="utf-8",
+            )
+            (session / "dispatch.rs").write_text(
+                "use super::SessionRegistry;\npub fn on_packet() {}\n", encoding="utf-8"
+            )
+            (session / "other.rs").write_text("pub struct Other;\n", encoding="utf-8")
+            self.assertEqual(find_module_cycles(root, ["c"]), {})
+
+    def test_cycles_self_and_relative_child_imports(self) -> None:
+        from workspace_graph.cycles import _resolve_target_module, find_module_cycles
+
+        known = {"tls", "tls::mint", "tls::stream", "other"}
+        self.assertEqual(_resolve_target_module("tls", "self", "mint::Cert", known), "tls::mint")
+        self.assertEqual(
+            _resolve_target_module("tls", "self", "stream::TlsStream", known),
+            "tls::stream",
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            src = root / "c" / "src"
+            (src / "parent").mkdir(parents=True)
+            (root / "c" / "Cargo.toml").write_text('[package]\nname = "c"\n', encoding="utf-8")
+            (src / "lib.rs").write_text("mod parent;\n", encoding="utf-8")
+
+            # Internal re-export (`pub(crate) use child::...`) triggers a cycle when enabled.
+            (src / "parent.rs").write_text(
+                "mod child;\npub(crate) use child::Helper;\npub struct Parent;\n",
+                encoding="utf-8",
+            )
+            (src / "parent" / "child.rs").write_text(
+                "use super::Parent;\npub struct Helper;\n", encoding="utf-8"
+            )
+            self.assertEqual(
+                find_module_cycles(root, ["c"], include_parent_child=True),
+                {"c": [["parent", "parent::child"]]},
+            )
+            self.assertEqual(find_module_cycles(root, ["c"]), {})
+
+            # `pub(super) use child::...` triggers a cycle when enabled.
+            (src / "parent.rs").write_text(
+                "mod child;\npub(super) use child::Helper;\npub struct Parent;\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                find_module_cycles(root, ["c"], include_parent_child=True),
+                {"c": [["parent", "parent::child"]]},
+            )
+
+            # Private bare child-module import (`use child::...`) triggers a cycle when enabled.
+            (src / "parent.rs").write_text(
+                "mod child;\nuse child::Helper;\npub struct Parent;\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                find_module_cycles(root, ["c"], include_parent_child=True),
+                {"c": [["parent", "parent::child"]]},
+            )
+
+            # Private `use self::child::...` import triggers a cycle when enabled.
+            (src / "parent.rs").write_text(
+                "mod child;\nuse self::child::Helper;\npub struct Parent;\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                find_module_cycles(root, ["c"], include_parent_child=True),
+                {"c": [["parent", "parent::child"]]},
+            )
+
+            # Pure `pub use self::child::...` facade re-export stays acyclic.
+            (src / "parent.rs").write_text(
+                "mod child;\npub use self::child::Helper;\npub struct Parent;\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(find_module_cycles(root, ["c"], include_parent_child=True), {})
+
+            # `use self::super::...` navigating to a sibling module MUST still detect a real cycle.
+            (src / "sibling.rs").write_text(
+                "use self::super::parent::Parent;\npub struct Sibling;\n",
+                encoding="utf-8",
+            )
+            (src / "lib.rs").write_text("mod parent;\nmod sibling;\n", encoding="utf-8")
+            (src / "parent.rs").write_text(
+                "mod child;\nuse self::super::sibling::Sibling;\npub struct Parent;\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                find_module_cycles(root, ["c"]),
+                {"c": [["parent", "sibling"]]},
+            )
 
 
 if __name__ == "__main__":

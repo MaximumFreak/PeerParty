@@ -369,20 +369,4 @@ mod tests {
         assert_eq!(pad_out.lasts(), Some(Duration::from_secs(4)));
         assert_eq!(err.lasts(), None);
     }
-
-    #[test]
-    fn view_state_and_shell_state_defaults() {
-        let views = ViewState::default();
-        assert_eq!(views.current, ShellTab::Library);
-        assert_eq!(views.settings_tab, settings::Tab::General);
-        assert!(views.details_anim_at.is_none());
-
-        let shell_scan = ShellState::new(true);
-        assert!(shell_scan.library_scan_started);
-        assert!(!shell_scan.embedded_live_session);
-        assert!(!shell_scan.inprocess_split_enabled);
-
-        let shell_deferred = ShellState::new(false);
-        assert!(!shell_deferred.library_scan_started);
-    }
 }

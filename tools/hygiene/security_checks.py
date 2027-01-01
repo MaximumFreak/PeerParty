@@ -172,16 +172,7 @@ def _strip_redact_and_safe_addr_calls(text: str) -> str:
         if not m:
             break
         start = m.start()
-        depth = 0
-        end = len(out)
-        for idx in range(m.end() - 1, len(out)):
-            if out[idx] == "(":
-                depth += 1
-            elif out[idx] == ")":
-                depth -= 1
-                if depth == 0:
-                    end = idx + 1
-                    break
+        _, end = _extract_balanced_call(out, m.end() - 1)
         out = out[:start] + out[end:]
     # Strip safe non-address accessors like peer_addr.port(), peer_addr.is_ipv4().
     out = re.sub(

@@ -1,7 +1,21 @@
 pub(crate) use peerparty_hook_steam::{Typed, client_started, gs, ids, lan, note_call, obj};
 
+use std::sync::OnceLock;
+
+use crate::service_types::{Claim, Front, InviteCarrier, OverlayListener};
 use crate::sys::pe::Export;
 use crate::watch::sdk::Sdk;
+
+static SESSION_MATCHER: OnceLock<fn(peerparty_core::PeerId) -> bool> = OnceLock::new();
+
+/// Registers the cross-SDK session membership predicate wired by the hub composition root.
+pub(crate) fn set_session_matcher(f: fn(peerparty_core::PeerId) -> bool) {
+    if SESSION_MATCHER.set(f).is_err() {
+        crate::log!(
+            "warning: steam::set_session_matcher called more than once; ignoring duplicate"
+        );
+    }
+}
 
 pub(crate) fn attach(sdk: Sdk, exports: &[Export]) -> Typed {
     match sdk {
@@ -20,8 +34,8 @@ pub(crate) fn attach(sdk: Sdk, exports: &[Export]) -> Typed {
 
 /// Steam lobbies and rich presence carry invites; a game in a Demonware session (over
 /// Steam's ids) plays with players its lobbies don't list.
-pub(crate) static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier {
-    front: crate::net::Front::Steam,
+pub(crate) static INVITES: InviteCarrier = InviteCarrier {
+    front: Front::Steam,
     namespaces: &[peerparty_hook_steam::mm::NS],
     current_lobby: peerparty_hook_steam::mm::current_lobby,
     // A game that gives no `connect` but hosts a game server invites to that.
@@ -30,19 +44,16 @@ pub(crate) static INVITES: crate::invite::InviteCarrier = crate::invite::InviteC
             .filter(|c| !c.is_empty())
             .or_else(gs::server_invite)
     },
-    in_our_session: |peer| {
-        crate::demonware::active()
-            && crate::demonware::mm::together(lan::my_steam_id(), lan::steam_id(peer))
-    },
+    in_our_session: |peer| SESSION_MATCHER.get().is_some_and(|f| f(peer)),
     accept_invite: |connect, ns| {
         let server = gs::is_server_invite(connect);
         if ns == Some(peerparty_hook_steam::mm::NS)
             || (server && ns.is_none() && lan::on())
             || (!server && !connect.is_empty() && lan::takes_joins())
         {
-            crate::invite::Claim::Takes
+            Claim::Takes
         } else {
-            crate::invite::Claim::No
+            Claim::No
         }
     },
     join_requests: None,
@@ -50,7 +61,7 @@ pub(crate) static INVITES: crate::invite::InviteCarrier = crate::invite::InviteC
 };
 
 /// The game hears PeerParty's overlay as Steam's (`GameOverlayActivated_t`).
-pub(crate) static OVERLAY: crate::overlay::OverlayListener = crate::overlay::OverlayListener {
+pub(crate) static OVERLAY: OverlayListener = OverlayListener {
     on_overlay_visible: lan::overlay_activated,
 };
 

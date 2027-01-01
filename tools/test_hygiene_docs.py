@@ -474,6 +474,38 @@ class HygieneDocsTests(unittest.TestCase):
                 ],
             )
 
+    def test_check_agents_symbols_rejects_mismatched_crate_parent_child(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            a_dir = root / "crates" / "core" / "base" / "src" / "alpha"
+            b_dir = root / "crates" / "core" / "base" / "src" / "beta"
+            a_dir.mkdir(parents=True)
+            b_dir.mkdir(parents=True)
+            (root / "crates" / "core" / "base" / "Cargo.toml").write_text(
+                '[package]\nname = "peerparty_base"\n', encoding="utf-8"
+            )
+            (a_dir / "mod.rs").write_text("pub struct AlphaItem;\n", encoding="utf-8")
+            (b_dir / "mod.rs").write_text("pub struct BetaItem;\n", encoding="utf-8")
+            (root / "AGENTS.md").write_text(
+                "Valid `peerparty_base::alpha::AlphaItem`.\n"
+                "Crossed `peerparty_base::alpha::BetaItem`.\n"
+                "Inverted `peerparty_base::beta::alpha::AlphaItem`.\n",
+                encoding="utf-8",
+            )
+            (root / "crates" / "core" / "base" / "AGENTS.md").write_text(
+                "Valid `crate::beta::BetaItem`.\nCrossed `crate::beta::AlphaItem`.\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_agents_symbols(root, ["crates/core/base"])
+            self.assertEqual(
+                errs,
+                [
+                    "AGENTS.md:2: stale or unknown symbol `peerparty_base::alpha::BetaItem`",
+                    "AGENTS.md:3: stale or unknown symbol `peerparty_base::beta::alpha::AlphaItem`",
+                    "crates/core/base/AGENTS.md:2: stale or unknown symbol `crate::beta::AlphaItem`",
+                ],
+            )
+
     def test_check_doc_index_completeness_passes_when_all_indexed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -535,6 +567,119 @@ class HygieneDocsTests(unittest.TestCase):
                     "docs/adr/README.md: missing ADR index for docs/adr/*.md",
                 ],
             )
+
+    def test_check_stale_doc_launcher_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "docs" / "adr").mkdir(parents=True)
+            (root / "README.md").write_text(
+                "See `launcher/src/main.rs` for the entry point.\n", encoding="utf-8"
+            )
+            (root / "docs" / "guide.md").write_text(
+                "Edit launcher_core/src/lib.rs instead of launcher/shell prose.\n",
+                encoding="utf-8",
+            )
+            (root / "CHANGELOG.md").write_text(
+                "Moved launcher/src/main.rs to crates/app/app/src/main.rs.\n", encoding="utf-8"
+            )
+            (root / "docs" / "adr" / "0001-test.md").write_text(
+                "Historically lived in launcher/src/.\n", encoding="utf-8"
+            )
+            errs = hc.check_stale_doc_launcher_paths(root, members=[])
+            self.assertEqual(len(errs), 2)
+            self.assertTrue(any("README.md:1:" in e and "launcher/src/" in e for e in errs))
+            self.assertTrue(
+                any("docs/guide.md:1:" in e and "launcher_core/src/" in e for e in errs)
+            )
+
+    def test_check_agents_crate_count_skips_fenced_code_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/a"]\n', encoding="utf-8"
+            )
+            (root / "crates" / "a" / "src").mkdir(parents=True)
+            (root / "crates" / "a" / "Cargo.toml").write_text(
+                '[package]\nname = "a"\nversion = "0.1.0"\n', encoding="utf-8"
+            )
+            (root / "AGENTS.md").write_text(
+                "Workspace has 1 crates.\n```text\nExample output: 99 crates\n```\n",
+                encoding="utf-8",
+            )
+            from hygiene.agents_checks import check_agents_crate_count
+
+            self.assertEqual(check_agents_crate_count(root), [])
+
+    def test_check_agents_crate_count_ignores_tier_subset_prose(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/a"]\n', encoding="utf-8"
+            )
+            (root / "crates" / "a" / "src").mkdir(parents=True)
+            (root / "crates" / "a" / "Cargo.toml").write_text(
+                '[package]\nname = "a"\nversion = "0.1.0"\n', encoding="utf-8"
+            )
+            (root / "AGENTS.md").write_text(
+                "The workspace has 1 crates.\nIncludes 3 Tier 3 crates and 2 Tier 2b crates.\n",
+                encoding="utf-8",
+            )
+            from hygiene.agents_checks import check_agents_crate_count
+
+            self.assertEqual(check_agents_crate_count(root), [])
+
+    def test_check_agents_verify_flags(self) -> None:
+        from hygiene.agents_checks import check_agents_verify_flags
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tools" / "verify").mkdir(parents=True)
+            (root / "tools" / "verify" / "__init__.py").write_text(
+                'parser.add_argument("--all", action="store_true")\n'
+                'parser.add_argument("--dry-run", action="store_true")\n',
+                encoding="utf-8",
+            )
+            (root / "CONTRIBUTING.md").write_text(
+                "## Development & Verification\n\n"
+                "- `--all`: full workspace.\n"
+                "- `--stale`: removed flag.\n\n"
+                "## Next\n",
+                encoding="utf-8",
+            )
+            errs = check_agents_verify_flags(root)
+            self.assertEqual(
+                errs,
+                [
+                    "CONTRIBUTING.md: missing verify.py flag(s): --dry-run",
+                    "CONTRIBUTING.md: stale/unknown verify.py flag(s): --stale",
+                ],
+            )
+
+    def test_iter_doc_commands_joins_multiline_fenced_continuations(self) -> None:
+        from hygiene.agents_checks import _iter_doc_commands
+
+        text = (
+            "Run `inline cmd` here.\n"
+            "```sh\n"
+            "cargo clippy \\\n"
+            "  --all-targets \\\n"
+            "  -- -D warnings -D dead_code -D unused_imports\n"
+            "single line\n"
+            "trailing \\\n"
+            "```\n"
+            "```sh\n"
+            "eof \\\n"
+        )
+        self.assertEqual(
+            _iter_doc_commands(text),
+            [
+                (1, "inline cmd"),
+                (3, "cargo clippy --all-targets -- -D warnings -D dead_code -D unused_imports"),
+                (6, "single line"),
+                (7, "trailing"),
+                (10, "eof"),
+            ],
+        )
 
 
 if __name__ == "__main__":

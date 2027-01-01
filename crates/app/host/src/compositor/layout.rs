@@ -1,0 +1,468 @@
+use peerparty_gfx::geometry::{CYCLE, CYCLE_3, CYCLE_3_MULTI, CYCLE_MULTI, HIDDEN};
+use peerparty_protocol::session::{LayoutPreset, PaneRect, PaneSlot};
+use peerparty_rt::display::MonitorBounds;
+
+use super::surface::{CompositorOutput, MonitorSyncContext};
+use super::types::CompositorWindow;
+use crate::instance::InstanceConn;
+
+impl CompositorWindow {
+    /// True when monitor `m` is currently mirroring another monitor's live panes
+    /// inside its zoomed-out stage viewport.
+    pub(super) fn is_previewing_other_monitor(&self, m: usize) -> bool {
+        self.stage_host_monitor == Some(m) && self.stage_monitor.is_some_and(|sm| sm != m)
+    }
+
+    /// Which monitor's panes are currently displayed on output `m` (either `m` itself,
+    /// or `stage_monitor` when `m` is hosting a cross-monitor stage preview).
+    pub(super) fn stage_target_monitor(&self, m: usize) -> usize {
+        if self.is_previewing_other_monitor(m) {
+            self.stage_monitor.unwrap_or(m)
+        } else {
+            m
+        }
+    }
+
+    /// If another monitor `hm != mon` is currently mirroring `mon` in its live stage,
+    /// returns `Some(hm)`.
+    pub(super) fn preview_host_for(&self, mon: usize) -> Option<usize> {
+        let hm = self.stage_host_monitor?;
+        (hm != mon && self.stage_monitor == Some(mon)).then_some(hm)
+    }
+
+    /// Returns the monitor index currently hosting the staging surface, if any.
+    #[cfg(test)]
+    pub fn stage_monitor(&self) -> Option<usize> {
+        self.stage_monitor
+    }
+
+    /// Pins (or unpins) the monitor currently hosting `ShellUi` so moving its last pane
+    /// away in Layout Studio never closes the active Shell window and traps input.
+    pub fn set_shell_host_monitor(&mut self, monitor: Option<usize>) {
+        let next = monitor.filter(|&m| m < self.monitors.len());
+        if self.shell_host_monitor != next {
+            self.shell_host_monitor = next;
+            self.sync_outputs();
+        }
+    }
+
+    /// Returns the active split-screen layout preset.
+    pub fn layout(&self) -> &LayoutPreset {
+        &self.layout
+    }
+
+    /// Anchor (primary) monitor bounds.
+    pub fn bounds(&self) -> MonitorBounds {
+        self.monitors.first().copied().unwrap_or(MonitorBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            dpi: 96,
+        })
+    }
+
+    /// All monitors known to this session (`monitors[0]` is the anchor monitor).
+    pub fn monitors(&self) -> &[MonitorBounds] {
+        &self.monitors
+    }
+
+    /// Bounds of monitor `m` (clamped to `monitors[0]` if out of range).
+    pub fn monitor_bounds(&self, m: usize) -> MonitorBounds {
+        self.monitors
+            .get(m)
+            .or_else(|| self.monitors.first())
+            .copied()
+            .unwrap_or(MonitorBounds {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                dpi: 96,
+            })
+    }
+
+    /// 0-based monitor index hosting copy `i`.
+    pub fn pane_monitor(&self, i: usize) -> usize {
+        self.slots.get(i).map_or(0, |s| {
+            usize::from(s.monitor).min(self.monitors.len().saturating_sub(1))
+        })
+    }
+
+    /// Bounds of the monitor hosting copy `i`.
+    pub fn pane_bounds(&self, i: usize) -> MonitorBounds {
+        self.monitor_bounds(self.pane_monitor(i))
+    }
+
+    /// Refresh rate (Hz) of monitor `mon` (clamped to `30..=360`).
+    pub fn monitor_refresh_hz(&self, mon: usize) -> u32 {
+        self.monitor_refresh_hz
+            .get(mon)
+            .copied()
+            .or_else(|| self.monitor_refresh_hz.first().copied())
+            .unwrap_or(60)
+            .clamp(30, 360)
+    }
+
+    /// Refresh rate (Hz) of the monitor hosting copy `i`.
+    pub fn pane_refresh_hz(&self, i: usize) -> u32 {
+        self.monitor_refresh_hz(self.pane_monitor(i))
+    }
+
+    /// Each copy's pane in its hosting monitor's client area (what the games are told the size of).
+    pub fn panes(&self) -> &[PaneRect] {
+        &self.panes
+    }
+
+    /// Each copy's normalized slot (fit, virtual aspect, monitor, Z-order).
+    pub fn slots(&self) -> &[PaneSlot] {
+        &self.slots
+    }
+
+    /// Unscaled aspect-fitted virtual size `(width, height)` for copy `i` before applying
+    /// `render_scale`.
+    pub(super) fn unscaled_virtual_size(&self, i: usize) -> Option<(u32, u32)> {
+        let pane = self.told_panes().get(i).copied()?;
+        let mb = self.pane_bounds(i);
+        let slot = self
+            .slots
+            .get(i)
+            .copied()
+            .unwrap_or_else(|| PaneSlot::new(peerparty_protocol::session::NormRect::FULL));
+        Some(if self.zoomed && i == self.focus {
+            if slot.is_quarter_turn() {
+                (pane.height, pane.width)
+            } else {
+                (pane.width, pane.height)
+            }
+        } else if slot.is_quarter_turn() {
+            slot.virtual_size_for(pane.width, pane.height, mb.width, mb.height)
+        } else {
+            slot.aspect.size_for(pane, slot.fit, mb.width, mb.height)
+        })
+    }
+
+    /// The virtual render size `(width, height)` copy `i` is told for its pane (swapping
+    /// dimensions when rotated 90°/270°, and applying `render_scale` when below 100%).
+    pub fn virtual_size(&self, i: usize) -> Option<(u32, u32)> {
+        let (w, h) = self.unscaled_virtual_size(i)?;
+        let raw = self
+            .pane_render_scale_override(i)
+            .unwrap_or(self.render_scale);
+        Some(peerparty_protocol::session::scale_dimensions_for(
+            w, h, raw, self.count,
+        ))
+    }
+
+    /// Pane `i` on the virtual desktop, as its copy is told it (`told_panes`).
+    pub fn screen_pane(&self, i: usize) -> Option<PaneRect> {
+        let mb = self.pane_bounds(i);
+        self.told_panes().get(i).map(|p| PaneRect {
+            x: p.x.saturating_add(mb.x),
+            y: p.y.saturating_add(mb.y),
+            ..*p
+        })
+    }
+
+    /// The pane each copy is told (its window and resolution follow it): its layout pane
+    /// in its hosting monitor's coordinates, or zoomed, the whole hosting monitor for the
+    /// focused one.
+    pub fn told_panes(&self) -> Vec<PaneRect> {
+        let mut panes = self.panes.clone();
+        if self.zoomed
+            && let Some(p) = panes.get_mut(self.focus)
+        {
+            let mb = self.pane_bounds(self.focus);
+            *p = PaneRect {
+                x: 0,
+                y: 0,
+                width: mb.width,
+                height: mb.height,
+            };
+        }
+        panes
+    }
+
+    /// Where each copy is shown in its hosting monitor's client area: its pane, or zoomed,
+    /// the focused one on its whole monitor and every other copy hidden.
+    pub fn display_panes(&self) -> Vec<PaneRect> {
+        if !self.zoomed {
+            return self.panes.clone();
+        }
+        let mb = self.pane_bounds(self.focus);
+        let whole = PaneRect {
+            x: 0,
+            y: 0,
+            width: mb.width,
+            height: mb.height,
+        };
+        (0..self.panes.len())
+            .map(|i| if i == self.focus { whole } else { HIDDEN })
+            .collect()
+    }
+
+    /// Single-pane equivalent of `display_panes().get(i).copied()` without allocating.
+    pub(super) fn display_pane(&self, i: usize) -> Option<PaneRect> {
+        if !self.zoomed {
+            return self.panes.get(i).copied();
+        }
+        if i >= self.panes.len() {
+            return None;
+        }
+        if i == self.focus {
+            let mb = self.pane_bounds(self.focus);
+            Some(PaneRect {
+                x: 0,
+                y: 0,
+                width: mb.width,
+                height: mb.height,
+            })
+        } else {
+            Some(HIDDEN)
+        }
+    }
+
+    /// Index of the currently focused pane.
+    pub fn focused(&self) -> usize {
+        self.focus
+    }
+
+    /// Whether the focused pane is currently zoomed to fill its monitor.
+    pub fn zoomed(&self) -> bool {
+        self.zoomed
+    }
+
+    /// The pane under client point `(x, y)` on `monitor` (highest Z-order wins for
+    /// overlapping Picture-in-Picture panes).
+    pub fn pane_at_on(&self, monitor: usize, x: i32, y: i32) -> Option<usize> {
+        let inside = |p: &PaneRect| {
+            x >= p.x
+                && y >= p.y
+                && i64::from(x) < i64::from(p.x) + i64::from(p.width)
+                && i64::from(y) < i64::from(p.y) + i64::from(p.height)
+        };
+        let panes = self.display_panes();
+        (0..panes.len())
+            .filter(|&i| self.pane_monitor(i) == monitor && panes.get(i).is_some_and(inside))
+            .max_by_key(|&i| (self.slots.get(i).map_or(0, |s| s.z), i))
+    }
+
+    pub(crate) fn enforce_single_companion_pane(
+        slots: &mut [PaneSlot],
+        cm: usize,
+        mon_count: usize,
+    ) -> bool {
+        if mon_count < 2 || cm >= mon_count {
+            return false;
+        }
+        let on_cm: Vec<usize> = slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| (usize::from(s.monitor).min(mon_count - 1) == cm).then_some(i))
+            .collect();
+        if on_cm.len() <= 1 {
+            return false;
+        }
+        for extra in on_cm.into_iter().skip(1) {
+            let dest = (0..mon_count)
+                .filter(|&m| m != cm)
+                .min_by_key(|&m| {
+                    slots
+                        .iter()
+                        .filter(|s| usize::from(s.monitor).min(mon_count - 1) == m)
+                        .count()
+                })
+                .unwrap_or(0);
+            peerparty_layout::move_pane_to_monitor(slots, extra, dest, mon_count);
+        }
+        true
+    }
+
+    /// The pane under a point of monitor 0's client area.
+    pub fn pane_at(&self, x: i32, y: i32) -> Option<usize> {
+        self.pane_at_on(0, x, y)
+    }
+
+    pub(super) fn recompute(&mut self) {
+        self.slots = self.layout.to_slots_for(self.count, self.monitors.len());
+        if let Some(cm) = self.companion_monitor
+            && Self::enforce_single_companion_pane(&mut self.slots, cm, self.monitors.len())
+            && matches!(self.layout, LayoutPreset::Slots(_))
+        {
+            // Keep `LayoutPreset::Slots` in sync with post-eviction monitor assignments so
+            // `detach_companion_monitor()` and display hotplug never act on stale `cm` entries.
+            self.layout = LayoutPreset::Slots(self.slots.clone());
+        }
+        self.panes = match &self.layout {
+            LayoutPreset::Custom(_) => {
+                let mon0 = self.bounds();
+                self.layout
+                    .compute_panes(mon0.width, mon0.height, self.count)
+            }
+            _ => self
+                .slots
+                .iter()
+                .map(|s| {
+                    let mb = self.monitor_bounds(usize::from(s.monitor));
+                    s.rect.to_pane_rect(mb.width, mb.height)
+                })
+                .collect(),
+        };
+        self.focus = self.focus.min(self.panes.len().saturating_sub(1));
+    }
+
+    /// Live preview during interactive drag in Layout Studio: updates every GPU
+    /// compositor output's displayed rectangles, crop UVs, and Z-order immediately at
+    /// 60+ fps without telling the game processes to rebuild swap chains mid-drag.
+    pub fn preview_slots(&mut self, slots: Vec<PaneSlot>, instances: &[InstanceConn]) {
+        self.zoomed = false;
+        self.layout = LayoutPreset::Slots(slots);
+        self.recompute();
+        self.sync_outputs();
+        let shown = self.display_panes();
+        let pane_mons: Vec<usize> = (0..shown.len().max(instances.len()))
+            .map(|i| self.pane_monitor(i))
+            .collect();
+        let ctx = MonitorSyncContext {
+            instances,
+            target_mons: &pane_mons,
+            layout_sizes: &[],
+            shown: &shown,
+            slots: &self.slots,
+            cached_panes: &self.cached_panes,
+        };
+        for m in 0..self.outputs.len() {
+            let target_m = self.stage_target_monitor(m);
+            let Some(w) = self.outputs.get_mut(m).and_then(Option::as_mut) else {
+                continue;
+            };
+            w.preview_monitor_panes(m, target_m, &self.pane_owner, &ctx);
+        }
+    }
+
+    /// Another layout, now.
+    pub fn set_layout(&mut self, layout: LayoutPreset) {
+        self.layout = layout;
+        self.recompute();
+        self.sync_outputs();
+    }
+
+    /// The next preset: side by side, one above the other, quarters, and when 2+ monitors
+    /// are connected, across monitors too.
+    pub fn cycle_layout(&mut self) -> &LayoutPreset {
+        let multi = self.monitors.len() >= 2;
+        let list: &[LayoutPreset] = match (self.count == 3, multi) {
+            (true, true) => &CYCLE_3_MULTI,
+            (true, false) => &CYCLE_3,
+            (false, true) => &CYCLE_MULTI,
+            (false, false) => &CYCLE,
+        };
+        let next = list
+            .iter()
+            .position(|l| *l == self.layout)
+            .map_or(0, |i| (i + 1) % list.len());
+        if let Some(preset) = list.get(next) {
+            self.set_layout(preset.clone());
+        }
+        &self.layout
+    }
+
+    /// The focus goes to pane `i`; false for a pane there isn't.
+    pub fn focus_pane(&mut self, i: usize) -> bool {
+        if i >= self.panes.len() {
+            return false;
+        }
+        self.focus = i;
+        true
+    }
+
+    /// The focused copy on the whole window, or back to the layout.
+    pub fn set_zoomed(&mut self, on: bool) {
+        self.zoomed = on;
+    }
+
+    /// The anchor window moved, was resized or went to another monitor.
+    pub fn set_bounds(&mut self, bounds: MonitorBounds) {
+        if let Some(mon0) = self.monitors.first_mut()
+            && bounds != *mon0
+        {
+            *mon0 = bounds;
+            self.recompute();
+        }
+    }
+
+    /// A copy more or fewer.
+    pub fn set_count(&mut self, count: usize) {
+        self.count = count;
+        self.recompute();
+        self.sync_outputs();
+    }
+
+    /// Primary output window handle (0: none).
+    pub fn hwnd(&self) -> u64 {
+        self.outputs
+            .first()
+            .and_then(Option::as_ref)
+            .map_or(0, CompositorOutput::window_handle)
+    }
+
+    /// Output window handle for monitor `m` (falling back to primary output).
+    pub fn hwnd_for_monitor(&self, m: usize) -> u64 {
+        self.outputs
+            .get(m)
+            .and_then(Option::as_ref)
+            .map(CompositorOutput::window_handle)
+            .unwrap_or_else(|| self.hwnd())
+    }
+
+    /// Output window handle hosting copy `i` (falling back to primary output).
+    pub fn hwnd_for_pane(&self, i: usize) -> u64 {
+        self.hwnd_for_monitor(self.pane_monitor(i))
+    }
+
+    /// Game window HWND currently adopted into pane `i` (if any).
+    pub fn source_hwnd(&self, i: usize) -> Option<isize> {
+        let m = self.pane_monitor(i);
+        if let Some(h) = self
+            .outputs
+            .get(m)
+            .and_then(Option::as_ref)
+            .and_then(|w| w.source_hwnd(i))
+        {
+            return Some(h);
+        }
+        self.outputs.iter().flatten().find_map(|w| w.source_hwnd(i))
+    }
+}
+
+#[cfg(unix)]
+impl CompositorWindow {
+    /// Returns whether monitor `m`'s DPI was resolved from a verified per-output source
+    /// (Wayland `wp_fractional_scale_v1`/`zxdg_output_v1`, KDE `QT_SCREEN_SCALE_FACTORS`/
+    /// `kwinoutputconfig.json`, or `XRRGetCrtcTransform`) rather than global `Xft.dpi`.
+    pub fn monitor_has_per_output_dpi(&self, m: usize) -> bool {
+        self.last_enumerated_names
+            .get(m)
+            .and_then(|n| n.as_deref())
+            .is_some_and(peerparty_rt::linux_display::output_has_per_output_dpi)
+    }
+
+    /// Returns live per-surface Wayland fractional scale (`wp_fractional_scale_v1`) when
+    /// monitor `m`'s output window is running natively on Wayland.
+    pub fn monitor_live_scale(&self, m: usize) -> Option<f32> {
+        self.outputs
+            .get(m)
+            .and_then(Option::as_ref)
+            .and_then(|w| w.raw().live_scale())
+    }
+
+    /// Stable OS connector/device name for monitor `m` (e.g. `eDP-1`, `HDMI-A-1`).
+    pub fn monitor_name(&self, m: usize) -> Option<&str> {
+        self.last_enumerated_names.get(m).and_then(|n| n.as_deref())
+    }
+
+    /// Stable OS connector/device name for the monitor hosting copy `i`.
+    pub fn pane_monitor_name(&self, i: usize) -> Option<&str> {
+        self.monitor_name(self.pane_monitor(i))
+    }
+}

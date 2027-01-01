@@ -22,10 +22,11 @@ use super::types::{
     TransportHandle, WireFrame, caps_body, datagram, encode_unreliable_chan, set_seq,
 };
 use super::{
-    Config, Dialing, DialingGuard, HANDSHAKE_TIMEOUT, LAN_UPGRADE_EVERY, SEND_QUEUE_MAX, Sink,
-    Upgrades, WaitingGuard, start, subnet_broadcasts, unreliable_datagram,
+    Config, Dialing, DialingGuard, HANDSHAKE_TIMEOUT, LAN_UPGRADE_EVERY, Sink, Upgrades,
+    WaitingGuard, start, subnet_broadcasts,
 };
 use crate::id::PeerId;
+use crate::inet::dgram_wire::{SEND_QUEUE_MAX, unreliable_datagram};
 use crate::sync::Mutex;
 use crate::sys::keepalive;
 use crate::wire::{MAX_FRAME, Msg};
@@ -153,6 +154,7 @@ fn a_peer_that_stops_reading_is_cut() {
         initiator: PeerId::random(),
         addr: a.peer_addr().unwrap(),
         key: [0; 32],
+        game: String::new(),
         nonces: ([0; 16], [0; 16]),
         tx: Mutex::new(Some(tx)),
         stream: TransportHandle::Tcp(a),
@@ -540,6 +542,7 @@ fn direct_tunnel_ignores_os_udp_datagrams() {
         initiator: me,
         addr,
         key: [0; 32],
+        game: String::new(),
         nonces: ([0; 16], [0; 16]),
         tx: Mutex::new(Some(tx)),
         stream: TransportHandle::Tcp(a),
@@ -757,4 +760,76 @@ fn wanted_nat_churn_backoff_and_immediate_retry_after_expiry() {
     assert_eq!(upgrades.tries.load(Ordering::Relaxed), 2);
     assert_eq!(upgrades.last.lock().len(), 513);
     assert!(!super::wanted(peer, &cfg, &sink, &upgrades));
+}
+
+#[cfg(not(miri))]
+#[test]
+fn ping_does_not_overwrite_established_epoch_once_udp_ok() {
+    struct NoopSink;
+    impl Sink for NoopSink {
+        fn connected(&self, _: &Arc<Conn>, _: String) -> bool {
+            true
+        }
+        fn message(&self, _: &Arc<Conn>, _: Msg, _: bool) {}
+        fn disconnected(&self, _: &Arc<Conn>) {}
+        fn knows(&self, _: PeerId) -> bool {
+            true
+        }
+        fn upgradable(&self, _: PeerId) -> bool {
+            false
+        }
+        fn conn(&self, _: PeerId) -> Option<Arc<Conn>> {
+            None
+        }
+        fn other_version(&self, _: PeerId, _: u16) {}
+        fn log(&self, _: &str) {}
+    }
+
+    let (conn, _rx, _queued) = Conn::test_with_channel(PeerId([1; 16]), PeerId([2; 16]));
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let sink: Arc<dyn Sink> = Arc::new(NoopSink);
+    let body_initial = caps_body(0x1111, None);
+    let body_spoof = caps_body(0x9999, None);
+
+    // Before `udp_ok`, pings establish the peer's epoch.
+    handle_datagram(
+        super::datagram::IncomingDgram {
+            kind: DGRAM_PING,
+            peer: conn.peer,
+            body: &body_initial,
+            from: None,
+            elsewhere: false,
+        },
+        &conn,
+        &sock,
+        &sink,
+    );
+    assert_eq!(conn.seq_in.lock().epoch(), Some(0x1111));
+
+    // Once `udp_ok` is true and an epoch is established, an unauthenticated
+    // `DGRAM_PING` must not overwrite `conn.seq_in.epoch`.
+    conn.udp_ok.store(true, Ordering::Release);
+    handle_datagram(
+        super::datagram::IncomingDgram {
+            kind: DGRAM_PING,
+            peer: conn.peer,
+            body: &body_spoof,
+            from: None,
+            elsewhere: false,
+        },
+        &conn,
+        &sock,
+        &sink,
+    );
+    assert_eq!(conn.seq_in.lock().epoch(), Some(0x1111));
+}
+
+#[cfg(not(miri))]
+#[test]
+fn public_conn_send_queue_max_scales_with_frame_max() {
+    let (conn, _rx, _queued) = Conn::test_with_channel(PeerId([3; 16]), PeerId([4; 16]));
+    assert_eq!(conn.send_queue_max(), 4 * MAX_FRAME);
+    conn.scrub_as(Ipv4Addr::LOCALHOST, |_, _| None);
+    assert_eq!(conn.frame_max(), PUBLIC_FRAME_MAX);
+    assert_eq!(conn.send_queue_max(), 4 * PUBLIC_FRAME_MAX);
 }

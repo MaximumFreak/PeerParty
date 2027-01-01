@@ -42,27 +42,29 @@ pub(super) fn should_replace_adapter(
     }
 }
 
-pub(super) fn query_primary_adapter_desc() -> Option<((u32, i32), String, u32)> {
+/// Iterates DXGI adapters (`0..8`) via `CreateDXGIFactory1` / `EnumAdapters1`, invoking
+/// `visit(idx, adapter, desc)` for each enumerated adapter until `visit` returns `true`
+/// or enumeration ends. Releases each adapter and the factory automatically.
+fn for_each_dxgi_adapter(mut visit: impl FnMut(u32, usize, Option<&DxgiAdapterDesc1>) -> bool) {
     use peerparty_rt::os::windows::{Guid, com_release as release};
-    const DXGI_ADAPTER_FLAG_SOFTWARE: u32 = 2;
 
     type CreateFactory1 = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
-    let p = system_proc_pub("dxgi.dll", c"CreateDXGIFactory1")?;
+    let Some(p) = system_proc_pub("dxgi.dll", c"CreateDXGIFactory1") else {
+        return;
+    };
     // SAFETY: `CreateDXGIFactory1` in dxgi.dll matches `CreateFactory1`.
     let create: CreateFactory1 = unsafe { std::mem::transmute(p) };
     let mut factory = 0usize;
     // SAFETY: `IID_IDXGIFACTORY1` is a valid static GUID and `factory` is a writable out-pointer.
     let hr = unsafe { create(&IID_IDXGIFACTORY1, &mut factory) };
     if hr < 0 || factory == 0 {
-        return None;
+        return;
     }
     // SAFETY: `factory` is a live `IDXGIFactory1` COM object whose first field is its vtable pointer.
     let vt_f = unsafe { *(factory as *const *const usize) };
     // SAFETY: `IDXGIFactory1::EnumAdapters1` is vtable slot 12.
     let enum_adapters1: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
         unsafe { std::mem::transmute(*vt_f.add(12)) };
-    type BestAdapter = (((u32, i32), String, u32), bool);
-    let mut best: Option<BestAdapter> = None;
     for idx in 0..8u32 {
         let mut adapter = 0usize;
         // SAFETY: `factory` is live and `adapter` is a writable out-pointer.
@@ -79,7 +81,23 @@ pub(super) fn query_primary_adapter_desc() -> Option<((u32, i32), String, u32)> 
         let mut desc: DxgiAdapterDesc1 = unsafe { std::mem::zeroed() };
         // SAFETY: `adapter` is live and `desc` is a valid writable `DxgiAdapterDesc1`.
         let desc_hr = unsafe { get_desc1(adapter, &mut desc) };
-        if desc_hr >= 0 {
+        let stop = visit(idx, adapter, (desc_hr >= 0).then_some(&desc));
+        // SAFETY: `adapter` is a non-null owned `IDXGIAdapter1` returned by `EnumAdapters1` above.
+        unsafe { release(adapter) };
+        if stop {
+            break;
+        }
+    }
+    // SAFETY: `factory` is a non-null owned `IDXGIFactory1` returned by `CreateDXGIFactory1` above.
+    unsafe { release(factory) };
+}
+
+pub(super) fn query_primary_adapter_desc() -> Option<((u32, i32), String, u32)> {
+    const DXGI_ADAPTER_FLAG_SOFTWARE: u32 = 2;
+    type BestAdapter = (((u32, i32), String, u32), bool);
+    let mut best: Option<BestAdapter> = None;
+    for_each_dxgi_adapter(|_idx, _adapter, desc| {
+        if let Some(desc) = desc {
             let is_sw = desc.flags & DXGI_ADAPTER_FLAG_SOFTWARE != 0;
             let end = desc
                 .description
@@ -96,11 +114,8 @@ pub(super) fn query_primary_adapter_desc() -> Option<((u32, i32), String, u32)> 
                 best = Some((cand, is_sw));
             }
         }
-        // SAFETY: `adapter` is a non-null owned `IDXGIAdapter1` returned by `EnumAdapters1` above.
-        unsafe { release(adapter) };
-    }
-    // SAFETY: `factory` is a non-null owned `IDXGIFactory1` returned by `CreateDXGIFactory1` above.
-    unsafe { release(factory) };
+        false
+    });
     best.map(|(b, _)| b)
 }
 
@@ -151,63 +166,24 @@ fn query_adapter_vram(adapter: usize) -> (u32, u32) {
 }
 
 pub(super) fn query_dxgi_vram_fallback(target_luid: (u32, i32)) -> (u32, u32) {
-    use peerparty_rt::os::windows::{Guid, com_release as release};
-
-    type CreateFactory1 = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
-    let Some(p) = system_proc_pub("dxgi.dll", c"CreateDXGIFactory1") else {
-        return (0, 0);
-    };
-    // SAFETY: `CreateDXGIFactory1` in dxgi.dll matches `CreateFactory1`.
-    let create: CreateFactory1 = unsafe { std::mem::transmute(p) };
-    let mut factory = 0usize;
-    // SAFETY: `IID_IDXGIFACTORY1` is a valid static GUID and `factory` is a writable out-pointer.
-    let hr = unsafe { create(&IID_IDXGIFACTORY1, &mut factory) };
-    if hr < 0 || factory == 0 {
-        return (0, 0);
-    }
-    // SAFETY: `factory` is a live `IDXGIFactory1` COM object with a valid vtable pointer.
-    let vt_f = unsafe { *(factory as *const *const usize) };
-    // SAFETY: `IDXGIFactory1::EnumAdapters1` is vtable slot 12.
-    let enum_adapters1: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
-        unsafe { std::mem::transmute(*vt_f.add(12)) };
     let mut fallback = None;
     let mut out = (0u32, 0u32);
-    for idx in 0..8u32 {
-        let mut adapter = 0usize;
-        // SAFETY: `factory` is live and `adapter` is a writable out-pointer.
-        let enum_hr = unsafe { enum_adapters1(factory, idx, &mut adapter) };
-        if enum_hr < 0 || adapter == 0 {
-            break;
-        }
+    for_each_dxgi_adapter(|idx, adapter, desc| {
         if target_luid == (0, 0) {
             out = query_adapter_vram(adapter);
-            // SAFETY: `adapter` is a non-null owned `IDXGIAdapter1` returned by `EnumAdapters1` above.
-            unsafe { release(adapter) };
-            break;
+            return true;
         }
-        // SAFETY: `adapter` is a live `IDXGIAdapter1` COM object with a valid vtable pointer.
-        let vt_a = unsafe { *(adapter as *const *const usize) };
-        // SAFETY: `IDXGIAdapter1::GetDesc1` is vtable slot 10.
-        let get_desc1: unsafe extern "system" fn(usize, *mut DxgiAdapterDesc1) -> i32 =
-            unsafe { std::mem::transmute(*vt_a.add(10)) };
-        // SAFETY: `DxgiAdapterDesc1` is a plain C struct for which zero-initialization is valid.
-        let mut desc: DxgiAdapterDesc1 = unsafe { std::mem::zeroed() };
-        // SAFETY: `adapter` is live and `desc` is a valid writable `DxgiAdapterDesc1`.
-        let desc_hr = unsafe { get_desc1(adapter, &mut desc) };
-        if desc_hr >= 0 && (desc.luid_low, desc.luid_high) == target_luid {
+        if let Some(desc) = desc
+            && (desc.luid_low, desc.luid_high) == target_luid
+        {
             out = query_adapter_vram(adapter);
-            // SAFETY: `adapter` is a non-null owned `IDXGIAdapter1` returned by `EnumAdapters1` above.
-            unsafe { release(adapter) };
             fallback = None;
-            break;
+            return true;
         }
         if idx == 0 {
             fallback = Some(query_adapter_vram(adapter));
         }
-        // SAFETY: `adapter` is a non-null owned `IDXGIAdapter1` returned by `EnumAdapters1` above.
-        unsafe { release(adapter) };
-    }
-    // SAFETY: `factory` is a non-null owned `IDXGIFactory1` returned by `CreateDXGIFactory1` above.
-    unsafe { release(factory) };
+        false
+    });
     fallback.unwrap_or(out)
 }

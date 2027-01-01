@@ -145,7 +145,7 @@ pub unsafe fn bounded_slice<'a, T>(ptr: *const T, len: usize, max_len: usize) ->
     if len == 0 {
         return Some(&[]);
     }
-    if ptr.is_null() || !ptr.is_aligned() || !check_span::<T>(ptr as usize, len, max_len) {
+    if ptr.is_null() || !ptr.is_aligned() || !check_span::<T>(ptr.addr(), len, max_len) {
         return None;
     }
     // SAFETY: Caller guarantees `ptr` points to `len` initialized valid `T` values for `'a`;
@@ -170,7 +170,7 @@ pub unsafe fn bounded_slice_mut<'a, T>(
     if len == 0 {
         return Some(&mut []);
     }
-    if ptr.is_null() || !ptr.is_aligned() || !check_span::<T>(ptr as usize, len, max_len) {
+    if ptr.is_null() || !ptr.is_aligned() || !check_span::<T>(ptr.addr(), len, max_len) {
         return None;
     }
     // SAFETY: Caller guarantees `ptr` points to `len` exclusively accessible valid `T` values
@@ -222,7 +222,7 @@ pub unsafe fn read_unaligned_vec<T: Copy>(
     if len == 0 {
         return Some(Vec::new());
     }
-    if ptr.is_null() || !check_span::<T>(ptr as usize, len, max_len) {
+    if ptr.is_null() || !check_span::<T>(ptr.addr(), len, max_len) {
         return None;
     }
     let mut out = Vec::with_capacity(len);
@@ -245,7 +245,7 @@ pub unsafe fn copy_from_unaligned<T: Copy>(src: *const T, dst: &mut [T]) -> bool
     if dst.is_empty() {
         return true;
     }
-    if src.is_null() || !check_span::<T>(src as usize, dst.len(), dst.len()) {
+    if src.is_null() || !check_span::<T>(src.addr(), dst.len(), dst.len()) {
         return false;
     }
     for (i, slot) in dst.iter_mut().enumerate() {
@@ -267,7 +267,7 @@ pub unsafe fn bounded_cstr<'a>(ptr: *const c_char, max_bytes: usize) -> Option<&
         return None;
     }
     let p = ptr.cast::<u8>();
-    let limit = (usize::MAX - (p as usize)).min(max_bytes);
+    let limit = (usize::MAX - p.addr()).min(max_bytes);
     for i in 0..limit {
         // SAFETY: Caller guarantees `ptr` is readable up to the first NUL or `max_bytes`.
         let b = unsafe { p.add(i).read() };
@@ -295,7 +295,8 @@ pub unsafe fn read_unaligned_utf16(ptr: *const u16, max_units: usize) -> Option<
     let mut units = Vec::new();
     for i in 0..=max_span {
         let byte_off = i.checked_mul(size_of::<u16>())?;
-        (ptr as usize).checked_add(byte_off + size_of::<u16>())?;
+        ptr.addr()
+            .checked_add(byte_off.checked_add(size_of::<u16>())?)?;
         // SAFETY: Caller guarantees `ptr` is readable up to the terminating NUL or `max_units + 1`.
         let u = unsafe { ptr.add(i).read_unaligned() };
         if u == 0 {
@@ -422,7 +423,7 @@ mod tests {
     #[test]
     fn bounded_slice_mut_handles_null_zero_unaligned_oversized_and_valid() {
         let mut data = [1u32, 2, 3];
-        let mut raw = [0u8; 16];
+        let mut raw = [0u32; 4];
         // SAFETY: Invalid calls return `None` before dereferencing; valid call borrows `data`
         // exclusively within this test.
         unsafe {
@@ -433,7 +434,7 @@ mod tests {
             assert_eq!(bounded_slice_mut::<u32>(std::ptr::null_mut(), 1, 8), None);
             assert_eq!(bounded_slice_mut(data.as_mut_ptr(), 4, 3), None);
 
-            let unaligned = raw.as_mut_ptr().add(1).cast::<u32>();
+            let unaligned = raw.as_mut_ptr().cast::<u8>().add(1).cast::<u32>();
             assert_eq!(bounded_slice_mut(unaligned, 1, 4), None);
 
             let slice = bounded_slice_mut(data.as_mut_ptr(), 3, 3).unwrap();
@@ -567,5 +568,28 @@ mod tests {
         let m = copy_cstr_slice(&mut fixed, "a🎮b");
         assert_eq!(m, 1);
         assert_eq!(&fixed[..2], [b'a', 0]);
+
+        let mut single = [0xEEu8];
+        assert_eq!(copy_cstr_slice(&mut single, "abc"), 0);
+        assert_eq!(single, [0]);
+
+        let mut exact = [0xDDu8; 4];
+        assert_eq!(copy_cstr_slice(&mut exact, "xyz"), 3);
+        assert_eq!(&exact, b"xyz\0");
+    }
+
+    #[test]
+    fn check_span_rejects_overflow_and_address_wraparound() {
+        assert!(check_span::<u32>(0x1000, 0, 0));
+        assert!(check_span::<u32>(0x1000, 4, 4));
+        assert!(!check_span::<u32>(0x1000, 5, 4));
+        assert!(!check_span::<u32>(0x1000, usize::MAX, usize::MAX));
+        assert!(!check_span::<u32>(
+            0x1000,
+            (isize::MAX as usize) / size_of::<u32>() + 1,
+            usize::MAX
+        ));
+        assert!(!check_span::<u8>(usize::MAX - 2, 4, 8));
+        assert!(check_span::<u8>(usize::MAX - 2, 2, 8));
     }
 }

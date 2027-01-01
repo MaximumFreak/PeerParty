@@ -19,7 +19,7 @@ macro_rules! define_base_port {
     ($fn_name:ident) => {
         fn $fn_name(offset: u16) -> u16 {
             // This module's own block of ports, claimed for this process from every other
-            // test on this PC (core/src/test_ports.rs).
+            // test on this PC (crates/core/core/src/test_ports.rs).
             static BASE: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
             assert!(
                 offset < peerparty_core::test_ports::BLOCK,
@@ -82,4 +82,63 @@ pub fn wait_event(
         }
         panic!("timed out; events so far: {seen:#?}")
     })
+}
+
+pub fn public_cfg(
+    name: &str,
+    port: u16,
+    node: Option<std::net::SocketAddr>,
+    peers: Vec<String>,
+) -> inet::Config {
+    let mut c = inet::Config::public(inet::public::PublicCfg::ephemeral(name));
+    c.port = port;
+    c.peers = peers;
+    c.dht = node.is_some();
+    c.bootstrap = node.map(|n| vec![n.to_string()]).unwrap_or_default();
+    c.stun = Vec::new();
+    c.node_cache = None;
+    c.allow_private = true;
+    c
+}
+
+/// Opens channel "game" from `b` to `a` and verifies the initial `"hello"` arrives.
+pub fn open_channel(
+    a: &Lan,
+    ea: &mut Vec<Event>,
+    b: &Lan,
+    eb: &mut Vec<Event>,
+    secs: u64,
+) -> PeerId {
+    assert_eq!(
+        b.send(
+            a.me(),
+            "game",
+            1,
+            b"hello",
+            peerparty_core::SendOpts::RELIABLE,
+        ),
+        SendResult::Held
+    );
+    wait_event(
+        a,
+        ea,
+        secs,
+        |e| {
+            *e == Event::ChanRequest {
+                peer: b.me(),
+                socket: "game".into(),
+            }
+        },
+        false,
+    );
+    a.accept(b.me(), "game");
+    wait_event(a, ea, secs, |e| matches!(e, Event::ChanOpen { .. }), false);
+    wait_event(b, eb, secs, |e| matches!(e, Event::ChanOpen { .. }), false);
+    let p = crate::wait_for(Duration::from_secs(secs), || {
+        a.tick();
+        a.receive(Some(1))
+    })
+    .unwrap_or_else(|| panic!("no hello on channel 1"));
+    assert_eq!(p.data, b"hello");
+    p.peer
 }

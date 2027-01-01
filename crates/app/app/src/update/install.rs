@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering as AtomicOrdering;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use peerparty_rt::t;
 
@@ -136,7 +136,7 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_install_target() -> Result<PathBuf, UpdateError> {
+pub(super) fn linux_install_target() -> Result<PathBuf, UpdateError> {
     if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(appimage));
     }
@@ -144,11 +144,34 @@ fn linux_install_target() -> Result<PathBuf, UpdateError> {
 }
 
 #[cfg(target_os = "linux")]
+pub(super) fn remove_old_file(old: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(old) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn copy_target_no_follow(target: &Path, old: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut src = std::fs::File::open(target)?;
+    let mut dst = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o755)
+        .open(old)?;
+    if let Err(e) = std::io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all()) {
+        let _ = std::fs::remove_file(old);
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
     use std::os::unix::fs::OpenOptionsExt;
-    use std::sync::atomic::AtomicU64;
-
-    static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
     verify(r, file)?;
     let target = linux_install_target()?;
@@ -164,11 +187,7 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
         ))
     };
 
-    let staged = dir.join(format!(
-        ".peerparty-update-{}-{}",
-        std::process::id(),
-        STAGE_SEQ.fetch_add(1, AtomicOrdering::Relaxed)
-    ));
+    let staged = peerparty_rt::store::unique_tmp_path(&target);
     let copy_res = (|| -> std::io::Result<()> {
         let mut src = std::fs::File::open(file)?;
         let mut dst = std::fs::OpenOptions::new()
@@ -189,9 +208,12 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
         return Err(UpdateError(t!("update.err_copy").into()));
     }
     let old = old_path(&target);
-    let _ = std::fs::remove_file(&old);
+    if let Err(e) = remove_old_file(&old) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(cant(e));
+    }
     if let Err(e) =
-        std::fs::hard_link(&target, &old).or_else(|_| std::fs::copy(&target, &old).map(|_| ()))
+        std::fs::hard_link(&target, &old).or_else(|_| copy_target_no_follow(&target, &old))
     {
         let _ = std::fs::remove_file(&staged);
         return Err(cant(e));
@@ -225,21 +247,67 @@ pub(super) fn old_path(exe: &Path) -> PathBuf {
     exe.with_file_name(name)
 }
 
+/// Grace window before deleting a `peerparty-update-*.tmp` file whose PID cannot be
+/// parsed, avoiding races with active downloads from ambiguous or legacy filenames.
+const STAGING_GRACE_WINDOW: Duration = Duration::from_secs(60 * 60);
+
+/// Extracts the owning process ID from a staging filename shaped like
+/// `peerparty-update-<pid>-<gen>.tmp` (matching `update.rs`).
+pub(super) fn staging_pid(name: &str) -> Option<u32> {
+    let rest = name
+        .strip_prefix("peerparty-update-")?
+        .strip_suffix(".tmp")?;
+    let (pid_str, gen_str) = rest.split_once('-')?;
+    if pid_str.is_empty() || gen_str.is_empty() || !gen_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    pid_str.parse::<u32>().ok().filter(|&pid| pid > 0)
+}
+
+fn pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    if pid == std::process::id() {
+        return true;
+    }
+    peerparty_rt::os::process_exe(pid).is_some()
+}
+
+pub(super) fn clean_up_staging_in(dir: &Path, now: SystemTime, is_pid_alive: impl Fn(u32) -> bool) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let s = name.to_string_lossy();
+        if !s.starts_with("peerparty-update-") || !s.ends_with(".tmp") {
+            continue;
+        }
+        let remove = if let Some(pid) = staging_pid(&s) {
+            !is_pid_alive(pid)
+        } else {
+            entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|m| now.duration_since(m).ok())
+                .is_some_and(|age| age >= STAGING_GRACE_WINDOW)
+        };
+        if remove {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// The binary an update replaced: deleted once nothing runs from it (the old window may
 /// still be closing; a game started from it keeps it until the game ends, and then the
 /// next start deletes it).
 pub fn clean_up() {
-    // Sweep any leftover staged update downloads from prior runs.
+    // Sweep any leftover staged update downloads from prior runs without deleting
+    // active staging files belonging to another live instance.
     let data_dir = crate::platform::data_dir();
-    if let Ok(entries) = std::fs::read_dir(&data_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let s = name.to_string_lossy();
-            if s.starts_with("peerparty-update-") && s.ends_with(".tmp") {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
+    clean_up_staging_in(&data_dir, SystemTime::now(), pid_alive);
     #[cfg(target_os = "linux")]
     let Ok(exe) = linux_install_target() else {
         return;

@@ -46,6 +46,9 @@ const WRITE_ACCESS: u32 = 0x2 | 0x4 | 0x1_0000 | 0x0200_0000 | 0x1000_0000 | 0x4
 const ERROR_ACCESS_DENIED: i32 = 5;
 /// `ERROR_GEN_FAILURE`, returned if a detour fires before its trampoline is stored.
 const ERROR_GEN_FAILURE: i32 = 31;
+/// `ERROR_NO_UNICODE_TRANSLATION`, returned when a redirected registry subkey cannot be
+/// represented in the caller's ANSI code page.
+const ERROR_NO_UNICODE_TRANSLATION: i32 = 1113;
 
 /// `h` is a handle to `HKCU\Software` itself (`STATE.software`).
 fn follow(h: isize) {
@@ -195,31 +198,45 @@ impl RegChar for u8 {
     }
 }
 
-/// The routed subkey for a wide or ANSI call: (key, NUL-terminated subkey), or None.
-fn own_reg<C: RegChar>(key: isize, sub: *const C, write: bool) -> Option<(isize, Vec<C>)> {
+/// The routed subkey outcome for a registry call.
+enum OwnReg<C> {
+    Same,
+    To(isize, Vec<C>),
+    Unencodable,
+}
+
+/// The routed subkey for a wide or ANSI call: (key, NUL-terminated subkey), `Same`, or
+/// `Unencodable` if routing matched but the target cannot be encoded in `C`.
+fn own_reg<C: RegChar>(key: isize, sub: *const C, write: bool) -> OwnReg<C> {
     if BUSY.with(|b| b.get()) || (key != HKCU && !followed(key)) {
-        return None;
+        return OwnReg::Same;
     }
-    let st = vfs::state()?;
+    let Some(st) = vfs::state() else {
+        return OwnReg::Same;
+    };
     if st.slot == 0 && !write {
-        return None;
+        return OwnReg::Same;
     }
     BUSY.with(|b| b.set(true));
     let r = std::panic::catch_unwind(|| route(key, &C::read(sub).unwrap_or_default(), write))
         .ok()
         .flatten();
     BUSY.with(|b| b.set(false));
-    let (k, s) = r?;
-    Some((k, C::encode(&s)?))
+    let Some((k, s)) = r else {
+        return OwnReg::Same;
+    };
+    C::encode(&s).map_or(OwnReg::Unencodable, |v| OwnReg::To(k, v))
 }
 
-/// Rebinds `$key` and `$sub` to the player's own (kept alive in `$keep`).
+/// Rebinds `$key` and `$sub` to the player's own (kept alive in `$keep`), or returns
+/// `$unencodable` when a redirected subkey cannot be encoded in the call's width.
 macro_rules! own {
-    ($key:ident, $sub:ident, $write:expr, $keep:ident) => {
+    ($key:ident, $sub:ident, $write:expr, $keep:ident, $unencodable:expr) => {
         let $keep = own_reg($key, $sub, $write);
         let ($key, $sub) = match &$keep {
-            Some((k, v)) => (*k, v.as_ptr()),
-            None => ($key, $sub),
+            OwnReg::To(k, v) => (*k, v.as_ptr()),
+            OwnReg::Same => ($key, $sub),
+            OwnReg::Unencodable => return $unencodable,
         };
     };
 }
@@ -444,9 +461,9 @@ fn open_ex_impl<C: RegChar>(
 ) -> i32 {
     let (k0, s0) = (key, sub);
     let write = sam & WRITE_ACCESS != 0;
-    own!(key, sub, write, keep);
+    own!(key, sub, write, keep, ERROR_NO_UNICODE_TRANSLATION);
     let mut rc = call(key, sub);
-    if keep.is_some()
+    if matches!(keep, OwnReg::To(..))
         && !write
         && !s0.is_null()
         && read_through(k0, &C::read(s0).unwrap_or_default(), rc)
@@ -467,7 +484,7 @@ fn open_write_impl<C: RegChar>(
     call: impl FnOnce(isize, *const C) -> i32,
 ) -> i32 {
     let (k0, s0) = (key, sub);
-    own!(key, sub, true, keep);
+    own!(key, sub, true, keep, ERROR_NO_UNICODE_TRANSLATION);
     let rc = call(key, sub);
     {
         let _err = LastErrorGuard::new();
@@ -488,7 +505,7 @@ fn subkey_write_impl<C: RegChar>(
         }
         return call(key, sub);
     }
-    own!(key, sub, true, keep);
+    own!(key, sub, true, keep, ERROR_NO_UNICODE_TRANSLATION);
     call(key, sub)
 }
 
@@ -502,12 +519,18 @@ fn get_value_impl<C: RegChar>(
         return (call(key, sub), key, None);
     }
     let (k0, s0) = (key, sub);
-    own!(key, sub, false, keep);
+    own!(
+        key,
+        sub,
+        false,
+        keep,
+        (ERROR_NO_UNICODE_TRANSLATION, k0, None)
+    );
     let rc = call(key, sub);
     // RegGetValue returns ERROR_FILE_NOT_FOUND for both a missing subkey and a missing
     // value inside an existing subkey. Only read through when the player does not own
     // the subkey itself, so an absent or deleted value never leaks player 1's value.
-    if keep.is_some() && rc == ERROR_FILE_NOT_FOUND {
+    if matches!(keep, OwnReg::To(..)) && rc == ERROR_FILE_NOT_FOUND {
         let fallback = {
             let _err = LastErrorGuard::new();
             !C::key_exists(key, sub) && read_through(k0, &C::read(s0).unwrap_or_default(), rc)
@@ -516,7 +539,11 @@ fn get_value_impl<C: RegChar>(
             return (call(k0, s0), k0, None);
         }
     }
-    (rc, key, keep.map(|(_, s)| s))
+    let routed = match keep {
+        OwnReg::To(_, s) => Some(s),
+        OwnReg::Same | OwnReg::Unencodable => None,
+    };
+    (rc, key, routed)
 }
 
 crate::sys::ffi::ffi_fn! {

@@ -87,20 +87,19 @@ impl RegistryInner {
         }
     }
 
-    fn note_local_expiry(&mut self, updated: Instant) {
-        let exp = updated + SERVER_TTL;
-        self.next_local_expire = Some(match self.next_local_expire {
+    fn update_min_expiry(slot: &mut Option<Instant>, exp: Instant) {
+        *slot = Some(match *slot {
             Some(cur) => cur.min(exp),
             None => exp,
         });
     }
 
+    fn note_local_expiry(&mut self, updated: Instant) {
+        Self::update_min_expiry(&mut self.next_local_expire, updated + SERVER_TTL);
+    }
+
     fn note_challenged_expiry(&mut self, ts: Instant) {
-        let exp = ts + SERVER_TTL;
-        self.next_challenged_expire = Some(match self.next_challenged_expire {
-            Some(cur) => cur.min(exp),
-            None => exp,
-        });
+        Self::update_min_expiry(&mut self.next_challenged_expire, ts + SERVER_TTL);
     }
 
     fn sweep_local(&mut self, now: Instant) -> Vec<String> {
@@ -113,11 +112,7 @@ impl RegistryInner {
         self.local.retain(|k, s| {
             let keep = now.duration_since(s.updated) < SERVER_TTL;
             if keep {
-                let exp = s.updated + SERVER_TTL;
-                next = Some(match next {
-                    Some(cur) => cur.min(exp),
-                    None => exp,
-                });
+                Self::update_min_expiry(&mut next, s.updated + SERVER_TTL);
             } else {
                 expired_keys.push(*k);
                 if let Some(lid) = s.lobby_id.clone() {
@@ -144,11 +139,7 @@ impl RegistryInner {
         self.challenged.retain(|_, ts| {
             let keep = now.duration_since(*ts) < SERVER_TTL;
             if keep {
-                let exp = *ts + SERVER_TTL;
-                next = Some(match next {
-                    Some(cur) => cur.min(exp),
-                    None => exp,
-                });
+                Self::update_min_expiry(&mut next, *ts + SERVER_TTL);
             }
             keep
         });
@@ -323,12 +314,12 @@ impl ServerRegistry {
         let SocketAddr::V4(from_v4) = from else {
             return Vec::new();
         };
-        if data.is_empty() {
+        let Some(&pkt_type) = data.first() else {
             return Vec::new();
-        }
+        };
 
         // QR1 ASCII protocol begins with '\'.
-        if data[0] == b'\\' {
+        if pkt_type == b'\\' {
             return self.handle_qr1(data, from_v4);
         }
 
@@ -365,7 +356,9 @@ impl ServerRegistry {
     }
 
     fn handle_qr2(&self, data: &[u8], from_v4: SocketAddrV4) -> Vec<Vec<u8>> {
-        let pkt_type = data[0];
+        let Some(&pkt_type) = data.first() else {
+            return Vec::new();
+        };
         match pkt_type {
             // AVAILABLE: [0x09, 0, 0, 0, 0, <gamename>\0] -> [0xFE, 0xFD, 0x09, 0, 0, 0, 0]
             QR2_AVAILABLE => {
@@ -377,12 +370,12 @@ impl ServerRegistry {
             }
             // HEARTBEAT: [0x03, instance_key(4), k\0v\0...\0\0]
             QR2_HEARTBEAT => {
-                if data.len() < 5 {
+                let Some((hdr, rest)) = data.split_first_chunk::<5>() else {
                     return Vec::new();
-                }
-                let inst = [data[1], data[2], data[3], data[4]];
+                };
+                let inst = [hdr[1], hdr[2], hdr[3], hdr[4]];
                 let inst_u32 = u32::from_be_bytes(inst);
-                let keys = parse_qr2_kv(&data[5..]);
+                let keys = parse_qr2_kv(rest);
                 let key = (inst_u32, from_v4.port());
 
                 let statechanged = keys.get("statechanged").map(String::as_str).unwrap_or("0");
@@ -452,10 +445,10 @@ impl ServerRegistry {
             }
             // CHALLENGE response: [0x01, instance_key(4), response\0] -> CLIENT_REGISTERED
             QR2_CHALLENGE => {
-                if data.len() < 5 {
+                let Some((hdr, _)) = data.split_first_chunk::<5>() else {
                     return Vec::new();
-                }
-                let inst = [data[1], data[2], data[3], data[4]];
+                };
+                let inst = [hdr[1], hdr[2], hdr[3], hdr[4]];
                 let mut reg = Vec::with_capacity(7);
                 reg.extend_from_slice(&QR2_MAGIC);
                 reg.push(QR2_CLIENT_REGISTERED);
@@ -464,10 +457,10 @@ impl ServerRegistry {
             }
             // KEEPALIVE: [0x08, instance_key(4)] -> [0xFE, 0xFD, 0x08, instance_key(4)]
             QR2_KEEPALIVE => {
-                if data.len() < 5 {
+                let Some((hdr, _)) = data.split_first_chunk::<5>() else {
                     return Vec::new();
-                }
-                let inst = [data[1], data[2], data[3], data[4]];
+                };
+                let inst = [hdr[1], hdr[2], hdr[3], hdr[4]];
                 self.touch_local((u32::from_be_bytes(inst), from_v4.port()));
                 let mut reply = Vec::with_capacity(7);
                 reply.extend_from_slice(&QR2_MAGIC);
@@ -477,25 +470,28 @@ impl ServerRegistry {
             }
             // ECHO: [0x02, instance_key(4), payload...] -> [0xFE, 0xFD, 0x05, instance_key(4), payload...]
             QR2_ECHO => {
-                if data.len() < 5 {
+                let payload_len = data.len().checked_sub(5).map(|n| n.min(256));
+                let Some(payload_len) = payload_len else {
                     return Vec::new();
-                }
-                let payload_len = (data.len() - 5).min(256);
+                };
+                let Some(body) = data.get(1..5 + payload_len) else {
+                    return Vec::new();
+                };
                 let mut reply = Vec::with_capacity(7 + payload_len);
                 reply.extend_from_slice(&QR2_MAGIC);
                 reply.push(QR2_ECHO_RESPONSE);
-                reply.extend_from_slice(&data[1..5 + payload_len]);
+                reply.extend_from_slice(body);
                 vec![reply]
             }
             // CLIENT_MESSAGE: [0x06, instance_key(4), msg_key(4), ...] -> CLIENT_MESSAGE_ACK
             QR2_CLIENT_MESSAGE => {
-                if data.len() < 9 {
+                let Some(body) = data.get(1..9) else {
                     return Vec::new();
-                }
+                };
                 let mut ack = Vec::with_capacity(11);
                 ack.extend_from_slice(&QR2_MAGIC);
                 ack.push(QR2_CLIENT_MESSAGE_ACK);
-                ack.extend_from_slice(&data[1..9]);
+                ack.extend_from_slice(body);
                 vec![ack]
             }
             _ => Vec::new(),
@@ -671,8 +667,10 @@ pub(crate) fn ensure_udp_server(ip: Ipv4Addr) -> Option<u16> {
                 loop {
                     match sock.recv_from(&mut buf) {
                         Ok((n, peer)) => {
-                            for reply in registry().handle_datagram(&buf[..n], peer) {
-                                let _ = sock.send_to(&reply, peer);
+                            if let Some(pkt) = buf.get(..n) {
+                                for reply in registry().handle_datagram(pkt, peer) {
+                                    let _ = sock.send_to(&reply, peer);
+                                }
                             }
                         }
                         Err(e)

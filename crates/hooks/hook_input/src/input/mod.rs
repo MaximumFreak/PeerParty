@@ -395,9 +395,13 @@ pub fn init_from_env() {
     if skipped() {
         return;
     }
+    let outcome = shm::init_from_env();
+    if matches!(outcome, shm::AttachOutcome::AttachedNew { .. }) {
+        cursor::on_shm_attached();
+    }
     GLOBALS
         .session
-        .on_attach(shm::init_from_env(), reset_transient_components, install);
+        .on_attach(outcome, reset_transient_components, install);
 }
 
 /// Attaches a virtual input SHM block announced by the host via `HostMsg::InputShm`.
@@ -411,9 +415,13 @@ pub fn attach_shm(name: &str) {
     if skipped() {
         return;
     }
+    let outcome = shm::attach(name);
+    if matches!(outcome, shm::AttachOutcome::AttachedNew { .. }) {
+        cursor::on_shm_attached();
+    }
     GLOBALS
         .session
-        .on_attach(shm::attach(name), reset_transient_components, install);
+        .on_attach(outcome, reset_transient_components, install);
 }
 
 /// Resets all transient per-opening and per-session input state across `hook_input`:
@@ -452,6 +460,7 @@ pub fn install() {
         return;
     }
     STATE.install.call_once(|| {
+        seat::register_xinput_callbacks(xinput::stop_all_rumble, reset_xinput_shm_fallback);
         let mut n = 0;
         for dll in XINPUT {
             n += hook_xinput(dll);
@@ -541,30 +550,45 @@ where
         };
         // SAFETY: `addr` was resolved as a function entry matching signature `T`.
         let target: T = unsafe { T::from_ptr(addr as *const ()) };
-        // SAFETY: `target` and `detours[i]` share ABI signature `T` and detour slot `i` is unused.
-        match unsafe { crate::sys::detour::create(target, detours[i]) } {
+        let &detour = detours.get(i)?;
+        let hook_slot = slots.hooks.get(i)?;
+        let set_addr = |addrs: &mut [usize; N], val: usize| {
+            if let Some(a) = addrs.get_mut(i) {
+                *a = val;
+            }
+        };
+        // SAFETY: `target` and `detour` share ABI signature `T` and detour slot `i` is unused.
+        match unsafe { crate::sys::detour::create(target, detour) } {
             Ok(h) => {
-                if slots.hooks[i].as_once_lock().set(h).is_err() {
-                    addrs[i] = usize::MAX;
+                if hook_slot.as_once_lock().set(h).is_err() {
+                    set_addr(&mut addrs, usize::MAX);
                     return None;
                 }
-                let Some(hook) = slots.hooks[i].get() else {
-                    addrs[i] = usize::MAX;
+                let Some(hook) = hook_slot.get() else {
+                    set_addr(&mut addrs, usize::MAX);
                     return None;
                 };
                 before_enable(i);
                 if crate::sys::detour::defer_enable(addr, hook, "input", label) {
-                    addrs[i] = addr;
+                    set_addr(&mut addrs, addr);
                     return Some(i);
                 }
-                // SAFETY: `frozen` suspends other threads while patching `addr` with the initialized detour.
-                if let Err(e) = crate::sys::hook::frozen(addr, || unsafe { hook.enable() }) {
-                    log!("input {label}: {e}");
-                    // The slot keeps this detour (a DetourSlot), so it can't be handed out again.
-                    addrs[i] = usize::MAX;
-                    return None;
+                // SAFETY: `try_frozen` suspends other threads while patching `addr` with the initialized detour.
+                match crate::sys::hook::try_frozen(addr, || unsafe { hook.enable() }) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        log!("input {label}: {e}");
+                        // The slot keeps this detour (a DetourSlot), so it can't be handed out again.
+                        set_addr(&mut addrs, usize::MAX);
+                        return None;
+                    }
+                    Err(_) => {
+                        log!("input {label}: timed out freezing threads to enable detour");
+                        set_addr(&mut addrs, usize::MAX);
+                        return None;
+                    }
                 }
-                addrs[i] = addr;
+                set_addr(&mut addrs, addr);
                 Some(i)
             }
             Err(e) => {
@@ -591,25 +615,14 @@ pub(super) fn arm_detour<T>(slot: &DetourSlot<T>, addr: usize, detour: T, label:
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    usize::from(slot.try_arm_at(addr, detour, "input", label, true) == Armed::Hooked)
+    // SAFETY: Caller passes a resolved function or COM vtable entry address matching `T`.
+    usize::from(unsafe { slot.try_arm_at(addr, detour, "input", label, true) } == Armed::Hooked)
 }
 
 /// The function at `i` of `obj`'s COM vtable.
 pub(super) fn slot(obj: usize, i: usize) -> usize {
     // SAFETY: Caller passes a live COM interface pointer `obj` and a valid vtable slot index `i`.
     unsafe { *(*(obj as *const *const usize)).add(i) }
-}
-
-/// The target function to hook at `i` of `obj`'s COM vtable, unwrapping thin COM
-/// slot-forwarding thunks emitted by overlay wrappers.
-pub(super) fn hook_slot(obj: usize, i: usize) -> usize {
-    crate::sys::com::resolve_hook_slot(obj, i)
-}
-
-/// The `(effective_this, target_fn)` pair to hook at `i` of `obj`'s COM vtable,
-/// unwrapping thin COM slot-forwarding thunks emitted by overlay wrappers.
-pub(super) fn hook_target(obj: usize, i: usize) -> (usize, usize) {
-    crate::sys::com::resolve_hook_target(obj, i)
 }
 
 pub(super) use crate::sys::com::release;

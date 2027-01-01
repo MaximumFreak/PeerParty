@@ -40,28 +40,54 @@ def file_version(path):
     return (ffi[2] >> 16, ffi[2] & 0xFFFF, ffi[3] >> 16)
 
 
-vt_src = open(
-    os.path.join(HERE, "..", "..", "crates", "hooks", "hook_galaxy", "src", "galaxy", "vt.rs"),
-    encoding="utf-8",
-).read()
+vt_dir = os.environ.get("PPTEST_GALAXY_VT_DIR") or os.path.join(
+    HERE, "..", "..", "crates", "hooks", "hook_galaxy", "src", "galaxy"
+)
+with open(os.path.join(vt_dir, "vt.rs"), encoding="utf-8") as fh:
+    vt_src = fh.read()
+with open(os.path.join(vt_dir, "vt", "versions.rs"), encoding="utf-8") as fh:
+    versions_src = fh.read()
+listeners_src = {}
+for _name in ("listeners_a", "listeners_b"):
+    with open(os.path.join(vt_dir, "vt", f"{_name}.rs"), encoding="utf-8") as fh:
+        listeners_src[_name] = fh.read()
+names_table = re.findall(
+    r'"([^"]*)"', re.search(r"pub const NAMES: &\[&str\] = &\[(.*?)\];", vt_src, re.S).group(1)
+)
 classes = re.findall(
-    r'"(I\w+)"', re.search(r"pub const CLASSES: &\[&str\] = &\[(.*?)\];", vt_src).group(1)
+    r'"(I\w+)"', re.search(r"pub const CLASSES: &\[&str\] = &\[(.*?)\];", vt_src, re.S).group(1)
 )
 VERSION = file_version(os.environ["PPTEST_GALAXY_DLL"])
 # As the hook picks: the newest SDK in the table that isn't newer than the DLL.
 rows = [
-    ((int(a), int(b), int(c)), [int(x) for x in r.split(",")], int(lt))
-    for a, b, c, r, lt in re.findall(r"\(\((\d+), (\d+), (\d+)\), \[([-\d, ]+)\], (\d+)\)", vt_src)
+    ((int(a), int(b), int(c)), [int(x) for x in r.split(",") if x.strip()], int(lt))
+    for a, b, c, r, lt in re.findall(
+        r"\(\s*\((\d+),\s*(\d+),\s*(\d+)\),\s*\[([-\d,\s]+)\],\s*(\d+),?\s*\)", versions_src
+    )
 ]
 sdk, row, lt_row = [r for r in rows if r[0] <= VERSION][-1]
 log("Galaxy", ".".join(map(str, VERSION)), "layouts of", ".".join(map(str, sdk)))
 
 
 def table(const):
-    body = re.search(r"pub const %s: &\[&\[&str\]\] = &\[\n(.*?)\n\];" % const, vt_src, re.S).group(
-        1
-    )
-    return [re.findall(r'"([^"]*)"', line) for line in body.split("\n")]
+    if const == "LISTENER_TYPES":
+        body = re.search(
+            r"pub const LISTENER_TYPES: &\[&\[&str\]\] = &\[(.*?)\];", vt_src, re.S
+        ).group(1)
+        out = []
+        for mod_name, sym in re.findall(r"(listeners_[ab])::(L\d+)", body):
+            m = re.search(
+                r"pub\(super\) const %s: &\[&str\] = &\[(.*?)\];" % sym,
+                listeners_src[mod_name],
+                re.S,
+            )
+            out.append(re.findall(r'"([^"]*)"', m.group(1)))
+        return out
+    body = re.search(r"pub const %s: &\[&\[u16\]\] = &\[(.*?)\];" % const, vt_src, re.S).group(1)
+    return [
+        [names_table[int(i)] for i in re.findall(r"\d+", arr)]
+        for arr in re.findall(r"&\[([\d,\s]+)\]", body)
+    ]
 
 
 dll = C.CDLL(os.environ["PPTEST_GALAXY_DLL"])
@@ -305,7 +331,11 @@ check("GetAchievement", unlocked.value and when.value > 0, (unlocked.value, when
 if has("IStats", "GetAchievementsNumber"):
     check("achievement count", call(stats, "IStats", "GetAchievementsNumber", C.c_uint32) == 1)
 tsv = os.path.join(os.environ["PEERPARTY_GALAXY_DIR"], "stats.tsv")
-check("stats on disk", os.path.isfile(tsv) and "kills\t5" in open(tsv).read())
+tsv_ok = False
+if os.path.isfile(tsv):
+    with open(tsv) as fh:
+        tsv_ok = "kills\t5" in fh.read()
+check("stats on disk", tsv_ok)
 lb = Listener(([C.c_char_p], note("lb")), ([C.c_char_p, C.c_uint32], note("lb_failed")))
 call(stats, "IStats", "FindLeaderboard", None, (C.c_char_p, b"best"), (VP, lb.ptr))
 check("leaderboard fails as offline", event("lb_failed") is not None)

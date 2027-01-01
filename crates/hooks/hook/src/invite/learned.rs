@@ -3,7 +3,6 @@
 
 use peerparty_core::sync::traced::Mutex;
 
-use super::delivery::current_lobby;
 use super::types::{CODE_PREFIX, JOIN_REQUEST};
 use crate::log;
 use crate::net;
@@ -63,9 +62,9 @@ pub(super) fn fill(template: &str, lobby_id: &str) -> String {
 }
 
 /// Keeps the game's own invite as this game's template when it names the lobby we're in.
-pub(super) fn learn(connect: &str) {
-    let Some(lobby) = current_lobby() else { return };
-    let Some(t) = template_of(connect, &lobby.id) else {
+pub(super) fn learn(connect: &str, lobby_id: Option<&str>) {
+    let Some(lobby_id) = lobby_id else { return };
+    let Some(t) = template_of(connect, lobby_id) else {
         return;
     };
     if learned().as_deref() == Some(t.as_str()) {
@@ -88,7 +87,7 @@ pub(super) fn learn(connect: &str) {
 }
 
 /// The game's own invite, learned earlier, for the lobby we're in now.
-pub(super) fn learned_connect() -> Option<String> {
+pub(super) fn learned_connect(lobby_id: Option<&str>) -> Option<String> {
     let t = learned()?;
-    Some(fill(&t, &current_lobby()?.id))
+    Some(fill(&t, lobby_id?))
 }

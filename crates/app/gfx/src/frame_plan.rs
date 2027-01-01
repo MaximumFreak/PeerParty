@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use peerparty_protocol::frame_ring::{COLOR_SPACE_HDR10, COLOR_SPACE_SCRGB};
 use peerparty_protocol::session::PaneRect;
 
-use crate::geometry::panes_cover_viewport;
+pub use crate::geometry::should_skip_clear;
 
 /// Reference white in nits used when tone-mapping HDR frames onto an SDR display
 /// (ITU-R BT.2408), shared across the D3D11 HLSL shader, Vulkan SPIR-V shader, and CPU tonemapper.
@@ -211,20 +211,6 @@ pub fn cas_strength_for_pane(
     } else {
         0.0
     }
-}
-
-/// Returns `true` when the compositor can safely skip clearing the render target before
-/// drawing opaque panes: only on an opaque target (`opaque_target == true`), with no
-/// underlay layer, no active zoom-out stage transform, and opaque drawn panes covering
-/// every pixel of `size`.
-pub fn should_skip_clear(
-    opaque_target: bool,
-    has_underlay: bool,
-    has_stage: bool,
-    rects: impl IntoIterator<Item = PaneRect>,
-    size: (u32, u32),
-) -> bool {
-    opaque_target && !has_underlay && !has_stage && panes_cover_viewport(rects, size)
 }
 
 /// Per-pane visual and content identity recorded on a swapchain target image.

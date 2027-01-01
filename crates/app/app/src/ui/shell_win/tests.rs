@@ -146,7 +146,7 @@ fn persistent_window_morphs_to_session_routes_close_and_restores_cleanly() {
         title: wide("Co-op Adventure"),
         icon_big: std::ptr::null_mut(),
         icon_small: std::ptr::null_mut(),
-        wdata,
+        wdata: wdata.cast(),
         hidden: true,
         out_gpu: None,
         accepted: false,

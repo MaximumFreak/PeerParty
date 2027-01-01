@@ -248,14 +248,49 @@ impl Forwarder {
     /// What our game should see as the peer of a TCP socket connected to `local`
     /// (handed out by `tcp_dest`): the peer's original stand-in and remote port.
     pub fn tcp_peer_dest_of(&self, local: SocketAddrV4) -> Option<SocketAddrV4> {
-        self.st.lock().tcp_dests.get(&local).map(|(_, dest)| *dest)
+        self.st
+            .lock()
+            .tcp_dests
+            .get(&local)
+            .map(|(_, dest, _)| *dest)
     }
 
     pub(super) fn remove_tcp_dest(&self, addr: SocketAddrV4, id: u64) {
         let mut st = self.st.lock();
-        if st.tcp_dests.get(&addr).is_some_and(|(n, _)| *n == id) {
+        if st.tcp_dests.get(&addr).is_some_and(|(n, _, _)| *n == id) {
             st.tcp_dests.remove(&addr);
         }
+    }
+
+    /// Counts active and pending TCP streams for `peer` (and across public peers when
+    /// `is_public`). Lock order: callers hold `fwd.st`, and this acquires `lan.state`
+    /// (`fwd.st -> lan.state`) via `self.lan.peer_trust`.
+    fn tcp_counts(&self, st: &St, is_public: bool, peer: PeerId) -> (usize, usize) {
+        let count = st
+            .tcp
+            .keys()
+            .chain(st.connecting.iter())
+            .filter(|(p, _)| *p == peer)
+            .count()
+            + st.tcp_dests
+                .values()
+                .filter(|(_, _, p)| *p == Some(peer))
+                .count();
+        let public_total = if is_public {
+            st.tcp
+                .keys()
+                .chain(st.connecting.iter())
+                .filter(|(p, _)| self.lan.peer_trust(*p).is_none_or(|t| t == Trust::Public))
+                .count()
+                + st.tcp_dests
+                    .values()
+                    .filter_map(|(_, _, p)| *p)
+                    .filter(|p| self.lan.peer_trust(*p).is_none_or(|t| t == Trust::Public))
+                    .count()
+        } else {
+            0
+        };
+        (count, public_total)
     }
 
     /// Where a TCP `connect` to `dest` should really go, when `dest` is a peer's stand-in.
@@ -263,17 +298,6 @@ impl Forwarder {
         let peer = self.peer_at(*dest.ip())?;
         let me = self.arc()?;
         self.ensure_pump();
-        let count = self
-            .st
-            .lock()
-            .tcp
-            .keys()
-            .filter(|(p, _)| *p == peer)
-            .count();
-        if count >= MAX_TCP_PER_PEER {
-            (self.log)("ipfwd: too many TCP streams to one peer; refusing another");
-            return None;
-        }
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
         let SocketAddr::V4(addr) = listener.local_addr().ok()? else {
             return None;
@@ -281,7 +305,15 @@ impl Forwarder {
         let n = self.next.fetch_add(1, Ordering::Relaxed);
         let socket = format!("{TCP_PREFIX}{}:{n}", dest.port());
         let own = crate::own::tcp(addr.port());
-        self.st.lock().tcp_dests.insert(addr, (n, dest));
+        {
+            let mut st = self.st.lock();
+            let (count, _) = self.tcp_counts(&st, false, peer);
+            if count >= MAX_TCP_PER_PEER {
+                (self.log)("ipfwd: too many TCP streams to one peer; refusing another");
+                return None;
+            }
+            st.tcp_dests.insert(addr, (n, dest, Some(peer)));
+        }
         let spawned = thread::Builder::new()
             .name("peerparty-ipfwd-accept".into())
             .spawn(move || {
@@ -328,22 +360,7 @@ impl Forwarder {
                 // Asked again while it's open or connecting: the one there stands.
                 return;
             }
-            let count = st
-                .tcp
-                .keys()
-                .chain(st.connecting.iter())
-                .filter(|(p, _)| *p == peer)
-                .count();
-            let public_total = if is_public {
-                st.tcp
-                    .keys()
-                    .chain(st.connecting.iter())
-                    .filter(|(p, _)| self.lan.peer_trust(*p).is_none_or(|t| t == Trust::Public))
-                    .count()
-            } else {
-                0
-            };
-            (count, public_total)
+            self.tcp_counts(&st, is_public, peer)
         };
         let target = match self.for_peer(is_public, Proto::Tcp, port) {
             Ok(t)
@@ -371,21 +388,7 @@ impl Forwarder {
                 // Asked again while it's open or connecting: the one there stands.
                 return;
             }
-            let count = st
-                .tcp
-                .keys()
-                .chain(st.connecting.iter())
-                .filter(|(p, _)| *p == peer)
-                .count();
-            let public_total = if is_public {
-                st.tcp
-                    .keys()
-                    .chain(st.connecting.iter())
-                    .filter(|(p, _)| self.lan.peer_trust(*p).is_none_or(|t| t == Trust::Public))
-                    .count()
-            } else {
-                0
-            };
+            let (count, public_total) = self.tcp_counts(&st, is_public, peer);
             if count >= MAX_TCP_PER_PEER || (is_public && public_total >= MAX_PUBLIC_TCP_TOTAL) {
                 drop(st);
                 self.log_refused(&format!(
@@ -498,6 +501,13 @@ impl Forwarder {
                 return;
             }
             st.tcp.insert(key, t.clone());
+            if opener
+                && let Some((addr, id)) = dest_key
+                && let Some((n, _, p)) = st.tcp_dests.get_mut(&addr)
+                && *n == id
+            {
+                *p = None;
+            }
             if !opener {
                 self.sync_incoming_tcp(&st);
                 self.tcp_cv.notify_all();
@@ -608,22 +618,32 @@ impl Forwarder {
                 }
             }
         }
+        let mut closed_lan = false;
         {
+            const DONE_WAIT: Duration = Duration::from_secs(10);
             let mut f = t.flow.lock();
             f.reading = false;
+            let deadline = Instant::now() + DONE_WAIT;
             while f.state != FlowState::Closed && (f.writing || !f.peer_done) {
-                f = t.cv.wait_timeout(f, Duration::from_millis(500)).0;
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                f = t.cv.wait_timeout(f, left.min(Duration::from_millis(500))).0;
             }
             if f.state != FlowState::Closed {
                 drop(f);
                 self.lan.close(peer, Some(&socket));
+                closed_lan = true;
             }
         }
         t.kill();
         if let Ok(h) = writer {
             let _ = h.join();
         }
-        self.lan.close(peer, Some(&socket));
+        if !closed_lan {
+            self.lan.close(peer, Some(&socket));
+        }
         let mut st = self.st.lock();
         let key = (peer, socket);
         // Only this stream's entry: a later one under the same name isn't ours to drop.
@@ -634,9 +654,56 @@ impl Forwarder {
             }
         }
         if let Some((addr, id)) = dest_key
-            && st.tcp_dests.get(&addr).is_some_and(|(n, _)| *n == id)
+            && st.tcp_dests.get(&addr).is_some_and(|(n, _, _)| *n == id)
         {
             st.tcp_dests.remove(&addr);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tcp_counts_includes_pending_tcp_dests() {
+        fn quiet(_: &str) {}
+        let lan = crate::Lan::start(crate::Options {
+            game: format!("fwdtest:tcp_counts:{}", std::process::id()),
+            identity: crate::Identity::ephemeral("a"),
+            discovery_port: crate::test_ports::claim(1),
+            extra_targets: Vec::new(),
+            log: quiet,
+            internet: None,
+            public: None,
+            lan_discovery: false,
+            public_voice: None,
+        })
+        .expect("start");
+        let f = Forwarder::new(lan.clone(), None, quiet);
+        let peer_a = PeerId([1; 16]);
+        let peer_b = PeerId([2; 16]);
+        let dest = SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 1), 1234);
+        {
+            let mut st = f.st.lock();
+            st.connecting.insert((peer_a, "tcp:1234:1".into()));
+            st.tcp_dests.insert(
+                SocketAddrV4::new(Ipv4Addr::LOCALHOST, 40001),
+                (1, dest, Some(peer_a)),
+            );
+            // Already accepted entry (`None`) must not be double-counted.
+            st.tcp_dests.insert(
+                SocketAddrV4::new(Ipv4Addr::LOCALHOST, 40002),
+                (2, dest, None),
+            );
+            st.tcp_dests.insert(
+                SocketAddrV4::new(Ipv4Addr::LOCALHOST, 40003),
+                (3, dest, Some(peer_b)),
+            );
+            assert_eq!(f.tcp_counts(&st, false, peer_a), (2, 0));
+            assert_eq!(f.tcp_counts(&st, true, peer_a), (2, 3));
+            assert_eq!(f.tcp_counts(&st, true, peer_b), (1, 3));
+        }
+        lan.shutdown();
     }
 }

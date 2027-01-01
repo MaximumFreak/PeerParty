@@ -4,8 +4,8 @@ use super::addr::{
     ADDR_MAX, broadcast_target, connect_target, fix_accepted_peer, fix_from, fix_peer_name,
     is_datagram, parse, rewritten, udp_target,
 };
-use super::hooks::{Completion, HOOKS, INVALID_SOCKET, WSA_IO_PENDING};
-use super::pending::{PENDING, Pending, completion_shim, ov_event};
+use super::hooks::{HOOKS, INVALID_SOCKET, WSA_IO_PENDING};
+use super::pending::{PENDING, begin_overlapped_recv, finish_overlapped_recv};
 use super::state::STATE;
 use crate::log;
 use crate::sys::win::LastErrorGuard;
@@ -342,7 +342,7 @@ pub(super) unsafe fn dispatch_udp_send(
                     && let Some(payload) = gather(r as usize, false)
                 {
                     let n = (r as usize).min(payload.len());
-                    f.relay_broadcast(local, dest, &payload[..n]);
+                    f.relay_broadcast(local, dest, payload.get(..n).unwrap_or(&payload));
                 }
             }
             r
@@ -424,7 +424,9 @@ unsafe fn log_connect_diag(
     // SAFETY: Caller guarantees `name` is readable for `len.min(28)` bytes when non-null.
     if let Some((dest, v6)) = unsafe { parse(name, len) } {
         let ip = *dest.ip();
-        let routable = fwd::is_routable(ip);
+        let routable = STATE
+            .fwd()
+            .map_or_else(|| fwd::is_routable(ip), |f| f.is_routable_ip(ip));
         let photon = crate::photon::gave(ip);
         if (routable && plan != "rewrite") || ((routable || photon) && failed) {
             // SAFETY: Caller guarantees `s` is a valid Winsock socket handle.
@@ -452,8 +454,10 @@ unsafe fn log_connect_diag(
         let is_udp = unsafe { is_datagram(s) };
         // SAFETY: Checked `name` is non-null and `len >= 4`.
         let b = unsafe { std::slice::from_raw_parts(name, (len as usize).min(28)) };
-        let family = u16::from_le_bytes([b[0], b[1]]);
-        let port = u16::from_be_bytes([b[2], b[3]]);
+        let (family, port) = match b {
+            &[b0, b1, b2, b3, ..] => (u16::from_le_bytes([b0, b1]), u16::from_be_bytes([b2, b3])),
+            _ => (0, 0),
+        };
         crate::log::throttled_key(
             ("ipfwd diag-unparsed", api, family, len, port, err),
             4,
@@ -495,10 +499,11 @@ unsafe fn is_local_or_lan_dest(name: *const u8, len: i32) -> bool {
     if !name.is_null() && len >= 24 {
         // SAFETY: Checked `name` is non-null and `len >= 24` for a `SOCKADDR_IN6` header+addr.
         let b = unsafe { std::slice::from_raw_parts(name, 24) };
-        let family = u16::from_le_bytes([b[0], b[1]]);
-        if family == 23 {
+        if let (&[b0, b1, ..], Some(addr)) = (b, b.get(8..24))
+            && u16::from_le_bytes([b0, b1]) == 23
+        {
             let mut octets = [0u8; 16];
-            octets.copy_from_slice(&b[8..24]);
+            octets.copy_from_slice(addr);
             let v6 = std::net::Ipv6Addr::from(octets);
             return v6.is_loopback()
                 || v6.is_unique_local()
@@ -748,8 +753,9 @@ crate::sys::ffi::ffi_fn! {
                             }
                         })
                     } else {
-                        (n > 0 && !data.is_null() && (n as usize) <= max)
-                            .then(|| std::slice::from_raw_parts(data, n as usize).to_vec())
+                        (n > 0 && max > 0 && !data.is_null()).then(|| {
+                            std::slice::from_raw_parts(data, (n as usize).min(max)).to_vec()
+                        })
                     }
                 },
                 |addr, alen, _, _, _| real.call(s, data, n, flags, addr, alen),
@@ -851,53 +857,16 @@ crate::sys::ffi::ffi_fn! {
         // collect the completion before this one returns. A completion routine is swapped
         // for ours, which fixes the sender and then calls it (it runs even when the
         // receive completes at once).
-        let track = !ov.is_null()
-            && !from.is_null()
-            && !fromlen.is_null()
-            && (STATE.fwd().is_some() || crate::net::vlan::active());
-        let mut routine = done;
-        if track {
-            // SAFETY: Checked `fromlen` is non-null.
-            let cap = unsafe { *fromlen };
-            let orig = (!done.is_null())
-                // SAFETY: Non-null `done` is the caller's `LPWSAOVERLAPPED_COMPLETION_ROUTINE`.
-                .then(|| unsafe { std::mem::transmute::<*mut u8, Completion>(done) });
-            PENDING.note_pending(
-                ov as usize,
-                Pending {
-                    socket: s,
-                    from: from as usize,
-                    cap,
-                    routine: orig,
-                    // SAFETY: `ov` is non-null and `ov_event` checks readability before reading.
-                    event: unsafe { ov_event(ov) },
-                },
-            );
-            if let Some(f) = orig {
-                PENDING.insert_routine(ov as usize, f);
-                routine = completion_shim as *const () as *mut u8;
-            }
-        } else {
-            PENDING.overlapped_reused(ov as usize);
-        }
+        // SAFETY: `fromlen`, `ov`, and `done` are the caller's `WSARecvFrom` arguments.
+        let (track, routine) = unsafe { begin_overlapped_recv(s, from, fromlen, ov, done) };
         // SAFETY: Forwarding `WSARecvFrom` arguments with our optional completion routine shim.
         let r = unsafe { real.call(s, bufs, count, got, flags, from, fromlen, ov, routine) };
         let err = LastErrorGuard::new();
         // 0: it completed now and `from` is filled in (even when overlapped). For a
         // tracked overlapped call, claim `ov` from `PENDING` first so we never race with
         // an IOCP thread that already completed it and returned `from` to the game.
-        if r == 0 {
-            if !track || PENDING.take_pending(ov as usize).is_some() {
-                // SAFETY: `from` and `fromlen` hold the completed `WSARecvFrom` sender address.
-                unsafe { fix_from(s, from, fromlen) };
-            }
-        } else if track && err.saved() != WSA_IO_PENDING as u32 {
-            // Failed at once: nothing completes later and no routine runs for it.
-            PENDING.take_pending(ov as usize);
-            if routine != done {
-                PENDING.take_routine(ov as usize);
-            }
-        }
+        // SAFETY: `from` and `fromlen` match the buffers passed to `WSARecvFrom`.
+        unsafe { finish_overlapped_recv(s, from, fromlen, ov, done, routine, track, r, err.saved()) };
         r
     }
 }
@@ -969,11 +938,13 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = HOOKS.closesocket.get() else {
             return -1;
         };
+        // Forget pending receives *before* `real.call(s)` so Windows SOCKET handle reuse
+        // cannot drop a newly opened socket's pending overlapped receive entries.
+        PENDING.forget_socket(s);
         // SAFETY: Forwarding original `closesocket` argument to the hooked real function.
         let rc = unsafe { real.call(s) };
         let _err = LastErrorGuard::new();
         STATE.forget_local_port(s);
-        PENDING.forget_socket(s);
         rc
     }
 }

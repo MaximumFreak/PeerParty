@@ -7,7 +7,7 @@
 
 use eframe::egui::{self, Pos2, Rect, Stroke, StrokeKind, pos2};
 
-use super::perf::copy_target_fps;
+use super::perf_cards::copy_target_fps;
 use super::{ShellSessionView, ShellUi, map_slot_to_stage};
 use peerparty_layout::{StudioInfo, slot_monitor};
 use peerparty_perf::hud as perf_hud;

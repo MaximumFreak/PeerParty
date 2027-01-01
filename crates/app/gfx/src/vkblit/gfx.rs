@@ -175,6 +175,17 @@ impl Gfx {
         image: u64,
         format: u32,
     ) -> Option<(u64, u64)> {
+        self.alloc_image_set_with(dev, self.desc_pool, image, format, self.sampler)
+    }
+
+    pub(super) fn alloc_image_set_with(
+        &self,
+        dev: usize,
+        pool: u64,
+        image: u64,
+        format: u32,
+        sampler: u64,
+    ) -> Option<(u64, u64)> {
         let vi = ViewInfo {
             s_type: 15,
             next: 0,
@@ -193,12 +204,12 @@ impl Gfx {
         let ai = SetAllocInfo {
             s_type: 34,
             next: 0,
-            pool: self.desc_pool,
+            pool,
             count: 1,
             layouts: &self.set_layout,
         };
         let mut set = 0u64;
-        // SAFETY: `dev`, `self.desc_pool`, and `self.set_layout` are valid Vulkan handles for this call.
+        // SAFETY: `dev`, `pool`, and `self.set_layout` are valid Vulkan handles for this call.
         if unsafe { (self.f.alloc_sets)(dev, &ai, &mut set) } != 0 {
             // SAFETY: `view` was just created on `dev` and is unused.
             unsafe { (self.f.destroy_view)(dev, view, 0) };
@@ -210,7 +221,7 @@ impl Gfx {
             layout: SHADER_READ,
         };
         let samp_desc = ImageDesc {
-            sampler: self.sampler,
+            sampler,
             view: 0,
             layout: 0,
         };
@@ -240,7 +251,7 @@ impl Gfx {
                 texel: 0,
             },
         ];
-        // SAFETY: `dev`, `set`, `view`, `self.sampler`, and both `ImageDesc` entries are valid for the duration of this call.
+        // SAFETY: `dev`, `set`, `view`, `sampler`, and both `ImageDesc` entries are valid for the duration of this call.
         unsafe { (self.f.update_sets)(dev, 2, writes.as_ptr(), 0, 0) };
         Some((view, set))
     }

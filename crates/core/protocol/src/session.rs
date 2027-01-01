@@ -352,12 +352,6 @@ pub fn auto_low_power_render_scale_for(width: u32, height: u32, players: usize) 
     MIN_RENDER_SCALE
 }
 
-/// Chooses an automatic render-scale percentage (`MIN_RENDER_SCALE..=100`) for a 2-player
-/// pane of `(width, height)`.
-pub fn auto_low_power_render_scale(width: u32, height: u32) -> u8 {
-    auto_low_power_render_scale_for(width, height, 2)
-}
-
 /// Resolves a configured `scale_pct` (`RENDER_SCALE_AUTO`, `0`, or `MIN_RENDER_SCALE..=100`)
 /// into an effective percentage (`MIN_RENDER_SCALE..=100`) for a pane of `(width, height)`
 /// with `players` simultaneous copies.
@@ -406,11 +400,6 @@ pub fn scale_dimensions_for(width: u32, height: u32, scale_pct: u8, players: usi
     w = (w & !1).clamp(min_w, width);
     h = (h & !1).clamp(min_h, height);
     (w.max(width.min(2)), h.max(height.min(2)))
-}
-
-/// Scales a pane's virtual render dimensions by `scale_pct` for a 2-player session.
-pub fn scale_dimensions(width: u32, height: u32, scale_pct: u8) -> (u32, u32) {
-    scale_dimensions_for(width, height, scale_pct, 2)
 }
 
 /// One pane in a resolution-independent custom layout.

@@ -196,7 +196,6 @@ pub(super) struct Handles {
     pub(super) mods_order: std::collections::VecDeque<usize>,
     pub(super) search: SearchStore<bool>,
     pub(super) details: HashMap<usize, Box<Lobby>>,
-    pub(super) details_order: std::collections::VecDeque<usize>,
     // Box keeps the String's heap address stable for the FFI handle key.
     #[expect(
         clippy::box_collection,
@@ -286,8 +285,9 @@ pub(super) fn session_id(name: &str) -> Option<String> {
 /// PeerParty's own attributes, in any case (EOS attribute keys ignore case, so a game's
 /// "PEERPARTY:..." would otherwise pass as one of ours, or ours as the game's).
 pub(super) fn is_hidden(key: &str) -> bool {
-    key.len() >= HIDDEN.len()
-        && key.as_bytes()[..HIDDEN.len()].eq_ignore_ascii_case(HIDDEN.as_bytes())
+    key.as_bytes()
+        .get(..HIDDEN.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(HIDDEN.as_bytes()))
 }
 
 pub(super) fn hidden(l: &Lobby, key: &str) -> Option<String> {
@@ -317,16 +317,12 @@ pub(super) fn registered(l: &Lobby) -> Vec<peerparty_core::PeerId> {
 }
 
 pub(super) fn set_registered(l: &mut Lobby, players: &[peerparty_core::PeerId]) {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut v = String::with_capacity(players.len().saturating_mul(33));
     for (i, p) in players.iter().enumerate() {
         if i > 0 {
             v.push(',');
         }
-        for b in p.0 {
-            v.push(HEX[usize::from(b >> 4)] as char);
-            v.push(HEX[usize::from(b & 0x0f)] as char);
-        }
+        v.push_str(&p.hex());
     }
     set_hidden(l, KEY_REGISTERED, v);
 }

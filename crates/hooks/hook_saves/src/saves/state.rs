@@ -151,18 +151,8 @@ impl Drop for Busy {
 
 pub(crate) use crate::sys::lock_order::lock_sdk;
 
-#[cfg(test)]
-thread_local! {
-    /// `--copy-saves` for a test on this thread, over the process's settings.
-    pub(super) static TEST_COPY_SAVES: Cell<Option<bool>> = const { Cell::new(None) };
-}
-
 /// `--copy-saves`, or a later player starting from player 1's saves (`SAVE_SEED`).
 pub fn enabled() -> bool {
-    #[cfg(test)]
-    if let Some(on) = TEST_COPY_SAVES.with(Cell::get) {
-        return on;
-    }
     let c = crate::config::HookConfig::global();
     c.saves.copy_saves || c.saves.save_seed
 }

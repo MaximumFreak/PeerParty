@@ -115,7 +115,7 @@ impl Overlay {
 
     /// Distinct player accent color matching Layout Studio and Shell UI.
     pub fn player_accent(&self) -> Color32 {
-        let colors = peerparty_layout::PLAYER_COLORS;
+        let colors = peerparty_ui_kit::theme::PLAYER_COLORS;
         colors
             .get(self.player_slot() % colors.len())
             .copied()

@@ -17,5 +17,5 @@ Local LAN stand-in for Bethesda.net HTTPS/HTTP REST endpoints (`*.bethesda.net`)
 - Use `peerparty_base::sync::traced::Mutex` with `LockLevel::SdkState`.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_bethesda -- -D warnings`
-- `cargo nextest run --locked -p peerparty_hook_bethesda`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_bethesda -- -D warnings -D dead_code -D unused_imports`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_bethesda`

@@ -31,9 +31,7 @@ use std::time::Instant;
 use crate::util::crypto::{Aes, hmac_sha256, random_bytes, sha256};
 use crate::util::encoding::hex;
 
-pub(super) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
+pub(super) use crate::util::crypto::ct_eq;
 
 const CT_CCS: u8 = 20;
 const CT_ALERT: u8 = 21;
@@ -63,7 +61,9 @@ const ALERT_UNKNOWN_PSK_IDENTITY: u8 = 115;
 
 /// A datagram that starts like a DTLS record (not a Relay message, whose first byte is 0xDA).
 pub fn is_dtls(pkt: &[u8]) -> bool {
-    pkt.len() >= 13 && (CT_CCS..=CT_APP).contains(&pkt[0]) && pkt[1] == 0xFE
+    pkt.len() >= 13
+        && pkt.first().is_some_and(|b| (CT_CCS..=CT_APP).contains(b))
+        && pkt.get(1) == Some(&0xFE)
 }
 
 /// What a datagram from an address without a session is.
@@ -175,13 +175,10 @@ impl Cipher {
     }
 
     pub fn open(&self, seq: u64, kind: u8, version: [u8; 2], frag: &[u8]) -> Option<Vec<u8>> {
-        let explicit: [u8; 8] = frag.get(..8)?.try_into().ok()?;
-        let len = frag.len().checked_sub(8 + 16)?;
-        self.aes.gcm_open(
-            &self.nonce(&explicit),
-            &aad(seq, kind, version, len),
-            &frag[8..],
-        )
+        let (explicit, rest) = frag.split_first_chunk::<8>()?;
+        let len = rest.len().checked_sub(16)?;
+        self.aes
+            .gcm_open(&self.nonce(explicit), &aad(seq, kind, version, len), rest)
     }
 
     fn nonce(&self, explicit: &[u8; 8]) -> [u8; 12] {
@@ -211,13 +208,23 @@ pub fn ciphers(
     seed[..32].copy_from_slice(server_random);
     seed[32..].copy_from_slice(client_random);
     let kb = prf(master, "key expansion", &seed, 40);
+    let c_key = kb.get(..16).unwrap_or_default();
+    let s_key = kb.get(16..32).unwrap_or_default();
+    let c_salt: [u8; 4] = kb
+        .get(32..36)
+        .and_then(|s| s.try_into().ok())
+        .unwrap_or_default();
+    let s_salt: [u8; 4] = kb
+        .get(36..40)
+        .and_then(|s| s.try_into().ok())
+        .unwrap_or_default();
     let c = Cipher {
-        aes: Aes::new(&kb[..16]),
-        salt: [kb[32], kb[33], kb[34], kb[35]],
+        aes: Aes::new(c_key),
+        salt: c_salt,
     };
     let s = Cipher {
-        aes: Aes::new(&kb[16..32]),
-        salt: [kb[36], kb[37], kb[38], kb[39]],
+        aes: Aes::new(s_key),
+        salt: s_salt,
     };
     (c, s)
 }
@@ -237,20 +244,21 @@ pub fn handshake_msg(kind: u8, msg_seq: u16, body: &[u8]) -> Vec<u8> {
 pub fn records(d: &[u8]) -> Vec<(u8, [u8; 2], u64, &[u8])> {
     let mut out = vec![];
     let mut at = 0;
-    while at + 13 <= d.len() {
-        let kind = d[at];
-        let version = [d[at + 1], d[at + 2]];
-        let seq = u64::from_be_bytes([
-            d[at + 3],
-            d[at + 4],
-            d[at + 5],
-            d[at + 6],
-            d[at + 7],
-            d[at + 8],
-            d[at + 9],
-            d[at + 10],
-        ]);
-        let len = u16::from_be_bytes([d[at + 11], d[at + 12]]) as usize;
+    while let Some(hdr) = d.get(at..at + 13) {
+        let Some((&kind, hdr_rest)) = hdr.split_first() else {
+            break;
+        };
+        let Some((&version, hdr_rest)) = hdr_rest.split_first_chunk::<2>() else {
+            break;
+        };
+        let Some((&seq_bytes, hdr_rest)) = hdr_rest.split_first_chunk::<8>() else {
+            break;
+        };
+        let Some((&len_bytes, _)) = hdr_rest.split_first_chunk::<2>() else {
+            break;
+        };
+        let seq = u64::from_be_bytes(seq_bytes);
+        let len = u16::from_be_bytes(len_bytes) as usize;
         let Some(end) = at.checked_add(13).and_then(|v| v.checked_add(len)) else {
             break;
         };
@@ -272,14 +280,20 @@ pub fn handshake_msgs(frag: &[u8]) -> Option<Vec<HandshakeMsg<'_>>> {
     let mut at = 0;
     while at < frag.len() {
         let h = frag.get(at..at + 12)?;
-        let len = u32::from_be_bytes([0, h[1], h[2], h[3]]) as usize;
-        let offset = u32::from_be_bytes([0, h[6], h[7], h[8]]) as usize;
-        let flen = u32::from_be_bytes([0, h[9], h[10], h[11]]) as usize;
+        let (&kind, h) = h.split_first()?;
+        let (&len_b, h) = h.split_first_chunk::<3>()?;
+        let (&msg_seq_b, h) = h.split_first_chunk::<2>()?;
+        let (&off_b, h) = h.split_first_chunk::<3>()?;
+        let (&flen_b, _) = h.split_first_chunk::<3>()?;
+        let len = u32::from_be_bytes([0, len_b[0], len_b[1], len_b[2]]) as usize;
+        let offset = u32::from_be_bytes([0, off_b[0], off_b[1], off_b[2]]) as usize;
+        let flen = u32::from_be_bytes([0, flen_b[0], flen_b[1], flen_b[2]]) as usize;
         if offset != 0 || flen != len {
             return None;
         }
         let whole = frag.get(at..at + 12 + len)?;
-        out.push((h[0], u16::from_be_bytes([h[4], h[5]]), &whole[12..], whole));
+        let body = whole.get(12..)?;
+        out.push((kind, u16::from_be_bytes(msg_seq_b), body, whole));
         at += 12 + len;
     }
     Some(out)
@@ -472,11 +486,10 @@ impl Session {
                 // Once open, an alert counts only if it's sealed: a plain one could be anyone's.
                 CT_ALERT if self.state != State::Open || epoch == 1 => {
                     // close_notify, or any fatal alert, ends the session.
-                    if body.len() >= 2 && (body[1] == 0 || body[0] == 2) {
-                        r.problem = Some(format!(
-                            "the client sent alert {} (level {})",
-                            body[1], body[0]
-                        ));
+                    if let (Some(&level), Some(&desc)) = (body.first(), body.get(1))
+                        && (desc == 0 || level == 2)
+                    {
+                        r.problem = Some(format!("the client sent alert {desc} (level {level})"));
                         self.state = State::Closed;
                         r.closed = true;
                         return r;
@@ -551,8 +564,9 @@ impl Session {
                 self.msg_seq = msg_seq;
                 self.server_random = [0u8; 32];
                 let rand = random_bytes(32);
-                let n = rand.len().min(self.server_random.len());
-                self.server_random[..n].copy_from_slice(&rand[..n]);
+                for (dst, src) in self.server_random.iter_mut().zip(&rand) {
+                    *dst = *src;
+                }
                 self.ems = hello.extensions.contains(&EXT_EMS);
                 self.renegotiation = hello.extensions.contains(&EXT_RENEGOTIATION)
                     || hello.suites.contains(&SCSV_RENEGOTIATION);
@@ -589,8 +603,8 @@ impl Session {
             }
             (HS_CLIENT_KEY_EXCHANGE, State::KeyExchange) if epoch == 0 => {
                 let n = body
-                    .get(..2)
-                    .map(|b| u16::from_be_bytes([b[0], b[1]]) as usize)
+                    .split_first_chunk::<2>()
+                    .map(|(&b, _)| u16::from_be_bytes(b) as usize)
                     .unwrap_or(usize::MAX);
                 let Some(identity) = body.get(2..2usize.saturating_add(n)) else {
                     return self.fail(
@@ -680,8 +694,15 @@ impl Session {
     /// A record from the server in `epoch` (1 is encrypted).
     fn record(&mut self, kind: u8, epoch: u16, data: &[u8]) -> Vec<u8> {
         let e = epoch as usize;
-        let seq = (epoch as u64) << 48 | (self.send_seq[e] & 0xFFFF_FFFF_FFFF);
-        self.send_seq[e] = self.send_seq[e].wrapping_add(1) & 0xFFFF_FFFF_FFFF;
+        let send_seq = self.send_seq.get_mut(e);
+        let seq = match send_seq {
+            Some(counter) => {
+                let s = (epoch as u64) << 48 | (*counter & 0xFFFF_FFFF_FFFF);
+                *counter = counter.wrapping_add(1) & 0xFFFF_FFFF_FFFF;
+                s
+            }
+            None => (epoch as u64) << 48,
+        };
         let frag = match (epoch, &self.server) {
             (1, Some(s)) => s.seal(seq, kind, DTLS12, data),
             _ => data.to_vec(),
@@ -734,12 +755,14 @@ impl ClientHello {
         let comp = *b.get(at)? as usize;
         at += 1 + comp;
         let mut extensions = vec![];
-        if let Some(l) = b.get(at..at + 2) {
-            let end = (at + 2 + u16::from_be_bytes([l[0], l[1]]) as usize).min(b.len());
+        if let Some(l) = b.get(at..at + 2).and_then(|s| <[u8; 2]>::try_from(s).ok()) {
+            let end = (at + 2 + u16::from_be_bytes(l) as usize).min(b.len());
             at += 2;
-            while at + 4 <= end {
-                extensions.push(u16::from_be_bytes([b[at], b[at + 1]]));
-                at += 4 + u16::from_be_bytes([b[at + 2], b[at + 3]]) as usize;
+            while at + 4 <= end
+                && let Some(ext) = b.get(at..at + 4).and_then(|s| <[u8; 4]>::try_from(s).ok())
+            {
+                extensions.push(u16::from_be_bytes([ext[0], ext[1]]));
+                at += 4 + u16::from_be_bytes([ext[2], ext[3]]) as usize;
             }
         }
         Some(ClientHello {

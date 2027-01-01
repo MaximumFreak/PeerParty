@@ -145,7 +145,7 @@ impl ShellUi {
         self.input.last_nav_was_pad = start_pad;
         self.pointer.pad_pointer_anchor = None;
         if start_pad {
-            widgets::set_nav_mode(true);
+            widgets::set_nav_mode(&self.ctx, true);
             self.arm_panel_focus();
         } else {
             self.focus_panel = false;
@@ -591,7 +591,7 @@ impl ShellUi {
             _ => None,
         };
         if let Some(d) = dir {
-            widgets::set_nav_mode(true);
+            widgets::set_nav_mode(&self.ctx, true);
             let next = step_target_pane(cur_pane, d, &self.inputs_tab.pane_rects, total_players);
             self.inputs_tab.pad_target_pane = Some(next);
             self.cache.dirty = true;

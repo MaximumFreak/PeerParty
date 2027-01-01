@@ -9,7 +9,7 @@ use super::{
 };
 use crate::log;
 use crate::net;
-use crate::steam::obj::{call_real, unwrap};
+use crate::steam::abi::{call_real, unwrap};
 
 // ---- ISteamUser ----
 
@@ -17,17 +17,23 @@ use crate::steam::obj::{call_real, unwrap};
 /// ticket request.
 pub(crate) fn real_steam_client() -> bool {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    const fn ascii_wide<const N: usize>(s: &[u8; N]) -> [u16; N] {
+    const fn utf16_z<const N: usize>(s: &[u8]) -> [u16; N] {
         let mut out = [0u16; N];
         let mut i = 0;
-        while i < N {
-            out[i] = s[i] as u16;
+        while i < s.len() && i + 1 < N {
+            #[expect(
+                clippy::indexing_slicing,
+                reason = "bounded by while condition i < s.len() && i + 1 < N"
+            )]
+            {
+                out[i] = s[i] as u16;
+            }
             i += 1;
         }
         out
     }
-    const CLIENT64: [u16; 18] = ascii_wide(b"steamclient64.dll\0");
-    const CLIENT: [u16; 16] = ascii_wide(b"steamclient.dll\0");
+    const CLIENT64: [u16; 18] = utf16_z(b"steamclient64.dll");
+    const CLIENT: [u16; 16] = utf16_z(b"steamclient.dll");
     [CLIENT64.as_slice(), CLIENT.as_slice()].iter().any(|w| {
         // SAFETY: `w` is a NUL-terminated UTF-16 module name.
         !unsafe { GetModuleHandleW(w.as_ptr()) }.is_null()
@@ -310,6 +316,10 @@ pub unsafe fn encrypted_ticket(ticket: *mut u8, max: i32, len: *mut u32) -> Opti
         &crate::steam::lock_sdk(&TICKET_DATA, "steam.lan.user.ticket_data"),
     );
     if ticket.is_null() || max < 0 || t.len() > max as usize {
+        if max >= 0 && t.len() > max as usize && !len.is_null() {
+            // SAFETY: caller guarantees `len` is null or writable.
+            unsafe { *len = t.len() as u32 };
+        }
         log!(
             "steam-lan encrypted app ticket: {} bytes don't fit the game's {max}",
             t.len()

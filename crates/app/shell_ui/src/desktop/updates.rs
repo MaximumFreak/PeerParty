@@ -3,8 +3,9 @@
 
 use eframe::egui::{self, Color32, RichText, pos2, vec2};
 
-use super::{App, View, settings};
+use super::{App, settings};
 use crate::backend::{UpdateChannel as Channel, UpdateStatus as Status};
+use crate::types::ShellTab;
 use peerparty_rt::t;
 use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::theme::{self, ACCENT_HI, TEXT, TEXT2, TEXT3};
@@ -70,7 +71,7 @@ impl App {
             || self.modals.welcome.is_some()
             || self.modals.input_stage.is_some()
             || self.backend.update_in_addon()
-            || (self.views.current == View::Settings
+            || (self.views.current == ShellTab::Settings
                 && self.views.settings_tab == settings::Tab::About)
         {
             return false;
@@ -198,7 +199,7 @@ impl App {
                         ui.set_max_width(width);
                         self.update_modal_body(ui, &status, needs_focus, &mut act);
                     });
-                    paint_update_modal_chrome(ui, shell, out.response.rect);
+                    super::chrome::paint_modal_chrome(ui, shell, out.response.rect, 16, 44, 42.0);
                 });
             });
 
@@ -474,10 +475,6 @@ struct CardAction {
     notes: Option<String>,
     cancel: bool,
     install: Option<(crate::backend::UpdateRelease, std::path::PathBuf)>,
-}
-
-fn paint_update_modal_chrome(ui: &mut egui::Ui, shell: egui::layers::ShapeIdx, r: egui::Rect) {
-    super::chrome::paint_modal_chrome(ui, shell, r, 16, 44, 42.0);
 }
 
 fn updates_channel_row(ui: &mut egui::Ui, channel: &mut Channel, restarting: bool) -> bool {

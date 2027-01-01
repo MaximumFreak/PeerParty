@@ -38,7 +38,7 @@ pub(super) use types::{DXGI_SWAP_EFFECT_SEQUENTIAL, MAX_DIMENSION};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use peerparty_base::com::d3d11::IDXGIFactory1;
+use peerparty_base::com::dxgi::IDXGIFactory1;
 use peerparty_base::com::{ComPtr, ComRef, IUnknown};
 use peerparty_base::sync::traced::Mutex;
 use peerparty_protocol::frame_ring::{

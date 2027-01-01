@@ -1,8 +1,6 @@
 //! Shared UI primitives, option tables, timers, and background helpers used by both the
-//! launcher window (`ui/`) and the in-game overlay host (`host/`).
+//! launcher window (`peerparty_shell_ui`) and the in-game overlay (`peerparty_overlay`).
 
-use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use egui::{self, Color32, Rect, Stroke, StrokeKind, TextureHandle, TextureOptions, pos2, vec2};
@@ -11,7 +9,6 @@ use crate::fx;
 use crate::theme::{self, ACCENT, CARD_HI, FIELD, TEXT3, VIOLET};
 use peerparty_input::pad;
 use peerparty_rt::t;
-use peerparty_sys::firewall;
 
 /// Controller glyph style values, in display/cycle order.
 pub const GLYPH_VALUES: [&str; 4] = ["auto", "xbox", "playstation", "nintendo"];
@@ -477,21 +474,6 @@ impl HoldConfirm {
             }
         }
     }
-}
-
-/// Runs `firewall::fix_or_open` off the UI/host thread, notifying `on_done` when it finishes.
-pub fn spawn_firewall_fix(
-    peerparty: PathBuf,
-    exe: PathBuf,
-    public: bool,
-    on_done: impl FnOnce() + Send + 'static,
-) -> Receiver<(String, bool)> {
-    let (tx, rx) = channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(firewall::fix_or_open(&peerparty, &exe, public));
-        on_done();
-    });
-    rx
 }
 
 /// Shared height of the compact bottom hint bar across launcher shell and Layout Studio.

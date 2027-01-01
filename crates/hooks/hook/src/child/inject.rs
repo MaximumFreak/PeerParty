@@ -176,7 +176,7 @@ pub(super) fn pe_imports_dll(path: &std::path::Path, target: &str) -> bool {
     let mut imp_buf = vec![0u8; 256 * 20];
     let n = f.read(&mut imp_buf).unwrap_or(0);
     let mut name_buf = [0u8; 64];
-    for desc in imp_buf[..n].as_chunks::<20>().0 {
+    for desc in imp_buf.get(..n).unwrap_or(&imp_buf).as_chunks::<20>().0 {
         if desc.iter().all(|&b| b == 0) {
             break;
         }
@@ -191,8 +191,9 @@ pub(super) fn pe_imports_dll(path: &std::path::Path, target: &str) -> bool {
             continue;
         }
         let got = f.read(&mut name_buf).unwrap_or(0);
-        let end = name_buf[..got].iter().position(|&b| b == 0).unwrap_or(got);
-        if let Ok(dll) = std::str::from_utf8(&name_buf[..end])
+        let filled = name_buf.get(..got).unwrap_or(&name_buf);
+        let end = filled.iter().position(|&b| b == 0).unwrap_or(filled.len());
+        if let Ok(dll) = std::str::from_utf8(filled.get(..end).unwrap_or(filled))
             && dll.eq_ignore_ascii_case(target)
         {
             return true;

@@ -1,6 +1,27 @@
-use super::xinput::reset_xinput_shm_fallback;
 use super::*;
 use peerparty_protocol::session::InstanceSpec;
+use std::sync::OnceLock;
+
+type XInputCallbacks = (fn(), fn());
+static XINPUT_CALLBACKS: OnceLock<XInputCallbacks> = OnceLock::new();
+
+pub(super) fn register_xinput_callbacks(stop_rumble: fn(), reset_fallback: fn()) {
+    let _ = XINPUT_CALLBACKS.set((stop_rumble, reset_fallback));
+}
+
+fn call_stop_all_rumble() {
+    if let Some(&(stop, _)) = XINPUT_CALLBACKS.get() {
+        stop();
+    }
+}
+
+fn call_reset_xinput_shm_fallback() {
+    if let Some(&(_, reset)) = XINPUT_CALLBACKS.get() {
+        reset();
+    } else {
+        GLOBALS.xinput.reset_shm_fallback();
+    }
+}
 
 /// How long a split-screen copy waits for its input block before seeing the real
 /// controllers.
@@ -146,7 +167,7 @@ pub(super) fn virtual_policy(snap: InputSnapshot) -> Policy {
     }
     if snap.flags & INPUT_FLAG_PAD_HELD != 0 {
         SEAT.shm_pad_held.store(true, Ordering::Relaxed);
-        super::xinput::stop_all_rumble();
+        call_stop_all_rumble();
         Policy::BlockAll
     } else {
         if SEAT.shm_pad_held.load(Ordering::Relaxed)
@@ -224,7 +245,7 @@ pub(super) fn note_seat_snap(snap: &InputSnapshot, flags: u32) {
             *pads = Some((resting, count as u8));
             SEAT.multi_hash.store(hash, Ordering::Release);
             drop(pads);
-            reset_xinput_shm_fallback();
+            call_reset_xinput_shm_fallback();
         }
     }
     note_seat(&snap.pad, flags, snap.any_pad_connected());

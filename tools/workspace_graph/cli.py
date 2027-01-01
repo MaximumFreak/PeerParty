@@ -10,7 +10,12 @@ import subprocess
 import sys
 
 from .arch_map import ARCHITECTURE_MAP_REL, render_architecture_map
-from .ci_plan import compute_ci_plan, compute_miri_plan, compute_sanitizer_plan
+from .ci_plan import (
+    compute_ci_plan,
+    compute_miri_plan,
+    compute_sanitizer_plan,
+    shard_packages,
+)
 from .cycles import find_crate_cycles, find_module_cycles
 from .graph import (
     ROOT_DEFAULT,
@@ -31,18 +36,23 @@ def write_github_outputs(pairs: dict[str, str]) -> None:
 
 
 def fetch_pr_files(repo: str, pr_num: str) -> list[str] | None:
-    res = subprocess.run(
-        [
-            "gh",
-            "api",
-            "--paginate",
-            f"repos/{repo}/pulls/{pr_num}/files",
-            "--jq",
-            ".[] | {filename, previous_filename}",
-        ],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        res = subprocess.run(
+            [
+                "gh",
+                "api",
+                "--paginate",
+                f"repos/{repo}/pulls/{pr_num}/files",
+                "--jq",
+                ".[] | {filename, previous_filename}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        print("Timed out listing PR files after 60s; running full suite.", file=sys.stderr)
+        return None
     if res.returncode != 0 or not res.stdout.strip():
         print(
             f"Could not list PR files (rc={res.returncode}); running full suite.", file=sys.stderr
@@ -129,6 +139,14 @@ def main(argv: list[str] | None = None) -> int:
         help="Filter candidate package names to those containing doc-code blocks",
     )
     p_doc.add_argument("pkgs", nargs="*", help="Candidate package names to scan")
+
+    p_shard = sub.add_parser(
+        "shard-pkgs",
+        help="Return the space-separated workspace packages assigned to one LPT shard",
+    )
+    p_shard.add_argument("--shard", type=int, required=True, help="0-based shard index")
+    p_shard.add_argument("--total", type=int, required=True, help="Total number of shards (>= 1)")
+    p_shard.add_argument("pkgs", nargs="*", help="Candidate package names to partition")
 
     p_plan = sub.add_parser("ci-plan", help="Compute CI change plan and hook cache hash")
     p_plan.add_argument(
@@ -278,6 +296,17 @@ def main(argv: list[str] | None = None) -> int:
         print(" ".join(filter_doctest_crates(graph, args.pkgs)))
         return 0
 
+    if args.cmd == "shard-pkgs":
+        if args.total < 1 or not (0 <= args.shard < args.total):
+            print(
+                f"Invalid shard index {args.shard} for total {args.total}",
+                file=sys.stderr,
+            )
+            return 2
+        bins = shard_packages(graph, list(args.pkgs), args.total)
+        print(" ".join(bins[args.shard]))
+        return 0
+
     if args.cmd == "summary":
         digest, files = compute_hook_hash(graph)
         info = {
@@ -322,6 +351,10 @@ def main(argv: list[str] | None = None) -> int:
             pr_num = os.environ.get("PR_NUMBER", "")
             repo = os.environ.get("REPO", "")
             changed_files = fetch_pr_files(repo, pr_num) if (pr_num and repo) else None
+        elif event == "push" and "CHANGED" in os.environ:
+            raw_changed = os.environ.get("CHANGED", "")
+            lines = [line.strip() for line in raw_changed.splitlines() if line.strip()]
+            changed_files = lines or None
         else:
             changed_files = None
 
@@ -353,6 +386,8 @@ def main(argv: list[str] | None = None) -> int:
                     "core_pkgs": " ".join(core_pkgs),
                     "hook_pkgs": " ".join(hook_pkgs),
                     "hook_x86_pkgs": " ".join(hook_x86_pkgs),
+                    "hook_x64_shards": json.dumps(plan["hook_x64_shards"]),
+                    "hook_x86_shards": json.dumps(plan["hook_x86_shards"]),
                     "app_pkgs": " ".join(app_pkgs),
                     "linux_app_pkgs": " ".join(linux_app_pkgs),
                     "linux_hook_pkgs": " ".join(linux_hook_pkgs),
@@ -369,6 +404,7 @@ def main(argv: list[str] | None = None) -> int:
                     "run_deny": "true" if plan["run_deny"] else "false",
                     "run_machete": "true" if plan["run_machete"] else "false",
                     "run_tools_tests": "true" if plan["run_tools_tests"] else "false",
+                    "run_ruff": "true" if plan["run_ruff"] else "false",
                 }
             )
 
@@ -387,7 +423,7 @@ def main(argv: list[str] | None = None) -> int:
             f"win_full_build={plan['win_full_build']} linux_full_build={plan['linux_full_build']} "
             f"run_fmt={plan['run_fmt']} run_fmt_fuzz={plan['run_fmt_fuzz']} "
             f"run_deny={plan['run_deny']} run_machete={plan['run_machete']} "
-            f"run_tools_tests={plan['run_tools_tests']} "
+            f"run_tools_tests={plan['run_tools_tests']} run_ruff={plan['run_ruff']} "
             f"labels={sorted(labels)} hook_hash={str(plan['hook_hash'])[:12]} "
             f"({plan['hook_file_count']} files)"
         )
@@ -438,6 +474,10 @@ def main(argv: list[str] | None = None) -> int:
             pr_num = os.environ.get("PR_NUMBER", "")
             repo = os.environ.get("REPO", "")
             changed_files = fetch_pr_files(repo, pr_num) if (pr_num and repo) else None
+        elif event == "push" and "CHANGED" in os.environ:
+            raw_changed = os.environ.get("CHANGED", "")
+            lines = [line.strip() for line in raw_changed.splitlines() if line.strip()]
+            changed_files = lines or None
         else:
             changed_files = None
         plan = compute_miri_plan(

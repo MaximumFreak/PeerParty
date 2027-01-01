@@ -1,8 +1,8 @@
 //! Finding installed games: Steam's app manifests (here, from wherever the system keeps
-//! Steam), each store's own records (`platform::scan_installed_games`: Epic, GOG Galaxy
+//! Steam), each store's own records (`crate::scan_installed_games`: Epic, GOG Galaxy
 //! and the Xbox app on Windows, Heroic and Lutris on Linux), and the subfolders of the
-//! player's game folders (`platform::default_games_dir` to begin with), whose program is
-//! picked by mainexe.rs. Nothing here is specific to one PC.
+//! player's game folders (`peerparty_rt::os::default_games_dir` to begin with), whose
+//! program is picked by mainexe.rs. Nothing here is specific to one PC.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -140,37 +140,7 @@ fn shown_library() -> Option<PathBuf> {
         .filter(|p| p.is_absolute() && p.is_dir())
 }
 
-/// Strips `(v1.2)` and `[GOG]` style tags from a folder name.
-pub fn clean_name(folder: &str) -> String {
-    let mut out = String::with_capacity(folder.len());
-    let mut depth: usize = 0;
-    let mut pending_space = false;
-    for c in folder.chars() {
-        match c {
-            '(' | '[' => depth += 1,
-            ')' | ']' if depth > 0 => depth -= 1,
-            c if depth == 0 => {
-                if c.is_whitespace() {
-                    if !out.is_empty() {
-                        pending_space = true;
-                    }
-                } else {
-                    if pending_space {
-                        out.push(' ');
-                        pending_space = false;
-                    }
-                    out.push(c);
-                }
-            }
-            _ => {}
-        }
-    }
-    if out.is_empty() {
-        folder.to_string()
-    } else {
-        out
-    }
-}
+pub use crate::mainexe::clean_name;
 
 // ---- Steam ----
 
@@ -288,7 +258,10 @@ pub fn acf_value(text: &str, key: &str) -> Option<String> {
 pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
     let first = steam.join("steamapps");
     let mut libs = vec![first.clone()];
-    if let Ok(vdf) = fs::read_to_string(first.join("libraryfolders.vdf")) {
+    if let Ok(vdf) = crate::read_to_string_bounded(
+        &first.join("libraryfolders.vdf"),
+        crate::MAX_SCAN_FILE_BYTES,
+    ) {
         let mut seen_lower = HashSet::new();
         seen_lower.insert(first.as_os_str().as_encoded_bytes().to_ascii_lowercase());
         let mut seen_canon = HashSet::new();
@@ -349,7 +322,7 @@ fn steam_art(steam: &Path, id: &str) -> (Option<PathBuf>, Option<PathBuf>) {
     (cover, header)
 }
 
-fn is_appmanifest_acf(name: &OsStr) -> bool {
+pub(crate) fn is_appmanifest_acf(name: &OsStr) -> bool {
     const PREFIX: &[u8] = b"appmanifest_";
     const SUFFIX: &[u8] = b".acf";
     let bytes = name.as_encoded_bytes();
@@ -377,7 +350,8 @@ pub fn steam_games(steam: &Path, libs: &[PathBuf], send: &dyn Fn(Game)) {
             if !is_appmanifest_acf(&e.file_name()) {
                 continue;
             }
-            let Ok(text) = fs::read_to_string(e.path()) else {
+            let Ok(text) = crate::read_to_string_bounded(&e.path(), crate::MAX_SCAN_FILE_BYTES)
+            else {
                 continue;
             };
             let fields = extract_acf_fields(&text);
@@ -426,7 +400,7 @@ fn record_path(set: &mut HashSet<String>, path: &Path) {
     }
 }
 
-fn has_path(set: &HashSet<String>, path: &Path) -> bool {
+pub(crate) fn has_path(set: &HashSet<String>, path: &Path) -> bool {
     set.contains(&peerparty_rt::store::key_of(path))
         || fs::canonicalize(path)
             .ok()

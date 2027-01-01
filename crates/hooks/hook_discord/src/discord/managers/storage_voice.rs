@@ -201,11 +201,22 @@ ffi_fn! {
             return;
         };
         let cb_data = callback_data as usize;
-        let path = storage_file_path(core, name);
+        let path = match storage_file_path(core, name) {
+            Ok(p) => p,
+            Err(e) => {
+                lock_sdk(&core.state, "discord.storage").push_cb(move || {
+                    if let Some(f) = callback {
+                        // SAFETY: `f` and `cb_data` come from the game; error delivers null/0 buffer.
+                        unsafe { f(cb_data as *mut c_void, e, std::ptr::null_mut(), 0) };
+                    }
+                });
+                return;
+            }
+        };
         let state = Arc::clone(&core.state);
         spawn_storage_io(
             state,
-            move || path.and_then(|p| read_storage_bounded(&p)),
+            move || read_storage_bounded(&path),
             cb_data,
             callback,
         );
@@ -226,33 +237,42 @@ ffi_fn! {
             return;
         };
         let cb_data = callback_data as usize;
-        let path = storage_file_path(core, name);
+        let path = match storage_file_path(core, name) {
+            Ok(p) => p,
+            Err(e) => {
+                lock_sdk(&core.state, "discord.storage").push_cb(move || {
+                    if let Some(f) = callback {
+                        // SAFETY: `f` and `cb_data` come from the game; error delivers null/0 buffer.
+                        unsafe { f(cb_data as *mut c_void, e, std::ptr::null_mut(), 0) };
+                    }
+                });
+                return;
+            }
+        };
         let state = Arc::clone(&core.state);
         spawn_storage_io(
             state,
             move || {
-                path.and_then(|p| {
-                    use std::io::{Read, Seek, SeekFrom};
-                    let mut file = std::fs::File::open(&p).map_err(|_| DISCORD_RESULT_NOT_FOUND)?;
-                    let file_len = file.metadata().map_err(|_| DISCORD_RESULT_NOT_FOUND)?.len();
-                    if offset >= file_len || length == 0 {
-                        return Ok(Vec::new());
-                    }
-                    let to_read = length.min(file_len - offset);
-                    if to_read > MAX_STORAGE_WRITE_LEN as u64 || to_read > u64::from(u32::MAX) {
-                        return Err(DISCORD_RESULT_INTERNAL_ERROR);
-                    }
-                    file.seek(SeekFrom::Start(offset))
-                        .map_err(|_| DISCORD_RESULT_INTERNAL_ERROR)?;
-                    let Ok(cap) = usize::try_from(to_read) else {
-                        return Err(DISCORD_RESULT_INTERNAL_ERROR);
-                    };
-                    let mut buf = Vec::with_capacity(cap);
-                    file.take(to_read)
-                        .read_to_end(&mut buf)
-                        .map_err(|_| DISCORD_RESULT_INTERNAL_ERROR)?;
-                    Ok(buf)
-                })
+                use std::io::{Read, Seek, SeekFrom};
+                let mut file = std::fs::File::open(&path).map_err(|_| DISCORD_RESULT_NOT_FOUND)?;
+                let file_len = file.metadata().map_err(|_| DISCORD_RESULT_NOT_FOUND)?.len();
+                if offset >= file_len || length == 0 {
+                    return Ok(Vec::new());
+                }
+                let to_read = length.min(file_len - offset);
+                if to_read > MAX_STORAGE_WRITE_LEN as u64 || to_read > u64::from(u32::MAX) {
+                    return Err(DISCORD_RESULT_INTERNAL_ERROR);
+                }
+                file.seek(SeekFrom::Start(offset))
+                    .map_err(|_| DISCORD_RESULT_INTERNAL_ERROR)?;
+                let Ok(cap) = usize::try_from(to_read) else {
+                    return Err(DISCORD_RESULT_INTERNAL_ERROR);
+                };
+                let mut buf = Vec::with_capacity(cap);
+                file.take(to_read)
+                    .read_to_end(&mut buf)
+                    .map_err(|_| DISCORD_RESULT_INTERNAL_ERROR)?;
+                Ok(buf)
             },
             cb_data,
             callback,

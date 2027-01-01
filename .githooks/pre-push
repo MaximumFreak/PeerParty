@@ -3,10 +3,37 @@
 # Enable locally with: just install-hooks (or git config core.hooksPath .githooks)
 set -eu
 
+saw_ref=0
+needs_check=0
+while read -r local_ref local_oid remote_ref _remote_oid; do
+    [ -z "${local_ref:-}" ] && continue
+    saw_ref=1
+    case "$local_oid" in
+        *[!0]*) ;;
+        *) continue ;;
+    esac
+    case "$local_ref" in
+        refs/tags/*) continue ;;
+    esac
+    case "$remote_ref" in
+        refs/tags/*) continue ;;
+    esac
+    needs_check=1
+done
+
+if [ "$saw_ref" -eq 1 ] && [ "$needs_check" -eq 0 ]; then
+    exit 0
+fi
+
 if command -v python3 >/dev/null 2>&1; then
     PYTHON=python3
 else
     PYTHON=python
+fi
+
+if ! "$PYTHON" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+    echo "pre-push: PeerParty tooling requires Python 3.11+ (check \`python3 --version\`)." >&2
+    exit 1
 fi
 
 exec "$PYTHON" tools/verify.py --changed --no-cargo

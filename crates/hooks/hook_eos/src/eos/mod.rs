@@ -84,7 +84,6 @@ struct EosState {
 #[derive(Default)]
 struct OwnedRegistry {
     map: BTreeMap<usize, Owned>,
-    order: std::collections::VecDeque<usize>,
 }
 
 impl EosState {
@@ -98,7 +97,6 @@ impl EosState {
                     "eos.owned",
                     OwnedRegistry {
                         map: BTreeMap::new(),
-                        order: std::collections::VecDeque::new(),
                     },
                 )
             }),
@@ -297,7 +295,9 @@ struct Owned {
     _strings: Vec<std::ffi::CString>,
 }
 
-// SAFETY: The values are plain C structs that only this mutex-guarded registry touches.
+// SAFETY: `hand_out` only stores plain C ABI structs whose pointers target co-owned
+// `_strings`, the struct itself, static/interned handles, or null. `Owned` lives behind
+// `STATE.owned`'s mutex and its erased value is never dereferenced until `release` drops it.
 unsafe impl Send for Owned {}
 
 /// Keeps `value` (and the strings it points into) alive until `release`. The game may
@@ -315,9 +315,6 @@ pub(crate) fn hand_out<T: 'static>(value: T, strings: Vec<std::ffi::CString>) ->
     }
     let b = Box::new(value);
     let p = &*b as *const T as usize;
-    if !owned.map.contains_key(&p) {
-        owned.order.push_back(p);
-    }
     owned.map.insert(
         p,
         Owned {
@@ -340,7 +337,6 @@ pub(crate) fn release(p: usize) {
         .map(|(s, _)| *s);
     if let Some(s) = start {
         owned.map.remove(&s);
-        owned.order.retain(|&x| x != s);
     }
 }
 
@@ -348,14 +344,7 @@ pub(crate) fn release(p: usize) {
 /// held to the SDK's documented limit before a game, which sized its buffers by that
 /// limit, gets it.
 pub(crate) fn clamp(s: &str, max: usize) -> &str {
-    if s.len() <= max {
-        return s;
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
+    crate::sys::ffi::truncate_utf8(s, max)
 }
 
 /// A C string for a struct we hand out, kept in `keep` until the struct is released.
@@ -540,7 +529,7 @@ pub(crate) fn resolve(name: &str) -> Option<usize> {
     let entry = table::TABLE
         .binary_search_by(|(n, _, _)| (*n).cmp(name))
         .ok()
-        .map(|i| table::TABLE[i]);
+        .and_then(|i| table::TABLE.get(i).copied());
     let (class, slots) = match entry {
         Some((_, class, slots)) => (class, slots),
         // Newer than the table: guess from the name, else let the SDK answer.
@@ -590,7 +579,7 @@ fn lan_answer(name: &str) -> Option<usize> {
 fn interface_of(name: &str) -> Option<&str> {
     let rest = name.strip_prefix("EOS_")?;
     let end = rest.find('_')?;
-    Some(&name[..4 + end + 1])
+    name.get(..4 + end + 1)
 }
 
 /// Whether the LAN layer answers functions of `name`'s interface (so its handles there

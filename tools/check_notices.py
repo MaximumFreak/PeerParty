@@ -15,10 +15,17 @@ Verifies:
 from __future__ import annotations
 
 import argparse
+import json
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
-import tomllib
+
+if sys.version_info < (3, 11):
+    raise SystemExit("check_notices.py requires Python 3.11+ (stdlib tomllib)")
+
+import tomllib  # noqa: E402
 
 _TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
@@ -84,18 +91,94 @@ _SHIPPED_TARGETS: tuple[dict[str, str], ...] = (
 )
 
 _CFG_TOKEN_RE = re.compile(r'\s*(?:([A-Za-z_][A-Za-z0-9_]*)|"([^"]*)"|([(),=]))')
+_LOCK_DEP_RE = re.compile(r"^([A-Za-z0-9_-]+)(?:\s+(\d[^\s(]*))?(?:\s+\([^)]*\))?$")
+
+
+def _parse_lock_dep(entry: str) -> tuple[str, str | None] | None:
+    """Parse a `Cargo.lock` dependency string into `(name, optional_version)`."""
+    m = _LOCK_DEP_RE.match(entry.strip())
+    if not m:
+        return None
+    return m.group(1), m.group(2)
+
+
+def _parse_lock_data(
+    lock_path: pathlib.Path,
+) -> tuple[dict[str, set[str]], dict[tuple[str, str], list[tuple[str, str | None]]]]:
+    """Parse `Cargo.lock` into package versions and `(name, version) -> deps` edges."""
+    data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+    packages: dict[str, set[str]] = {}
+    graph: dict[tuple[str, str], list[tuple[str, str | None]]] = {}
+    for pkg in data.get("package", []):
+        name = pkg.get("name")
+        version = pkg.get("version")
+        if not (isinstance(name, str) and isinstance(version, str)):
+            continue
+        packages.setdefault(name, set()).add(version)
+        raw_deps = pkg.get("dependencies", [])
+        if isinstance(raw_deps, list):
+            parsed: list[tuple[str, str | None]] = []
+            for dep in raw_deps:
+                if isinstance(dep, str):
+                    item = _parse_lock_dep(dep)
+                    if item is not None:
+                        parsed.append(item)
+            graph[(name, version)] = parsed
+        else:
+            graph[(name, version)] = []
+    return packages, graph
 
 
 def parse_lock_packages(lock_path: pathlib.Path) -> dict[str, set[str]]:
     """Return `{name: {version, ...}}` for all packages in `Cargo.lock`."""
-    data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
-    packages: dict[str, set[str]] = {}
-    for pkg in data.get("package", []):
-        name = pkg.get("name")
-        version = pkg.get("version")
-        if isinstance(name, str) and isinstance(version, str):
-            packages.setdefault(name, set()).add(version)
-    return packages
+    return _parse_lock_data(lock_path)[0]
+
+
+def _transitive_runtime_deps(
+    direct_deps: set[str],
+    lock_pkgs: dict[str, set[str]],
+    lock_graph: dict[tuple[str, str], list[tuple[str, str | None]]],
+    *,
+    excluded_names: frozenset[str] = frozenset(),
+) -> dict[str, list[str]]:
+    """Traverse `Cargo.lock` from `direct_deps` and return `{crate_name: chain}` for each reachable crate.
+
+    Because `Cargo.lock` does not encode `dep_kinds` or `cfg(...)` gates on external crates'
+    edges, callers can supply `excluded_names` (e.g., workspace member names or known
+    build-only / non-shipped-target crates) to avoid false positives.
+    """
+    queue: list[tuple[str, str, list[str]]] = []
+    visited: set[tuple[str, str]] = set()
+    for name in sorted(direct_deps):
+        if name in excluded_names:
+            continue
+        for ver in sorted(lock_pkgs.get(name, ())):
+            node = (name, ver)
+            if node not in visited:
+                visited.add(node)
+                queue.append((name, ver, [name]))
+
+    reachable: dict[str, list[str]] = {}
+    idx = 0
+    while idx < len(queue):
+        name, ver, chain = queue[idx]
+        idx += 1
+        if name not in reachable:
+            reachable[name] = chain
+        for dep_name, dep_ver in lock_graph.get((name, ver), ()):
+            if dep_name in excluded_names:
+                continue
+            cand_versions = (
+                [dep_ver]
+                if dep_ver is not None and dep_ver in lock_pkgs.get(dep_name, set())
+                else sorted(lock_pkgs.get(dep_name, ()))
+            )
+            for cv in cand_versions:
+                next_node = (dep_name, cv)
+                if next_node not in visited:
+                    visited.add(next_node)
+                    queue.append((dep_name, cv, [*chain, dep_name]))
+    return reachable
 
 
 def parse_notices(notices_path: pathlib.Path) -> tuple[int | None, list[tuple[str, str]]]:
@@ -298,19 +381,139 @@ def parse_direct_runtime_deps(root: pathlib.Path) -> set[str]:
     return external_deps
 
 
-def check_notices(root: pathlib.Path = ROOT_DEFAULT) -> list[str]:
-    """Return a list of violation strings (empty when THIRD-PARTY-NOTICES.md is fresh)."""
+# Shipped target triples used to generate THIRD-PARTY-NOTICES.md.
+_SHIPPED_TARGET_TRIPLES: tuple[str, ...] = (
+    "x86_64-pc-windows-msvc",
+    "i686-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+)
+
+
+_CARGO_METADATA_TIMEOUT_SECONDS = 120
+
+
+def _cargo_metadata_runtime_deps(
+    root: pathlib.Path,
+    *,
+    timeout_s: float = _CARGO_METADATA_TIMEOUT_SECONDS,
+    allow_network: bool = False,
+    error_out: list[str] | None = None,
+) -> dict[str, list[str]] | None:
+    """Resolve shipped transitive normal/runtime dependencies via `cargo metadata`.
+
+    Returns `{crate_name: chain}` using the exact target triples and normal-dep-only
+    filter used when generating `THIRD-PARTY-NOTICES.md`, or `None` if `cargo` is
+    unavailable or the workspace cannot be resolved (e.g., synthetic fixtures).
+    """
+
+    def _fail(msg: str) -> None:
+        if error_out is not None:
+            error_out.append(msg)
+        else:
+            print(
+                f"warning: check_notices.py: {msg}; falling back to Cargo.lock BFS", file=sys.stderr
+            )
+
+    if shutil.which("cargo") is None:
+        _fail("cargo not found")
+        return None
+
+    reachable: dict[str, list[str]] = {}
+    for target in _SHIPPED_TARGET_TRIPLES:
+        cmd = [
+            "cargo",
+            "metadata",
+            "--format-version",
+            "1",
+            "--locked",
+        ]
+        if not allow_network:
+            cmd.append("--offline")
+        cmd.extend(["--filter-platform", target])
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=timeout_s,
+            )
+        except subprocess.TimeoutExpired:
+            _fail(f"cargo metadata timed out after {timeout_s:g}s for {target}")
+            return None
+        except OSError as exc:
+            _fail(f"cargo metadata failed to execute for {target} ({exc})")
+            return None
+        if proc.returncode != 0:
+            _fail(f"cargo metadata exited {proc.returncode} for {target}")
+            return None
+        try:
+            md = json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            _fail(f"cargo metadata returned invalid JSON for {target}")
+            return None
+
+        pkgs = {p["id"]: p["name"] for p in md.get("packages", []) if "id" in p and "name" in p}
+        nodes = {n["id"]: n for n in md.get("resolve", {}).get("nodes", []) if "id" in n}
+        members = set(md.get("workspace_members", []))
+        if not members:
+            _fail(f"cargo metadata returned no workspace members for {target}")
+            return None
+
+        queue: list[tuple[str, list[str]]] = [
+            (mid, [pkgs.get(mid, mid)]) for mid in sorted(members)
+        ]
+        seen = set(members)
+        idx = 0
+        while idx < len(queue):
+            pkg_id, chain = queue[idx]
+            idx += 1
+            node = nodes.get(pkg_id)
+            if node is None:
+                continue
+            for dep in node.get("deps", []):
+                dep_kinds = dep.get("dep_kinds", [])
+                if not any(k.get("kind") is None for k in dep_kinds):
+                    continue
+                dep_id = dep.get("pkg")
+                if not isinstance(dep_id, str) or dep_id in seen:
+                    continue
+                seen.add(dep_id)
+                dep_name = pkgs.get(dep_id)
+                if not isinstance(dep_name, str):
+                    continue
+                new_chain = [*chain, dep_name]
+                if dep_id not in members and dep_name not in reachable:
+                    reachable[dep_name] = new_chain
+                queue.append((dep_id, new_chain))
+    return reachable
+
+
+def _check_notices_details(
+    root: pathlib.Path = ROOT_DEFAULT,
+    *,
+    strict_metadata: bool = False,
+    allow_network: bool = False,
+    lockfile_only: bool = False,
+) -> tuple[int, list[str], str]:
+    """Return `(entry_count, errors, resolution_mode)` while reading notices once."""
     lock_path = root / "Cargo.lock"
     notices_path = root / "THIRD-PARTY-NOTICES.md"
+    resolution_mode = "lockfile-bfs"
     if not lock_path.is_file():
-        return [f"Missing {lock_path}"]
+        return 0, [f"Missing {lock_path}"], resolution_mode
     if not notices_path.is_file():
-        return [f"Missing {notices_path}"]
+        return 0, [f"Missing {notices_path}"], resolution_mode
 
-    lock_pkgs = parse_lock_packages(lock_path)
+    lock_pkgs, lock_graph = _parse_lock_data(lock_path)
     declared_count, entries = parse_notices(notices_path)
     if not entries:
-        return [f"THIRD-PARTY-NOTICES.md: no crate bullets found under '{SECTION_HEADER}'"]
+        return (
+            0,
+            [f"THIRD-PARTY-NOTICES.md: no crate bullets found under '{SECTION_HEADER}'"],
+            resolution_mode,
+        )
 
     errors: list[str] = []
     if declared_count is not None and declared_count != len(entries):
@@ -335,13 +538,83 @@ def check_notices(root: pathlib.Path = ROOT_DEFAULT) -> list[str]:
             )
 
     if (root / "Cargo.toml").is_file():
-        for dep in sorted(parse_direct_runtime_deps(root)):
+        direct_deps = parse_direct_runtime_deps(root)
+        for dep in sorted(direct_deps):
             if dep not in notice_names:
                 errors.append(
                     f"THIRD-PARTY-NOTICES.md: direct runtime dependency '{dep}' "
                     "is missing from notices"
                 )
-    return errors
+        # Prefer exact target- and dep-kind-filtered resolution via `cargo metadata`
+        # (matching how THIRD-PARTY-NOTICES.md is generated) so build-only and
+        # non-shipped-target crates do not produce false positives. When
+        # `strict_metadata` is set, fail closed instead of falling back to Cargo.lock BFS.
+        md_errors: list[str] | None = [] if strict_metadata else None
+        if lockfile_only:
+            reachable = None
+        elif strict_metadata or allow_network:
+            reachable = _cargo_metadata_runtime_deps(
+                root,
+                allow_network=allow_network,
+                error_out=md_errors,
+            )
+        else:
+            reachable = _cargo_metadata_runtime_deps(root)
+        if reachable is not None:
+            resolution_mode = "cargo-metadata"
+        elif strict_metadata and not lockfile_only:
+            resolution_mode = "cargo-metadata-failed"
+            detail = "; ".join(md_errors) if md_errors else "unknown cargo metadata error"
+            errors.append(f"check_notices.py: --strict-metadata failed: {detail}")
+            return len(entries), errors, resolution_mode
+        else:
+            root_cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+            ws_names: set[str] = set()
+            for rel in root_cargo.get("workspace", {}).get("members", []):
+                mp = root / rel / "Cargo.toml"
+                if mp.is_file():
+                    pkg_name = (
+                        tomllib.loads(mp.read_text(encoding="utf-8")).get("package", {}).get("name")
+                    )
+                    if isinstance(pkg_name, str):
+                        ws_names.add(pkg_name)
+            reachable = _transitive_runtime_deps(
+                direct_deps,
+                lock_pkgs,
+                lock_graph,
+                excluded_names=frozenset(ws_names),
+            )
+        for dep in sorted(reachable):
+            if dep in direct_deps or dep in notice_names:
+                continue
+            chain = " -> ".join(reachable[dep])
+            errors.append(
+                f"THIRD-PARTY-NOTICES.md: transitive runtime dependency '{dep}' "
+                f"is missing from notices ({chain})"
+            )
+    return len(entries), errors, resolution_mode
+
+
+def _check_notices_with_count(root: pathlib.Path = ROOT_DEFAULT) -> tuple[int, list[str]]:
+    """Return `(entry_count, errors)` while reading `THIRD-PARTY-NOTICES.md` only once."""
+    count, errors, _mode = _check_notices_details(root)
+    return count, errors
+
+
+def check_notices(
+    root: pathlib.Path = ROOT_DEFAULT,
+    *,
+    strict_metadata: bool = False,
+    allow_network: bool = False,
+    lockfile_only: bool = False,
+) -> list[str]:
+    """Return a list of violation strings (empty when THIRD-PARTY-NOTICES.md is fresh)."""
+    return _check_notices_details(
+        root,
+        strict_metadata=strict_metadata,
+        allow_network=allow_network,
+        lockfile_only=lockfile_only,
+    )[1]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -352,14 +625,53 @@ def main(argv: list[str] | None = None) -> int:
         default=ROOT_DEFAULT,
         help="Repository root directory (default: parent of tools/)",
     )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit structured {ok, count, resolution_mode, errors} JSON output to stdout",
+    )
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--strict-metadata",
+        action="store_true",
+        help="Fail closed if `cargo metadata` cannot resolve runtime dependencies instead of falling back to Cargo.lock BFS",
+    )
+    mode_group.add_argument(
+        "--lockfile-only",
+        action="store_true",
+        help="Skip `cargo metadata` completely and resolve strictly via Cargo.lock BFS (for --no-cargo runs)",
+    )
+    parser.add_argument(
+        "--allow-network",
+        action="store_true",
+        help="Allow `cargo metadata` to fetch sparse-index metadata instead of passing --offline",
+    )
     args = parser.parse_args(argv)
-    errors = check_notices(args.root)
+    count, errors, resolution_mode = _check_notices_details(
+        args.root.resolve(),
+        strict_metadata=args.strict_metadata,
+        allow_network=args.allow_network,
+        lockfile_only=args.lockfile_only,
+    )
+    if args.as_json:
+        print(
+            json.dumps(
+                {
+                    "ok": not errors,
+                    "count": count,
+                    "resolution_mode": resolution_mode,
+                    "errors": errors,
+                },
+                indent=2,
+            )
+        )
+        return 1 if errors else 0
     if errors:
         for err in errors:
             print(err, file=sys.stderr)
         return 1
-    _, entries = parse_notices(args.root / "THIRD-PARTY-NOTICES.md")
-    print(f"THIRD-PARTY-NOTICES.md OK ({len(entries)} crates verified against Cargo.lock)")
+    print(f"THIRD-PARTY-NOTICES.md OK ({count} crates verified against Cargo.lock)")
     return 0
 
 

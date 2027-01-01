@@ -227,20 +227,30 @@ fn fill_standby_caps(out: *mut u8, size: u32, wide: bool) -> bool {
     let buf = unsafe { std::slice::from_raw_parts_mut(out, size as usize) };
     buf.fill(0);
     // Microsoft Xbox 360 Controller VID/PID.
-    buf[0..2].copy_from_slice(&0x045Eu16.to_le_bytes());
-    buf[2..4].copy_from_slice(&0x028Eu16.to_le_bytes());
+    if let Some(dst) = buf.get_mut(0..2) {
+        dst.copy_from_slice(&0x045Eu16.to_le_bytes());
+    }
+    if let Some(dst) = buf.get_mut(2..4) {
+        dst.copy_from_slice(&0x028Eu16.to_le_bytes());
+    }
     let name = b"Controller (XBOX 360 For Windows)";
     if wide {
         for (i, &b) in name.iter().take(31).enumerate() {
-            buf[4 + i * 2..6 + i * 2].copy_from_slice(&u16::from(b).to_le_bytes());
+            if let Some(dst) = buf.get_mut(4 + i * 2..6 + i * 2) {
+                dst.copy_from_slice(&u16::from(b).to_le_bytes());
+            }
         }
     } else {
         for (i, &b) in name.iter().take(31).enumerate() {
-            buf[4 + i] = b;
+            if let Some(dst) = buf.get_mut(4 + i) {
+                *dst = b;
+            }
         }
     }
     let put = |buf: &mut [u8], off: usize, val: u32| {
-        buf[off..off + 4].copy_from_slice(&val.to_le_bytes());
+        if let Some(dst) = buf.get_mut(off..off + 4) {
+            dst.copy_from_slice(&val.to_le_bytes());
+        }
     };
     // X, Y, Z min/max = 0..65535
     for axis in 0..3 {
@@ -263,16 +273,12 @@ fn fill_standby_caps(out: *mut u8, size: u32, wide: bool) -> bool {
     true
 }
 
-fn caps_id(id: usize) -> Option<u32> {
-    u32::try_from(id).ok()
-}
-
 /// `joyGetDevCaps`' first argument is a `UINT_PTR` id (`WAVE_MAPPER`-style -1 asks for
 /// the joystick control panel's: left alone).
 fn caps(slot: &DetourSlot<GetDevCaps>, id: usize, caps: *mut u8, size: u32, wide: bool) -> u32 {
     slot.call_or(JOYERR_UNPLUGGED, |h| {
         if id != usize::MAX {
-            let Some(id_u32) = caps_id(id) else {
+            let Ok(id_u32) = u32::try_from(id) else {
                 return JOYERR_UNPLUGGED;
             };
             let joy = which(id_u32);
@@ -347,16 +353,5 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(which_for(0, &plain, &Policy::Virtual(plain)), Joy::Absent);
-    }
-
-    #[test]
-    fn caps_id_rejects_out_of_range_values() {
-        assert_eq!(caps_id(0), Some(0));
-        assert_eq!(caps_id(u32::MAX as usize), Some(u32::MAX));
-        #[cfg(target_pointer_width = "64")]
-        {
-            assert_eq!(caps_id(0x1_0000_0000), None);
-            assert_eq!(caps_id(usize::MAX), None);
-        }
     }
 }

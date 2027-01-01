@@ -34,10 +34,7 @@ pub struct Seen {
 impl Seen {
     /// Returns `true` if `exe` (or its canonical target) was already recorded.
     pub fn has_exe(&self, exe: &Path) -> bool {
-        self.exes.contains(&key_of(exe))
-            || fs::canonicalize(exe)
-                .ok()
-                .is_some_and(|real| self.exes.contains(&key_of(&real)))
+        crate::scan::has_path(&self.exes, exe)
     }
 
     /// Records `exe` (and its canonical target, if available) as seen.
@@ -178,7 +175,7 @@ fn resolve_target_exe(
     let cfg_path = heroic_dir
         .join("GamesConfig")
         .join(format!("{app_name}.json"));
-    let text = fs::read_to_string(cfg_path).ok()?;
+    let text = crate::read_to_string_bounded(&cfg_path, crate::MAX_SCAN_FILE_BYTES).ok()?;
     let raw = game_config_target_exe(&text, app_name)?;
     resolve_exe_path(&raw, game_dir, home)
 }
@@ -227,6 +224,19 @@ pub fn legendary_installed(text: &str) -> Vec<Installed> {
     out
 }
 
+fn resolve_store_title(
+    app_name: Option<&str>,
+    dir: &Path,
+    titles: &HashMap<String, String>,
+) -> Option<String> {
+    app_name
+        .and_then(|id| titles.get(id))
+        .filter(|t| !t.is_empty())
+        .cloned()
+        .or_else(|| dir.file_name().map(|n| clean_name(&n.to_string_lossy())))
+        .filter(|t| !t.is_empty())
+}
+
 /// Heroic's `gog_store/installed.json`: `{ "installed": [ { "appName", "install_path",
 /// "platform", ... } ] }`, Windows builds only (the ones PeerParty can start). Resolves
 /// canonical titles from `store_cache/gog_library.json` when available, falling back to
@@ -258,13 +268,8 @@ pub fn heroic_gog_installed(text: &str, titles: &HashMap<String, String>) -> Vec
                 .map(str::trim)
                 .filter(|a| !a.is_empty())
                 .map(str::to_string);
-            let title = app_name
-                .as_deref()
-                .and_then(|id| titles.get(id))
-                .filter(|t| !t.is_empty())
-                .cloned()
-                .or_else(|| dir.file_name().map(|n| clean_name(&n.to_string_lossy())))?;
-            (!title.is_empty()).then_some(Installed {
+            let title = resolve_store_title(app_name.as_deref(), &dir, titles)?;
+            Some(Installed {
                 app_name,
                 title,
                 dir,
@@ -296,13 +301,8 @@ pub fn heroic_nile_installed(text: &str, titles: &HashMap<String, String>) -> Ve
                 .map(str::trim)
                 .filter(|a| !a.is_empty())
                 .map(str::to_string);
-            let title = app_name
-                .as_deref()
-                .and_then(|id| titles.get(id))
-                .filter(|t| !t.is_empty())
-                .cloned()
-                .or_else(|| dir.file_name().map(|n| clean_name(&n.to_string_lossy())))?;
-            (!title.is_empty()).then_some(Installed {
+            let title = resolve_store_title(app_name.as_deref(), &dir, titles)?;
+            Some(Installed {
                 app_name,
                 title,
                 dir,
@@ -421,26 +421,28 @@ pub fn scan_heroic_dir(
     if !heroic_dir.is_dir() {
         return;
     }
+    let read_capped =
+        |p: &Path| crate::read_to_string_bounded(p, crate::MAX_SCAN_FILE_BYTES).unwrap_or_default();
     let epic_file = heroic_dir.join("legendaryConfig/legendary/installed.json");
-    for g in legendary_installed(&fs::read_to_string(&epic_file).unwrap_or_default()) {
+    for g in legendary_installed(&read_capped(&epic_file)) {
         emit_installed(g, Source::Epic, Some(heroic_dir), home, seen, send);
     }
 
-    let gog_titles = store_cache_titles(
-        &fs::read_to_string(heroic_dir.join("store_cache/gog_library.json")).unwrap_or_default(),
-    );
+    let gog_titles = store_cache_titles(&read_capped(
+        &heroic_dir.join("store_cache/gog_library.json"),
+    ));
     for g in heroic_gog_installed(
-        &fs::read_to_string(heroic_dir.join("gog_store/installed.json")).unwrap_or_default(),
+        &read_capped(&heroic_dir.join("gog_store/installed.json")),
         &gog_titles,
     ) {
         emit_installed(g, Source::Gog, Some(heroic_dir), home, seen, send);
     }
 
-    let nile_titles = store_cache_titles(
-        &fs::read_to_string(heroic_dir.join("store_cache/nile_library.json")).unwrap_or_default(),
-    );
+    let nile_titles = store_cache_titles(&read_capped(
+        &heroic_dir.join("store_cache/nile_library.json"),
+    ));
     for g in heroic_nile_installed(
-        &fs::read_to_string(heroic_dir.join("nile_config/nile/installed.json")).unwrap_or_default(),
+        &read_capped(&heroic_dir.join("nile_config/nile/installed.json")),
         &nile_titles,
     ) {
         emit_installed(g, Source::Folder, Some(heroic_dir), home, seen, send);
@@ -450,7 +452,7 @@ pub fn scan_heroic_dir(
         heroic_dir.join("sideload_apps/library.json"),
         heroic_dir.join("store/sideload_apps/library.json"),
     ] {
-        for g in heroic_sideload_installed(&fs::read_to_string(&file).unwrap_or_default()) {
+        for g in heroic_sideload_installed(&read_capped(&file)) {
             emit_installed(g, Source::Folder, Some(heroic_dir), home, seen, send);
         }
     }

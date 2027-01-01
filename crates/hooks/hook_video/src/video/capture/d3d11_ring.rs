@@ -3,8 +3,9 @@
 
 use peerparty_base::com::d3d11::{
     ID3D11Device, ID3D11Device5, ID3D11DeviceContext, ID3D11DeviceContext4, ID3D11Fence,
-    ID3D11Texture2D, IDXGIAdapter, IDXGIFactory1, IDXGIResource1, Texture2dDesc,
+    ID3D11Texture2D, Texture2dDesc,
 };
+use peerparty_base::com::dxgi::{IDXGIAdapter, IDXGIFactory1, IDXGIResource1};
 use peerparty_base::com::{ComIid, ComPtr, ComRef, Guid};
 use peerparty_protocol::frame_ring::SLOTS;
 use windows_sys::Win32::Foundation::HANDLE;
@@ -42,12 +43,19 @@ pub(in crate::video) struct DeferredRingReport {
 
 impl DeferredRingReport {
     pub(in crate::video) fn report(&self, api: &str) {
+        let (Some(tex), Some(&content), Some(&release)) = (
+            self.handles.get(..SLOTS),
+            self.handles.get(SLOTS),
+            self.handles.get(SLOTS + 1),
+        ) else {
+            return;
+        };
         report_replacing(
             self.replacing,
             self.generation,
-            &self.handles[..SLOTS],
-            self.handles[SLOTS],
-            self.handles[SLOTS + 1],
+            tex,
+            content,
+            release,
             self.kind,
             api,
         );
@@ -175,17 +183,23 @@ impl D3d11Ring {
 
     /// Slot `i`'s texture handle (for importing it into another API).
     pub fn handle(&self, i: usize) -> HANDLE {
-        self.handles[i]
+        self.handles.get(i).copied().unwrap_or(std::ptr::null_mut())
     }
 
     /// The shared content fence's NT handle (for importing it into another API such as Vulkan).
     pub fn content_handle(&self) -> HANDLE {
-        self.handles[SLOTS]
+        self.handles
+            .get(SLOTS)
+            .copied()
+            .unwrap_or(std::ptr::null_mut())
     }
 
     /// The shared release fence's NT handle (for importing it into another API such as Vulkan).
     pub fn release_handle(&self) -> HANDLE {
-        self.handles[SLOTS + 1]
+        self.handles
+            .get(SLOTS + 1)
+            .copied()
+            .unwrap_or(std::ptr::null_mut())
     }
 
     /// Advances and returns the next monotonically increasing content fence value.
@@ -200,21 +214,20 @@ impl D3d11Ring {
     }
 
     pub(in crate::video) fn report_replacing(&self, replacing: Option<u32>, api: &str) {
+        let (Some(tex), Some(&content), Some(&release)) = (
+            self.handles.get(..SLOTS),
+            self.handles.get(SLOTS),
+            self.handles.get(SLOTS + 1),
+        ) else {
+            return;
+        };
         let k = Kind {
             width: self.width,
             height: self.height,
             format: self.format,
             color_space: self.color_space,
         };
-        report_replacing(
-            replacing,
-            self.generation,
-            &self.handles[..SLOTS],
-            self.handles[SLOTS],
-            self.handles[SLOTS + 1],
-            k,
-            api,
-        );
+        report_replacing(replacing, self.generation, tex, content, release, k, api);
     }
 
     /// Snapshots handles and metadata so callers can invoke `report_replacing` after

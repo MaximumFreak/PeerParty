@@ -1,19 +1,15 @@
 //! Leaf hub for Normcore WebSocket socket registry, search waiters, and background
 //! `Front::Normcore` LAN event/packet pump.
 
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{Event, Lan, PeerId};
 
 use crate::net::Front;
-use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::baas::{SearchHub, SearchWaiter};
 use crate::util::json::Json;
+use crate::util::ws::{WsSocketReg, WsSocketRegistry};
 
 use super::{AUDIO_SOCK, DATA_SOCK, ROOM_NS, SIG_SOCK};
 
@@ -22,24 +18,14 @@ pub(crate) const MESSAGE_MAX: usize = 1 << 20;
 pub(crate) const MAX_SOCKETS: usize = 32;
 pub(crate) const OUT_QUEUE_CAP: usize = 256;
 
-#[derive(Default)]
-struct WsState {
-    sockets: BTreeMap<u64, SyncSender<Arc<str>>>,
-}
-
-fn state() -> &'static Mutex<WsState> {
-    static STATE: OnceLock<Mutex<WsState>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new("normcore.ws", WsState::default()))
+fn sockets() -> &'static WsSocketRegistry<Arc<str>> {
+    static REG: OnceLock<WsSocketRegistry<Arc<str>>> = OnceLock::new();
+    REG.get_or_init(|| WsSocketRegistry::new("normcore.ws", MAX_SOCKETS, OUT_QUEUE_CAP))
 }
 
 fn searches() -> &'static SearchHub {
     static HUB: OnceLock<SearchHub> = OnceLock::new();
     HUB.get_or_init(|| SearchHub::new("normcore.ws.search"))
-}
-
-fn next_conn_id() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 static DATA_HANDLER: OnceLock<fn(PeerId, &[u8])> = OnceLock::new();
@@ -49,43 +35,22 @@ pub(crate) fn register_data_handler(handler: fn(PeerId, &[u8])) {
     let _ = DATA_HANDLER.set(handler);
 }
 
-/// Registers a new WebSocket connection sender and returns `(conn_id, rx)`.
-pub(crate) fn register_socket() -> (u64, Receiver<Arc<str>>) {
-    let conn_id = next_conn_id();
-    let (tx, rx) = mpsc::sync_channel::<Arc<str>>(OUT_QUEUE_CAP);
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
-    if st.sockets.len() >= MAX_SOCKETS {
-        st.sockets.pop_first();
-    }
-    st.sockets.insert(conn_id, tx);
-    (conn_id, rx)
+/// Registers a new WebSocket connection sender if under `MAX_SOCKETS`.
+pub(crate) fn register_socket() -> Option<WsSocketReg<Arc<str>>> {
+    sockets().register()
 }
 
 /// Removes a previously registered WebSocket connection sender.
 pub(crate) fn remove_socket(conn_id: u64) {
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
-    st.sockets.remove(&conn_id);
-}
-
-pub(crate) fn broadcast_to_sockets(senders: &[SyncSender<Arc<str>>], text: &str) {
-    if senders.is_empty() {
-        return;
-    }
-    let payload: Arc<str> = Arc::from(text);
-    for tx in senders {
-        if let Err(TrySendError::Full(_)) = tx.try_send(Arc::clone(&payload)) {
-            crate::log!("normcore ws: outbound queue full, dropping frame");
-        }
-    }
+    sockets().remove(conn_id);
 }
 
 /// Broadcasts a text frame to all active Normcore Matcher WebSocket connections.
 pub fn broadcast(text: &str) {
-    let senders: Vec<SyncSender<Arc<str>>> = {
-        let st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
-        st.sockets.values().cloned().collect()
-    };
-    broadcast_to_sockets(&senders, text);
+    let dropped = sockets().broadcast_pruning_counting_full(text);
+    for _ in 0..dropped {
+        crate::log!("normcore ws: outbound queue full, dropping frame");
+    }
 }
 
 /// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.

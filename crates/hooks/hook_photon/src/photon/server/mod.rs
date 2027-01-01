@@ -83,7 +83,7 @@ pub struct Config {
 }
 
 /// A PeerParty player's id (`PeerId`'s bytes).
-pub type Player = [u8; 16];
+pub use super::chat::Player;
 
 /// `PEERPARTY_PHOTON_TRACE=1`: game server operations, events and Fusion packets go to
 /// the log (for finding why a game leaves a room).
@@ -115,9 +115,14 @@ fn resp(code: u8, ret: i16, debug: Option<&str>, params: Params) -> Response {
 }
 
 fn random_string(n: usize, charset: &[u8]) -> String {
+    if charset.is_empty() {
+        return String::new();
+    }
     let mut s = String::with_capacity(n);
     for b in random_bytes(n) {
-        s.push(charset[b as usize % charset.len()] as char);
+        if let Some(&ch) = charset.get(b as usize % charset.len()) {
+            s.push(ch as char);
+        }
     }
     s
 }
@@ -205,19 +210,22 @@ impl Server {
         if is_wss(c.sock) {
             return Self::wss_address(role);
         }
+        let idx = socket_index(role, false);
         if is_ws(c.sock) {
-            return format!(
-                "ws://{}:{}",
-                (self.cfg.advertise)(c.addr),
-                self.cfg.ws_ports[socket_index(role, false)]
-            );
+            let port = self.cfg.ws_ports.get(idx).copied().unwrap_or(0);
+            return format!("ws://{}:{port}", (self.cfg.advertise)(c.addr));
         }
         let port = if is_tcp(c.sock) {
-            self.cfg.tcp_ports[socket_index(role, false)]
+            self.cfg.tcp_ports.get(idx).copied().unwrap_or(0)
         } else {
-            self.cfg.ports[alt as usize][socket_index(role, false)]
+            self.cfg
+                .ports
+                .get(alt as usize)
+                .and_then(|p| p.get(idx))
+                .copied()
+                .unwrap_or(0)
         };
-        format!("{}:{}", (self.cfg.advertise)(c.addr), port)
+        format!("{}:{port}", (self.cfg.advertise)(c.addr))
     }
 
     /// The address of `role`'s server for a client that signed in over a WebSocket
@@ -232,9 +240,12 @@ impl Server {
         let host = (self.cfg.advertise)(c.addr);
         let i = socket_index(role, false);
         match protocol {
-            Some(0) => format!("{host}:{}", self.cfg.ports[0][i]),
-            Some(1) => format!("{host}:{}", self.cfg.tcp_ports[i]),
-            Some(4) => format!("ws://{host}:{}", self.cfg.ws_ports[i]),
+            Some(0) => format!("{host}:{}", self.cfg.ports[0].get(i).copied().unwrap_or(0)),
+            Some(1) => format!("{host}:{}", self.cfg.tcp_ports.get(i).copied().unwrap_or(0)),
+            Some(4) => format!(
+                "ws://{host}:{}",
+                self.cfg.ws_ports.get(i).copied().unwrap_or(0)
+            ),
             Some(5) if is_wss(c.sock) => Self::wss_address(role),
             _ => self.address(c, role),
         }

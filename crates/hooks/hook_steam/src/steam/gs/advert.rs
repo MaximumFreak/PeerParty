@@ -332,7 +332,7 @@ pub(super) fn check_pending_join() {
     if let Some(p) = expired {
         let target =
             p.ip.map(|ip| {
-                peerparty_core::inet::redact::RedactedLanAddr::new(std::net::SocketAddr::from((
+                peerparty_core::redact::RedactedLanAddr::new(std::net::SocketAddr::from((
                     ip, p.port,
                 )))
                 .to_string()
@@ -350,17 +350,17 @@ pub(super) fn check_pending_join() {
 pub(super) fn hand_server(peer: PeerId, address: &str) {
     let display_addr = address
         .parse::<std::net::SocketAddr>()
-        .map(|a| peerparty_core::inet::redact::RedactedLanAddr::new(a).to_string())
+        .map(|a| peerparty_core::redact::RedactedLanAddr::new(a).to_string())
         .or_else(|_| {
             address.parse::<std::net::IpAddr>().map(|ip| {
-                peerparty_core::inet::redact::RedactedLanAddr::new(std::net::SocketAddr::new(ip, 0))
+                peerparty_core::redact::RedactedLanAddr::new(std::net::SocketAddr::new(ip, 0))
                     .to_string()
             })
         })
         .unwrap_or_else(|_| {
-            peerparty_core::inet::redact::scrub("address", address, std::net::Ipv4Addr::UNSPECIFIED)
+            peerparty_core::redact::scrub("address", address, std::net::Ipv4Addr::UNSPECIFIED)
                 .unwrap_or_else(|| {
-                    if peerparty_core::inet::redact::has_address(address) {
+                    if peerparty_core::redact::has_address(address) {
                         "<redacted>".to_owned()
                     } else {
                         address.to_owned()
@@ -726,8 +726,9 @@ pub(super) fn wildcard(pattern: &str, text: &str) -> bool {
     let mut match_ti = 0usize;
     while ti < txt.len() {
         if let Some(&pb) = pat.get(pi)
+            && let Some(&tb) = txt.get(ti)
             && pb != b'*'
-            && pb.eq_ignore_ascii_case(&txt[ti])
+            && pb.eq_ignore_ascii_case(&tb)
         {
             pi += 1;
             ti += 1;
@@ -790,7 +791,12 @@ pub(super) fn filter_item(
     while at < filters.len() {
         let start = at;
         if !one_filter(l, &item, filters, &mut at, 0) {
-            let (k, v) = &filters[start];
+            let Some((k, v)) = filters.get(start) else {
+                return Err(FilterMismatch {
+                    key: String::new(),
+                    value: String::new(),
+                });
+            };
             return Err(FilterMismatch {
                 key: k.clone(),
                 value: v.clone(),

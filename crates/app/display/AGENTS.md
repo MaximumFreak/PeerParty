@@ -16,5 +16,5 @@ Display, windowing, overlay window, and Linux presentation backends (`peerparty_
 - **No app-folder DLL loads:** Any dynamically loaded system libraries must be resolved from System32 on Windows.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_display -- -D warnings`
-- `cargo nextest run --locked -p peerparty_display`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_display -- -D warnings -D dead_code -D unused_imports`
+- `cargo nextest run --profile ci --locked -p peerparty_display`

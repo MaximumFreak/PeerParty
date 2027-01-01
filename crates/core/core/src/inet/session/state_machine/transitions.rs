@@ -33,6 +33,11 @@ impl Session {
                 let old_bridge = self.bridge.take_bridge();
                 return InitOutcome::ReplaceConfirmed { old_bridge };
             }
+            if matches!(self.handshake, Handshake::Derived { .. }) {
+                // Do not let an unauthenticated T_INIT with a differing blob overwrite
+                // derived keys before T_CONFIRM authenticates or the half-open timer expires.
+                return InitOutcome::Ignore;
+            }
             if !self.set_peer(cx, blob) {
                 return InitOutcome::Ignore;
             }
@@ -158,7 +163,7 @@ impl Session {
         // Only public players are told apart by key elsewhere (status, blocking).
         let key = policy.is_public.then_some(signed_by);
         let fp = key.as_ref().map(public::fingerprint);
-        if info.game != policy.my_game {
+        if policy.mode == Mode::Public && info.game != policy.my_game {
             self.removed = true;
             return ConfirmVerify::RejectAndBan {
                 log: format!(
@@ -220,7 +225,7 @@ impl Session {
         self.last_rx = pkt.now;
         if pkt.from == self.path {
             self.path_rx = pkt.now;
-        } else if pkt.from != self.addr && !self.path.is_ipv6() {
+        } else if pkt.from != self.addr && !self.path.is_ipv6() && pkt.from.is_ipv6() {
             // It decrypted, so it's the peer: prefer the direct IPv6 path.
             self.set_path(pkt.from);
             self.path_rx = pkt.now;
@@ -315,6 +320,7 @@ impl Session {
                 && self.handshake.peer().is_none()
                 && self.relay_token.is_none()
                 && self.addr.is_ipv4()
+                && !self.addr.ip().is_loopback()
                 && now.duration_since(self.created) >= PREDICT_AFTER
             {
                 self.punch_fanned = true;

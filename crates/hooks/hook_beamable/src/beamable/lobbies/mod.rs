@@ -22,6 +22,7 @@ const MAX_TICKETS: usize = 64;
 const MAX_MATCHES: usize = 64;
 const MAX_DATA_ENTRIES: usize = 64;
 const MAX_TAGS: usize = 32;
+const MAX_ID_LEN: usize = 128;
 const SEARCH_TIMEOUT: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug)]
@@ -46,8 +47,17 @@ impl LobbyPlayerRec {
     }
 
     fn from_json(j: &Json) -> Option<Self> {
-        let pid = j.get_str("playerId")?.to_string();
-        let joined = j.get_str("joined").unwrap_or("").to_string();
+        let raw_pid = j.get_str("playerId")?;
+        if raw_pid.is_empty() || raw_pid.len() > MAX_ID_LEN {
+            return None;
+        }
+        let pid = raw_pid.to_string();
+        let joined: String = j
+            .get_str("joined")
+            .unwrap_or("")
+            .chars()
+            .take(MAX_ID_LEN)
+            .collect();
         let mut tags = BTreeMap::new();
         for t in j.get("tags").as_arr() {
             if let Some(name) = t.get_str("name") {
@@ -463,12 +473,20 @@ fn discover_all_lobbies() -> Vec<LobbyRec> {
     out
 }
 
-/// Fast path for single-lobby lookups by ID.
+/// Fast path for single-lobby lookups.
 ///
 /// When LAN discovery is not started, no non-owned LAN entry can overwrite `st.lobbies`,
-/// so `st.lobbies.get(id).cloned()` is 100% equivalent to `discover_all_lobbies()` without
-/// cloning, sorting, or waiting on search. When LAN is active, fall back to
-/// `discover_all_lobbies()` so non-owned LAN entries preserve exact overwrite precedence.
+/// so scanning `st.lobbies` is equivalent to `discover_all_lobbies()` without cloning,
+/// sorting, or waiting on search. When LAN is active, fall back to `discover_all_lobbies()`
+/// so non-owned LAN entries preserve exact overwrite precedence.
+fn find_lobby(mut pred: impl FnMut(&LobbyRec) -> bool) -> Option<LobbyRec> {
+    if crate::net::lan_if_started().is_none() {
+        let st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
+        return st.lobbies.values().find(|l| pred(l)).cloned();
+    }
+    discover_all_lobbies().into_iter().find(pred)
+}
+
 fn find_lobby_by_id(id: &str) -> Option<LobbyRec> {
     if crate::net::lan_if_started().is_none() {
         let st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
@@ -479,40 +497,12 @@ fn find_lobby_by_id(id: &str) -> Option<LobbyRec> {
         .find(|l| l.lobby_id == id)
 }
 
-/// Fast path for single-lobby lookups by passcode.
-///
-/// Matches `find_lobby_by_id`: only skips `discover_all_lobbies()` when LAN discovery
-/// is not started so non-owned LAN entries preserve exact overwrite precedence.
 fn find_lobby_by_passcode(code: &str) -> Option<LobbyRec> {
-    if crate::net::lan_if_started().is_none() {
-        let st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
-        return st
-            .lobbies
-            .values()
-            .find(|l| !l.passcode.is_empty() && l.passcode.eq_ignore_ascii_case(code))
-            .cloned();
-    }
-    discover_all_lobbies()
-        .into_iter()
-        .find(|l| !l.passcode.is_empty() && l.passcode.eq_ignore_ascii_case(code))
+    find_lobby(|l| !l.passcode.is_empty() && l.passcode.eq_ignore_ascii_case(code))
 }
 
-/// Fast path for single-lobby lookups by member player ID.
-///
-/// Matches `find_lobby_by_id`: only skips `discover_all_lobbies()` when LAN discovery
-/// is not started so non-owned LAN entries preserve exact overwrite precedence.
 fn find_lobby_by_player(player_id: &str) -> Option<LobbyRec> {
-    if crate::net::lan_if_started().is_none() {
-        let st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
-        return st
-            .lobbies
-            .values()
-            .find(|l| l.players.iter().any(|p| p.player_id == player_id))
-            .cloned();
-    }
-    discover_all_lobbies()
-        .into_iter()
-        .find(|l| l.players.iter().any(|p| p.player_id == player_id))
+    find_lobby(|l| l.players.iter().any(|p| p.player_id == player_id))
 }
 
 fn emit_lobby_event(event: &str, lobby_id: &str) {
@@ -687,8 +677,15 @@ pub fn handle_matchmaking(method: &str, path: &str, body: &str) -> (u16, String)
             if match_types.is_empty() {
                 match_types.push("default".to_string());
             }
-            let team = parsed.get_str("team").unwrap_or("team_0").to_string();
-            let match_type = match_types[0].clone();
+            let team = parsed
+                .get_str("team")
+                .filter(|s| !s.is_empty() && s.len() <= MAX_ID_LEN)
+                .unwrap_or("team_0")
+                .to_string();
+            let match_type = match_types
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "default".to_string());
 
             // Immediately create or join a matching LAN lobby so LAN matchmaking completes cleanly.
             let existing_lobby = discover_all_lobbies()

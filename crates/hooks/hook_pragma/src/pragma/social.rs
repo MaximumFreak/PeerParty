@@ -10,8 +10,8 @@ use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::json::Json;
 
 use super::auth::{
-    DEFAULT_GAME_SHARD_ID, discriminator_of, local_identity, peer_from_pragma_id,
-    resolve_display_name, response_type_for, rpc_response, social_id_of,
+    DEFAULT_GAME_SHARD_ID, discriminator_of, local_identity, resolve_display_name,
+    response_type_for, rpc_response, social_id_of,
 };
 use super::hub as ws;
 
@@ -427,7 +427,7 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
                     st.local_presence.clone()
                 } else if let Some(p) = st.peer_presence.get(target) {
                     p.clone()
-                } else if peer_from_pragma_id(target).is_some() {
+                } else if crate::util::encoding::peer_from_hex(target).is_some() {
                     PresenceRec::default()
                 } else {
                     PresenceRec {

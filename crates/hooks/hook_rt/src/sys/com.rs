@@ -59,9 +59,12 @@ impl ComObject {
 pub use peerparty_core::com::{Guid, IID_UNKNOWN, vcall};
 
 /// IUnknown::Release, for a pointer that may be null.
-pub fn release(obj: usize) {
+///
+/// # Safety
+/// If non-zero, `obj` must refer to a live `IUnknown`-derived COM object valid to release.
+pub unsafe fn release(obj: usize) {
     if let Some(com) = ComObject::new(obj) {
-        // SAFETY: Existing callers guarantee non-zero `obj` is a live COM object valid to release.
+        // SAFETY: Caller guarantees non-zero `obj` is a live COM object valid to release.
         unsafe { com.release() };
     }
 }
@@ -194,6 +197,9 @@ fn resolve_hook_target_raw(obj: usize, slot_idx: usize) -> (usize, usize) {
             return None;
         }
         // SAFETY: `readable` verified all pointer bytes are committed, non-guard, and readable.
+        // Callers reading module-backed memory (such as vtable slots) pin the owning module via
+        // `pin_module_at` beforehand; for heap/COM object memory, the caller guarantees `obj`
+        // remains live for the duration of `resolve_hook_target`.
         Some(unsafe { std::ptr::with_exposed_provenance::<usize>(addr).read_unaligned() })
     }
 
@@ -201,6 +207,9 @@ fn resolve_hook_target_raw(obj: usize, slot_idx: usize) -> (usize, usize) {
         let vtbl = read_ptr(obj)?;
         let off = slot_idx.checked_mul(std::mem::size_of::<usize>())?;
         let entry = vtbl.checked_add(off)?;
+        // Pin the module backing the vtable (when module-owned and outside the loader lock)
+        // so a concurrent `FreeLibrary` cannot unmap it between `VirtualQuery` and the read.
+        let _vtbl_pin = crate::sys::win::pin_module_at(entry);
         read_ptr(entry)
     }
 
@@ -212,7 +221,14 @@ fn resolve_hook_target_raw(obj: usize, slot_idx: usize) -> (usize, usize) {
     };
     let mut cur_obj = obj;
     for _ in 0..MAX_DEPTH {
-        if cur_fn == 0 || !crate::sys::win::executable(cur_fn) {
+        if cur_fn == 0 {
+            break;
+        }
+        // Pin the module holding `cur_fn` (when module-owned and outside the loader lock)
+        // before probing and slicing its entry bytes, narrowing the `VirtualQuery`-then-read
+        // TOCTOU window against concurrent unloads.
+        let _code_pin = crate::sys::win::pin_module_at(cur_fn);
+        if !crate::sys::win::executable(cur_fn) {
             break;
         }
         let Some(end) = crate::sys::win::readable_end(cur_fn) else {
@@ -222,7 +238,10 @@ fn resolve_hook_target_raw(obj: usize, slot_idx: usize) -> (usize, usize) {
         if len < 6 {
             break;
         }
-        // SAFETY: `readable_end` verified `len` bytes from `cur_fn` lie in a committed readable region.
+        // SAFETY: `readable_end` verified `len` bytes from `cur_fn` lie in a committed readable
+        // region, and `_code_pin` keeps the owning module mapped (when module-backed and
+        // outside the loader lock). Callers outside a thread-freeze still rely on non-module
+        // thunk pages not being concurrently freed via `VirtualFree`.
         let code = unsafe {
             std::slice::from_raw_parts(std::ptr::with_exposed_provenance::<u8>(cur_fn), len)
         };
@@ -268,7 +287,12 @@ fn resolve_hook_target_raw(obj: usize, slot_idx: usize) -> (usize, usize) {
 /// Resolves the `(effective_obj, target_fn)` pair to **hook** at `slot_idx` of `obj`'s
 /// COM vtable, unwrapping thin generic slot-forwarding thunks (up to 8 layers) on Windows.
 /// Prefer [`ComObject::resolve_hook_target`] in new code to avoid transposing arguments.
-pub fn resolve_hook_target(obj: usize, slot_idx: usize) -> (usize, usize) {
+///
+/// # Safety
+/// If non-zero, `obj` must point to a valid COM object whose vtable contains at least
+/// `slot_idx + 1` initialized entries (on Windows, memory probing guards reads, while on
+/// non-Windows targets the pointer is dereferenced directly).
+pub unsafe fn resolve_hook_target(obj: usize, slot_idx: usize) -> (usize, usize) {
     ComObject::new(obj)
         .and_then(|c| c.resolve_hook_target(slot_idx))
         .map_or((0, 0), |(eff, target)| (eff.get(), target))
@@ -281,7 +305,12 @@ pub fn resolve_hook_target(obj: usize, slot_idx: usize) -> (usize, usize) {
 /// Use this strictly for hook installation; keep direct vtable slot reads for `com_call!`
 /// invocations so calls still traverse the live object's vtable.
 /// Prefer [`ComObject::resolve_hook_slot`] in new code to avoid transposing arguments.
-pub fn resolve_hook_slot(obj: usize, slot_idx: usize) -> usize {
+///
+/// # Safety
+/// If non-zero, `obj` must point to a valid COM object whose vtable contains at least
+/// `slot_idx + 1` initialized entries (on Windows, memory probing guards reads, while on
+/// non-Windows targets the pointer is dereferenced directly).
+pub unsafe fn resolve_hook_slot(obj: usize, slot_idx: usize) -> usize {
     ComObject::new(obj).map_or(0, |c| c.resolve_hook_slot(slot_idx))
 }
 
@@ -471,8 +500,10 @@ mod tests {
         assert_eq!(ComObject::new(0), None);
         let obj = ComObject::new(0x1000).expect("non-zero address");
         assert_eq!(obj.get(), 0x1000);
-        assert_eq!(resolve_hook_target(0, 2), (0, 0));
-        assert_eq!(resolve_hook_slot(0, 2), 0);
+        // SAFETY: `obj == 0` returns immediately without dereferencing.
+        assert_eq!(unsafe { resolve_hook_target(0, 2) }, (0, 0));
+        // SAFETY: `obj == 0` returns immediately without dereferencing.
+        assert_eq!(unsafe { resolve_hook_slot(0, 2) }, 0);
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -530,20 +561,24 @@ mod tests {
 
         let inner_addr = (&raw const inner) as usize;
         let expected = real_target as *const () as usize;
-        assert_eq!(resolve_hook_target(inner_addr, 5), (inner_addr, expected));
-        assert_eq!(
-            resolve_hook_target((&raw const middle) as usize, 5),
-            (inner_addr, expected)
-        );
-        assert_eq!(
-            resolve_hook_target((&raw const outer) as usize, 5),
-            (inner_addr, expected)
-        );
-        assert_eq!(resolve_hook_target(0, 5), (0, 0));
-        assert_eq!(resolve_hook_slot(inner_addr, 5), expected);
-        assert_eq!(resolve_hook_slot((&raw const middle) as usize, 5), expected);
-        assert_eq!(resolve_hook_slot((&raw const outer) as usize, 5), expected);
-        assert_eq!(resolve_hook_slot(0, 5), 0);
+        // SAFETY: `inner`, `middle`, and `outer` are live stack wrappers with 8-slot vtables
+        // and the thunk page allocated above remains mapped for the duration of these assertions.
+        unsafe {
+            assert_eq!(resolve_hook_target(inner_addr, 5), (inner_addr, expected));
+            assert_eq!(
+                resolve_hook_target((&raw const middle) as usize, 5),
+                (inner_addr, expected)
+            );
+            assert_eq!(
+                resolve_hook_target((&raw const outer) as usize, 5),
+                (inner_addr, expected)
+            );
+            assert_eq!(resolve_hook_target(0, 5), (0, 0));
+            assert_eq!(resolve_hook_slot(inner_addr, 5), expected);
+            assert_eq!(resolve_hook_slot((&raw const middle) as usize, 5), expected);
+            assert_eq!(resolve_hook_slot((&raw const outer) as usize, 5), expected);
+            assert_eq!(resolve_hook_slot(0, 5), 0);
+        }
 
         // SAFETY: Releases the page allocated by `VirtualAlloc` above.
         unsafe {

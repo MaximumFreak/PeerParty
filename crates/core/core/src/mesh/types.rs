@@ -8,20 +8,13 @@ use std::time::Duration;
 use crate::id::PeerId;
 use crate::wire::VERSION;
 
+pub(super) use crate::inet::dgram_wire::{
+    CAP_SEQ, DGRAM_HEADER, DGRAM_MSG, DGRAM_PING, DGRAM_PONG, DGRAM_SEQ, SEQ_HEADER, datagram_head,
+};
 /// Biggest datagram we send: under a typical 1500-byte MTU with room for headers.
 pub(super) const MAX_DATAGRAM: usize = 1200;
-pub(super) const DGRAM_PING: u8 = 0;
-pub(super) const DGRAM_PONG: u8 = 1;
-pub(super) const DGRAM_MSG: u8 = 2;
-/// Channel data with the sender's epoch and a sequence number; only sent to a peer that
-/// echoed our epoch with `CAP_SEQ` (older copies ignore unknown kinds).
-pub(super) const DGRAM_SEQ: u8 = 3;
-/// Capability bits in a ping or pong body.
-pub(super) const CAP_SEQ: u8 = 1;
 /// Sequence numbers this far behind the newest are too old to deliver.
 const SEQ_WINDOW: u32 = 64;
-pub(super) const SEQ_HEADER: usize = 4 + 4;
-pub(super) const DGRAM_HEADER: usize = 2 + 2 + 1 + 16;
 
 pub(crate) struct Config {
     pub game: String,
@@ -160,16 +153,6 @@ pub(super) fn caps_body(epoch: u32, echo: Option<u32>) -> Vec<u8> {
         b.extend_from_slice(&e.to_le_bytes());
     }
     b
-}
-
-/// A datagram's header, in a buffer with room for `body` bytes after it.
-pub(super) fn datagram_head(kind: u8, from: PeerId, body: usize) -> Vec<u8> {
-    let mut d = Vec::with_capacity(DGRAM_HEADER + body);
-    d.extend_from_slice(b"PP");
-    d.extend_from_slice(&VERSION.to_le_bytes());
-    d.push(kind);
-    d.extend_from_slice(&from.0);
-    d
 }
 
 pub(super) fn datagram(kind: u8, from: PeerId, body: &[u8]) -> Vec<u8> {

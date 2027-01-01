@@ -436,10 +436,10 @@ fn unified_sdk_v2_party_init_and_entity_handles() {
         0
     }
 
-    let _guard = crate::playfab::ENTITY_KEY_TEST_LOCK
+    let _guard = crate::playfab::common::ENTITY_KEY_TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    crate::playfab::set_entity_key_fns_for_test(
+    crate::playfab::common::set_entity_key_fns_for_test(
         mock_size as *const () as usize,
         mock_key as *const () as usize,
     );
@@ -591,7 +591,7 @@ fn unified_sdk_v2_party_init_and_entity_handles() {
 
     // Endpoint entity type returns the local user's entity_type when present, else title_player_account.
     {
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
         s.endpoints.insert(
             0x9990,
             Endpoint {
@@ -633,7 +633,7 @@ fn unified_sdk_v2_party_init_and_entity_handles() {
 
     // Clean up global state.
     let _ = party_cleanup(handle_v1);
-    crate::playfab::set_entity_key_fns_for_test(0, 0);
+    crate::playfab::common::set_entity_key_fns_for_test(0, 0);
 }
 
 #[test]

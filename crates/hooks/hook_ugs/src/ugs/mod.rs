@@ -43,7 +43,7 @@ pub mod wire;
 
 pub use state::{UgsState, state};
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use peerparty_core::{Event, JoinResult, Lobby, PeerId};
 
@@ -138,12 +138,13 @@ fn scan_file_for_markers<'a>(path: &std::path::Path, markers: &'a [&'a [u8]]) ->
     let mut buf = vec![0u8; overlap + CHUNK];
     let mut carry = 0usize;
     loop {
-        let n = file.read(&mut buf[carry..]).ok()?;
+        let n = file.read(buf.get_mut(carry..)?).ok()?;
         if n == 0 {
             return None;
         }
         let end = carry + n;
-        if let Some(m) = markers.iter().copied().find(|m| contains(&buf[..end], m)) {
+        let window = buf.get(..end)?;
+        if let Some(m) = markers.iter().copied().find(|m| contains(window, m)) {
             return Some(m);
         }
         let keep = overlap.min(end);
@@ -267,53 +268,8 @@ pub fn peer_of(player: &str) -> Option<PeerId> {
 
 // ---- the LAN's events ----
 
-/// Maximum number of completed searches or joins retained in `Waits`.
-const MAX_WAITS: usize = 64;
-
 /// Results of LAN searches and joins, handed from the pump to the waiting request.
-#[derive(Default)]
-pub(crate) struct Waits {
-    searches: std::collections::HashMap<u64, Vec<Lobby>>,
-    search_order: std::collections::VecDeque<u64>,
-    joins: std::collections::HashMap<String, JoinResult>,
-    join_order: std::collections::VecDeque<String>,
-}
-
-impl Waits {
-    fn record_search(&mut self, search: u64, results: Vec<Lobby>) {
-        crate::util::baas::bounded_fifo_insert(
-            &mut self.searches,
-            &mut self.search_order,
-            search,
-            results,
-            MAX_WAITS,
-            true,
-        );
-    }
-
-    fn take_search(&mut self, search: u64) -> Option<Vec<Lobby>> {
-        let val = self.searches.remove(&search)?;
-        self.search_order.retain(|k| *k != search);
-        Some(val)
-    }
-
-    fn record_join(&mut self, lobby: String, result: JoinResult) {
-        crate::util::baas::bounded_fifo_insert(
-            &mut self.joins,
-            &mut self.join_order,
-            lobby,
-            result,
-            MAX_WAITS,
-            true,
-        );
-    }
-
-    fn take_join(&mut self, lobby: &str) -> Option<JoinResult> {
-        let val = self.joins.remove(lobby)?;
-        self.join_order.retain(|k| k != lobby);
-        Some(val)
-    }
-}
+pub(crate) type Waits = peerparty_hook_rt::util::baas::LanWaits;
 
 /// Starts (once) the thread that drains the LAN's events for UGS: search and join
 /// results go to the waiting requests, lobby changes to lobby.rs (Wire events).
@@ -384,37 +340,15 @@ pub fn search(query: peerparty_core::Query, wait: Duration) -> Vec<Lobby> {
     };
     start_pump();
     let id = lan.search(query);
-    let (m, cv) = &state().waits;
-    let deadline = Instant::now() + wait;
-    let mut w = m.lock();
-    loop {
-        if let Some(r) = w.take_search(id) {
-            return r;
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            log!("ugs: LAN search timed out");
-            return Vec::new();
-        }
-        w = w.wait_timeout(cv, left);
-    }
+    Waits::wait_search(&state().waits, id, wait).unwrap_or_else(|| {
+        log!("ugs: LAN search timed out");
+        Vec::new()
+    })
 }
 
 /// Waits for a join the LAN engine is running to finish.
 pub fn wait_join(lobby: &str, wait: Duration) -> JoinResult {
-    let (m, cv) = &state().waits;
-    let deadline = Instant::now() + wait;
-    let mut w = m.lock();
-    loop {
-        if let Some(r) = w.take_join(lobby) {
-            return r;
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return JoinResult::TimedOut;
-        }
-        w = w.wait_timeout(cv, left);
-    }
+    Waits::wait_join(&state().waits, lobby, wait)
 }
 
 /// Forgets a stale join result before a new join (a retried join must not see it).
@@ -501,6 +435,7 @@ mod tests {
 
     #[test]
     fn waits_evicts_oldest_not_arbitrary() {
+        const MAX_WAITS: usize = peerparty_hook_rt::util::baas::DEFAULT_MAX_LAN_WAITS;
         let mut w = Waits::default();
         for i in 0..MAX_WAITS as u64 {
             w.record_search(i, Vec::new());

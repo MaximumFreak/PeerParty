@@ -52,6 +52,10 @@ pub(crate) mod tests;
 /// A file in the game's folder bigger than this isn't copied in on a write (a game
 /// opening its archives for writing): the player shares the game's.
 const COPY_UP_MAX: u64 = 256 << 20;
+/// Maximum number of per-player `GameDir` ownership entries tracked in memory.
+const MAX_OWN_ENTRIES: usize = 20_000;
+/// Maximum number of per-player `GameDir` whiteout entries tracked in memory and on disk.
+const MAX_WHITEOUTS_ENTRIES: usize = 20_000;
 
 /// Fast lock-free check for whether `start` has populated `STATE`.
 pub fn active() -> bool {
@@ -149,7 +153,7 @@ fn shell_folder(name: &str) -> Option<String> {
         return None;
     }
     let n = (len as usize / 2).min(buf.len());
-    let s = String::from_utf16_lossy(&buf[..n])
+    let s = String::from_utf16_lossy(buf.get(..n).unwrap_or(&buf))
         .trim_end_matches('\0')
         .to_string();
     (!s.is_empty() && !s.contains('%')).then_some(s)
@@ -259,7 +263,8 @@ fn load_game_dir_files(st: &State) {
             }
         }
     }
-    walk(&base, &base, &mut own, &mut 20_000);
+    let mut own_left = MAX_OWN_ENTRIES;
+    walk(&base, &base, &mut own, &mut own_left);
     VFS.own_any.store(!own.is_empty(), Ordering::Release);
     let mut w = VFS.whiteouts.write();
     w.clear();
@@ -272,7 +277,7 @@ fn load_game_dir_files(st: &State) {
             text.lines()
                 .map(|l| l.trim().to_lowercase())
                 .filter(|l| !l.is_empty())
-                .take(20_000),
+                .take(MAX_WHITEOUTS_ENTRIES),
         );
     }
     VFS.whiteouts_any.store(!w.is_empty(), Ordering::Release);
@@ -287,6 +292,7 @@ fn load_game_dir_files(st: &State) {
 }
 
 fn save_whiteouts(st: &State) {
+    let _io = lock_sdk(&VFS.whiteouts_io, "saves.vfs.whiteouts_io");
     let text: String = {
         let w = VFS.whiteouts.read();
         let mut v: Vec<&String> = w.iter().collect();
@@ -399,7 +405,10 @@ fn game_dir_tracked(rel: &str, any_noted: bool, any_own: bool, any_white: bool) 
         for (dst, src) in buf.iter_mut().zip(rel.as_bytes()) {
             *dst = src.to_ascii_lowercase();
         }
-        if let Ok(key) = std::str::from_utf8(&buf[..rel.len()]) {
+        if let Some(key) = buf
+            .get(..rel.len())
+            .and_then(|b| std::str::from_utf8(b).ok())
+        {
             return check(key);
         }
     }
@@ -409,49 +418,31 @@ fn game_dir_tracked(rel: &str, any_noted: bool, any_own: bool, any_white: bool) 
 
 /// The game's own folder: read through until written (module comment).
 fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
-    enum WriteIntent {
-        Write,
-        WriteExisting,
-        MoveFrom,
-        Create,
-        Mkdir,
-        Delete,
-        RemoveDir,
-    }
-    let write_intent = match intent {
-        Intent::Read => {
-            if layout::strict_in_game_dir(rel) {
-                return Route::To(as_game_path(&layout::sandbox_path(
-                    &st.fs,
-                    Zone::GameDir,
-                    rel,
-                )));
-            }
-            let any_noted = VFS.noted_game_dir_any.load(Ordering::Acquire);
-            let any_own = VFS.own_any.load(Ordering::Acquire);
-            let any_white = VFS.whiteouts_any.load(Ordering::Acquire);
-            if !any_noted && !any_own && !any_white {
-                return Route::Same;
-            }
-            let redirect = game_dir_tracked(rel, any_noted, any_own, any_white);
-            return if redirect {
-                Route::To(as_game_path(&layout::sandbox_path(
-                    &st.fs,
-                    Zone::GameDir,
-                    rel,
-                )))
-            } else {
-                Route::Same
-            };
+    if matches!(intent, Intent::Read) {
+        if layout::strict_in_game_dir(rel) {
+            return Route::To(as_game_path(&layout::sandbox_path(
+                &st.fs,
+                Zone::GameDir,
+                rel,
+            )));
         }
-        Intent::Write => WriteIntent::Write,
-        Intent::WriteExisting => WriteIntent::WriteExisting,
-        Intent::MoveFrom => WriteIntent::MoveFrom,
-        Intent::Create => WriteIntent::Create,
-        Intent::Mkdir => WriteIntent::Mkdir,
-        Intent::Delete => WriteIntent::Delete,
-        Intent::RemoveDir => WriteIntent::RemoveDir,
-    };
+        let any_noted = VFS.noted_game_dir_any.load(Ordering::Acquire);
+        let any_own = VFS.own_any.load(Ordering::Acquire);
+        let any_white = VFS.whiteouts_any.load(Ordering::Acquire);
+        if !any_noted && !any_own && !any_white {
+            return Route::Same;
+        }
+        let redirect = game_dir_tracked(rel, any_noted, any_own, any_white);
+        return if redirect {
+            Route::To(as_game_path(&layout::sandbox_path(
+                &st.fs,
+                Zone::GameDir,
+                rel,
+            )))
+        } else {
+            Route::Same
+        };
+    }
     let sandbox = layout::sandbox_path(&st.fs, Zone::GameDir, rel);
     let key = rel.to_lowercase();
     let strict = layout::strict_in_game_dir(rel)
@@ -463,8 +454,17 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
     let mine = |st: &State| {
         {
             let mut o = VFS.own.write();
-            o.insert(key.clone());
-            VFS.own_any.store(true, Ordering::Release);
+            if o.len() < MAX_OWN_ENTRIES {
+                o.insert(key.clone());
+                VFS.own_any.store(true, Ordering::Release);
+            } else if !o.contains(&key) {
+                crate::log_throttled!(8, |_| {
+                    log!(
+                        "gap: saves: player {}'s game-dir ownership table reached {MAX_OWN_ENTRIES} entries; not tracking {key}",
+                        st.slot + 1
+                    );
+                });
+            }
         }
         let removed = {
             let mut w = VFS.whiteouts.write();
@@ -478,17 +478,13 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
             save_whiteouts(st);
         }
     };
-    match write_intent {
-        WriteIntent::Write | WriteIntent::WriteExisting | WriteIntent::MoveFrom => {
+    match intent {
+        Intent::Read => Route::Same,
+        Intent::Write | Intent::WriteExisting | Intent::MoveFrom => {
             if own || strict || deleted {
                 // Moving from or modifying a whiteouted (deleted) path that the player does
                 // not own must fail without clearing the whiteout or recording phantom ownership.
-                if matches!(
-                    write_intent,
-                    WriteIntent::MoveFrom | WriteIntent::WriteExisting
-                ) && !own
-                    && deleted
-                {
+                if matches!(intent, Intent::MoveFrom | Intent::WriteExisting) && !own && deleted {
                     return to();
                 }
                 ensure_parent(&sandbox);
@@ -500,10 +496,8 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
             let deleted_now =
                 VFS.whiteouts_any.load(Ordering::Acquire) && VFS.whiteouts.read().contains(&key);
             if own_now || deleted_now {
-                if matches!(
-                    write_intent,
-                    WriteIntent::MoveFrom | WriteIntent::WriteExisting
-                ) && !own_now
+                if matches!(intent, Intent::MoveFrom | Intent::WriteExisting)
+                    && !own_now
                     && deleted_now
                 {
                     return to();
@@ -545,10 +539,7 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
                             to()
                         }
                         Err(e) => {
-                            if matches!(
-                                write_intent,
-                                WriteIntent::MoveFrom | WriteIntent::WriteExisting
-                            ) {
+                            if matches!(intent, Intent::MoveFrom | Intent::WriteExisting) {
                                 log!(
                                     "gap: saves: {real} couldn't be copied for player {} ({e}); not claiming ownership",
                                     st.slot + 1
@@ -565,10 +556,7 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
                     }
                 }
                 Err(_) => {
-                    if matches!(
-                        write_intent,
-                        WriteIntent::MoveFrom | WriteIntent::WriteExisting
-                    ) {
+                    if matches!(intent, Intent::MoveFrom | Intent::WriteExisting) {
                         return to();
                     }
                     ensure_parent(&sandbox);
@@ -577,12 +565,12 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
                 }
             }
         }
-        WriteIntent::Create | WriteIntent::Mkdir => {
+        Intent::Create | Intent::Mkdir => {
             ensure_parent(&sandbox);
             mine(st);
             to()
         }
-        WriteIntent::Delete | WriteIntent::RemoveDir => {
+        Intent::Delete | Intent::RemoveDir => {
             let there = Path::new(real).exists();
             if own {
                 let mut o = VFS.own.write();
@@ -592,11 +580,23 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
             if there && !strict {
                 let inserted = {
                     let mut w = VFS.whiteouts.write();
-                    let inserted = w.insert(key.clone());
-                    if inserted {
-                        VFS.whiteouts_any.store(true, Ordering::Release);
+                    if w.len() < MAX_WHITEOUTS_ENTRIES {
+                        let inserted = w.insert(key.clone());
+                        if inserted {
+                            VFS.whiteouts_any.store(true, Ordering::Release);
+                        }
+                        inserted
+                    } else {
+                        if !w.contains(&key) {
+                            crate::log_throttled!(8, |_| {
+                                log!(
+                                    "gap: saves: player {}'s whiteout table reached {MAX_WHITEOUTS_ENTRIES} entries; not tracking {key}",
+                                    st.slot + 1
+                                );
+                            });
+                        }
+                        false
                     }
-                    inserted
                 };
                 if inserted {
                     log!(
@@ -633,11 +633,23 @@ pub fn gone(path: &str) {
         if Path::new(&full).exists() {
             let inserted = {
                 let mut w = VFS.whiteouts.write();
-                let inserted = w.insert(key);
-                if inserted {
-                    VFS.whiteouts_any.store(true, Ordering::Release);
+                if w.len() < MAX_WHITEOUTS_ENTRIES {
+                    let inserted = w.insert(key);
+                    if inserted {
+                        VFS.whiteouts_any.store(true, Ordering::Release);
+                    }
+                    inserted
+                } else {
+                    if !w.contains(&key) {
+                        crate::log_throttled!(8, |_| {
+                            log!(
+                                "gap: saves: player {}'s whiteout table reached {MAX_WHITEOUTS_ENTRIES} entries; not tracking {key}",
+                                st.slot + 1
+                            );
+                        });
+                    }
+                    false
                 }
-                inserted
             };
             if inserted {
                 save_whiteouts(&st);

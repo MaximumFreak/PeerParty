@@ -142,21 +142,20 @@ fn root() -> Option<PathBuf> {
     Some(local_store::game_dir("galaxy")?.join(lan()?.me().hex()))
 }
 
-/// A name the game gave, kept to one ordinary file (`local_store::file_name`).
-fn safe(name: &str) -> Option<String> {
-    crate::util::local_store::file_name(name)
-}
-
 fn storage_path(name: &str) -> Option<PathBuf> {
-    Some(root()?.join("storage").join(safe(name)?))
+    Some(
+        root()?
+            .join("storage")
+            .join(crate::util::local_store::file_name(name)?),
+    )
 }
 
 fn cloud_path(container: &str, name: &str) -> Option<PathBuf> {
     Some(
         root()?
             .join("cloud")
-            .join(safe(container)?)
-            .join(safe(name)?),
+            .join(crate::util::local_store::file_name(container)?)
+            .join(crate::util::local_store::file_name(name)?),
     )
 }
 

@@ -233,7 +233,7 @@ impl App {
             self.nav.reset_idle_pointer = true;
             if self.window.couch_mode || self.steamos.on_steamos {
                 self.nav.pad_mode = true;
-                widgets::set_nav_mode(true);
+                widgets::set_nav_mode(&self.ctx, true);
             }
             self.window.invalidate_couch_zoom();
             peerparty_rt::logging::shell_note(
@@ -418,6 +418,4 @@ impl App {
             });
         }
     }
-
-    // ---- controller and keyboard ----
 }

@@ -247,10 +247,9 @@ fn c_str_dedups_distinct_keys_with_stable_pointers() {
 #[test]
 fn dump_helpers_are_noop_when_disabled() {
     // Default test environment has `PEERPARTY_STEAM_DUMP` unset / 0.
-    if dump_max() == 0 {
-        dump("r162-test", None, b"hello");
-        dump_answer("r162-test", || {
-            panic!("dump_answer closure must not run when disabled")
-        });
-    }
+    assert_eq!(dump_max(), 0, "expected PEERPARTY_STEAM_DUMP unset or 0");
+    dump("r162-test", None, b"hello");
+    dump_answer("r162-test", || {
+        panic!("dump_answer closure must not run when disabled")
+    });
 }

@@ -1,9 +1,9 @@
 //! Epic Online Services (EOS) SDK interception layer for PeerParty.
 
-#![deny(
-    missing_docs,
-    clippy::undocumented_unsafe_blocks,
-    clippy::missing_safety_doc
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
 )]
 
 pub(crate) use peerparty_hook_rt::{log, log_throttled, sys, util};
@@ -25,4 +25,4 @@ pub use eos::{
     is_request_response, is_request_to_join, join_info, on_overlay_visible, product_user_id,
     reject_request_to_join, takes_presence_joins,
 };
-pub use peerparty_hook_rt::host::{HostServices as EosHost, InviteDecision, set_host};
+pub use peerparty_hook_rt::host::{InviteDecision, set_host};

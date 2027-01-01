@@ -109,7 +109,9 @@ pub(crate) fn gs_b64_encode(data: &[u8]) -> String {
 pub(crate) fn gstats_xor(data: &mut [u8]) {
     const KEY: &[u8] = b"GameSpy3D";
     for (i, b) in data.iter_mut().enumerate() {
-        *b ^= KEY[i % KEY.len()];
+        if let Some(&k) = KEY.get(i % KEY.len()) {
+            *b ^= k;
+        }
     }
 }
 
@@ -144,12 +146,16 @@ pub fn extract_kv_messages(buf: &[u8]) -> (Vec<Vec<(String, String)>>, usize) {
     const FINAL: &[u8] = b"\\final\\";
     let mut messages = Vec::new();
     let mut cursor = 0usize;
-    while cursor < buf.len() {
-        let rest = &buf[cursor..];
+    while let Some(rest) = buf.get(cursor..) {
+        if rest.is_empty() {
+            break;
+        }
         let Some(pos) = rest.windows(FINAL.len()).position(|w| w == FINAL) else {
             break;
         };
-        let msg_bytes = &rest[..pos];
+        let Some(msg_bytes) = rest.get(..pos) else {
+            break;
+        };
         messages.push(parse_kv_pairs(msg_bytes));
         cursor += pos + FINAL.len();
     }
@@ -237,10 +243,12 @@ impl EnctypeX {
         if key_len > 0 && !combined.is_empty() {
             let vlen = combined.len();
             for (i, &s) in salt.iter().enumerate() {
-                let k = key[i % key_len];
+                let k = key.get(i % key_len).copied().unwrap_or(0);
                 let idx = (usize::from(k).wrapping_mul(i)) % vlen;
-                let prev = combined[i % vlen];
-                combined[idx] ^= prev ^ s;
+                let prev = combined.get(i % vlen).copied().unwrap_or(0);
+                if let Some(slot) = combined.get_mut(idx) {
+                    *slot ^= prev ^ s;
+                }
             }
         }
 
@@ -260,12 +268,12 @@ impl EnctypeX {
         enc[257] = enc[3];
         enc[258] = enc[5];
         enc[259] = enc[7];
-        enc[260] = enc[usize::from(n1)];
+        enc[260] = enc.get(usize::from(n1)).copied().unwrap_or(0);
         Self { enc }
     }
 
     fn func5(enc: &mut [u8; 261], id: u8, key: &[u8], n1: &mut u8, n2: &mut u8) -> u8 {
-        if id == 0 {
+        if id == 0 || key.is_empty() {
             return 0;
         }
         let mut mask: u8 = 1;
@@ -280,7 +288,9 @@ impl EnctypeX {
             if usize::from(*n1) >= key.len() {
                 *n1 = 0;
             }
-            *n2 = enc[usize::from(*n2)].wrapping_add(key[idx]);
+            let e = enc.get(usize::from(*n2)).copied().unwrap_or(0);
+            let k = key.get(idx).copied().unwrap_or(0);
+            *n2 = e.wrapping_add(k);
             tmp = (*n2) & mask;
             i += 1;
             if tmp <= id || i > 11 {
@@ -308,11 +318,23 @@ impl EnctypeX {
         }
     }
 
+    #[inline]
+    fn enc_get(&self, idx: usize) -> u8 {
+        self.enc.get(idx).copied().unwrap_or(0)
+    }
+
+    #[inline]
+    fn enc_set(&mut self, idx: usize, val: u8) {
+        if let Some(slot) = self.enc.get_mut(idx) {
+            *slot = val;
+        }
+    }
+
     fn step(&mut self) -> u8 {
         let old_rotor = self.enc[256];
         let new_rotor = old_rotor.wrapping_add(1);
         self.enc[256] = new_rotor;
-        let ratchet = self.enc[257].wrapping_add(self.enc[usize::from(old_rotor)]);
+        let ratchet = self.enc[257].wrapping_add(self.enc_get(usize::from(old_rotor)));
         self.enc[257] = ratchet;
 
         let last_cipher = usize::from(self.enc[260]);
@@ -320,20 +342,23 @@ impl EnctypeX {
         let r_idx = usize::from(ratchet);
         let rot_idx = usize::from(new_rotor);
 
-        let swap = self.enc[last_cipher];
-        self.enc[last_cipher] = self.enc[r_idx];
-        self.enc[r_idx] = self.enc[last_plain];
-        self.enc[last_plain] = self.enc[rot_idx];
-        self.enc[rot_idx] = swap;
+        let swap = self.enc_get(last_cipher);
+        self.enc_set(last_cipher, self.enc_get(r_idx));
+        self.enc_set(r_idx, self.enc_get(last_plain));
+        self.enc_set(last_plain, self.enc_get(rot_idx));
+        self.enc_set(rot_idx, swap);
 
-        let avalanche = self.enc[258].wrapping_add(self.enc[usize::from(swap)]);
+        let avalanche = self.enc[258].wrapping_add(self.enc_get(usize::from(swap)));
         self.enc[258] = avalanche;
 
-        let t1 = self.enc[usize::from(self.enc[r_idx].wrapping_add(self.enc[rot_idx]))];
-        let inner = self.enc[last_plain]
-            .wrapping_add(self.enc[last_cipher])
-            .wrapping_add(self.enc[usize::from(avalanche)]);
-        let t2 = self.enc[usize::from(self.enc[usize::from(inner)])];
+        let t1 = self.enc_get(usize::from(
+            self.enc_get(r_idx).wrapping_add(self.enc_get(rot_idx)),
+        ));
+        let inner = self
+            .enc_get(last_plain)
+            .wrapping_add(self.enc_get(last_cipher))
+            .wrapping_add(self.enc_get(usize::from(avalanche)));
+        let t2 = self.enc_get(usize::from(self.enc_get(usize::from(inner))));
         t1 ^ t2
     }
 
@@ -352,19 +377,5 @@ impl EnctypeX {
         self.enc[259] = plain;
         self.enc[260] = cipher;
         plain
-    }
-}
-
-#[cfg(test)]
-mod hex_tests {
-    use super::{md5, md5_hex};
-
-    #[test]
-    fn md5_hex_matches_rfc1321_and_lowercase_format() {
-        assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
-        assert_eq!(md5_hex(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
-        let all_bytes: Vec<u8> = (0u8..=255).collect();
-        let expected = peerparty_core::hex(&md5(&all_bytes));
-        assert_eq!(md5_hex(&all_bytes), expected);
     }
 }

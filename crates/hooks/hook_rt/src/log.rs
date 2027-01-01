@@ -299,8 +299,19 @@ pub fn open(dll_dir: PathBuf, exe_name: &str) -> Option<PathBuf> {
     open_in(dir, exe_name)
 }
 
+/// Formats the per-run hook log filename, keeping `-<pid>.log` at the end for launcher
+/// lookups and prefixing `s<slot>` when running in a split-screen slot so separate
+/// Wine/Proton prefixes sharing the same PID in the same second never interleave.
+pub(crate) fn format_log_name(exe_name: &str, stamp: &str, slot: Option<u32>, pid: u32) -> String {
+    match slot {
+        Some(s) => format!("{exe_name}-{stamp}-s{s}-{pid}.log"),
+        None => format!("{exe_name}-{stamp}-{pid}.log"),
+    }
+}
+
 pub(crate) fn open_in(dir: PathBuf, exe_name: &str) -> Option<PathBuf> {
     let _ = std::fs::create_dir_all(&dir);
+    let slot = crate::config::HookConfig::global().split.player_slot;
     #[cfg(windows)]
     let name = {
         // SAFETY: `SYSTEMTIME` is plain-old-data and `GetLocalTime` initializes `t`.
@@ -311,10 +322,11 @@ pub(crate) fn open_in(dir: PathBuf, exe_name: &str) -> Option<PathBuf> {
         };
         // SAFETY: `GetCurrentProcessId` has no preconditions and cannot fail.
         let pid = unsafe { GetCurrentProcessId() };
-        format!(
-            "{exe_name}-{:04}{:02}{:02}-{:02}{:02}{:02}-{pid}.log",
+        let stamp = format!(
+            "{:04}{:02}{:02}-{:02}{:02}{:02}",
             t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond,
-        )
+        );
+        format_log_name(exe_name, &stamp, slot, pid)
     };
     #[cfg(not(windows))]
     let name = {
@@ -322,7 +334,8 @@ pub(crate) fn open_in(dir: PathBuf, exe_name: &str) -> Option<PathBuf> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         let pid = std::process::id();
-        format!("{exe_name}-{secs}-{pid}.log")
+        let stamp = secs.to_string();
+        format_log_name(exe_name, &stamp, slot, pid)
     };
     let path = dir.join(name);
     // Appending: the session writes its own lines into this log while the game runs

@@ -98,6 +98,10 @@ impl IdleShellUi {
     /// # Panics
     ///
     /// Panics if the slot is empty or unexpectedly shared.
+    #[expect(
+        clippy::panic,
+        reason = "documented panicking accessor; callers should use try_desktop for fallible access"
+    )]
     pub fn desktop(&self) -> &DesktopState {
         match &self.desktop {
             DesktopSlot::Owned(d) => d,
@@ -121,6 +125,10 @@ impl IdleShellUi {
     /// # Panics
     ///
     /// Panics if the slot is unexpectedly shared.
+    #[expect(
+        clippy::panic,
+        reason = "documented panicking accessor; callers should use try_desktop_mut for fallible access"
+    )]
     pub fn desktop_mut(&mut self) -> &mut DesktopState {
         if matches!(self.desktop, DesktopSlot::Empty) {
             self.desktop = DesktopSlot::Owned(Box::new(DesktopState::new_embedded(
@@ -248,19 +256,19 @@ impl<S> ShellUi<S> {
                         true
                     };
                     if deliberate {
-                        widgets::set_nav_mode(false);
+                        widgets::set_nav_mode(&self.ctx, false);
                         *pad_mode = false;
                         self.input.last_nav_was_pad = false;
                     }
                 }
                 egui::Event::PointerButton { pos, .. } | egui::Event::Touch { pos, .. } => {
                     self.pointer.pad_pointer_anchor = Some(*pos);
-                    widgets::set_nav_mode(false);
+                    widgets::set_nav_mode(&self.ctx, false);
                     *pad_mode = false;
                     self.input.last_nav_was_pad = false;
                 }
                 egui::Event::MouseWheel { .. } => {
-                    widgets::set_nav_mode(false);
+                    widgets::set_nav_mode(&self.ctx, false);
                     *pad_mode = false;
                     self.input.last_nav_was_pad = false;
                 }
@@ -269,7 +277,7 @@ impl<S> ShellUi<S> {
                     pressed: true,
                     ..
                 } => {
-                    widgets::set_nav_mode(true);
+                    widgets::set_nav_mode(&self.ctx, true);
                     *pad_mode = false;
                     self.input.last_nav_was_pad = false;
                 }
@@ -309,7 +317,7 @@ impl<S> ShellUi<S> {
             if prev_tab || next_tab {
                 let delta = if prev_tab { -1 } else { 1 };
                 if let Some(&next) = nav::cycle_slice(&ShellTab::IDLE, &self.tab, delta) {
-                    widgets::set_nav_mode(true);
+                    widgets::set_nav_mode(ctx, true);
                     res.switched_tab = Some((next, true));
                 }
             }
@@ -319,7 +327,7 @@ impl<S> ShellUi<S> {
                 (Key::Num3, ShellTab::Settings),
             ] {
                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, k)) {
-                    widgets::set_nav_mode(true);
+                    widgets::set_nav_mode(ctx, true);
                     res.switched_tab = Some((tab, true));
                     break;
                 }

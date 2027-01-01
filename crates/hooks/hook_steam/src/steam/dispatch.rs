@@ -29,6 +29,11 @@ pub fn attach(sdk: SteamSdk, exports: &[Export]) -> Typed {
         skip: HashSet::new(),
         hooked: 0,
     };
+    if matches!(sdk, SteamSdk::SteamApi) {
+        // Repair a dead foreign ActiveProcess entry before the game loads
+        // steamclient{,64}.dll via exports called ahead of *Init*.
+        super::active::ensure();
+    }
     match sdk {
         SteamSdk::SteamApi => {
             // A patched prologue stays out of the generic pass. If the detour was
@@ -177,7 +182,10 @@ pub(super) fn find<'a>(out: &Typed, exports: &'a [Export], name: &str) -> Option
         };
         log!(
             "steam: {name}'s code is other exports' too ({}{more}): not hooked, since its hook would take their calls for its own",
-            others[..others.len().min(4)].join(", ")
+            others
+                .get(..others.len().min(4))
+                .unwrap_or(&others)
+                .join(", ")
         );
         return None;
     }
@@ -234,7 +242,7 @@ fn try_typed<T>(
         return;
     };
     // SAFETY: `export.addr` is a resolved function pointer with ABI matching `T`.
-    let target: T = unsafe { mem::transmute_copy(&export.addr) };
+    let target: T = unsafe { T::from_ptr(export.addr) };
     remember(out, export.addr, arm(slot, target, detour, name));
 }
 
@@ -242,13 +250,12 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn detour_free_last(pipe: i32) {
         // Our injected callback isn't the SDK's to free. (A game frees every callback it
         // takes: the lock only when one of ours is out.)
-        if STATE.atomics.outstanding_n.load(Ordering::Acquire) > 0
-            && lock_sdk(&STATE.outstanding, "steam.outstanding")
-                .remove(&pipe)
-                .is_some()
-        {
-            STATE.atomics.outstanding_n.fetch_sub(1, Ordering::AcqRel);
-            return;
+        if STATE.atomics.outstanding_n.load(Ordering::Acquire) > 0 {
+            let mut outstanding = lock_sdk(&STATE.outstanding, "steam.outstanding");
+            if outstanding.remove(&pipe).is_some() {
+                STATE.atomics.outstanding_n.fetch_sub(1, Ordering::AcqRel);
+                return;
+            }
         }
         if let Some(hook) = DETOURS.free_last.get() {
             // SAFETY: forwarding `pipe` to the detoured Steam `FreeLastCallback`.
@@ -282,7 +289,7 @@ crate::sys::ffi::ffi_fn! {
             // SAFETY: forwarding `pipe` to the detoured Steam `RunFrame`.
             unsafe { hook.call(pipe) };
         }
-        let _ = std::panic::catch_unwind(crate::steam::lan::pump);
+        let _ = std::panic::catch_unwind(crate::steam::pump::pump);
     }
 }
 
@@ -304,7 +311,7 @@ fn run_steam_dispatch(run: impl FnOnce()) {
 /// the callbacks and call results waiting for the game (and its game server's, when
 /// SteamGameServer_RunCallbacks has no hook of its own).
 fn after_run_callbacks() {
-    let _ = std::panic::catch_unwind(crate::steam::lan::pump);
+    let _ = std::panic::catch_unwind(crate::steam::pump::pump);
     if !STATE.atomics.manual.load(Ordering::Relaxed) {
         STATE.dispatched();
         deliver_registered(false);
@@ -413,7 +420,7 @@ crate::sys::ffi::ffi_fn! {
             // SAFETY: invoking the resolved `SteamGameServer_RunCallbacks` export.
             unsafe { real() };
         }
-        let _ = std::panic::catch_unwind(crate::steam::lan::pump);
+        let _ = std::panic::catch_unwind(crate::steam::pump::pump);
         deliver_server();
     }
 }

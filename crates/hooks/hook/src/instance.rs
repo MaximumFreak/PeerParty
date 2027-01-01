@@ -250,8 +250,11 @@ fn contains_pid(name: &str, pid: u32) -> bool {
     while let Some(off) = name[start..].find(&needle) {
         let pos = start + off;
         let end = pos + needle.len();
-        let before_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
-        let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        let before_ok = pos == 0
+            || bytes
+                .get(pos - 1)
+                .is_none_or(|b| !b.is_ascii_alphanumeric());
+        let after_ok = bytes.get(end).is_none_or(|b| !b.is_ascii_alphanumeric());
         if before_ok && after_ok {
             return true;
         }
@@ -354,7 +357,7 @@ fn caller_kind(m: usize) -> (Caller, String) {
             buf.len() as u32,
         )
     } as usize;
-    let path = String::from_utf16_lossy(&buf[..len]).to_ascii_lowercase();
+    let path = String::from_utf16_lossy(buf.get(..len).unwrap_or(&buf)).to_ascii_lowercase();
     let name = path.rsplit('\\').next().unwrap_or(&path).to_string();
     let kind = classify_path(&path, game_dirs());
     let mut c = lock_ordered(&STATE.callers, LockLevel::SdkState, "instance.callers");
@@ -391,7 +394,7 @@ fn game_caller() -> Option<String> {
             .then_some(m as usize)
     };
     let ours = owner(game_caller as *const () as usize);
-    for &f in &frames[..n.min(frames.len())] {
+    for &f in frames.iter().take(n) {
         let m = owner(f as usize)?;
         if Some(m) == ours {
             continue;

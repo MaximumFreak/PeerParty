@@ -24,7 +24,7 @@ ffi_fn! {
     ) {
         if !peer_id.is_null() {
             // SAFETY: Non-null `peer_id` is the out-parameter provided by the caller.
-            unsafe { *peer_id = my_network_peer_id() };
+            unsafe { *peer_id = my_user_id() as u64 };
         }
     }
 }

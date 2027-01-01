@@ -320,6 +320,22 @@ class HygieneSecurityTests(unittest.TestCase):
                     (ln, errs),
                 )
 
+    def test_strip_redact_calls_ignores_parens_in_literals(self) -> None:
+        from hygiene.security_checks import _strip_redact_and_safe_addr_calls
+
+        self.assertEqual(
+            _strip_redact_and_safe_addr_calls('redact::label(")", peer_addr)'),
+            "",
+        )
+        self.assertEqual(
+            _strip_redact_and_safe_addr_calls("redact::label(')', peer_addr)"),
+            "",
+        )
+        self.assertIn(
+            "remote_ip",
+            _strip_redact_and_safe_addr_calls('redact::label(")", peer_addr), remote_ip'),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

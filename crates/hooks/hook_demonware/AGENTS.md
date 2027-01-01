@@ -20,5 +20,5 @@ Demonware online service interception layer (`*.demonware.net`): auth3 JSON HTTP
 - **FFI & lock safety:** Wrap all `extern` entry points in `ffi_fn!` and use `traced::Mutex` with `LockLevel::SdkState`.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_demonware -- -D warnings`
-- `cargo nextest run --locked -p peerparty_hook_demonware`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_demonware -- -D warnings -D dead_code -D unused_imports`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_demonware`

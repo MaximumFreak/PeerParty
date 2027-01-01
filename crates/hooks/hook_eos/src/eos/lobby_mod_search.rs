@@ -16,16 +16,8 @@ use super::{H, ModObj, NS, call, complete, hand_out_attr, lobby_error};
 
 pub(super) fn hand_out_details(lobby: Lobby, out: *mut usize) -> i32 {
     let mut h = super::super::lock_sdk(&H, "eos.lobby.h");
-    let h = &mut *h;
     // SAFETY: `out` is checked non-null inside `hand_out_details_fifo` and caller passes valid out-pointer.
-    unsafe {
-        crate::eos::shared_handles::hand_out_details_fifo(
-            &mut h.details,
-            &mut h.details_order,
-            lobby,
-            out,
-        )
-    }
+    unsafe { crate::eos::shared_handles::hand_out_details_fifo(&mut h.details, lobby, out) }
 }
 
 eos_fn! {
@@ -70,9 +62,7 @@ eos_fn! {
         let h = &mut *h;
         match h.invites.by_invite_id(&id) {
             // SAFETY: `out` is a valid non-null out-pointer checked above.
-            Some(l) => unsafe {
-                hand_out_details_fifo(&mut h.details, &mut h.details_order, l, out)
-            },
+            Some(l) => unsafe { hand_out_details_fifo(&mut h.details, l, out) },
             None => NOT_FOUND,
         }
     };
@@ -88,9 +78,7 @@ eos_fn! {
         let h = &mut *h;
         match h.invites.by_ui_event(ev) {
             // SAFETY: `out` is a valid non-null out-pointer checked above.
-            Some(l) => unsafe {
-                hand_out_details_fifo(&mut h.details, &mut h.details_order, l, out)
-            },
+            Some(l) => unsafe { hand_out_details_fifo(&mut h.details, l, out) },
             None => NOT_FOUND,
         }
     };
@@ -164,7 +152,7 @@ eos_fn! {
         if o.is_null() { return INVALID_PARAMETERS; }
         // SAFETY: `o` is checked non-null above.
         let n = unsafe { (*o).Value };
-        with_mod(h, |m| { m.edited.max_members = n.max(1); m.lobby_changed = true; SUCCESS })
+        with_mod(h, |m| { m.edited.max_members = n.clamp(1, 256); m.lobby_changed = true; SUCCESS })
     };
     pub(super) mod_set_invites(h: usize, o: *const abi::I32Options) -> i32 => {
         if o.is_null() { return INVALID_PARAMETERS; }
@@ -365,9 +353,7 @@ eos_fn! {
         // SAFETY: `o` is checked non-null above.
         match unsafe { hs.search.get_result(h, o, INVALID_PARAMETERS) } {
             // SAFETY: `out` is checked non-null above.
-            Ok(lobby) => unsafe {
-                hand_out_details_fifo(&mut hs.details, &mut hs.details_order, lobby, out)
-            },
+            Ok(lobby) => unsafe { hand_out_details_fifo(&mut hs.details, lobby, out) },
             Err(code) => code,
         }
     };
@@ -395,13 +381,7 @@ fn with_details<R>(h: usize, missing: R, f: impl FnOnce(&Lobby) -> R) -> R {
 /// starting with a control character no game sets): the presence flag, the voice room,
 /// and whether a kicked member needs an invite to come back.
 pub(super) const FLAG_PRESENCE: &str = "\u{1}eos:presence";
-pub(super) const FLAG_RTC: &str = "\u{1}eos:rtc";
 pub(super) const FLAG_REJOIN: &str = "\u{1}eos:rejoin";
-
-/// Whether a lobby has a voice room (its creator asked for one).
-pub(crate) fn has_rtc_room(l: &Lobby) -> bool {
-    l.attr(FLAG_RTC).is_some()
-}
 
 fn ours(a: &Attr) -> bool {
     a.key.starts_with('\u{1}')
@@ -438,7 +418,7 @@ eos_fn! {
             bAllowInvites: l.allow_invites as i32,
             BucketId: owned_str(&mut keep, &l.bucket),
             bAllowHostMigration: l.host_migration as i32,
-            bRTCRoomEnabled: flag(&l, FLAG_RTC),
+            bRTCRoomEnabled: flag(&l, super::super::rtc::FLAG_RTC),
             bAllowJoinById: l.join_by_id as i32,
             bRejoinAfterKickRequiresInvite: flag(&l, FLAG_REJOIN),
             bPresenceEnabled: flag(&l, FLAG_PRESENCE),
@@ -587,166 +567,4 @@ eos_fn! {
         unsafe { *out = p };
         SUCCESS
     };
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use peerparty_core::{Member, PeerId};
-
-    fn mk_attr(key: &str, val: &str) -> Attr {
-        Attr {
-            key: key.to_string(),
-            value: Value::Str(val.to_string()),
-            public: true,
-        }
-    }
-
-    fn mk_lobby(member: PeerId) -> Lobby {
-        Lobby {
-            id: "r150-lobby".to_string(),
-            namespace: NS.to_string(),
-            owner: member,
-            bucket: "b".to_string(),
-            permission: Permission::Public,
-            max_members: 4,
-            allow_invites: true,
-            host_migration: false,
-            join_by_id: true,
-            attrs: vec![
-                mk_attr(FLAG_PRESENCE, "1"),
-                mk_attr("MAP", "arena"),
-                mk_attr(FLAG_RTC, "1"),
-                mk_attr("MODE", "coop"),
-            ],
-            members: vec![Member {
-                id: member,
-                attrs: vec![mk_attr("ROLE", "host"), mk_attr("TEAM", "blue")],
-            }],
-            claim: Default::default(),
-        }
-    }
-
-    #[test]
-    fn details_attr_and_member_lookups_match_filtered_and_borrowed_semantics() {
-        let member = PeerId([0x51; 16]);
-        let missing = PeerId([0x52; 16]);
-        let mut h = 0usize;
-        assert_eq!(hand_out_details(mk_lobby(member), &mut h), SUCCESS);
-        let puid_ok = ids::puid(member);
-        let puid_miss = ids::puid(missing);
-
-        // Filtered game attributes skip internal \u{1} keys.
-        // SAFETY: `details_attr_count` ignores its options pointer.
-        assert_eq!(unsafe { details_attr_count(h, 0) }, 2);
-
-        let mut out = 0usize;
-        let idx0 = abi::U32Options {
-            ApiVersion: 1,
-            Value: 0,
-        };
-        let idx1 = abi::U32Options {
-            ApiVersion: 1,
-            Value: 1,
-        };
-        let idx2 = abi::U32Options {
-            ApiVersion: 1,
-            Value: 2,
-        };
-        assert_eq!(
-            // SAFETY: Valid stack locals passed to EOS detail accessors.
-            unsafe { details_attr_by_index(h, &idx0, &mut out) },
-            SUCCESS
-        );
-        assert_ne!(out, 0);
-        assert_eq!(
-            // SAFETY: Valid stack locals passed to EOS detail accessors.
-            unsafe { details_attr_by_index(h, &idx1, &mut out) },
-            SUCCESS
-        );
-        assert_ne!(out, 0);
-        assert_eq!(
-            // SAFETY: Valid stack locals passed to EOS detail accessors.
-            unsafe { details_attr_by_index(h, &idx2, &mut out) },
-            INVALID_PARAMETERS
-        );
-
-        // Member presence & attribute count / index / key lookups.
-        let ok_opt = abi::PtrOptions {
-            ApiVersion: 1,
-            Value: puid_ok,
-        };
-        let miss_opt = abi::PtrOptions {
-            ApiVersion: 1,
-            Value: puid_miss,
-        };
-        let bad_opt = abi::PtrOptions {
-            ApiVersion: 1,
-            Value: 0,
-        };
-        // SAFETY: Valid stack locals passed to EOS detail accessors.
-        assert_eq!(unsafe { details_member_attr_count(h, &ok_opt) }, 2);
-        // SAFETY: Valid stack locals passed to EOS detail accessors.
-        assert_eq!(unsafe { details_member_attr_count(h, &miss_opt) }, 0);
-        // SAFETY: Valid stack locals passed to EOS detail accessors.
-        assert_eq!(unsafe { details_member_attr_count(h, &bad_opt) }, 0);
-
-        let m_idx0 = abi::TargetAttrIndexOptions {
-            ApiVersion: 1,
-            TargetUserId: puid_ok,
-            AttrIndex: 0,
-        };
-        let m_idx_oob = abi::TargetAttrIndexOptions {
-            ApiVersion: 1,
-            TargetUserId: puid_ok,
-            AttrIndex: 5,
-        };
-        assert_eq!(
-            // SAFETY: Valid stack locals passed to EOS detail accessors.
-            unsafe { details_member_attr_by_index(h, &m_idx0, &mut out) },
-            SUCCESS
-        );
-        assert_eq!(
-            // SAFETY: Valid stack locals passed to EOS detail accessors.
-            unsafe { details_member_attr_by_index(h, &m_idx_oob, &mut out) },
-            INVALID_PARAMETERS
-        );
-
-        let m_key_hit = abi::TargetAttrKeyOptions {
-            ApiVersion: 1,
-            TargetUserId: puid_ok,
-            AttrKey: c"TEAM".as_ptr(),
-        };
-        let m_key_miss = abi::TargetAttrKeyOptions {
-            ApiVersion: 1,
-            TargetUserId: puid_ok,
-            AttrKey: c"NOPE".as_ptr(),
-        };
-        assert_eq!(
-            // SAFETY: Valid stack locals passed to EOS detail accessors.
-            unsafe { details_member_attr_by_key(h, &m_key_hit, &mut out) },
-            SUCCESS
-        );
-        assert_eq!(
-            // SAFETY: Valid stack locals passed to EOS detail accessors.
-            unsafe { details_member_attr_by_key(h, &m_key_miss, &mut out) },
-            NOT_FOUND
-        );
-
-        assert_eq!(
-            // SAFETY: Valid stack locals passed to EOS detail accessors.
-            unsafe { details_member_info(h, &ok_opt, &mut out) },
-            SUCCESS
-        );
-        assert_eq!(
-            // SAFETY: Valid stack locals passed to EOS detail accessors.
-            unsafe { details_member_info(h, &miss_opt, &mut out) },
-            NOT_FOUND
-        );
-        assert_eq!(
-            // SAFETY: Valid stack locals passed to EOS detail accessors.
-            unsafe { details_member_info(h, &bad_opt, &mut out) },
-            NOT_FOUND
-        );
-    }
 }

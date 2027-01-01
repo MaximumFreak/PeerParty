@@ -273,7 +273,9 @@ fn handle_oob(
             }
             let udp = st.udp_socket.clone();
             drop(st);
-            super::rooms::ensure_remote_room_joined(room_uid);
+            if let Some(bridge) = ROOM_BRIDGE.get() {
+                (bridge.ensure_remote_room_joined)(room_uid);
+            }
             send_to_sink(udp.as_deref(), &sink, &resp);
             Some(cid)
         }
@@ -282,25 +284,9 @@ fn handle_oob(
             let ack_hdr = if let Some(cid) = existing_client_id
                 && let Some(c) = st.clients.get_mut(&cid)
             {
-                c.last_seen = Instant::now();
-                if tend.is_reliable {
-                    c.record_incoming_reliable(tend.packet_id);
-                    c.next_reliable_header()
-                } else {
-                    TendHeader {
-                        is_reliable: false,
-                        packet_id: 0,
-                        received_id: 0,
-                        receive_mask: 0,
-                    }
-                }
+                ack_for_client(c, tend)
             } else {
-                TendHeader {
-                    is_reliable: false,
-                    packet_id: 0,
-                    received_id: 0,
-                    receive_mask: 0,
-                }
+                zero_tend_header()
             };
             let udp = st.udp_socket.clone();
             drop(st);
@@ -329,25 +315,9 @@ fn handle_oob(
                 {
                     c.send_freq = freq;
                 }
-                c.last_seen = Instant::now();
-                if tend.is_reliable {
-                    c.record_incoming_reliable(tend.packet_id);
-                    c.next_reliable_header()
-                } else {
-                    TendHeader {
-                        is_reliable: false,
-                        packet_id: 0,
-                        received_id: 0,
-                        receive_mask: 0,
-                    }
-                }
+                ack_for_client(c, tend)
             } else {
-                TendHeader {
-                    is_reliable: false,
-                    packet_id: 0,
-                    received_id: 0,
-                    receive_mask: 0,
-                }
+                zero_tend_header()
             };
             let udp = st.udp_socket.clone();
             drop(st);
@@ -364,17 +334,18 @@ fn handle_oob(
             } else {
                 None
             };
-            if let Some(room_uid) = left_room {
-                super::rooms::leave_room_if_remote(room_uid);
+            if let Some(room_uid) = left_room
+                && let Some(bridge) = ROOM_BRIDGE.get()
+            {
+                (bridge.leave_room_if_remote)(room_uid);
             }
             None
         }
         OOB_KICK_REQUEST => {
             if let Some(sender_cid) = existing_client_id
-                && payload.len() >= 4
+                && let Some(raw_cid) = payload.get(..4).and_then(|s| <[u8; 4]>::try_from(s).ok())
             {
-                let target_cid =
-                    u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                let target_cid = u32::from_le_bytes(raw_cid);
                 let mut st = lock_ordered(rs_state(), LockLevel::SdkState, "coherence.rs");
                 let room_uid = st
                     .clients
@@ -393,6 +364,25 @@ fn handle_oob(
         }
         OOB_VALIDATE_REQ | OOB_VALIDATE_RESP | OOB_SHUTDOWN_NOTICE => existing_client_id,
         _ => existing_client_id,
+    }
+}
+
+fn zero_tend_header() -> TendHeader {
+    TendHeader {
+        is_reliable: false,
+        packet_id: 0,
+        received_id: 0,
+        receive_mask: 0,
+    }
+}
+
+fn ack_for_client(c: &mut RsClient, tend: TendHeader) -> TendHeader {
+    c.last_seen = Instant::now();
+    if tend.is_reliable {
+        c.record_incoming_reliable(tend.packet_id);
+        c.next_reliable_header()
+    } else {
+        zero_tend_header()
     }
 }
 
@@ -458,7 +448,10 @@ fn handle_normal_mode(tend: TendHeader, normal_payload: &[u8], sender_cid: Optio
         wire.push(u8::from(tend.is_reliable));
         wire.extend_from_slice(normal_payload);
         let me = lan.me();
-        let Some(recipients) = super::rooms::room_member_peers(room_uid) else {
+        let Some(recipients) = ROOM_BRIDGE
+            .get()
+            .and_then(|bridge| (bridge.room_member_peers)(room_uid))
+        else {
             return;
         };
         for peer in recipients {
@@ -487,12 +480,18 @@ pub fn ingest_lan_rs_packet(from: PeerId, data: &[u8]) {
     if data.len() < 14 || data.len() > MAX_RS_PACKET + 13 {
         return;
     }
-    let room_uid = u64::from_le_bytes([
-        data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7],
-    ]);
-    let is_reliable = data[12] != 0;
-    let payload = &data[13..];
-    let Some(members) = super::rooms::room_member_peers(room_uid) else {
+    let Some(room_bytes) = data.get(..8).and_then(|b| b.try_into().ok()) else {
+        return;
+    };
+    let room_uid = u64::from_le_bytes(room_bytes);
+    let is_reliable = data.get(12).is_some_and(|&b| b != 0);
+    let Some(payload) = data.get(13..) else {
+        return;
+    };
+    let Some(members) = ROOM_BRIDGE
+        .get()
+        .and_then(|bridge| (bridge.room_member_peers)(room_uid))
+    else {
         return;
     };
     if !members.contains(&from) {
@@ -554,8 +553,10 @@ fn spawn_ping_servers() -> (String, u16) {
             .spawn(move || {
                 let mut buf = [0u8; 64];
                 while let Ok((n, from)) = sock.recv_from(&mut buf) {
-                    if n >= 1 {
-                        let _ = sock.send_to(&buf[..n], from);
+                    if n >= 1
+                        && let Some(pkt) = buf.get(..n)
+                    {
+                        let _ = sock.send_to(pkt, from);
                     }
                 }
             })
@@ -591,9 +592,10 @@ fn spawn_ping_servers() -> (String, u16) {
                             let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
                             let mut b = [0u8; 16];
                             if let Ok(n) = s.read(&mut b)
-                                && n > 0
+                                && let Some(data) = b.get(..n)
+                                && !data.is_empty()
                             {
-                                let _ = s.write_all(&b[..n]);
+                                let _ = s.write_all(data);
                                 let _ = s.flush();
                             }
                         })
@@ -645,7 +647,10 @@ fn serve_tcp_rs_client(mut stream: TcpStream) {
     let mut read_so_far = 0usize;
     let deadline = Instant::now() + Duration::from_secs(5);
     while read_so_far < 10 && Instant::now() < deadline {
-        match stream.read(&mut handshake[read_so_far..]) {
+        let Some(dst) = handshake.get_mut(read_so_far..) else {
+            break;
+        };
+        match stream.read(dst) {
             Ok(0) => return,
             Ok(n) => read_so_far += n,
             Err(e)
@@ -685,15 +690,16 @@ fn serve_tcp_rs_client(mut stream: TcpStream) {
         }
 
         let mut cursor = 0;
-        while in_buf.len() - cursor >= 2 {
-            let pkt_len = usize::from(u16::from_le_bytes([in_buf[cursor], in_buf[cursor + 1]]));
+        while let Some(rem) = in_buf.get(cursor..)
+            && let Some(len_bytes) = rem.get(..2).and_then(|b| b.try_into().ok())
+        {
+            let pkt_len = usize::from(u16::from_le_bytes(len_bytes));
             if pkt_len > MAX_RS_PACKET {
                 break 'conn;
             }
-            if in_buf.len() - cursor < 2 + pkt_len {
+            let Some(payload) = rem.get(2..2 + pkt_len) else {
                 break;
-            }
-            let payload = &in_buf[cursor + 2..cursor + 2 + pkt_len];
+            };
             cursor += 2 + pkt_len;
             client_id = handle_rs_packet(payload, ClientSink::Tcp(tx.clone()), client_id, room_uid);
         }
@@ -713,7 +719,9 @@ fn serve_tcp_rs_client(mut stream: TcpStream) {
                 if in_buf.len().saturating_add(n) > MAX_RS_PACKET * 2 {
                     break 'conn;
                 }
-                in_buf.extend_from_slice(&tmp[..n]);
+                if let Some(chunk) = tmp.get(..n) {
+                    in_buf.extend_from_slice(chunk);
+                }
             }
             Err(e)
                 if matches!(
@@ -732,8 +740,10 @@ fn serve_tcp_rs_client(mut stream: TcpStream) {
     } else {
         None
     };
-    if let Some(room_uid) = left_room {
-        super::rooms::leave_room_if_remote(room_uid);
+    if let Some(room_uid) = left_room
+        && let Some(bridge) = ROOM_BRIDGE.get()
+    {
+        (bridge.leave_room_if_remote)(room_uid);
     }
 }
 
@@ -758,11 +768,14 @@ fn spawn_rs_servers() -> (String, u16) {
             .spawn(move || {
                 let mut buf = vec![0u8; MAX_RS_PACKET];
                 while let Ok((n, from)) = sock.recv_from(&mut buf) {
+                    let Some(pkt) = buf.get(..n) else {
+                        continue;
+                    };
                     let existing = lock_ordered(rs_state(), LockLevel::SdkState, "coherence.rs")
                         .udp_by_addr
                         .get(&from)
                         .copied();
-                    let _ = handle_rs_packet(&buf[..n], ClientSink::Udp(from), existing, 0);
+                    let _ = handle_rs_packet(pkt, ClientSink::Udp(from), existing, 0);
                 }
             })
         {
@@ -805,6 +818,19 @@ fn spawn_rs_servers() -> (String, u16) {
     }
 
     ("127.0.0.1".to_string(), port)
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RoomBridge {
+    pub ensure_remote_room_joined: fn(u64),
+    pub leave_room_if_remote: fn(u64),
+    pub room_member_peers: fn(u64) -> Option<Vec<peerparty_core::PeerId>>,
+}
+
+static ROOM_BRIDGE: OnceLock<RoomBridge> = OnceLock::new();
+
+pub(super) fn set_room_bridge(bridge: RoomBridge) {
+    let _ = ROOM_BRIDGE.set(bridge);
 }
 
 /// Returns `(ip, port)` of the local coherence Replication Server, starting it once.

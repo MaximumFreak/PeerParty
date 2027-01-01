@@ -20,7 +20,7 @@ fn encode_frame(msg_type: u8, fixed: &[u8], room_name: &str, payload: &[u8]) -> 
     out.push(msg_type);
     out.extend_from_slice(fixed);
     out.extend_from_slice(&rlen.to_le_bytes());
-    out.extend_from_slice(&rb[..usize::from(rlen)]);
+    out.extend_from_slice(rb.get(..usize::from(rlen)).unwrap_or(rb));
     out.extend_from_slice(payload);
     out
 }
@@ -83,24 +83,22 @@ pub(super) struct WireFrame<'a> {
 }
 
 pub(super) fn decode_wire(raw: &[u8]) -> Option<WireFrame<'_>> {
-    if raw.len() < 9 || raw[0] != WIRE_MAGIC || raw[1] != WIRE_VERSION {
+    let (head, _) = raw.split_first_chunk::<3>()?;
+    if raw.len() < 9 || head[0] != WIRE_MAGIC || head[1] != WIRE_VERSION {
         return None;
     }
-    let msg_type = raw[2];
+    let msg_type = head[2];
     match msg_type {
         MSG_PERSISTENCE | MSG_RPC => {
             if raw.len() < 10 {
                 return None;
             }
-            let sender_cid = i32::from_le_bytes(raw[3..7].try_into().ok()?);
-            let reliable = raw[7] != 0;
-            let rlen = usize::from(u16::from_le_bytes(raw[8..10].try_into().ok()?));
+            let sender_cid = i32::from_le_bytes(raw.get(3..7)?.try_into().ok()?);
+            let reliable = *raw.get(7)? != 0;
+            let rlen = usize::from(u16::from_le_bytes(raw.get(8..10)?.try_into().ok()?));
             let room_end = 10usize.checked_add(rlen)?;
-            if raw.len() < room_end {
-                return None;
-            }
-            let room_name = std::str::from_utf8(&raw[10..room_end]).ok()?;
-            let payload = &raw[room_end..];
+            let room_name = std::str::from_utf8(raw.get(10..room_end)?).ok()?;
+            let payload = raw.get(room_end..)?;
             if payload.len() > MAX_MSG_BYTES {
                 return None;
             }
@@ -120,13 +118,10 @@ pub(super) fn decode_wire(raw: &[u8]) -> Option<WireFrame<'_>> {
             Some(WireFrame { room_name, kind })
         }
         MSG_SYNC_REQ => {
-            let requester_cid = i32::from_le_bytes(raw[3..7].try_into().ok()?);
-            let rlen = usize::from(u16::from_le_bytes(raw[7..9].try_into().ok()?));
+            let requester_cid = i32::from_le_bytes(raw.get(3..7)?.try_into().ok()?);
+            let rlen = usize::from(u16::from_le_bytes(raw.get(7..9)?.try_into().ok()?));
             let room_end = 9usize.checked_add(rlen)?;
-            if raw.len() < room_end {
-                return None;
-            }
-            let room_name = std::str::from_utf8(&raw[9..room_end]).ok()?;
+            let room_name = std::str::from_utf8(raw.get(9..room_end)?).ok()?;
             Some(WireFrame {
                 room_name,
                 kind: WireKind::SyncReq {
@@ -135,14 +130,11 @@ pub(super) fn decode_wire(raw: &[u8]) -> Option<WireFrame<'_>> {
             })
         }
         MSG_SYNC_HISTORY => {
-            let orig_cid = i32::from_le_bytes(raw[3..7].try_into().ok()?);
-            let rlen = usize::from(u16::from_le_bytes(raw[7..9].try_into().ok()?));
+            let orig_cid = i32::from_le_bytes(raw.get(3..7)?.try_into().ok()?);
+            let rlen = usize::from(u16::from_le_bytes(raw.get(7..9)?.try_into().ok()?));
             let room_end = 9usize.checked_add(rlen)?;
-            if raw.len() < room_end {
-                return None;
-            }
-            let room_name = std::str::from_utf8(&raw[9..room_end]).ok()?;
-            let payload = &raw[room_end..];
+            let room_name = std::str::from_utf8(raw.get(9..room_end)?).ok()?;
+            let payload = raw.get(room_end..)?;
             if payload.len() > MAX_MSG_BYTES {
                 return None;
             }
@@ -155,13 +147,10 @@ pub(super) fn decode_wire(raw: &[u8]) -> Option<WireFrame<'_>> {
             if raw.len() < 13 {
                 return None;
             }
-            let room_time_ms = u64::from_le_bytes(raw[3..11].try_into().ok()?);
-            let rlen = usize::from(u16::from_le_bytes(raw[11..13].try_into().ok()?));
+            let room_time_ms = u64::from_le_bytes(raw.get(3..11)?.try_into().ok()?);
+            let rlen = usize::from(u16::from_le_bytes(raw.get(11..13)?.try_into().ok()?));
             let room_end = 13usize.checked_add(rlen)?;
-            if raw.len() < room_end {
-                return None;
-            }
-            let room_name = std::str::from_utf8(&raw[13..room_end]).ok()?;
+            let room_name = std::str::from_utf8(raw.get(13..room_end)?).ok()?;
             Some(WireFrame {
                 room_name,
                 kind: WireKind::SyncDone { room_time_ms },

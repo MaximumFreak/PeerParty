@@ -105,7 +105,9 @@ pub fn ulid_of(peer: PeerId) -> String {
     let mut acc: u128 = u128::from_be_bytes(peer.0);
     for _ in 0..22 {
         let idx = (acc & 0x1F) as usize;
-        out.push(CROCKFORD[idx] as char);
+        if let Some(&ch) = CROCKFORD.get(idx) {
+            out.push(ch as char);
+        }
         acc >>= 5;
     }
     out
@@ -120,7 +122,9 @@ pub fn public_uid_of(peer: PeerId) -> String {
     ]);
     for _ in 0..8 {
         let idx = (acc & 0x1F) as usize;
-        out.push(CROCKFORD[idx] as char);
+        if let Some(&ch) = CROCKFORD.get(idx) {
+            out.push(ch as char);
+        }
         acc >>= 5;
     }
     out
@@ -209,9 +213,7 @@ pub fn error_json(message: &str) -> String {
     .to_string()
 }
 
-fn clamp_str(s: &str) -> String {
-    crate::util::baas::clamp_trimmed_chars(s, MAX_FIELD_LEN)
-}
+use crate::util::baas::clamp_trimmed_chars;
 
 /// Returns the first value matching query parameter `key` (case-insensitive).
 pub fn query_param(raw_path: &str, key: &str) -> Option<String> {
@@ -246,7 +248,7 @@ pub fn handle_session_start(provider: &str, body: &str) -> (u16, String) {
         .get_str("player_identifier")
         .or_else(|| req.get_str("steam_id"))
         .or_else(|| req.get_str("email"))
-        .map(clamp_str)
+        .map(|s| clamp_trimmed_chars(s, MAX_FIELD_LEN))
         .unwrap_or_default();
 
     let (peer, lan_name) = if let Some(lan) = crate::net::lan_if_started() {
@@ -272,7 +274,7 @@ pub fn handle_session_start(provider: &str, body: &str) -> (u16, String) {
     }
     let suffix = random_text(24, b"abcdefghijklmnopqrstuvwxyz0123456789");
     st.session_token = format!("pp-ll-{public_uid}-{suffix}");
-    let prov = clamp_str(provider);
+    let prov = clamp_trimmed_chars(provider, MAX_FIELD_LEN);
     if !prov.is_empty() && prov != "guest" && st.connected_accounts.len() < MAX_CONNECTED {
         st.connected_accounts.insert(prov);
     }
@@ -345,7 +347,7 @@ pub fn handle_white_label(method: &str, clean_path: &str, body: &str) -> (u16, S
     let req = Json::parse(body).unwrap_or(Json::Null);
     let email = req
         .get_str("email")
-        .map(clamp_str)
+        .map(|s| clamp_trimmed_chars(s, MAX_FIELD_LEN))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "player@local.lan".to_string());
     let id = local_identity().player_id;
@@ -376,11 +378,14 @@ pub fn handle_white_label(method: &str, clean_path: &str, body: &str) -> (u16, S
     match clean_path {
         "/white-label-login/sign-up" => {
             let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.auth");
-            if st.white_label_tokens.len() < MAX_WHITE_LABEL {
-                st.white_label_tokens
-                    .entry(email.clone())
-                    .or_insert_with(mint_wl_token);
+            if !st.white_label_tokens.contains_key(&email)
+                && st.white_label_tokens.len() >= MAX_WHITE_LABEL
+            {
+                return (429, error_json("white-label account limit reached"));
             }
+            st.white_label_tokens
+                .entry(email.clone())
+                .or_insert_with(mint_wl_token);
             drop(st);
             white_label_user(None)
         }
@@ -389,10 +394,11 @@ pub fn handle_white_label(method: &str, clean_path: &str, body: &str) -> (u16, S
             let tok = if let Some(existing) = st.white_label_tokens.get(&email) {
                 existing.clone()
             } else {
-                let fresh = mint_wl_token();
-                if st.white_label_tokens.len() < MAX_WHITE_LABEL {
-                    st.white_label_tokens.insert(email.clone(), fresh.clone());
+                if st.white_label_tokens.len() >= MAX_WHITE_LABEL {
+                    return (429, error_json("white-label session limit reached"));
                 }
+                let fresh = mint_wl_token();
+                st.white_label_tokens.insert(email.clone(), fresh.clone());
                 fresh
             };
             drop(st);
@@ -435,7 +441,7 @@ pub fn handle_connected_accounts(method: &str, clean_path: &str) -> (u16, String
     let provider = clean_path
         .strip_prefix("/game/v1/connected-accounts/")
         .or_else(|| clean_path.strip_prefix("/game/connected-accounts/"))
-        .map(clamp_str);
+        .map(|s| clamp_trimmed_chars(s, MAX_FIELD_LEN));
     let me = local_identity();
 
     match (method, provider) {
@@ -506,7 +512,10 @@ pub fn handle_player_name(method: &str, body: &str) -> (u16, String) {
         }
         "PATCH" | "POST" | "PUT" => {
             let req = Json::parse(body).unwrap_or(Json::Null);
-            let name = req.get_str("name").map(clamp_str).unwrap_or_default();
+            let name = req
+                .get_str("name")
+                .map(|s| clamp_trimmed_chars(s, MAX_FIELD_LEN))
+                .unwrap_or_default();
             if name.is_empty() {
                 return (400, error_json("name must not be empty"));
             }
@@ -696,5 +705,26 @@ mod tests {
         assert!(set.contains(&0));
         assert!(set.contains(&42));
         assert_eq!(set.len(), 2);
+    }
+
+    #[test]
+    fn white_label_returns_429_for_new_email_at_cap() {
+        for i in 0..super::MAX_WHITE_LABEL {
+            let body = format!(r#"{{"email":"u{i}@local.lan"}}"#);
+            let (code, _) = super::handle_white_label("POST", "/white-label-login/login", &body);
+            assert_eq!(code, 200, "email {i} should fit under MAX_WHITE_LABEL");
+        }
+        let overflow = r#"{"email":"overflow@local.lan"}"#;
+        let (signup_code, _) =
+            super::handle_white_label("POST", "/white-label-login/sign-up", overflow);
+        assert_eq!(signup_code, 429);
+        let (login_code, _) =
+            super::handle_white_label("POST", "/white-label-login/login", overflow);
+        assert_eq!(login_code, 429);
+        // Existing email continues to succeed while at capacity.
+        let existing = r#"{"email":"u0@local.lan"}"#;
+        let (existing_code, _) =
+            super::handle_white_label("POST", "/white-label-login/login", existing);
+        assert_eq!(existing_code, 200);
     }
 }

@@ -65,7 +65,10 @@ pub(super) fn drain_udp_alias(
         };
         if let Ok((n, from)) = sock.recv_from(body)
             && from.port() == local_port
-            && (from.ip() == target_ip || from.ip().is_loopback())
+            && {
+                let ip = normalize_addr(from).ip();
+                ip == target_ip || ip.is_loopback()
+            }
             && let Some(pkt) = bufs.frame.get(..n + 4)
         {
             on_frame(pkt);
@@ -75,7 +78,8 @@ pub(super) fn drain_udp_alias(
     }
     let mut forwarded = false;
     for &(idx, len, from) in &bufs.batch {
-        if from.port() != local_port || (from.ip() != target_ip && !from.ip().is_loopback()) {
+        let ip = normalize_addr(from).ip();
+        if from.port() != local_port || (ip != target_ip && !ip.is_loopback()) {
             continue;
         }
         let Some(src) = bufs.extra.get(idx).and_then(|b| b.get(..len)) else {
@@ -111,14 +115,20 @@ pub fn parse_udp_frame(data: &[u8]) -> Option<(u16, u16, &[u8])> {
     Some((dst, src, rest))
 }
 
-/// Infrastructure broadcast/multicast traffic that never belongs to a game's LAN browser.
-pub fn is_excluded_broadcast(dest: SocketAddrV4) -> bool {
-    let port = dest.port();
-    if port == 0 || port == crate::mesh::DISCOVERY_PORT || crate::own::is_held(false, port) {
+/// Infrastructure broadcast/multicast ports that never belong to a game's LAN browser
+/// or Direct Connect port list.
+pub(super) fn is_infra_port(port: u16) -> bool {
+    if port == 0 || port == crate::mesh::DISCOVERY_PORT {
         return true;
     }
     // SSDP (1900), mDNS (5353), LLMNR (5355), NetBIOS (137/138), DHCP (67/68), WS-Discovery (3702).
     matches!(port, 67 | 68 | 137 | 138 | 1900 | 3702 | 5353 | 5355)
+}
+
+/// Infrastructure broadcast/multicast traffic that never belongs to a game's LAN browser.
+pub fn is_excluded_broadcast(dest: SocketAddrV4) -> bool {
+    let port = dest.port();
+    is_infra_port(port) || crate::own::is_held(false, port)
 }
 
 pub(super) struct Alias {
@@ -607,8 +617,13 @@ impl Forwarder {
         let mut n_peers = 0usize;
         {
             let mut st = self.st.lock();
+            let primary_net = if vlan {
+                None
+            } else {
+                Self::primary_net(&mut st)
+            };
             for p in standing {
-                if self.should_relay_to(p, &st.local_peers, vlan) {
+                if self.should_relay_to(p, &st.local_peers, vlan, primary_net) {
                     let Some(slot) = peers.get_mut(n_peers) else {
                         break;
                     };
@@ -667,7 +682,7 @@ impl Forwarder {
         let ip = *dest.ip();
         let vlan_lookup = if is_stand_in(ip) {
             false
-        } else if is_vlan_ip(ip) {
+        } else if is_vlan_ip(ip) && self.routes_vlan_ip() {
             true
         } else {
             return None;
@@ -696,8 +711,12 @@ impl Forwarder {
     /// What our game should see as the sender of a datagram from `from`: the peer's
     /// stand-in and port, when `from` is one of our aliases.
     pub fn udp_from(&self, from: SocketAddr) -> Option<SocketAddrV4> {
+        let from = normalize_addr(from);
         let routes = self.udp_routes.read();
         let a = routes.by_addr.get(&from)?;
+        if a.dead.load(Ordering::Relaxed) {
+            return None;
+        }
         Some(SocketAddrV4::new(a.shown, a.remote))
     }
 
@@ -767,6 +786,23 @@ impl Forwarder {
             .owner(Proto::Udp, local)
             .map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |p| p.udp_target());
         let is_public = self.lan.peer_trust(peer).is_none_or(|t| t == Trust::Public);
+        // Snapshot non-public peers before taking `udp_routes.write()` to avoid lock nesting.
+        let non_public: HashSet<PeerId> = if is_public {
+            let others: HashSet<PeerId> = self
+                .udp_routes
+                .read()
+                .udp
+                .keys()
+                .map(|&(p, _, _)| p)
+                .filter(|&p| p != peer)
+                .collect();
+            others
+                .into_iter()
+                .filter(|&p| self.lan.peer_trust(p).is_some_and(|t| t != Trust::Public))
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let mut routes = self.udp_routes.write();
         if let Some(a) = routes.udp.get(&key)
             && !a.dead.load(Ordering::Relaxed)
@@ -779,7 +815,7 @@ impl Forwarder {
             is_public,
             MAX_UDP_PER_PEER,
             MAX_PUBLIC_UDP_TOTAL,
-            |p| self.lan.peer_trust(p).is_none_or(|t| t == Trust::Public),
+            |p| !non_public.contains(&p),
         ) {
             return None;
         }
@@ -847,12 +883,8 @@ impl Forwarder {
                 st.pub_udp_budget.remove(&oldest);
             }
         }
-        let tokens = PUBLIC_UNSOLICITED_UDP_BURST;
-        if tokens < 1.0 {
-            st.pub_udp_budget.insert(peer, (tokens, now));
-            return false;
-        }
-        st.pub_udp_budget.insert(peer, (tokens - 1.0, now));
+        st.pub_udp_budget
+            .insert(peer, (PUBLIC_UNSOLICITED_UDP_BURST - 1.0, now));
         true
     }
 }
@@ -891,89 +923,5 @@ fn can_add_udp_alias(
 }
 
 #[cfg(test)]
-mod udp_alias_cap_tests {
-    use super::*;
-
-    fn reference_can_add(
-        keys: &[(PeerId, u16, u16)],
-        peer: PeerId,
-        is_public: bool,
-        max_per_peer: usize,
-        max_public_total: usize,
-        mut peer_is_public: impl FnMut(PeerId) -> bool,
-    ) -> bool {
-        if keys.iter().filter(|(p, _, _)| *p == peer).count() >= max_per_peer {
-            return false;
-        }
-        if is_public {
-            let total_pub = keys.iter().filter(|(p, _, _)| peer_is_public(*p)).count();
-            if total_pub >= max_public_total {
-                return false;
-            }
-        }
-        true
-    }
-
-    #[test]
-    fn single_scan_matches_two_pass_reference() {
-        let p1 = PeerId([1; 16]);
-        let p2 = PeerId([2; 16]);
-        let p3 = PeerId([3; 16]);
-        let is_pub = |p: PeerId| p != p3;
-
-        let empty: &[(PeerId, u16, u16)] = &[];
-        assert!(can_add_udp_alias(
-            empty.iter().copied(),
-            p1,
-            true,
-            2,
-            3,
-            is_pub
-        ));
-        assert_eq!(
-            can_add_udp_alias(empty.iter().copied(), p1, true, 2, 3, is_pub),
-            reference_can_add(empty, p1, true, 2, 3, is_pub)
-        );
-
-        let keys = [
-            (p1, 1000, 2000),
-            (p2, 1001, 2001),
-            (p3, 1002, 2002),
-            (p2, 1003, 2003),
-        ];
-
-        for peer in [p1, p2, p3] {
-            let is_public = is_pub(peer);
-            for max_per_peer in [1, 2, 3] {
-                for max_public_total in [1, 2, 3, 4] {
-                    let actual = can_add_udp_alias(
-                        keys.iter().copied(),
-                        peer,
-                        is_public,
-                        max_per_peer,
-                        max_public_total,
-                        is_pub,
-                    );
-                    let expected = reference_can_add(
-                        &keys,
-                        peer,
-                        is_public,
-                        max_per_peer,
-                        max_public_total,
-                        is_pub,
-                    );
-                    assert_eq!(actual, expected);
-                }
-            }
-        }
-
-        // Trusted peer never triggers the public-trust callback.
-        let mut trust_calls = 0usize;
-        let allowed = can_add_udp_alias(keys.iter().copied(), p3, false, 2, 1, |_| {
-            trust_calls += 1;
-            true
-        });
-        assert!(allowed);
-        assert_eq!(trust_calls, 0);
-    }
-}
+#[path = "udp_tests.rs"]
+mod udp_alias_cap_tests;

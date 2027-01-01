@@ -1,15 +1,18 @@
 //! GameInput device inspection, ownership learning, and self-correction.
 
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
 use peerparty_protocol::input_shm::{InputSnapshot, VirtualPad, kbm_device_key};
 
 use super::super::release;
 use super::abi::{
-    DEVICE_CONNECTED, DeviceInfoV1Prefix, GamepadState, IID_DEVICE_V0, IID_DEVICE_V1,
+    DEVICE_CONNECTED, DEVICE_EVENT_CONNECTED, DEVICE_EVENT_DISCONNECTED, DeviceCallback,
+    DeviceCallbackV4, DeviceInfoV1Prefix, GamepadState, IID_DEVICE_V0, IID_DEVICE_V1,
     IID_DEVICE_V4, IID_READING_V0, IID_READING_V4, KEYBOARD, MOUSE, add_ref, identity, query,
 };
-use super::callbacks;
 use super::rumble::hook_rumble;
-use super::state::{STATE, SeenDevice, held_kind};
+use super::state::{DeviceRelay, InFlight, STATE, SeenDevice, held_kind};
 use crate::log;
 
 /// Consecutive mismatched readings before a learnt GameInput device is forgotten and
@@ -33,7 +36,8 @@ pub(super) fn raw_device_of(reading: usize) -> Option<usize> {
     let mut dev = 0usize;
     // SAFETY: `r` is live and `dev` is a writable stack out-pointer.
     unsafe { get(r, &mut dev) };
-    release(r);
+    // SAFETY: `r` is a live `IGameInputReading` returned by `query`.
+    unsafe { release(r) };
     (dev != 0).then_some(dev)
 }
 
@@ -42,7 +46,8 @@ pub(super) fn device_of(reading: usize) -> Option<usize> {
     let dev = raw_device_of(reading)?;
     let id = identity(dev);
     hook_rumble(dev);
-    release(dev);
+    // SAFETY: `dev` is a live `IGameInputDevice` returned by `raw_device_of`.
+    unsafe { release(dev) };
     id
 }
 
@@ -59,7 +64,8 @@ pub(super) fn reading_input_kind(reading: usize) -> u32 {
         unsafe { std::mem::transmute(*(*(r as *const *const usize)).add(3)) };
     // SAFETY: `r` is a live `IGameInputReading` interface pointer.
     let kind = unsafe { get(r) };
-    release(r);
+    // SAFETY: `r` is a live `IGameInputReading` returned by `query`.
+    unsafe { release(r) };
     kind
 }
 
@@ -81,7 +87,8 @@ pub(super) fn device_supported_input(device: usize) -> Option<u32> {
         } else {
             None
         };
-        release(d);
+        // SAFETY: `d` is a live `IGameInputDevice` v0 returned by `query`.
+        unsafe { release(d) };
         if supported.is_some() {
             return supported;
         }
@@ -93,7 +100,8 @@ pub(super) fn device_supported_input(device: usize) -> Option<u32> {
             unsafe { std::mem::transmute(*(*(d as *const *const usize)).add(12)) };
         // SAFETY: `d` is a live v4 `IGameInputDevice` pointer.
         let supported = unsafe { get_supported(d) };
-        release(d);
+        // SAFETY: `d` is a live `IGameInputDevice` v4 returned by `query`.
+        unsafe { release(d) };
         return Some(supported);
     }
     None
@@ -114,34 +122,30 @@ pub(super) fn device_pnp_key(device: usize) -> Option<u64> {
         // SAFETY: Slot 19 on v4 `IGameInputDevice` is `GetPnpPath`.
         let get_pnp: unsafe extern "system" fn(usize, u32, *mut u8) -> u32 =
             unsafe { std::mem::transmute(*(*(d as *const *const usize)).add(19)) };
+        let decode = |buf: &[u8], len: u32| {
+            let slice = (len > 0).then(|| buf.get(..len as usize)).flatten()?;
+            let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+            slice
+                .get(..end)
+                .and_then(|s| std::str::from_utf8(s).ok())
+                .map(kbm_device_key)
+                .filter(|&k| k != 0)
+        };
         let mut buf = [0u8; 512];
         // SAFETY: `buf` is writable for `buf.len()` bytes.
         let n = unsafe { get_pnp(d, buf.len() as u32, buf.as_mut_ptr()) };
-        let key = if n > 0 && (n as usize) <= buf.len() {
-            let slice = &buf[..n as usize];
-            let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-            std::str::from_utf8(&slice[..end])
-                .ok()
-                .map(kbm_device_key)
-                .filter(|&k| k != 0)
+        let key = if let Some(k) = decode(&buf, n) {
+            Some(k)
         } else if (n as usize) > buf.len() && n <= 4096 {
             let mut big = vec![0u8; n as usize];
             // SAFETY: `big` is allocated with length `n`.
             let n2 = unsafe { get_pnp(d, n, big.as_mut_ptr()) };
-            if n2 > 0 && (n2 as usize) <= big.len() {
-                let slice = &big[..n2 as usize];
-                let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-                std::str::from_utf8(&slice[..end])
-                    .ok()
-                    .map(kbm_device_key)
-                    .filter(|&k| k != 0)
-            } else {
-                None
-            }
+            decode(&big, n2)
         } else {
             None
         };
-        release(d);
+        // SAFETY: `d` is a live `IGameInputDevice` v4 returned by `query`.
+        unsafe { release(d) };
         if key.is_some() {
             return key;
         }
@@ -167,7 +171,8 @@ pub(super) fn device_pnp_key(device: usize) -> Option<u64> {
         } else {
             None
         };
-        release(d);
+        // SAFETY: `d` is a live `IGameInputDevice` v1 returned by `query`.
+        unsafe { release(d) };
         if key.is_some() {
             return key;
         }
@@ -215,7 +220,8 @@ pub(super) fn own_kbm_reading(reading: usize, kind_hint: u32, snap: &InputSnapsh
         return false;
     };
     let pnp = device_pnp_key(raw_dev);
-    release(raw_dev);
+    // SAFETY: `raw_dev` is a live `IGameInputDevice` returned by `raw_device_of`.
+    unsafe { release(raw_dev) };
     (kb_key != 0 && pnp == Some(kb_key)) || (mouse_key != 0 && pnp == Some(mouse_key))
 }
 
@@ -233,7 +239,8 @@ pub(super) fn gamepad_state(reading: usize) -> Option<GamepadState> {
     let mut s = GamepadState::default();
     // SAFETY: `r` is live and `s` is a writable stack out-struct.
     let ok = unsafe { get(r, &mut s) };
-    release(r);
+    // SAFETY: `r` is a live `IGameInputReading` returned by `query`.
+    unsafe { release(r) };
     ok.then_some(s)
 }
 
@@ -268,8 +275,9 @@ pub(super) fn controller_has_input(reading: usize) -> bool {
         // SAFETY: `buttons` is writable for `btn_cnt <= 64` booleans.
         let got = (unsafe { get_btn_state(r, btn_cnt as u32, buttons.as_mut_ptr()) } as usize)
             .min(btn_cnt);
-        if buttons[..got].iter().any(|&b| b) {
-            release(r);
+        if buttons.get(..got).is_some_and(|s| s.iter().any(|&b| b)) {
+            // SAFETY: `r` is a live `IGameInputReading` returned by `query`.
+            unsafe { release(r) };
             return true;
         }
     }
@@ -286,12 +294,17 @@ pub(super) fn controller_has_input(reading: usize) -> bool {
         // SAFETY: `switches` is writable for `sw_cnt <= 8` `u32` values.
         let got =
             (unsafe { get_sw_state(r, sw_cnt as u32, switches.as_mut_ptr()) } as usize).min(sw_cnt);
-        if switches[..got].iter().any(|&sw| sw != 0) {
-            release(r);
+        if switches
+            .get(..got)
+            .is_some_and(|s| s.iter().any(|&sw| sw != 0))
+        {
+            // SAFETY: `r` is a live `IGameInputReading` returned by `query`.
+            unsafe { release(r) };
             return true;
         }
     }
-    release(r);
+    // SAFETY: `r` is a live `IGameInputReading` returned by `query`.
+    unsafe { release(r) };
     false
 }
 
@@ -365,7 +378,7 @@ pub(super) fn learn_own(dev: usize, how: &str) -> bool {
         log!(
             "input: GameInput device {dev:#x} is this copy's controller ({how}): its readings reach the game, the others' don't"
         );
-        callbacks::replay_device_callbacks(dev);
+        replay_device_callbacks(dev);
     }
     true
 }
@@ -444,17 +457,19 @@ pub(super) fn own_reading(reading: usize, snap: &InputSnapshot) -> bool {
     let mut own = crate::input::lock_state(&STATE.own, "input.gameinput.own");
     own.sync_extra_stamp(stamp);
     if let Some(pos) = own.extra.iter().position(|(_, d, _)| *d == dev) {
-        let port = own.extra[pos].0;
-        if let Some(g) = got {
-            let want = pad_to_gamepad_state(&own_pad_at(snap, port));
-            if (pad_active(&want) || pad_active(&g)) && !gamepad_matches(&want, &g) {
-                own.extra[pos].2 += 1;
-                if own.extra[pos].2 >= OWN_DISAGREES {
-                    own.extra.remove(pos);
-                    return false;
+        if let Some((port, _, disagrees)) = own.extra.get_mut(pos) {
+            let port = *port;
+            if let Some(g) = got {
+                let want = pad_to_gamepad_state(&own_pad_at(snap, port));
+                if (pad_active(&want) || pad_active(&g)) && !gamepad_matches(&want, &g) {
+                    *disagrees += 1;
+                    if *disagrees >= OWN_DISAGREES {
+                        own.extra.remove(pos);
+                        return false;
+                    }
+                } else if pad_active(&want) {
+                    *disagrees = 0;
                 }
-            } else if pad_active(&want) {
-                own.extra[pos].2 = 0;
             }
         }
         return true;
@@ -474,7 +489,7 @@ pub(super) fn own_reading(reading: usize, snap: &InputSnapshot) -> bool {
                 own.extra.push((port, dev, 0));
                 drop(own);
                 log!("input: GameInput device {dev:#x} is this copy's controller port {port}");
-                callbacks::replay_device_callbacks(dev);
+                replay_device_callbacks(dev);
                 return true;
             }
         }
@@ -533,6 +548,116 @@ pub(super) fn note_seen_device(dev_id: usize, device: usize, timestamp: u64, sta
         }
     }
     if old_ref != 0 {
-        release(old_ref);
+        // SAFETY: `old_ref` is a live AddRef'd `IGameInputDevice` removed from `STATE.seen_devices`.
+        unsafe { release(old_ref) };
+    }
+}
+
+/// Replays connected/disconnected notifications for all active device callbacks once
+/// `own_id` is learnt (or after a seat swap).
+pub(super) fn replay_device_callbacks(own_id: usize) {
+    let own_seen = {
+        let seen = STATE.seen_devices.lock();
+        seen.iter().find(|s| s.id == own_id).map(|s| {
+            // SAFETY: `s.device` is retained inside `STATE.seen_devices` while the lock is held.
+            unsafe { add_ref(s.device) };
+            (s.device, s.timestamp, s.status)
+        })
+    };
+    let relays: Vec<Arc<DeviceRelay>> = STATE
+        .device_relays
+        .lock()
+        .iter()
+        .map(|(_, a)| a.clone())
+        .collect();
+    for r in relays {
+        if r.stopped.load(Ordering::Acquire) || !held_kind(r.kind) {
+            continue;
+        }
+        let _guard = InFlight::enter(&r);
+        if r.stopped.load(Ordering::Acquire) {
+            continue;
+        }
+        let token = r.token.load(Ordering::Acquire);
+        if token == 0 {
+            continue;
+        }
+        // Disconnect any previously announced controller that is no longer this copy's own.
+        let stale: Vec<(usize, usize, u32)> = {
+            let mut ann = r.announced.lock();
+            let mut out = Vec::new();
+            let mut k = 0;
+            while let Some(&(id, _, _)) = ann.get(k) {
+                if id != own_id && !is_own_device(id) {
+                    out.push(ann.swap_remove(k));
+                } else {
+                    k += 1;
+                }
+            }
+            out
+        };
+        for (old_id, old_dev, old_status) in stale {
+            if r.is_v4 {
+                // SAFETY: `r.is_v4` guarantees `r.callback` has the `DeviceCallbackV4` signature.
+                let f: DeviceCallbackV4 = unsafe { std::mem::transmute(r.callback) };
+                log!(
+                    "input: GameInput v4 controller {old_id:#x} disconnected from device callback (seat switched to {own_id:#x})"
+                );
+                // SAFETY: `old_dev` is still AddRef'd until `release(old_dev)` below.
+                unsafe { f(token, r.context, DEVICE_EVENT_DISCONNECTED, old_dev) };
+            } else if r.status_filter & DEVICE_CONNECTED != 0 {
+                // SAFETY: `!r.is_v4` guarantees `r.callback` has the `DeviceCallback` signature.
+                let f: DeviceCallback = unsafe { std::mem::transmute(r.callback) };
+                log!(
+                    "input: GameInput controller {old_id:#x} disconnected from device callback (seat switched to {own_id:#x})"
+                );
+                // SAFETY: `old_dev` is still AddRef'd until `release(old_dev)` below.
+                unsafe {
+                    f(
+                        token,
+                        r.context,
+                        old_dev,
+                        0,
+                        old_status & !DEVICE_CONNECTED,
+                        old_status,
+                    );
+                }
+            }
+            // SAFETY: `old_dev` is a live AddRef'd `IGameInputDevice` removed from `r.announced`.
+            unsafe { release(old_dev) };
+        }
+        // Announce this copy's own controller if it is connected and not yet announced.
+        if let Some((own_dev, ts, status)) = own_seen
+            && !r.stopped.load(Ordering::Acquire)
+            && r.record_announced(own_id, own_dev, status)
+        {
+            log!(
+                "input: GameInput controller {own_id:#x} announced to device callback (token {token:#x})"
+            );
+            if r.is_v4 {
+                // SAFETY: `r.is_v4` guarantees `r.callback` has the `DeviceCallbackV4` signature.
+                let f: DeviceCallbackV4 = unsafe { std::mem::transmute(r.callback) };
+                // SAFETY: `own_dev` is AddRef'd for this function and inside `r.announced`.
+                unsafe { f(token, r.context, DEVICE_EVENT_CONNECTED, own_dev) };
+            } else {
+                // SAFETY: `!r.is_v4` guarantees `r.callback` has the `DeviceCallback` signature.
+                let f: DeviceCallback = unsafe { std::mem::transmute(r.callback) };
+                // SAFETY: `own_dev` is AddRef'd for this function and inside `r.announced`.
+                unsafe {
+                    f(
+                        token,
+                        r.context,
+                        own_dev,
+                        ts,
+                        status,
+                        status & !DEVICE_CONNECTED,
+                    );
+                }
+            }
+        }
+    }
+    if let Some((own_dev, _, _)) = own_seen {
+        // SAFETY: `own_dev` was AddRef'd at the top of this function.
+        unsafe { release(own_dev) };
     }
 }

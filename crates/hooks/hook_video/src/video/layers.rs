@@ -99,6 +99,10 @@ impl HigherLayerTracker {
     }
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "const fn loop bounded by i < s.len() with assert!(s.len() + 1 == N)"
+)]
 const fn wide_ascii<const N: usize>(s: &[u8]) -> [u16; N] {
     assert!(s.len() + 1 == N);
     let mut out = [0u16; N];

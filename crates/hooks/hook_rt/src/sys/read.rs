@@ -113,15 +113,33 @@ pub fn ipv4(b: &[u8]) -> String {
 
 /// Formats a 16-byte IPv6 address slice as colon-separated hex groups, or all zeros if shorter.
 pub fn ipv6(b: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let Some(bytes) = b.first_chunk::<16>() else {
         return "0:0:0:0:0:0:0:0".into();
     };
+    let mut out = String::with_capacity(39);
     let (groups, _) = bytes.as_chunks::<2>();
-    groups
-        .iter()
-        .map(|&g| format!("{:x}", u16::from_be_bytes(g)))
-        .collect::<Vec<_>>()
-        .join(":")
+    for (i, &g) in groups.iter().enumerate() {
+        if i > 0 {
+            out.push(':');
+        }
+        let v = u16::from_be_bytes(g);
+        if v == 0 {
+            out.push('0');
+            continue;
+        }
+        let mut started = false;
+        for shift in [12, 8, 4, 0] {
+            let nibble = usize::from((v >> shift) & 0xf);
+            if started || nibble != 0 {
+                started = true;
+                if let Some(ch) = HEX.get(nibble).copied() {
+                    out.push(ch as char);
+                }
+            }
+        }
+    }
+    out
 }
 
 const PTR: usize = size_of::<usize>();
@@ -190,6 +208,42 @@ fn sockaddr(p: *const u8) -> Option<String> {
             Some(ipv6(b))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod pure_tests {
+    use super::*;
+
+    #[test]
+    fn ipv4_formats_valid_and_falls_back_on_short_slices() {
+        assert_eq!(ipv4(&[]), "0.0.0.0");
+        assert_eq!(ipv4(&[1]), "0.0.0.0");
+        assert_eq!(ipv4(&[1, 2, 3]), "0.0.0.0");
+        assert_eq!(ipv4(&[0, 0, 0, 0]), "0.0.0.0");
+        assert_eq!(ipv4(&[127, 0, 0, 1]), "127.0.0.1");
+        assert_eq!(ipv4(&[255, 255, 255, 255, 99]), "255.255.255.255");
+    }
+
+    #[test]
+    fn ipv6_formats_valid_and_falls_back_on_short_slices() {
+        assert_eq!(ipv6(&[]), "0:0:0:0:0:0:0:0");
+        assert_eq!(ipv6(&[0x20; 15]), "0:0:0:0:0:0:0:0");
+        assert_eq!(
+            ipv6(&[
+                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0xff
+            ]),
+            "2001:db8:0:0:0:0:0:1"
+        );
+        assert_eq!(ipv6(&[0xff; 16]), "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff");
+    }
+
+    #[test]
+    fn addrinfo_offsets_are_ordered_and_pointer_aligned() {
+        const { assert!(ADDRINFO_NEXT < ADDRINFOEX_NEXT) };
+        assert_eq!(ADDRINFO_NEXT % PTR, 0);
+        assert_eq!(ADDRINFOEX_NEXT % PTR, 0);
+        assert_eq!(ADDRINFOEX_NEXT - ADDRINFO_NEXT, 3 * PTR);
     }
 }
 

@@ -155,8 +155,14 @@ pub fn ipv4_networks() -> Vec<([u8; 4], [u8; 4])> {
         {
             continue;
         }
-        // SAFETY: `ifa.ifa_addr` is verified non-null and points to a valid `sockaddr`.
-        if libc::c_int::from(unsafe { (*ifa.ifa_addr).sa_family }) != libc::AF_INET {
+        // SAFETY: `ifa.ifa_addr` and `ifa.ifa_netmask` are verified non-null and point to valid `sockaddr` values.
+        let (addr_family, mask_family) = unsafe {
+            (
+                libc::c_int::from((*ifa.ifa_addr).sa_family),
+                libc::c_int::from((*ifa.ifa_netmask).sa_family),
+            )
+        };
+        if addr_family != libc::AF_INET || mask_family != libc::AF_INET {
             continue;
         }
         // An AF_INET address is a sockaddr_in; the mask beside it is one too.
@@ -581,7 +587,7 @@ pub fn wait_listener_readable(listener: &TcpListener, timeout: Duration) -> io::
                     remaining.as_millis().clamp(1, libc::c_int::MAX as u128) as libc::c_int
                 }
             }
-            None => libc::c_int::MAX,
+            None => -1,
         };
         pfd.revents = 0;
         // SAFETY: `pfd` is a valid stack-allocated `libc::pollfd` with count 1.

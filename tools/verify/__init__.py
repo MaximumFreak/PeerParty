@@ -34,11 +34,13 @@ from .common import (  # noqa: E402, F401
     detect_cargo_machete,
     detect_changed_files,
     detect_i686_target,
+    detect_mypy,
     detect_nextest,
     detect_ruff,
     detect_shellcheck,
     detect_typos,
     linux_doc_crates,
+    resolve_mypy,
     resolve_target_platform,
 )
 from .diagnostics import (  # noqa: E402, F401
@@ -48,15 +50,44 @@ from .diagnostics import (  # noqa: E402, F401
     _extract_hygiene_violations,
     _has_error_diagnostic,
     parse_cargo_diagnostics,
+    parse_mypy_diagnostics,
+    parse_notices_diagnostics,
+    parse_ruff_format_diagnostics,
+    parse_rustfmt_diagnostics,
+    parse_shader_diagnostics,
+    parse_test_diagnostics,
     parse_unittest_diagnostics,
+    parse_vendor_retour_diagnostics,
+    parse_vk_layer_probe_diagnostics,
 )
-from .plan import build_fix_steps, build_plan  # noqa: E402, F401
+from .plan import PlanResult, build_fix_steps, build_plan  # noqa: E402, F401
 from .runner import (  # noqa: E402, F401
+    DEFAULT_WSL_TIMEOUT_S,
     build_wsl_command,
+    detect_wsl_python,
     dispatch_to_wsl,
     map_path_to_wsl,
     run_steps,
 )
+
+
+def _positive_float(raw: str) -> float:
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"must be a positive number (got {raw!r})") from exc
+    if value <= 0 or value != value or value == float("inf"):
+        raise argparse.ArgumentTypeError(f"must be a finite positive number (got {raw!r})")
+    return value
+
+
+def _list_shellcheck_files(root: pathlib.Path) -> tuple[str, ...]:
+    """Return sorted deduplicated existing tracked and untracked (non-ignored) shellcheck targets."""
+    tracked = _git_lines(root, ["ls-files", "--", ".githooks/*", "*.sh"])[1]
+    untracked = _git_lines(
+        root, ["ls-files", "--others", "--exclude-standard", "--", ".githooks/*", "*.sh"]
+    )[1]
+    return tuple(sorted(p for p in (set(tracked) | set(untracked)) if (root / p).is_file()))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -97,15 +128,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--no-linters",
         action="store_true",
-        help="Skip optional linters (actionlint, shellcheck, ruff, typos)",
+        help="Skip optional linters (actionlint, shellcheck, ruff, mypy, typos)",
     )
     parser.add_argument("--skip-tests", action="store_true", help="Skip Rust test execution")
+    parser.add_argument(
+        "--allow-network",
+        action="store_true",
+        help="Pass --allow-network to check_notices.py so cargo metadata may fetch sparse-index metadata",
+    )
     parser.add_argument(
         "--strict",
         action="store_true",
         help=(
             "Fail instead of warning when optional tools "
-            "(cargo-deny, cargo-machete, actionlint, shellcheck, ruff, typos) are missing"
+            "(cargo-deny, cargo-machete, actionlint, shellcheck, ruff, mypy, typos; "
+            "naga is exempt to match CI) are missing"
         ),
     )
     parser.add_argument(
@@ -117,6 +154,18 @@ def main(argv: list[str] | None = None) -> int:
         "--keep-going",
         action="store_true",
         help="Run all remaining verification steps even after a failure",
+    )
+    parser.add_argument(
+        "--step-timeout",
+        type=_positive_float,
+        default=None,
+        help="Override per-step timeout in seconds (positive float)",
+    )
+    parser.add_argument(
+        "--wsl-timeout",
+        type=_positive_float,
+        default=None,
+        help="Override overall WSL dispatch timeout in seconds (positive float)",
     )
     parser.add_argument(
         "--dry-run", action="store_true", help="Print planned steps without running them"
@@ -143,7 +192,12 @@ def main(argv: list[str] | None = None) -> int:
         and target_platform == "linux"
         and host_platform.startswith("win")
     ):
-        return dispatch_to_wsl(root, args, as_json=args.as_json)
+        return dispatch_to_wsl(
+            root,
+            args,
+            as_json=args.as_json,
+            timeout_s=DEFAULT_WSL_TIMEOUT_S if args.wsl_timeout is None else args.wsl_timeout,
+        )
     if (
         not args.no_cargo
         and not args.dry_run
@@ -160,7 +214,19 @@ def main(argv: list[str] | None = None) -> int:
 
     graph = wg.load_workspace(root)
     run_all = bool(args.all)
-    changed_files = None if run_all else detect_changed_files(root, args.base)
+    detect_warnings: list[str] = []
+    detect_strict_errors: list[str] = []
+    changed_files = (
+        None
+        if run_all
+        else detect_changed_files(
+            root,
+            args.base,
+            warnings=detect_warnings,
+            strict=args.strict,
+            strict_errors=detect_strict_errors,
+        )
+    )
     if args.no_cargo:
         has_nextest = False
         has_i686 = False
@@ -179,12 +245,12 @@ def main(argv: list[str] | None = None) -> int:
     has_actionlint = False if args.no_linters else detect_actionlint()
     has_shellcheck = False if args.no_linters else detect_shellcheck()
     has_ruff = False if args.no_linters else detect_ruff()
+    has_mypy = False if args.no_linters else detect_mypy()
+    mypy_exe = (resolve_mypy() or "mypy") if has_mypy else "mypy"
     has_typos = False if args.no_linters else detect_typos()
-    shellcheck_files = (
-        tuple(_git_lines(root, ["ls-files", ".githooks/*", "*.sh"])[1]) if has_shellcheck else ()
-    )
+    shellcheck_files = _list_shellcheck_files(root) if has_shellcheck else ()
 
-    plan, steps, warnings = build_plan(
+    plan_result = build_plan(
         graph,
         platform_name=target_platform,
         changed_files=changed_files,
@@ -199,26 +265,42 @@ def main(argv: list[str] | None = None) -> int:
         skip_deny=args.skip_deny,
         skip_machete=args.skip_machete,
         strict=args.strict,
+        allow_network=args.allow_network,
         as_json=args.as_json,
         has_actionlint=has_actionlint,
         has_shellcheck=has_shellcheck,
         has_ruff=has_ruff,
+        has_mypy=has_mypy,
         has_typos=has_typos,
         shellcheck_files=shellcheck_files,
         check_linters=not args.no_linters,
+        mypy_exe=mypy_exe,
+        dry_run=args.dry_run,
     )
-    strict_errors: list[str] = []
-    if args.strict:
-        strict_errors = [w for w in warnings if "(--strict)" in w]
-        if strict_errors and not args.dry_run:
-            return _emit_error(
-                " ".join(strict_errors),
-                platform_name=target_platform,
-                as_json=args.as_json,
-                warnings=warnings,
-            )
+    plan = plan_result.plan
+    steps = plan_result.steps
+    warnings = (
+        [*detect_warnings, *plan_result.warnings] if detect_warnings else plan_result.warnings
+    )
+    strict_errors: list[str] = (
+        [*detect_strict_errors, *plan_result.strict_errors] if args.strict else []
+    )
+    if strict_errors and not args.dry_run:
+        return _emit_error(
+            " ".join(strict_errors),
+            platform_name=target_platform,
+            as_json=args.as_json,
+            warnings=warnings,
+        )
     if args.fix:
-        steps = [*build_fix_steps(no_cargo=args.no_cargo, has_ruff=has_ruff), *steps]
+        steps = [
+            *build_fix_steps(
+                no_cargo=args.no_cargo,
+                has_ruff=has_ruff,
+                changed_files=changed_files,
+            ),
+            *steps,
+        ]
 
     if args.dry_run:
         if args.as_json:
@@ -233,6 +315,7 @@ def main(argv: list[str] | None = None) -> int:
                         "skip_deny": bool(args.skip_deny),
                         "skip_machete": bool(args.skip_machete),
                         "no_linters": bool(args.no_linters),
+                        "allow_network": bool(args.allow_network),
                         "skip_tests": bool(args.skip_tests),
                         "strict": bool(args.strict),
                         "fix": bool(args.fix),
@@ -263,6 +346,7 @@ def main(argv: list[str] | None = None) -> int:
         platform_name=target_platform,
         as_json=args.as_json,
         keep_going=args.keep_going,
+        step_timeout=args.step_timeout,
     )
 
 
@@ -285,6 +369,7 @@ __all__ = [
     "detect_cargo_machete",
     "detect_changed_files",
     "detect_i686_target",
+    "detect_mypy",
     "detect_nextest",
     "detect_ruff",
     "detect_shellcheck",
@@ -295,7 +380,16 @@ __all__ = [
     "map_path_to_wsl",
     "os",
     "parse_cargo_diagnostics",
+    "parse_mypy_diagnostics",
+    "parse_notices_diagnostics",
+    "parse_ruff_format_diagnostics",
+    "parse_rustfmt_diagnostics",
+    "parse_shader_diagnostics",
+    "parse_test_diagnostics",
     "parse_unittest_diagnostics",
+    "parse_vendor_retour_diagnostics",
+    "parse_vk_layer_probe_diagnostics",
+    "resolve_mypy",
     "resolve_target_platform",
     "run_steps",
     "shutil",

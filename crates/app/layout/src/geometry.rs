@@ -198,63 +198,16 @@ pub(super) fn resize_pane_step(slots: &mut [PaneSlot], args: ResizePaneStepArgs<
             .cloned();
         if let Some(d) = on_neg.or(on_pos) {
             let before = slots.to_vec();
-            let mut min_pos = NORM_MIN;
-            let mut max_pos = NORM_SCALE - NORM_MIN;
-            for &i in &d.neg {
-                if let Some(slot) = slots.get(i) {
-                    let base = match axis {
-                        Axis::Vertical => slot.rect.x,
-                        Axis::Horizontal => slot.rect.y,
-                    };
-                    min_pos = min_pos.max(base.saturating_add(NORM_MIN));
-                }
-            }
-            for &i in &d.pos_panes {
-                if let Some(slot) = slots.get(i) {
-                    let far = match axis {
-                        Axis::Vertical => slot.rect.right(),
-                        Axis::Horizontal => slot.rect.bottom(),
-                    };
-                    max_pos = max_pos.min(far.saturating_sub(NORM_MIN));
-                }
-            }
-            if min_pos > max_pos {
+            let Some((min_pos, max_pos)) = dividers::divider_bounds(slots, &d) else {
                 return false;
-            }
+            };
             let raw = (i32::from(d.pos) + dir * step).clamp(i32::from(min_pos), i32::from(max_pos))
                 as u16;
             let target = step_snap(d.pos, raw, dir, snap).clamp(min_pos, max_pos);
             if target == d.pos {
                 return false;
             }
-            for &i in &d.neg {
-                if let Some(slot) = slots.get_mut(i) {
-                    match axis {
-                        Axis::Vertical => {
-                            slot.rect.w = target.saturating_sub(slot.rect.x).max(NORM_MIN);
-                        }
-                        Axis::Horizontal => {
-                            slot.rect.h = target.saturating_sub(slot.rect.y).max(NORM_MIN);
-                        }
-                    }
-                }
-            }
-            for &i in &d.pos_panes {
-                if let Some(slot) = slots.get_mut(i) {
-                    match axis {
-                        Axis::Vertical => {
-                            let far = slot.rect.right();
-                            slot.rect.x = target;
-                            slot.rect.w = far.saturating_sub(target).max(NORM_MIN);
-                        }
-                        Axis::Horizontal => {
-                            let far = slot.rect.bottom();
-                            slot.rect.y = target;
-                            slot.rect.h = far.saturating_sub(target).max(NORM_MIN);
-                        }
-                    }
-                }
-            }
+            dividers::move_divider(slots, &d, target);
             relock_divider(&before, slots, &d, pictures, screen);
             return true;
         }

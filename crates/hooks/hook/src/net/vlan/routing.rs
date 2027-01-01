@@ -16,14 +16,17 @@ pub(super) unsafe fn parse_sa(sa: *const u8, len: i32) -> Option<(SocketAddrV4, 
     }
     // SAFETY: Caller guarantees `sa` is valid for reads of `len.min(28)` bytes (and `len >= 16`).
     let b = unsafe { std::slice::from_raw_parts(sa, (len as usize).min(28)) };
-    let port = u16::from_be_bytes([b[2], b[3]]);
-    match u16::from_le_bytes([b[0], b[1]]) {
+    let &[b0, b1, b2, b3, b4, b5, b6, b7, ..] = b else {
+        return None;
+    };
+    let port = u16::from_be_bytes([b2, b3]);
+    match u16::from_le_bytes([b0, b1]) {
         AF_INET => Some((
-            SocketAddrV4::new(Ipv4Addr::new(b[4], b[5], b[6], b[7]), port),
+            SocketAddrV4::new(Ipv4Addr::new(b4, b5, b6, b7), port),
             false,
         )),
-        AF_INET6 if b.len() >= 24 => {
-            let a: [u8; 16] = b[8..24].try_into().ok()?;
+        AF_INET6 => {
+            let a: [u8; 16] = b.get(8..24)?.try_into().ok()?;
             let ip6 = std::net::Ipv6Addr::from(a);
             if ip6.is_unspecified() {
                 Some((SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port), true))
@@ -360,6 +363,14 @@ pub unsafe fn rewrite_connect(s: usize, to: *const u8, len: i32, is_udp: bool) -
             return ConnectAction::Pass;
         }
         if ip == Ipv4Addr::LOCALHOST {
+            // Native ephemeral `127.0.0.1:0` binds are not registered on the board, so
+            // keep traffic to them native instead of misrouting to another slot's virtual
+            // LAN port or this slot's namespaced loopback address.
+            if has_native_loopback(is_udp, port) {
+                // SAFETY: Caller guarantees `s` is a valid socket handle.
+                unsafe { flush_deferred_tcp_external(s) };
+                return ConnectAction::Pass;
+            }
             // 3-way rule for 127.0.0.1:P:
             // (a) Own slot bound 127.0.0.1:P -> own namespaced loopback (internal IPC).
             let (own_has, host_backing) = with_snapshot(st, false, |snap| {
@@ -647,6 +658,9 @@ unsafe fn plan_udp_send_body(st: &State, s: usize, to: *const u8, len: i32) -> U
             return UdpSendAction::Pass;
         }
         if ip == Ipv4Addr::LOCALHOST {
+            if has_native_loopback(true, port) {
+                return UdpSendAction::Pass;
+            }
             let (own_has, host) = with_snapshot(st, false, |snap| {
                 let own_has = snap
                     .iter()

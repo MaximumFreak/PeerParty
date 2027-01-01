@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpStream};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::time::Duration;
@@ -121,7 +121,7 @@ impl GpStore {
         let new_key = rec.uniquenick.to_ascii_lowercase();
         if let Some(existing) = self.profiles.get(&rec.profileid) {
             let old_key = existing.uniquenick.to_ascii_lowercase();
-            if old_key != new_key {
+            if old_key != new_key && self.by_nick.get(&old_key).copied() == Some(rec.profileid) {
                 self.by_nick.remove(&old_key);
             }
             if rec.password.is_empty() && !existing.password.is_empty() {
@@ -772,7 +772,9 @@ fn serve_gpcm_conn(mut stream: TcpStream) {
                 if buf.len() + n > MAX_BUF_LEN {
                     break;
                 }
-                buf.extend_from_slice(&tmp[..n]);
+                if let Some(chunk) = tmp.get(..n) {
+                    buf.extend_from_slice(chunk);
+                }
                 let (msgs, consumed) = crypto::extract_kv_messages(&buf);
                 if consumed == buf.len() {
                     buf.clear();
@@ -840,7 +842,9 @@ fn serve_gpsp_conn(mut stream: TcpStream) {
                 if buf.len() + n > MAX_BUF_LEN {
                     break;
                 }
-                buf.extend_from_slice(&tmp[..n]);
+                if let Some(chunk) = tmp.get(..n) {
+                    buf.extend_from_slice(chunk);
+                }
                 let (msgs, consumed) = crypto::extract_kv_messages(&buf);
                 if consumed == buf.len() {
                     buf.clear();
@@ -872,7 +876,9 @@ fn serve_gstats_conn(mut stream: TcpStream) {
     // Standard GStats XORs the body before `\final\` with "GameSpy3D".
     if hello.len() > 7 {
         let body_len = hello.len() - 7;
-        crypto::gstats_xor(&mut hello[..body_len]);
+        if let Some(body) = hello.get_mut(..body_len) {
+            crypto::gstats_xor(body);
+        }
     }
     if stream.write_all(&hello).is_err() {
         return;
@@ -887,15 +893,21 @@ fn serve_gstats_conn(mut stream: TcpStream) {
                 if buf.len() + n > MAX_BUF_LEN {
                     break;
                 }
-                buf.extend_from_slice(&tmp[..n]);
+                if let Some(chunk) = tmp.get(..n) {
+                    buf.extend_from_slice(chunk);
+                }
                 let mut cursor = 0usize;
                 const FINAL: &[u8] = b"\\final\\";
-                while cursor < buf.len() {
-                    let rest = &buf[cursor..];
+                while let Some(rest) = buf.get(cursor..) {
+                    if rest.is_empty() {
+                        break;
+                    }
                     let Some(pos) = rest.windows(FINAL.len()).position(|w| w == FINAL) else {
                         break;
                     };
-                    let raw = &mut buf[cursor..cursor + pos];
+                    let Some(raw) = buf.get_mut(cursor..cursor + pos) else {
+                        break;
+                    };
                     let was_xor = !raw.starts_with(b"\\");
                     if was_xor {
                         crypto::gstats_xor(raw);
@@ -905,7 +917,9 @@ fn serve_gstats_conn(mut stream: TcpStream) {
                     if !reply.is_empty() {
                         if was_xor && reply.len() > 7 {
                             let blen = reply.len() - 7;
-                            crypto::gstats_xor(&mut reply[..blen]);
+                            if let Some(body) = reply.get_mut(..blen) {
+                                crypto::gstats_xor(body);
+                            }
                         }
                         if stream.write_all(&reply).is_err() {
                             return;
@@ -937,13 +951,14 @@ pub(crate) fn format_buddy_list(buddies: &[u32]) -> String {
 pub(crate) fn ensure_tcp_servers(ip: Ipv4Addr) {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
-        for (default_port, slot, accept_name, conn_name, handler) in [
+        for (default_port, slot, accept_name, conn_name, handler, label) in [
             (
                 GPCM_PORT_DEFAULT,
                 &GPCM_PORT,
                 "peerparty-gamespy-gpcm-accept",
                 "peerparty-gamespy-gpcm-conn",
                 serve_gpcm_conn as fn(TcpStream),
+                "gpcm",
             ),
             (
                 GPSP_PORT_DEFAULT,
@@ -951,6 +966,7 @@ pub(crate) fn ensure_tcp_servers(ip: Ipv4Addr) {
                 "peerparty-gamespy-gpsp-accept",
                 "peerparty-gamespy-gpsp-conn",
                 serve_gpsp_conn as fn(TcpStream),
+                "gpsp",
             ),
             (
                 GSTATS_PORT_DEFAULT,
@@ -958,18 +974,18 @@ pub(crate) fn ensure_tcp_servers(ip: Ipv4Addr) {
                 "peerparty-gamespy-gstats-accept",
                 "peerparty-gamespy-gstats-conn",
                 serve_gstats_conn as fn(TcpStream),
+                "gstats",
             ),
         ] {
-            if let Ok(listener) = TcpListener::bind(SocketAddrV4::new(ip, default_port))
-                .or_else(|_| TcpListener::bind(SocketAddrV4::new(ip, 0)))
-            {
-                let port = listener.local_addr().map_or(default_port, |a| a.port());
-                if crate::https::spawn_accept_loop(listener, accept_name, conn_name, handler) {
-                    slot.store(port, Ordering::Relaxed);
-                    peerparty_core::own::tcp(port).forever();
-                    crate::log!("{accept_name} on {ip}:{port}");
-                }
-            }
+            super::tcp::start_tcp_server(
+                ip,
+                default_port,
+                slot,
+                accept_name,
+                conn_name,
+                handler,
+                label,
+            );
         }
     });
 }

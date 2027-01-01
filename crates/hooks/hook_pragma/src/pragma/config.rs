@@ -45,7 +45,8 @@ pub fn custom_hosts() -> &'static [String] {
 }
 
 /// Whether `host` belongs to Pragma Engine cloud (`pragma.gg`, `*.pragma.gg`,
-/// `pragmaplatform.com`, `*.pragmaplatform.com`) or a configured custom deployment.
+/// `pragmaplatform.com`, `*.pragmaplatform.com`, `pragmaengine.com`,
+/// `*.pragmaengine.com`) or a configured custom deployment.
 pub fn is_host(host: &str) -> bool {
     let norm = normalize_host(host);
     if norm.is_empty() {

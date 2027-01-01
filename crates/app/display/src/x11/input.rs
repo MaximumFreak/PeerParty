@@ -65,6 +65,7 @@ static FORWARDED: Mutex<Vec<ForwardedInput>> = Mutex::new(Vec::new());
 
 /// Enqueues a forwarded X11 input event, coalescing consecutive mouse moves on the same monitor.
 pub fn push_forwarded(ev: ForwardedInput) {
+    crate::unix::input::set_discard_hook(discard_input_for_monitor);
     let mut q = lock(&FORWARDED);
     if let ForwardedInput::MouseMove {
         monitor,

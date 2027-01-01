@@ -44,21 +44,18 @@ mod state;
 #[cfg(test)]
 mod tests;
 
+use super::common::{decode_entity_id, entity_id, entity_of};
 use account::{account_info, info_result_payload, login_result, player_profile, title_id_of};
 use empty::{empty_result, script_result};
 pub use lobby::lobby_address;
 use lobby::{
     create_lobby, create_settings, find_lobbies, get_lobby, lobby_result, member_of, update_lobby,
 };
-pub(crate) use lobby::{wait_after_miss, waited_for};
-pub(crate) use matchmaking::{Poll, cancel_ticket, open_ticket, poll_ticket};
 use matchmaking::{cancel, create_ticket, get_match, get_ticket};
-pub(crate) use state::decode_entity_id;
 use state::{
     STATE, data_json, display_name, entity_key, entity_token, error, ok, persist_saved, playfab_id,
     playfab_of, serialize_saved, strings_of, with_saved,
 };
-pub use state::{entity_id, entity_of};
 
 /// Calls that buy, grant, redeem, trade or spend: purchases, receipts and refunds, coupons,
 /// virtual currency, grants, trades, consuming, moving, revoking or changing items, opening
@@ -192,7 +189,7 @@ fn handle_client(path: &str, body: &Json, title_id: &str, now: &str) -> Option<(
         "/Client/GetAccountInfo" => ok(Json::obj(vec![("AccountInfo", account_info())])),
         "/Client/UpdateAvatarUrl" => {
             if let Some(url) = body.get("ImageUrl").as_str() {
-                super::lock_sdk(&STATE, "playfab.api.state").avatar_url = url.to_string();
+                super::common::lock_sdk(&STATE, "playfab.api.state").avatar_url = url.to_string();
             }
             ok(Json::Obj(vec![]))
         }
@@ -428,12 +425,15 @@ fn handle_match(path: &str, body: &Json) -> Option<(u16, String)> {
         }
         "/Match/ListMatchmakingTicketsForPlayer" => {
             let queue = body.get("QueueName").as_str().unwrap_or_default();
-            let ids: Vec<Json> = super::lock_sdk(&STATE, "playfab.api.state")
-                .tickets
-                .iter()
-                .filter(|(_, t)| t.queue == queue && t.canceled.is_none() && t.matched.is_none())
-                .map(|(id, _)| Json::str(id.clone()))
-                .collect();
+            let ids: Vec<Json> =
+                super::common::lock_sdk(&super::tickets::TICKET_STATE, "playfab.tickets.state")
+                    .tickets
+                    .iter()
+                    .filter(|(_, t)| {
+                        t.queue == queue && t.canceled.is_none() && t.matched.is_none()
+                    })
+                    .map(|(id, _)| Json::str(id.clone()))
+                    .collect();
             ok(Json::obj(vec![("TicketIds", Json::Arr(ids))]))
         }
         _ => return None,

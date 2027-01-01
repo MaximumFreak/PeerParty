@@ -1,7 +1,16 @@
 //! Thin host adapter over [`peerparty_perf`], projecting `InstanceConn`
 //! and `CompositorWindow` state into the crate's decoupled telemetry inputs.
 
-pub use peerparty_perf::*;
+#[cfg(windows)]
+pub use peerparty_perf::disable_background_throttling;
+pub use peerparty_perf::{
+    AutoFairPacer, AutoPaceChange, BackgroundPerfMonitor, CaptureKind, CopyPerf, DiagContext,
+    IssueKind, IssueSeverity, PerfFix, PerfHudMode, PerfInstanceInput, PerfIssue, PerfMonitor,
+    PerfPreset, PerfSampleRequest, PerfSnapshot, SAMPLE_INTERVAL, SAMPLE_SECS, SampleMode,
+    SystemPerf, apply_cpu_balance_live_pids, apply_priority_boost_live_pids, diagnose_issues, hud,
+};
+#[cfg(unix)]
+pub use peerparty_perf::{apply_cpu_affinity_pid, format_proton_cpu_topology, slot_cpu_partition};
 
 use std::sync::Arc;
 
@@ -73,6 +82,26 @@ pub fn sample_instances(
             mode,
         }
     })
+}
+
+/// Computes the target FPS displayed in the performance HUD for a single pane.
+pub(crate) fn hud_target_fps(
+    pane_cap: Option<u16>,
+    global_cap: u16,
+    monitor_hz: u32,
+    sync: peerparty_layout::StudioSync,
+) -> f32 {
+    let cap = pane_cap.unwrap_or(global_cap);
+    if cap > 0 {
+        f32::from(cap)
+    } else {
+        let hz = monitor_hz.max(30) as f32;
+        match sync {
+            peerparty_layout::StudioSync::Half => hz * 0.5,
+            peerparty_layout::StudioSync::Third => hz / 3.0,
+            _ => hz,
+        }
+    }
 }
 
 /// Applies or clears live CPU core affinity partitioning across running game processes.

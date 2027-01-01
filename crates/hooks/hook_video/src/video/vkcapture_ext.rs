@@ -132,7 +132,7 @@ pub(super) fn has(list: &[*const c_char], name: &CStr) -> bool {
 }
 
 /// The physical device's extensions.
-fn device_extensions(phys: usize) -> Vec<String> {
+fn device_extensions(phys: usize) -> Vec<[u8; 260]> {
     type Enumerate =
         unsafe extern "system" fn(usize, *const c_char, *mut u32, *mut [u8; 260]) -> i32;
     let Some(f) = com::proc(
@@ -158,12 +158,8 @@ fn device_extensions(phys: usize) -> Vec<String> {
     if unsafe { f(phys, std::ptr::null(), &mut n, props.as_mut_ptr()) } < 0 {
         return Vec::new();
     }
+    props.truncate((n as usize).min(count));
     props
-        .iter()
-        .take((n as usize).min(count))
-        .filter_map(|p| CStr::from_bytes_until_nul(&p[..256]).ok())
-        .map(|c| c.to_string_lossy().into_owned())
-        .collect()
 }
 
 /// The extension plan for a split-screen copy's device: the game's extensions plus what
@@ -175,7 +171,11 @@ pub(in crate::video::vulkan) fn extensions_for(
 ) -> ExtensionPlan {
     let mut mem_list = asked(info);
     let have = device_extensions(phys);
-    if !have.iter().any(|e| e.as_bytes() == WIN32.to_bytes()) {
+    let has_ext = |name: &CStr| {
+        have.iter()
+            .any(|p| CStr::from_bytes_until_nul(p.get(..256).unwrap_or(p)).ok() == Some(name))
+    };
+    if !has_ext(WIN32) {
         log!(
             "video: this Vulkan device can't import shared textures; the session shows the copy's window instead"
         );
@@ -188,21 +188,16 @@ pub(in crate::video::vulkan) fn extensions_for(
     }
     let before = mem_list.len();
     for e in EXTENSIONS {
-        if !has(&mem_list, e) && have.iter().any(|h| h.as_bytes() == e.to_bytes()) {
+        if !has(&mem_list, e) && has_ext(e) {
             mem_list.push(e.as_ptr());
         }
     }
     let mem_only = (mem_list.len() > before).then(|| mem_list.clone());
-    let can_timeline = have
-        .iter()
-        .any(|e| e.as_bytes() == WIN32_SEMAPHORE.to_bytes())
-        && have
-            .iter()
-            .any(|e| e.as_bytes() == TIMELINE_SEMAPHORE.to_bytes());
+    let can_timeline = has_ext(WIN32_SEMAPHORE) && has_ext(TIMELINE_SEMAPHORE);
     let mut full = mem_list;
     if can_timeline {
         for e in SEMAPHORE_EXTENSIONS {
-            if !has(&full, e) && have.iter().any(|h| h.as_bytes() == e.to_bytes()) {
+            if !has(&full, e) && has_ext(e) {
                 full.push(e.as_ptr());
             }
         }

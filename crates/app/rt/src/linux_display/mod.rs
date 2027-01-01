@@ -23,15 +23,13 @@ mod scale;
 #[cfg(test)]
 mod tests;
 #[cfg(unix)]
-pub mod wayland_outputs;
-#[cfg(unix)]
 mod xrandr;
 
 use std::path::{Path, PathBuf};
 
 #[cfg(any(unix, test))]
-use crate::display::MonitorBounds;
-use crate::display::MonitorInfo;
+use crate::display_types::MonitorBounds;
+use crate::display_types::MonitorInfo;
 
 #[cfg(test)]
 use drm::read_drm_monitors_with_dpi;
@@ -327,6 +325,46 @@ pub fn desktop_dpi() -> u32 {
         .unwrap_or(96)
 }
 
+#[cfg(unix)]
+static WAYLAND_ENUMERATE_HOOK: std::sync::OnceLock<fn() -> Option<Vec<MonitorInfo>>> =
+    std::sync::OnceLock::new();
+#[cfg(unix)]
+type WaylandScaleMapHook = fn() -> Vec<(String, f32)>;
+#[cfg(unix)]
+static WAYLAND_SCALE_MAP_HOOK: std::sync::OnceLock<WaylandScaleMapHook> =
+    std::sync::OnceLock::new();
+
+/// Registers the native Wayland output enumerator (`peerparty_display::wayland_outputs`)
+/// so `peerparty_rt` stays free of `wayland-client` / `wayland-protocols` dependencies.
+#[cfg(unix)]
+pub fn register_wayland_output_hooks(
+    enumerate: fn() -> Option<Vec<MonitorInfo>>,
+    scale_map: fn() -> Vec<(String, f32)>,
+) {
+    let _ = WAYLAND_ENUMERATE_HOOK.set(enumerate);
+    let _ = WAYLAND_SCALE_MAP_HOOK.set(scale_map);
+}
+
+#[cfg(unix)]
+pub(super) fn probe_wayland_scale_map() -> Vec<(String, f32)> {
+    WAYLAND_SCALE_MAP_HOOK.get().map_or_else(Vec::new, |f| f())
+}
+
+#[cfg(unix)]
+fn probe_wayland_enumerate() -> Option<Vec<MonitorInfo>> {
+    WAYLAND_ENUMERATE_HOOK.get().and_then(|f| f())
+}
+
+#[cfg(unix)]
+pub(super) fn sort_monitors_with_primary(out_list: &mut [MonitorInfo]) {
+    if !out_list.iter().any(|m| m.primary)
+        && let Some(first) = out_list.first_mut()
+    {
+        first.primary = true;
+    }
+    out_list.sort_by_key(|m| (!m.primary, m.bounds.x, m.bounds.y));
+}
+
 /// Initializes Xlib thread safety and a non-fatal X11 error handler at process entry,
 /// before any thread or `XOpenDisplay` call runs.
 #[cfg(unix)]
@@ -359,7 +397,7 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
         }];
     }
     if use_native_wayland()
-        && let Some(wl) = wayland_outputs::enumerate()
+        && let Some(wl) = probe_wayland_enumerate()
         && !wl.is_empty()
     {
         return wl;

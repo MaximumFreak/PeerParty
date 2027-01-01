@@ -4,9 +4,10 @@ use wayland_client::protocol::{wl_output, wl_registry};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 
-use super::{
-    MonitorBounds, MonitorInfo, dedupe_mirrored_monitors, filter_phantom_monitors,
-    record_output_dpi_source, scale_to_dpi, wayland_fractional_scale,
+use peerparty_rt::display::{MonitorBounds, MonitorInfo};
+use peerparty_rt::linux_display::{
+    dedupe_mirrored_monitors, filter_phantom_monitors, record_output_dpi_source, scale_to_dpi,
+    wayland_fractional_scale,
 };
 
 /// State accumulated for a single Wayland output across `wl_output` and `zxdg_output_v1` events.
@@ -307,12 +308,7 @@ pub fn enumerate() -> Option<Vec<MonitorInfo>> {
     let entries = probe()?;
     let mut out_list: Vec<MonitorInfo> = Vec::with_capacity(entries.len());
     for (idx, o) in entries.into_iter().enumerate() {
-        let rotated = matches!(o.transform, 1 | 3 | 5 | 7);
-        let (pw, ph) = if rotated {
-            (o.phys_h, o.phys_w)
-        } else {
-            (o.phys_w, o.phys_h)
-        };
+        let (pw, ph) = o.rotated_phys();
         let (w, h) = if pw > 0 && ph > 0 {
             (pw, ph)
         } else if o.log_w > 0 && o.log_h > 0 {
@@ -359,11 +355,20 @@ pub fn enumerate() -> Option<Vec<MonitorInfo>> {
     if out_list.is_empty() {
         return None;
     }
+    sort_monitors_with_primary(&mut out_list);
+    Some(out_list)
+}
+
+/// Registers Wayland output enumeration and scale-map hooks with `peerparty_rt`.
+pub fn register_rt_hooks() {
+    peerparty_rt::linux_display::register_wayland_output_hooks(enumerate, scale_map);
+}
+
+fn sort_monitors_with_primary(out_list: &mut [MonitorInfo]) {
     if !out_list.iter().any(|m| m.primary)
         && let Some(first) = out_list.first_mut()
     {
         first.primary = true;
     }
     out_list.sort_by_key(|m| (!m.primary, m.bounds.x, m.bounds.y));
-    Some(out_list)
 }

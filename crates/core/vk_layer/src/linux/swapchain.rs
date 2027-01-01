@@ -759,6 +759,25 @@ unsafe fn queue_submit_slow_with<F: Copy>(
     with_optional_queue_lock(&state, queue, || call(next))
 }
 
+unsafe fn dispatch_queue_submit<F: Copy>(
+    queue: vk::VkQueue,
+    fast_fn: impl FnOnce(&FastQueueSlot) -> *const (),
+    slow_fn: impl FnOnce(&DeviceState) -> Option<F>,
+    call_fast: impl FnOnce(&FastQueueSlot, *const ()) -> vk::VkResult,
+    call_slow: impl FnOnce(F) -> vk::VkResult,
+) -> vk::VkResult {
+    // SAFETY: Caller supplies valid Vulkan arguments for the corresponding submit function.
+    unsafe {
+        if let Some(slot) = fast_queue_slot(queue as usize) {
+            let raw = fast_fn(slot);
+            if !raw.is_null() {
+                return call_fast(slot, raw);
+            }
+        }
+        queue_submit_slow_with(queue, slow_fn, call_slow)
+    }
+}
+
 ffi_fn! {
     on_panic = vk::VK_ERROR_INITIALIZATION_FAILED;
     pub(super) unsafe extern "C" fn queue_submit(
@@ -769,19 +788,16 @@ ffi_fn! {
     ) -> vk::VkResult {
         // SAFETY: Caller supplies valid Vulkan arguments for `vkQueueSubmit`.
         unsafe {
-            if let Some(slot) = fast_queue_slot(queue as usize) {
-                let raw = slot.fn_submit_ptr();
-                if !raw.is_null() {
-                    let next_submit =
-                        std::mem::transmute::<*const (), vk::PfnVkQueueSubmit>(raw);
-                    return call_fast_slot(slot, || {
-                        next_submit(queue, submit_count, p_submits, fence)
-                    });
-                }
-            }
-            queue_submit_slow_with(
+            dispatch_queue_submit(
                 queue,
+                FastQueueSlot::fn_submit_ptr,
                 |state| state.queue_submit,
+                |slot, raw| {
+                    let next_submit = std::mem::transmute::<*const (), vk::PfnVkQueueSubmit>(raw);
+                    call_fast_slot(slot, || {
+                        next_submit(queue, submit_count, p_submits, fence)
+                    })
+                },
                 |f| f(queue, submit_count, p_submits, fence),
             )
         }
@@ -798,19 +814,16 @@ ffi_fn! {
     ) -> vk::VkResult {
         // SAFETY: Caller supplies valid Vulkan arguments for `vkQueueSubmit2`.
         unsafe {
-            if let Some(slot) = fast_queue_slot(queue as usize) {
-                let raw = slot.fn_submit2_ptr();
-                if !raw.is_null() {
-                    let next_submit2 =
-                        std::mem::transmute::<*const (), vk::PfnVkQueueSubmit2>(raw);
-                    return call_fast_slot(slot, || {
-                        next_submit2(queue, submit_count, p_submits, fence)
-                    });
-                }
-            }
-            queue_submit_slow_with(
+            dispatch_queue_submit(
                 queue,
+                FastQueueSlot::fn_submit2_ptr,
                 |state| state.queue_submit2,
+                |slot, raw| {
+                    let next_submit2 = std::mem::transmute::<*const (), vk::PfnVkQueueSubmit2>(raw);
+                    call_fast_slot(slot, || {
+                        next_submit2(queue, submit_count, p_submits, fence)
+                    })
+                },
                 |f| f(queue, submit_count, p_submits, fence),
             )
         }
@@ -827,21 +840,32 @@ ffi_fn! {
     ) -> vk::VkResult {
         // SAFETY: Caller supplies valid Vulkan arguments for `vkQueueSubmit2KHR`.
         unsafe {
-            if let Some(slot) = fast_queue_slot(queue as usize) {
-                let raw = slot.fn_submit2_khr_ptr();
-                if !raw.is_null() {
-                    let next_submit2 =
-                        std::mem::transmute::<*const (), vk::PfnVkQueueSubmit2>(raw);
-                    return call_fast_slot(slot, || {
-                        next_submit2(queue, submit_count, p_submits, fence)
-                    });
-                }
-            }
-            queue_submit_slow_with(
+            dispatch_queue_submit(
                 queue,
+                FastQueueSlot::fn_submit2_khr_ptr,
                 |state| state.queue_submit2_khr,
+                |slot, raw| {
+                    let next_submit2 = std::mem::transmute::<*const (), vk::PfnVkQueueSubmit2>(raw);
+                    call_fast_slot(slot, || {
+                        next_submit2(queue, submit_count, p_submits, fence)
+                    })
+                },
                 |f| f(queue, submit_count, p_submits, fence),
             )
         }
+    }
+}
+
+/// Preserves `fence_res` when the empty `vkQueueSubmit` used to signal
+/// `VkSwapchainPresentFenceInfoEXT` fails, so callers do not hang waiting on an
+/// unsignaled fence.
+pub(in crate::linux) fn merge_present_fence_result(
+    item_res: vk::VkResult,
+    fence_res: vk::VkResult,
+) -> vk::VkResult {
+    if fence_res != vk::VK_SUCCESS {
+        fence_res
+    } else {
+        item_res
     }
 }

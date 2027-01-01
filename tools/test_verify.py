@@ -37,7 +37,7 @@ class VerifyPlanTests(unittest.TestCase):
             check_linters=False,
             python_exe="python",
         )
-        self.assertEqual([s.name for s in steps], ["hygiene"])
+        self.assertEqual([s.name for s in steps], ["hygiene", "check-vendor-retour"])
         self.assertEqual(warnings, [])
 
     def test_windows_hook_change_plans_x64_x86_and_nextest(self) -> None:
@@ -60,9 +60,9 @@ class VerifyPlanTests(unittest.TestCase):
             names,
             [
                 "hygiene",
+                "check-vendor-retour",
                 "rustfmt",
                 "clippy-x64",
-                "clippy-lib",
                 "doc-check",
                 "clippy-x86",
                 "tests",
@@ -126,12 +126,11 @@ class VerifyPlanTests(unittest.TestCase):
             [
                 "hygiene",
                 "tools-tests",
+                "check-vendor-retour",
                 "rustfmt",
                 "rustfmt-fuzz",
                 "check-notices",
-                "check-vendor-retour",
                 "clippy-x64",
-                "clippy-lib",
                 "doc-check",
                 "clippy-app",
                 "bin-check",
@@ -141,7 +140,9 @@ class VerifyPlanTests(unittest.TestCase):
         )
         by_name = {s.name: s for s in steps}
         self.assertEqual(by_name["doc-check"].env["RUSTDOCFLAGS"], "-D warnings")
-        self.assertIn("dead_code", by_name["clippy-lib"].cmd)
+        self.assertNotIn("peerparty", by_name["doc-check"].cmd)
+        self.assertNotIn("peerparty_hook", by_name["doc-check"].cmd)
+        self.assertNotIn("clippy-lib", by_name)
         self.assertIn("-D", by_name["clippy-app"].cmd)
         self.assertIn("dead_code", by_name["clippy-app"].cmd)
         self.assertEqual(by_name["tests"].cmd[:2], ("cargo", "test"))
@@ -151,29 +152,30 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertIn("peerparty_vk_proto", by_name["doctests"].cmd)
 
     def test_linux_all_plans_linux_clippy_bin_check_and_tests(self) -> None:
-        _, steps, warnings = verify.build_plan(
-            self.graph,
-            platform_name="linux",
-            changed_files=None,
-            run_all=True,
-            include_x86=True,
-            skip_tests=False,
-            has_nextest=True,
-            has_i686_target=False,
-            skip_deny=True,
-            skip_machete=True,
-            check_linters=False,
-            python_exe="python3",
-        )
+        with mock.patch("verify.plan.resolve_target_dir", return_value="target"):
+            _, steps, warnings = verify.build_plan(
+                self.graph,
+                platform_name="linux",
+                changed_files=None,
+                run_all=True,
+                include_x86=True,
+                skip_tests=False,
+                has_nextest=True,
+                has_i686_target=False,
+                skip_deny=True,
+                skip_machete=True,
+                check_linters=False,
+                python_exe="python3",
+            )
         self.assertEqual(
             [s.name for s in steps],
             [
                 "hygiene",
                 "tools-tests",
+                "check-vendor-retour",
                 "rustfmt",
                 "rustfmt-fuzz",
                 "check-notices",
-                "check-vendor-retour",
                 "clippy-linux",
                 "doc-check",
                 "bin-check",
@@ -185,16 +187,55 @@ class VerifyPlanTests(unittest.TestCase):
                 "feature-check-all-peerparty_vk_proto",
                 "feature-check-no-default-peerparty_core",
                 "feature-check-all-peerparty_core",
+                "tests-core",
                 "tests",
                 "doctests",
+                "vk-layer-build",
+                "vk-layer-probe",
             ],
         )
-        self.assertEqual(warnings, [])
+        self.assertTrue(all("naga" in w for w in warnings), warnings)
         by_name = {s.name: s for s in steps}
+        self.assertEqual(
+            by_name["tests-core"].cmd,
+            (
+                "cargo",
+                "nextest",
+                "run",
+                "--profile",
+                "ci",
+                "--test-threads",
+                "6",
+                "--locked",
+                "-p",
+                "peerparty_core",
+            ),
+        )
+        self.assertNotIn("peerparty_core", by_name["tests"].cmd)
+        self.assertNotIn("--test-threads", by_name["tests"].cmd)
         self.assertNotIn("peerparty_hook", by_name["tests"].cmd)
         self.assertIn("peerparty_vk_layer", by_name["tests"].cmd)
+        self.assertEqual(by_name["bin-check"].cmd[-2:], ("-D", "warnings"))
         self.assertEqual(by_name["doctests"].cmd[:4], ("cargo", "test", "--doc", "--locked"))
         self.assertIn("peerparty_base", by_name["doctests"].cmd)
+        self.assertEqual(
+            by_name["vk-layer-build"].cmd,
+            ("cargo", "build", "--locked", "-p", "peerparty_vk_layer"),
+        )
+        if by_name["vk-layer-build"].env.get("RUSTFLAGS") is not None:
+            self.assertEqual(
+                by_name["vk-layer-build"].env["RUSTFLAGS"],
+                "-C link-arg=-fuse-ld=lld",
+            )
+        self.assertEqual(
+            by_name["vk-layer-probe"].cmd,
+            (
+                "python3",
+                "tests/linux_runtime_probe.py",
+                "--vk-layer",
+                "target/debug/libpeerparty_vk_layer.so",
+            ),
+        )
 
     def test_rt_change_schedules_doc_check_on_windows_and_linux(self) -> None:
         _, win_steps, _ = verify.build_plan(
@@ -248,7 +289,13 @@ class VerifyPlanTests(unittest.TestCase):
 
     def test_build_fix_steps_order(self) -> None:
         steps = verify.build_fix_steps("python")
-        self.assertEqual([s.name for s in steps], ["fix-fmt", "fix-map"])
+        self.assertEqual([s.name for s in steps], ["fix-fmt", "fix-fmt-fuzz", "fix-map"])
+        fuzz_steps = verify.build_fix_steps("python", changed_files=["fuzz/fuzz_targets/a.rs"])
+        self.assertEqual([s.name for s in fuzz_steps], ["fix-fmt", "fix-fmt-fuzz"])
+        non_fuzz_steps = verify.build_fix_steps("python", changed_files=["README.md"])
+        self.assertEqual([s.name for s in non_fuzz_steps], [])
+        ws_steps = verify.build_fix_steps("python", changed_files=["Cargo.toml"])
+        self.assertEqual([s.name for s in ws_steps], ["fix-fmt", "fix-map"])
 
     def test_no_cargo_plan_and_fix_steps(self) -> None:
         _, steps, warnings = verify.build_plan(
@@ -266,8 +313,18 @@ class VerifyPlanTests(unittest.TestCase):
             has_ruff=True,
             python_exe="python3",
         )
-        self.assertEqual([s.name for s in steps], ["hygiene", "tools-tests", "ruff", "ruff-format"])
-        self.assertEqual(len(warnings), 3)
+        self.assertEqual(
+            [s.name for s in steps],
+            [
+                "hygiene",
+                "tools-tests",
+                "check-vendor-retour",
+                "check-notices",
+                "ruff",
+                "ruff-format",
+            ],
+        )
+        self.assertEqual(len([w for w in warnings if "naga" not in w]), 4)
 
         _, steps_no_linters, warnings_no_linters = verify.build_plan(
             self.graph,
@@ -282,8 +339,11 @@ class VerifyPlanTests(unittest.TestCase):
             check_linters=False,
             python_exe="python3",
         )
-        self.assertEqual([s.name for s in steps_no_linters], ["hygiene", "tools-tests"])
-        self.assertEqual(warnings_no_linters, [])
+        self.assertEqual(
+            [s.name for s in steps_no_linters],
+            ["hygiene", "tools-tests", "check-vendor-retour", "check-notices"],
+        )
+        self.assertTrue(all("naga" in w for w in warnings_no_linters), warnings_no_linters)
 
         fix_steps = verify.build_fix_steps("python3", no_cargo=True)
         self.assertEqual([s.name for s in fix_steps], ["fix-map"])
@@ -309,34 +369,51 @@ class VerifyPlanTests(unittest.TestCase):
             [
                 "hygiene",
                 "tools-tests",
+                "check-vendor-retour",
                 "rustfmt",
                 "rustfmt-fuzz",
                 "cargo-deny",
                 "cargo-deny-fuzz",
                 "check-notices",
-                "check-vendor-retour",
                 "cargo-machete",
             ],
         )
-        self.assertEqual(warnings_present, [])
+        self.assertTrue(all("naga" in w for w in warnings_present), warnings_present)
         by_name = {s.name: s for s in steps_present}
         self.assertEqual(
             by_name["cargo-deny"].cmd,
-            ("cargo", "deny", "check", "licenses", "bans", "sources", "advisories", "--locked"),
+            (
+                "cargo",
+                "deny",
+                "--log-level",
+                "warn",
+                "--manifest-path",
+                "./Cargo.toml",
+                "--locked",
+                "check",
+                "licenses",
+                "bans",
+                "sources",
+                "advisories",
+            ),
         )
         self.assertEqual(
             by_name["cargo-deny-fuzz"].cmd,
             (
                 "cargo",
                 "deny",
-                "check",
-                "advisories",
-                "sources",
-                "--config",
-                "deny.toml",
-                "--locked",
+                "--log-level",
+                "warn",
                 "--manifest-path",
                 "fuzz/Cargo.toml",
+                "--config",
+                "fuzz/deny.toml",
+                "--locked",
+                "check",
+                "advisories",
+                "bans",
+                "licenses",
+                "sources",
             ),
         )
         self.assertEqual(by_name["check-notices"].cmd, ("python3", "tools/check_notices.py"))
@@ -365,13 +442,13 @@ class VerifyPlanTests(unittest.TestCase):
             [
                 "hygiene",
                 "tools-tests",
+                "check-vendor-retour",
                 "rustfmt",
                 "rustfmt-fuzz",
                 "check-notices",
-                "check-vendor-retour",
             ],
         )
-        self.assertEqual(len(warnings_missing), 2)
+        self.assertEqual(len([w for w in warnings_missing if "naga" not in w]), 2)
 
         _, steps_gated, warnings_gated = verify.build_plan(
             self.graph,
@@ -387,7 +464,7 @@ class VerifyPlanTests(unittest.TestCase):
             check_linters=False,
             python_exe="python3",
         )
-        self.assertEqual([s.name for s in steps_gated], ["hygiene"])
+        self.assertEqual([s.name for s in steps_gated], ["hygiene", "check-vendor-retour"])
         self.assertEqual(warnings_gated, [])
 
     def test_doc_crates_linux_includes_hook_rt(self) -> None:
@@ -434,9 +511,26 @@ class VerifyPlanTests(unittest.TestCase):
         )
         by_name = {s.name: s for s in steps}
         self.assertEqual(
-            by_name["tests"].cmd[:8],
-            ("cargo", "nextest", "run", "--profile", "ci", "--test-threads", "6", "--locked"),
+            by_name["tests-core"].cmd,
+            (
+                "cargo",
+                "nextest",
+                "run",
+                "--profile",
+                "ci",
+                "--test-threads",
+                "6",
+                "--locked",
+                "-p",
+                "peerparty_core",
+            ),
         )
+        self.assertEqual(
+            by_name["tests"].cmd[:6],
+            ("cargo", "nextest", "run", "--profile", "ci", "--locked"),
+        )
+        self.assertNotIn("--test-threads", by_name["tests"].cmd)
+        self.assertNotIn("peerparty_core", by_name["tests"].cmd)
 
     def test_build_plan_json_passes_json_to_hygiene(self) -> None:
         _, steps_json, _ = verify.build_plan(
@@ -472,7 +566,6 @@ class VerifyPlanTests(unittest.TestCase):
         by_name = {s.name: s for s in steps}
         for name in (
             "clippy-x64",
-            "clippy-lib",
             "clippy-x86",
             "clippy-app",
             "doc-check",
@@ -486,7 +579,7 @@ class VerifyPlanTests(unittest.TestCase):
             changed_files=None,
             run_all=True,
             include_x86=False,
-            skip_tests=True,
+            skip_tests=False,
             has_nextest=False,
             has_i686_target=False,
             skip_deny=True,
@@ -495,8 +588,12 @@ class VerifyPlanTests(unittest.TestCase):
             python_exe="python3",
         )
         linux_by_name = {s.name: s for s in linux_steps}
-        for name in ("clippy-linux", "doc-check", "bin-check"):
+        for name in ("clippy-linux", "doc-check", "bin-check", "vk-layer-build"):
             self.assertIn("--message-format=json", linux_by_name[name].cmd, name)
+        self.assertEqual(
+            linux_by_name["bin-check"].cmd[:4], ("cargo", "rustc", "--profile", "testexe")
+        )
+        self.assertEqual(by_name["bin-check"].cmd[:4], ("cargo", "rustc", "--profile", "testexe"))
 
     def test_build_plan_skips_crates_without_doc_code_blocks(self) -> None:
         with tempfile.TemporaryDirectory() as td:

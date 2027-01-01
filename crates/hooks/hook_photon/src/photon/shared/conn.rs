@@ -1,4 +1,3 @@
-use super::handlers::*;
 use super::*;
 
 // ------------------------------------------------------------------ connections
@@ -537,7 +536,9 @@ impl Server {
                 }
             }
         }
-        let player = self.conns[&actor].player;
+        let Some(player) = self.conns.get(&actor).map(|c| c.player) else {
+            return;
+        };
         let raw = player as i32 + 1;
         self.log.push(format!(
             "photon: Fusion Shared player {player} is actor {actor}"
@@ -546,15 +547,23 @@ impl Server {
             self.joined_v2(actor);
             return;
         }
-        self.globals[4 + player / 32] |= 1 << (player % 32);
+        if let Some(g) = self.globals.get_mut(4 + player / 32) {
+            *g |= 1 << (player % 32);
+        }
         let words = word::HEADER + 2 * self.core.players;
         let players = self.core.players;
         let tick = self.core.tick + 1;
         let state = self.objects.entry(INTERNAL_STATE).or_insert_with(|| {
             let mut w = vec![0; words];
-            w[word::ID] = INTERNAL_STATE as i32;
-            w[word::WORD_COUNT] = words as i32;
-            w[word::FLAGS] = flags::NO_PREFAB;
+            if let Some(slot) = w.get_mut(word::ID) {
+                *slot = INTERNAL_STATE as i32;
+            }
+            if let Some(slot) = w.get_mut(word::WORD_COUNT) {
+                *slot = words as i32;
+            }
+            if let Some(slot) = w.get_mut(word::FLAGS) {
+                *slot = flags::NO_PREFAB;
+            }
             Object::new(w)
         });
         state.set(word::HEADER + players + player, actor + 1, tick);
@@ -608,7 +617,11 @@ impl Server {
             .collect();
         let (mut gone, mut kept) = (0, 0);
         for id in owned {
-            if self.objects[&id].flags() & flags::DESTROY_WHEN_STATE_AUTHORITY_LEAVES != 0 {
+            if self
+                .objects
+                .get(&id)
+                .is_some_and(|o| o.flags() & flags::DESTROY_WHEN_STATE_AUTHORITY_LEAVES != 0)
+            {
                 self.destroy(id, None);
                 gone += 1;
             } else if let Some(o) = self.objects.get_mut(&id) {
@@ -629,7 +642,9 @@ impl Server {
             }
             return;
         }
-        self.globals[4 + c.player / 32] &= !(1 << (c.player % 32));
+        if let Some(g) = self.globals.get_mut(4 + c.player / 32) {
+            *g &= !(1 << (c.player % 32));
+        }
         let players = self.core.players;
         if let Some(s) = self.objects.get_mut(&INTERNAL_STATE) {
             s.set(word::HEADER + c.player, 0, tick);
@@ -689,12 +704,13 @@ impl Server {
             if index == 1 {
                 c.fragments = Some((h.seq, 1, data.to_vec()));
             } else if let Some((seq, last, buf)) = c.fragments.as_mut() {
-                if *seq == h.seq
+                if let Some(frag_body) = data.get(packet::HEADER..)
+                    && *seq == h.seq
                     && *last + 1 == index
-                    && buf.len() + (data.len() - packet::HEADER) <= FRAGMENTS_MAX * packet::MTU
+                    && buf.len() + frag_body.len() <= FRAGMENTS_MAX * packet::MTU
                 {
                     *last = index;
-                    buf.extend_from_slice(&data[packet::HEADER..]);
+                    buf.extend_from_slice(frag_body);
                 } else {
                     c.fragments = None;
                 }
@@ -716,13 +732,16 @@ impl Server {
         } else {
             c.recv_mask |= 1u64 << (-d) as u32;
         }
+        let Some(body) = whole.get(packet::HEADER..) else {
+            return;
+        };
         if h.kind == packet::NOTIFY_RELIABLE {
             if self.v2.is_some() {
-                self.reliable_v2(actor, &whole[packet::HEADER..]);
+                self.reliable_v2(actor, body);
             }
             return;
         }
-        self.body(actor, &whole[packet::HEADER..], now, master, out);
+        self.body(actor, body, now, master, out);
     }
 
     pub(super) fn acks(&mut self, actor: i32, h: Notify, _now: i64) {

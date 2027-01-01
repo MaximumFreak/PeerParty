@@ -690,4 +690,63 @@ mod tests {
         assert_eq!(d.into_body(), b"hello world!");
         assert!(buf.is_empty());
     }
+
+    #[test]
+    fn dechunk_boundary_hex_extensions_and_max_limits() {
+        // Empty chunked body.
+        assert_eq!(whole(b"0\r\n\r\n", 0).unwrap(), Some((Vec::new(), 0)));
+        // Mixed-case hex, surrounding whitespace, and empty/multiple extensions.
+        assert_eq!(
+            whole(b" 0a ;ext=1;flag\r\n0123456789\r\n0\r\n\r\n", 10).unwrap(),
+            Some((b"0123456789".to_vec(), 0))
+        );
+        // Exact max boundary succeeds; one byte over fails.
+        assert_eq!(
+            whole(b"4\r\nabcd\r\n0\r\n\r\n", 4).unwrap(),
+            Some((b"abcd".to_vec(), 0))
+        );
+        assert!(whole(b"5\r\nabcde\r\n0\r\n\r\n", 4).is_err());
+        // Chunk size line exactly at MAX_CHUNK_LINE with trailing CRLF is accepted; +1 rejected.
+        let mut at_cap = vec![b'0'; 1];
+        at_cap.push(b';');
+        at_cap.resize(MAX_CHUNK_LINE, b'x');
+        at_cap.extend_from_slice(b"\r\n\r\n");
+        assert_eq!(whole(&at_cap, 16).unwrap(), Some((Vec::new(), 0)));
+
+        let mut over_cap = vec![b'0'; 1];
+        over_cap.push(b';');
+        over_cap.resize(MAX_CHUNK_LINE + 1, b'x');
+        over_cap.extend_from_slice(b"\r\n\r\n");
+        assert!(whole(&over_cap, 16).is_err());
+        // Empty chunk size line and whitespace-only size line are rejected.
+        assert!(whole(b"\r\n", 16).is_err());
+        assert!(whole(b"   \r\n", 16).is_err());
+        assert!(whole(b"-1\r\n", 16).is_err());
+    }
+
+    #[test]
+    fn percent_decode_and_normalize_refusal_path_adversarial_cases() {
+        // Truncated trailing percent escapes stay literal.
+        assert_eq!(percent_decode("abc%"), "abc%");
+        assert_eq!(percent_decode("abc%2"), "abc%2");
+        assert_eq!(url_decode("a+%2"), "a %2");
+        // Invalid UTF-8 bytes are lossily replaced without panicking.
+        let lossy = percent_decode("%FF%FE");
+        assert!(lossy.contains('\u{FFFD}'));
+        // Root-escaping dot segments clamp at "/".
+        assert_eq!(
+            normalize_refusal_path("/../../../../etc/passwd"),
+            ("/etc/passwd".to_string(), false)
+        );
+        // More than 4 rounds of encoding stop at the 4-pass bound.
+        // 5x encoded 'a' (%61): 1=%2561, 2=%252561, 3=%25252561, 4=%2525252561, 5=%252525252561
+        let (norm, nul) = normalize_refusal_path("/%252525252561");
+        assert!(!nul);
+        assert_eq!(norm, "/%2561");
+        // Encoded query/fragment delimiters split after decoding.
+        assert_eq!(
+            normalize_refusal_path("/v1/ok%3Fignored=1%23frag"),
+            ("/v1/ok".to_string(), false)
+        );
+    }
 }

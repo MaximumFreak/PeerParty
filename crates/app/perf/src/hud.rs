@@ -10,8 +10,9 @@ use egui::{self, Color32, FontFamily, FontId, Pos2, Rect, Stroke, StrokeKind, po
 
 use crate::{CopyPerf, PerfHudMode, SystemPerf};
 use peerparty_gfx::raster;
-use peerparty_layout::PLAYER_COLORS;
-use peerparty_ui_kit::theme::{self, ACCENT_HI, BAD, GOOD, TEXT, TEXT2, TEXT3, WARN};
+use peerparty_ui_kit::theme::{
+    self, ACCENT_HI, BAD, GOOD, PLAYER_COLORS, TEXT, TEXT2, TEXT3, WARN,
+};
 
 const COL_GPU: Color32 = Color32::from_rgb(245, 182, 72);
 const COL_VRAM: Color32 = Color32::from_rgb(80, 212, 232);

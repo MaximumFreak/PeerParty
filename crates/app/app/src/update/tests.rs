@@ -229,3 +229,114 @@ fn formats_stable_and_nightly_current_versions() {
         "nightly"
     );
 }
+
+#[test]
+fn parses_pid_from_staging_tmp_filename() {
+    assert_eq!(staging_pid("peerparty-update-1234-5.tmp"), Some(1234));
+    assert_eq!(staging_pid("peerparty-update-42-0.tmp"), Some(42));
+    assert_eq!(staging_pid("peerparty-update-0-1.tmp"), None);
+    assert_eq!(staging_pid("peerparty-update-1234.tmp"), None);
+    assert_eq!(staging_pid("peerparty-update-abc-1.tmp"), None);
+    assert_eq!(staging_pid("peerparty-update-1234-abc.tmp"), None);
+    assert_eq!(staging_pid("peerparty-update-1234-.tmp"), None);
+    assert_eq!(staging_pid("other-1234-1.tmp"), None);
+}
+
+#[test]
+fn clean_up_staging_preserves_live_and_recent_files() {
+    let dir = std::env::temp_dir().join(format!(
+        "peerparty-update-cleanup-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let live = dir.join("peerparty-update-1001-1.tmp");
+    let dead = dir.join("peerparty-update-1002-1.tmp");
+    let ambiguous = dir.join("peerparty-update-legacy.tmp");
+    let unrelated = dir.join("keep-me.tmp");
+    for f in [&live, &dead, &ambiguous, &unrelated] {
+        std::fs::write(f, b"tmp").unwrap();
+    }
+
+    let now = std::time::SystemTime::now();
+    clean_up_staging_in(&dir, now, |pid| pid == 1001);
+    assert!(live.exists(), "live instance staging file must be kept");
+    assert!(!dead.exists(), "dead instance staging file must be removed");
+    assert!(
+        ambiguous.exists(),
+        "recent unparsable staging file must be kept"
+    );
+    assert!(unrelated.exists(), "unrelated file must be kept");
+
+    // Once past the grace window, unparsable staging files are swept.
+    let later = now + Duration::from_secs(60 * 60 + 10);
+    clean_up_staging_in(&dir, later, |pid| pid == 1001);
+    assert!(
+        live.exists(),
+        "live instance staging file must still be kept"
+    );
+    assert!(
+        !ambiguous.exists(),
+        "stale unparsable staging file must be removed"
+    );
+    assert!(unrelated.exists(), "unrelated file must still be kept");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_swap_in_remove_old_only_ignores_not_found() {
+    let dir = std::env::temp_dir().join(format!(
+        "peerparty-update-remove-old-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let missing = dir.join("missing.old");
+    assert!(remove_old_file(&missing).is_ok());
+
+    let existing = dir.join("existing.old");
+    std::fs::write(&existing, b"old").unwrap();
+    assert!(remove_old_file(&existing).is_ok());
+    assert!(!existing.exists());
+
+    // A directory cannot be removed via remove_file (returns EISDIR/EPERM, not NotFound).
+    let subdir = dir.join("dir.old");
+    std::fs::create_dir(&subdir).unwrap();
+    let err = remove_old_file(&subdir).unwrap_err();
+    assert_ne!(err.kind(), std::io::ErrorKind::NotFound);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_swap_in_backup_copy_rejects_preexisting_symlink() {
+    let dir = std::env::temp_dir().join(format!(
+        "peerparty-update-backup-symlink-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let target = dir.join("peerparty");
+    std::fs::write(&target, b"new-content").unwrap();
+
+    let old = dir.join("peerparty.old");
+    assert!(copy_target_no_follow(&target, &old).is_ok());
+    assert_eq!(std::fs::read(&old).unwrap(), b"new-content");
+    let _ = std::fs::remove_file(&old);
+
+    let victim = dir.join("victim");
+    std::fs::write(&victim, b"untouched").unwrap();
+    std::os::unix::fs::symlink(&victim, &old).unwrap();
+
+    let err = copy_target_no_follow(&target, &old).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

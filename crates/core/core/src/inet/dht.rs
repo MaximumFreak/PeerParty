@@ -33,6 +33,7 @@ pub const BOOTSTRAP: &[&str] = &[
 
 const ALPHA: usize = 6;
 const K: usize = 8;
+const ANNOUNCE_K: usize = 16;
 const MAX_CANDS: usize = 128;
 /// Cached nodes added to one lookup (closest to the target): leaves room for the
 /// bootstrap seeds and reaches them within a few timeouts if the cache went stale.
@@ -40,6 +41,80 @@ const MAX_CACHED_LOOKUP: usize = K * 2;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_NODES: usize = 256;
+
+fn xor_dist(a: [u8; 20], b: [u8; 20]) -> [u8; 20] {
+    let mut d = [0u8; 20];
+    for ((out, x), y) in d.iter_mut().zip(a).zip(b) {
+        *out = x ^ y;
+    }
+    d
+}
+
+/// On the public DHT, a node ID with 32+ leading zero bits of XOR distance to the
+/// target occurs with probability 2^-32 per node and indicates a forged-ID crawler.
+fn impossibly_close(dist: &[u8; 20]) -> bool {
+    dist[..4] == [0, 0, 0, 0]
+}
+
+fn ipv4_slash24(addr: SocketAddr) -> Option<[u8; 3]> {
+    match addr.ip() {
+        IpAddr::V4(ip) => {
+            let o = ip.octets();
+            Some([o[0], o[1], o[2]])
+        }
+        IpAddr::V6(_) => None,
+    }
+}
+
+struct Dedup<const N: usize> {
+    ids: [[u8; 20]; N],
+    ids_len: usize,
+    pfx: [[u8; 3]; N],
+    pfx_len: usize,
+}
+
+impl<const N: usize> Dedup<N> {
+    fn new() -> Self {
+        Self {
+            ids: [[0u8; 20]; N],
+            ids_len: 0,
+            pfx: [[0u8; 3]; N],
+            pfx_len: 0,
+        }
+    }
+
+    /// Returns `true` and records the candidate's identity and IPv4 `/24` when neither
+    /// has been seen yet.
+    fn accept(&mut self, id: Option<[u8; 20]>, addr: SocketAddr) -> bool {
+        if let Some(id) = id
+            && self
+                .ids
+                .get(..self.ids_len)
+                .is_some_and(|s| s.contains(&id))
+        {
+            return false;
+        }
+        let pfx = ipv4_slash24(addr);
+        if let Some(p) = pfx
+            && self.pfx.get(..self.pfx_len).is_some_and(|s| s.contains(&p))
+        {
+            return false;
+        }
+        if let Some(id) = id
+            && let Some(slot) = self.ids.get_mut(self.ids_len)
+        {
+            *slot = id;
+            self.ids_len += 1;
+        }
+        if let Some(p) = pfx
+            && let Some(slot) = self.pfx.get_mut(self.pfx_len)
+        {
+            *slot = p;
+            self.pfx_len += 1;
+        }
+        true
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Ask {
@@ -52,6 +127,8 @@ enum Ask {
 struct Cand {
     addr: SocketAddr,
     dist: [u8; 20],
+    expected_id: Option<[u8; 20]>,
+    replied_id: Option<[u8; 20]>,
     ask: Ask,
     token: Option<Vec<u8>>,
 }
@@ -68,15 +145,15 @@ struct Lookup {
 }
 
 impl Lookup {
-    fn add(&mut self, addr: SocketAddr, node: Option<[u8; 20]>) {
+    fn add(&mut self, addr: SocketAddr, node: Option<[u8; 20]>, allow_private: bool) {
         if self.cands.iter().any(|c| c.addr == addr) {
             return;
         }
         let dist = match node {
             Some(n) => {
-                let mut d = [0u8; 20];
-                for ((out, a), b) in d.iter_mut().zip(n).zip(self.target) {
-                    *out = a ^ b;
+                let d = xor_dist(n, self.target);
+                if !allow_private && impossibly_close(&d) {
+                    return;
                 }
                 d
             }
@@ -91,6 +168,8 @@ impl Lookup {
             Cand {
                 addr,
                 dist,
+                expected_id: node,
+                replied_id: None,
                 ask: Ask::New,
                 token: None,
             },
@@ -237,13 +316,7 @@ impl Dht {
             let mut closest: Vec<([u8; 20], SocketAddr, [u8; 20])> = self
                 .nodes
                 .iter()
-                .map(|&(n, a)| {
-                    let mut dist = [0u8; 20];
-                    for ((out, x), y) in dist.iter_mut().zip(n).zip(target) {
-                        *out = x ^ y;
-                    }
-                    (dist, a, n)
-                })
+                .map(|&(n, a)| (xor_dist(n, target), a, n))
                 .collect();
             if closest.len() > cached_cap {
                 closest.select_nth_unstable_by_key(cached_cap, |(dist, _, n)| (*dist, *n));
@@ -251,11 +324,11 @@ impl Dht {
             }
             closest.sort_unstable_by_key(|(dist, _, n)| (*dist, *n));
             for (_, a, n) in closest {
-                l.add(a, Some(n));
+                l.add(a, Some(n), self.allow_private);
             }
         }
         for s in &self.seeds {
-            l.add(*s, None);
+            l.add(*s, None, self.allow_private);
         }
         self.lookups.push(l);
         id
@@ -320,6 +393,7 @@ impl Dht {
         let mut announces: Vec<Announce> = Vec::new();
         let seeds = &self.seeds;
         let nodes = &mut self.nodes;
+        let allow_private = self.allow_private;
         self.lookups.retain_mut(|l| {
             for c in &mut l.cands {
                 if let Ask::Asked(at) = c.ask
@@ -333,16 +407,21 @@ impl Dht {
                     }
                 }
             }
-            let mut live = [0usize; K * 2];
+            let mut live = [0usize; ANNOUNCE_K];
             let mut live_len = 0usize;
+            let mut live_dedup = Dedup::<ANNOUNCE_K>::new();
             for (i, c) in l.cands.iter().enumerate() {
-                if c.ask != Ask::Failed {
-                    if let Some(slot) = live.get_mut(live_len) {
-                        *slot = i;
-                        live_len += 1;
-                    } else {
-                        break;
-                    }
+                if c.ask == Ask::Failed {
+                    continue;
+                }
+                if !allow_private && !live_dedup.accept(c.replied_id.or(c.expected_id), c.addr) {
+                    continue;
+                }
+                if let Some(slot) = live.get_mut(live_len) {
+                    *slot = i;
+                    live_len += 1;
+                } else {
+                    break;
                 }
             }
             let window = live.get(..live_len).unwrap_or(&[]);
@@ -380,12 +459,15 @@ impl Dht {
             }
             let mut replied = 0usize;
             let mut announced = 0usize;
+            let mut ann_dedup = Dedup::<ANNOUNCE_K>::new();
             for c in &l.cands {
                 if c.ask == Ask::Replied {
                     replied += 1;
                     if let Some(port) = l.announce
-                        && announced < K
+                        && announced < ANNOUNCE_K
                         && let Some(tok) = c.token.as_ref()
+                        && (allow_private
+                            || ann_dedup.accept(c.replied_id.or(c.expected_id), c.addr))
                     {
                         announces.push((c.addr, l.target, port, tok.clone(), l.id));
                         announced += 1;
@@ -451,11 +533,6 @@ impl Dht {
             _ => return false,
         };
         let y = msg.get("y").and_then(B::bytes);
-        if y == Some(b"r")
-            && let Some(ip) = msg.get("ip").and_then(B::bytes).and_then(compact)
-        {
-            self.told_address(from.ip(), ip);
-        }
         let Some(lookup) = self.lookups.iter_mut().find(|l| l.id == p.lookup) else {
             return true;
         };
@@ -480,15 +557,31 @@ impl Dht {
             .get("id")
             .and_then(B::bytes)
             .and_then(|i| <[u8; 20]>::try_from(i).ok());
+        if !self.allow_private {
+            let expected = cand.as_ref().and_then(|c| c.expected_id);
+            let bad = node.is_none_or(|n| {
+                expected.is_some_and(|exp| n != exp)
+                    || impossibly_close(&xor_dist(n, lookup.target))
+            });
+            if bad {
+                if let Some(c) = cand {
+                    c.ask = Ask::Failed;
+                }
+                let before = self.nodes.len();
+                self.nodes.retain(|(_, a)| *a != from);
+                if self.nodes.len() < before {
+                    lookup.evicted += before - self.nodes.len();
+                }
+                return true;
+            }
+        }
         let mut dist_changed = false;
         if let Some(c) = cand {
             c.ask = Ask::Replied;
             c.token = r.get("token").and_then(B::bytes).map(<[u8]>::to_vec);
+            c.replied_id = node;
             if let Some(n) = node {
-                let mut dist = [0u8; 20];
-                for ((out, x), y) in dist.iter_mut().zip(n).zip(lookup.target) {
-                    *out = x ^ y;
-                }
+                let dist = xor_dist(n, lookup.target);
                 if c.dist != dist {
                     c.dist = dist;
                     dist_changed = true;
@@ -512,7 +605,7 @@ impl Dht {
                     continue;
                 };
                 if self.allow_private || public(&addr) {
-                    lookup.add(addr, Some(id));
+                    lookup.add(addr, Some(id), self.allow_private);
                 }
             }
         }
@@ -531,12 +624,15 @@ impl Dht {
                 }
             }
         }
+        if let Some(ip) = msg.get("ip").and_then(B::bytes).and_then(compact) {
+            self.told_address(from.ip(), ip);
+        }
         true
     }
 
     /// A node says our address is `said`. One node's word isn't taken: what we believe
     /// our address to be is never punched to, so a node that named a friend's address
-    /// would keep us from that friend. Two nodes at different addresses must agree on
+    /// would keep us from that friend. Two nodes in different IPv4 `/24`s must agree on
     /// the IP. Only the IP: behind a symmetric NAT each node sees us from a different
     /// port, so the full addresses would never agree, and the IP check alone still stops
     /// a single lying node. The port kept is the one the latest agreeing node saw.
@@ -544,7 +640,16 @@ impl Dht {
         if !(self.allow_private || public(&said)) {
             return;
         }
-        self.said.retain(|(b, _)| *b != by);
+        let voter_pfx = (!self.allow_private)
+            .then(|| ipv4_slash24(SocketAddr::new(by, 0)))
+            .flatten();
+        self.said.retain(|(b, _)| {
+            if let Some(pfx) = voter_pfx {
+                ipv4_slash24(SocketAddr::new(*b, 0)) != Some(pfx)
+            } else {
+                *b != by
+            }
+        });
         self.said.push((by, said));
         if self.said.len() > 16 {
             self.said.remove(0);

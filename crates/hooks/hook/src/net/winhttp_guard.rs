@@ -99,22 +99,6 @@ fn is_pp_handle(set: &Mutex<HashSet<usize>>, label: &'static str, handle: usize)
     lock_ordered(set, LockLevel::Net, label).contains(&handle)
 }
 
-fn note_conn(handle: usize, peerparty: bool) {
-    note_handle(&HANDLES.conns, "winhttp_guard.conns", handle, peerparty);
-}
-
-fn is_pp_conn(handle: usize) -> bool {
-    is_pp_handle(&HANDLES.conns, "winhttp_guard.conns", handle)
-}
-
-fn note_req(handle: usize, peerparty: bool) {
-    note_handle(&HANDLES.reqs, "winhttp_guard.reqs", handle, peerparty);
-}
-
-fn is_pp_req(handle: usize) -> bool {
-    is_pp_handle(&HANDLES.reqs, "winhttp_guard.reqs", handle)
-}
-
 fn forget_handle(handle: usize) {
     if handle == 0 {
         return;
@@ -238,7 +222,7 @@ crate::sys::ffi::ffi_fn! {
         let h = HOOKS
             .connect
             .call_real(0, |real| unsafe { real.call(session, server_name, port, reserved) });
-        note_conn(h, pp);
+        note_handle(&HANDLES.conns, "winhttp_guard.conns", h, pp);
         h
     }
 }
@@ -263,7 +247,7 @@ crate::sys::ffi::ffi_fn! {
                 .connect
                 .call_chained(0, |next| unsafe { next.call(session, server_name, port, reserved) })
         };
-        note_conn(h, pp);
+        note_handle(&HANDLES.conns, "winhttp_guard.conns", h, pp);
         h
     }
 }
@@ -278,12 +262,12 @@ crate::sys::ffi::ffi_fn! {
         accept_types: *const *const u16,
         flags: u32,
     ) -> usize {
-        let pp = is_pp_conn(connect);
+        let pp = is_pp_handle(&HANDLES.conns, "winhttp_guard.conns", connect);
         // SAFETY: Forwarding caller-provided `WinHttpOpenRequest` arguments to the inner trampoline.
         let h = HOOKS.open_request.call_real(0, |real| unsafe {
             real.call(connect, verb, object_name, version, referrer, accept_types, flags)
         });
-        note_req(h, pp);
+        note_handle(&HANDLES.reqs, "winhttp_guard.reqs", h, pp);
         h
     }
 }
@@ -298,7 +282,7 @@ crate::sys::ffi::ffi_fn! {
         accept_types: *const *const u16,
         flags: u32,
     ) -> usize {
-        let pp = is_pp_conn(connect);
+        let pp = is_pp_handle(&HANDLES.conns, "winhttp_guard.conns", connect);
         let h = if pp {
             // SAFETY: Bypassing third-party patch for a PeerParty connection handle.
             HOOKS.open_request.call_real(0, |real| unsafe {
@@ -310,7 +294,7 @@ crate::sys::ffi::ffi_fn! {
                 next.call(connect, verb, object_name, version, referrer, accept_types, flags)
             })
         };
-        note_req(h, pp);
+        note_handle(&HANDLES.reqs, "winhttp_guard.reqs", h, pp);
         h
     }
 }
@@ -350,7 +334,7 @@ crate::sys::ffi::ffi_fn! {
         total_len: u32,
         context: usize,
     ) -> i32 {
-        if is_pp_req(request) {
+        if is_pp_handle(&HANDLES.reqs, "winhttp_guard.reqs", request) {
             // SAFETY: Bypassing third-party patch for a PeerParty request handle.
             HOOKS.send_request.call_real(0, |real| unsafe {
                 real.call(
@@ -409,13 +393,13 @@ mod tests {
 
     #[test]
     fn tracks_and_forgets_handles() {
-        note_conn(0x1001, true);
-        assert!(is_pp_conn(0x1001));
-        note_req(0x2001, true);
-        assert!(is_pp_req(0x2001));
-        note_conn(0x1001, false);
-        assert!(!is_pp_conn(0x1001));
+        note_handle(&HANDLES.conns, "winhttp_guard.conns", 0x1001, true);
+        assert!(is_pp_handle(&HANDLES.conns, "winhttp_guard.conns", 0x1001));
+        note_handle(&HANDLES.reqs, "winhttp_guard.reqs", 0x2001, true);
+        assert!(is_pp_handle(&HANDLES.reqs, "winhttp_guard.reqs", 0x2001));
+        note_handle(&HANDLES.conns, "winhttp_guard.conns", 0x1001, false);
+        assert!(!is_pp_handle(&HANDLES.conns, "winhttp_guard.conns", 0x1001));
         forget_handle(0x2001);
-        assert!(!is_pp_req(0x2001));
+        assert!(!is_pp_handle(&HANDLES.reqs, "winhttp_guard.reqs", 0x2001));
     }
 }

@@ -16,5 +16,5 @@ Games without a lobby SDK let players enter a host's IP address directly and com
 ## Consequences
 
 - Typed-IP games work across the internet without exposing real peer addresses or modifying game files.
-- Any new PeerParty listener or UDP socket in `crates/hooks/hook*/src/` must register with `own::{tcp, udp}` or fail CI hygiene checks.
+- Any new PeerParty listener or UDP socket in `crates/hooks/hook*/src/` or `crates/core/core/src/` must register with `own::{tcp, udp}` or fail CI hygiene checks.
 - Inbound unsolicited UDP and TCP counts from `Trust::Public` peers remain strictly capped and rate-limited against resource exhaustion.

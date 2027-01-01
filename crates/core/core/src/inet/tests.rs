@@ -347,27 +347,7 @@ fn relay_peers_evicts_departed_tokens_and_preserves_first_seen() {
     let a = [0x01; 16];
     let b = [0x02; 16];
     let c = [0x03; 16];
-    let mut d = Disc {
-        dht: None,
-        next_lookup: t0,
-        started: t0,
-        stun_servers: Vec::new(),
-        stun_tx: HashMap::new(),
-        stun_mapped: HashMap::new(),
-        next_stun: t0,
-        cands: HashMap::new(),
-        statics: Vec::new(),
-        selves: HashSet::new(),
-        banned: HashMap::new(),
-        next_banned_expire: None,
-        given_up: HashMap::new(),
-        next_given_up_expire: None,
-        next_cand_expire: None,
-        next_resolve: t0,
-        next_save: t0,
-        relay: RelayState::Unconfigured,
-        relay_peers: HashMap::new(),
-    };
+    let mut d = empty_disc(t0);
 
     d.update_relay_peers(me, &[me, a, b], t0);
     assert_eq!(d.relay_peers.len(), 2);
@@ -384,10 +364,8 @@ fn relay_peers_evicts_departed_tokens_and_preserves_first_seen() {
     assert_eq!(d.relay_peers.get(&c), Some(&t1));
 }
 
-#[test]
-fn disc_ban_table_is_bounded_and_prunes_expired() {
-    let t0 = Instant::now();
-    let mut d = Disc {
+fn empty_disc(t0: Instant) -> Disc {
+    Disc {
         dht: None,
         next_lookup: t0,
         started: t0,
@@ -407,7 +385,13 @@ fn disc_ban_table_is_bounded_and_prunes_expired() {
         next_save: t0,
         relay: RelayState::Unconfigured,
         relay_peers: HashMap::new(),
-    };
+    }
+}
+
+#[test]
+fn disc_ban_table_is_bounded_and_prunes_expired() {
+    let t0 = Instant::now();
+    let mut d = empty_disc(t0);
 
     for i in 0..4096u32 {
         let a = SocketAddr::from((
@@ -434,27 +418,7 @@ fn disc_ban_table_is_bounded_and_prunes_expired() {
 #[test]
 fn disc_expiry_gates_prune_exact_boundary_and_reset_empty() {
     let t0 = Instant::now();
-    let mut d = Disc {
-        dht: None,
-        next_lookup: t0,
-        started: t0,
-        stun_servers: Vec::new(),
-        stun_tx: HashMap::new(),
-        stun_mapped: HashMap::new(),
-        next_stun: t0,
-        cands: HashMap::new(),
-        statics: Vec::new(),
-        selves: HashSet::new(),
-        banned: HashMap::new(),
-        next_banned_expire: None,
-        given_up: HashMap::new(),
-        next_given_up_expire: None,
-        next_cand_expire: None,
-        next_resolve: t0,
-        next_save: t0,
-        relay: RelayState::Unconfigured,
-        relay_peers: HashMap::new(),
-    };
+    let mut d = empty_disc(t0);
 
     let a = SocketAddr::from((Ipv4Addr::new(198, 51, 100, 1), 40001));
     let b = SocketAddr::from((Ipv4Addr::new(198, 51, 100, 2), 40002));

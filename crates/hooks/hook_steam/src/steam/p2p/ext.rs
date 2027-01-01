@@ -28,10 +28,8 @@ pub(super) fn encode_channel_packet(chan: i32, body: &[u8]) -> (u8, std::borrow:
 pub(super) fn decode_ext_packet(
     mut p: peerparty_core::Packet,
 ) -> Option<(i32, peerparty_core::Packet)> {
-    if p.data.len() < 4 {
-        return None;
-    }
-    let chan = i32::from_le_bytes([p.data[0], p.data[1], p.data[2], p.data[3]]);
+    let (&header, _) = p.data.split_first_chunk::<4>()?;
+    let chan = i32::from_le_bytes(header);
     // Direct channels ride their own wire channel and are never read from EXT_INBOX.
     if is_direct_channel(chan) {
         return None;

@@ -11,7 +11,7 @@ use super::{
     VALVE_VID, build_lizard_disable_reports, build_lizard_restore_reports, classify_hid_read,
     parse_deck_report, parse_hidraw_uevent, parse_usb_interface_num,
 };
-use crate::pad::{DeviceKind, Hid, State, Style, Threads};
+use crate::pad_common::{DeviceKind, Hid, State, Style, Threads};
 
 struct DeckBridge {
     blender: Arc<Mutex<DeckInputBlender>>,

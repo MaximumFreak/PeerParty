@@ -65,11 +65,6 @@ pub fn peer_user_id(peer: PeerId) -> String {
     hex(&peer.0)
 }
 
-/// Reverses `peer_user_id` (also accepts hyphenated UUIDs).
-pub fn peer_from_user_id(raw: &str) -> Option<PeerId> {
-    crate::util::encoding::peer_from_hex(raw)
-}
-
 /// Returns `(user_id, display_name)` for the local PeerParty player.
 pub fn local_identity() -> (String, String) {
     let (peer, default_name) = if let Some(lan) = crate::net::lan() {
@@ -109,16 +104,7 @@ pub fn kernel_session_id() -> String {
     format!("pp-{short}")
 }
 
-fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
-    let nb = needle.as_bytes();
-    if nb.is_empty() {
-        return true;
-    }
-    haystack
-        .as_bytes()
-        .windows(nb.len())
-        .any(|w| w.eq_ignore_ascii_case(nb))
-}
+use crate::util::baas::contains_ascii_ci;
 
 /// Shared commerce/entitlement keyword denylist (`LEGAL.md`).
 fn is_blocked_commerce_name(name: &str) -> bool {
@@ -157,12 +143,6 @@ pub fn is_store_or_entitlement_path(path: &str) -> bool {
         .split('/')
         .filter(|s| !s.is_empty())
         .any(is_blocked_commerce_name)
-}
-
-/// Whether a requested Hydra/PROS `ServiceIdentity` name refers to an entitlement,
-/// economy, or offer service that must be reported as `ENDPOINT_STATUS_DISABLED`.
-fn is_disabled_service_name(name: &str) -> bool {
-    is_blocked_commerce_name(name)
 }
 
 /// Hostname to advertise for a given Hydra/PROS service name.
@@ -359,7 +339,7 @@ pub fn handle_authorization(method: &str, body: &[u8]) -> Vec<u8> {
         let mut resp = PbWriter::new();
         resp.write_message_always(1, &req_ctx);
         for svc in &sign_in_data.versions {
-            if !is_disabled_service_name(&svc.name) {
+            if !is_blocked_commerce_name(&svc.name) {
                 let ep = encode_endpoint_info(svc, host_for_service(&svc.name), LOCAL_PORT, 0);
                 resp.write_message(2, &ep);
             }
@@ -374,7 +354,7 @@ pub fn handle_authorization(method: &str, body: &[u8]) -> Vec<u8> {
     inner.write_message_always(1, &req_ctx);
     inner.write_message_always(2, &user_ctx);
     for svc in &sign_in_data.versions {
-        if !is_disabled_service_name(&svc.name) {
+        if !is_blocked_commerce_name(&svc.name) {
             let ep = encode_endpoint_info(svc, host_for_service(&svc.name), LOCAL_PORT, 0);
             inner.write_message(3, &ep);
         }
@@ -420,7 +400,7 @@ pub fn handle_get_configuration(body: &[u8]) -> Vec<u8> {
 
     let mut api_eps = PbWriter::new();
     for svc in &versions {
-        let disabled = is_disabled_service_name(&svc.name);
+        let disabled = is_blocked_commerce_name(&svc.name);
         let status = if disabled {
             ENDPOINT_STATUS_DISABLED
         } else {
@@ -466,12 +446,12 @@ mod tests {
         ]);
         let id = peer_user_id(p);
         assert_eq!(id, "0123456789abcdef1032547698badcfe");
-        assert_eq!(peer_from_user_id(&id), Some(p));
+        assert_eq!(crate::util::encoding::peer_from_hex(&id), Some(p));
         assert_eq!(
-            peer_from_user_id("01234567-89ab-cdef-1032-547698badcfe"),
+            crate::util::encoding::peer_from_hex("01234567-89ab-cdef-1032-547698badcfe"),
             Some(p)
         );
-        assert_eq!(peer_from_user_id("not-a-peer"), None);
+        assert_eq!(crate::util::encoding::peer_from_hex("not-a-peer"), None);
     }
 
     #[test]

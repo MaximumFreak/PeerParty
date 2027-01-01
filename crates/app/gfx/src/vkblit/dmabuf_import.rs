@@ -353,7 +353,12 @@ impl Blitter {
         let s = &set.surface;
         let (vk_fmt, _bpp, shader_mode) = raw_vk_format(s.dxgi_format, s.color_space)?;
         let plane_count = usize::from(s.plane_count);
-        if plane_count == 0 || plane_count > MAX_PLANES || set.fds.is_empty() {
+        if s.width == 0
+            || s.height == 0
+            || plane_count == 0
+            || plane_count > MAX_PLANES
+            || set.fds.is_empty()
+        {
             return None;
         }
         let gfx = self.gfx.as_ref()?;

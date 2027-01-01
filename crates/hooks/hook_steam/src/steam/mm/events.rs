@@ -170,24 +170,8 @@ pub fn on_event(ev: &Event) {
             let Some(lobby) = steam_lobby(core) else {
                 return;
             };
-            if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").is_pending_enter(lobby) {
-                let roster: Vec<PeerId> = lan
-                    .lobby(core)
-                    .map(|l| l.members.iter().map(|m| m.id).collect())
-                    .unwrap_or_default();
-                if let Some(call) = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
-                    .finish_pending_enter(lobby, lan.me(), roster.iter().copied())
-                {
-                    log!(
-                        "steam-lan JoinLobby {lobby}: initial roster ready ({} member(s)); delivering LobbyEnter",
-                        roster.len()
-                    );
-                    note_latest(lobby);
-                    leave_other_regular(lobby);
-                    enter_result(lobby, call, ENTER_SUCCESS);
-                } else {
-                    return;
-                }
+            if try_finish_pending_enter(lan, core, lobby) == Some(false) {
+                return;
             }
             data_update(lobby, lobby, true);
             // A game server the owner announced since we last looked.
@@ -197,12 +181,13 @@ pub fn on_event(ev: &Event) {
                     let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
                     let same = st.servers.get(&lobby) == Some(&v);
                     let st = &mut *st;
-                    super::bounded_insert(
+                    crate::util::baas::bounded_fifo_insert(
                         &mut st.servers,
                         &mut st.servers_order,
                         lobby,
                         v.clone(),
                         super::MAX_TRACKED_LOBBIES,
+                        false,
                     );
                     !same
                 };
@@ -243,6 +228,34 @@ pub fn on_event(ev: &Event) {
     }
 }
 
+/// Attempts to finish a pending lobby enter if the initial roster is ready.
+/// Returns `None` when not pending, `Some(true)` when finished, `Some(false)` when still waiting.
+fn try_finish_pending_enter(lan: &peerparty_core::Lan, core: &str, lobby: u64) -> Option<bool> {
+    if !crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").is_pending_enter(lobby) {
+        return None;
+    }
+    let roster: Vec<PeerId> = lan
+        .lobby(core)
+        .map(|l| l.members.iter().map(|m| m.id).collect())
+        .unwrap_or_default();
+    if let Some(call) = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").finish_pending_enter(
+        lobby,
+        lan.me(),
+        roster.iter().copied(),
+    ) {
+        log!(
+            "steam-lan JoinLobby {lobby}: initial roster ready ({} member(s)); delivering LobbyEnter",
+            roster.len()
+        );
+        note_latest(lobby);
+        leave_other_regular(lobby);
+        enter_result(lobby, call, ENTER_SUCCESS);
+        Some(true)
+    } else {
+        Some(false)
+    }
+}
+
 fn on_member_status(lan: &peerparty_core::Lan, core: &str, member: &PeerId, status: &MemberStatus) {
     let Some(lobby) = steam_lobby(core) else {
         return;
@@ -251,23 +264,8 @@ fn on_member_status(lan: &peerparty_core::Lan, core: &str, member: &PeerId, stat
     let owner = lan.lobby(core).map_or(who, |l| steam_id(l.owner));
     match status {
         MemberStatus::Joined => {
-            if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").is_pending_enter(lobby) {
-                let roster: Vec<PeerId> = lan
-                    .lobby(core)
-                    .map(|l| l.members.iter().map(|m| m.id).collect())
-                    .unwrap_or_default();
-                if let Some(call) = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
-                    .finish_pending_enter(lobby, lan.me(), roster.iter().copied())
-                {
-                    log!(
-                        "steam-lan JoinLobby {lobby}: initial roster ready ({} member(s)); delivering LobbyEnter",
-                        roster.len()
-                    );
-                    note_latest(lobby);
-                    leave_other_regular(lobby);
-                    enter_result(lobby, call, ENTER_SUCCESS);
-                    return;
-                }
+            if try_finish_pending_enter(lan, core, lobby) == Some(true) {
+                return;
             }
             if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").on_member_joined(
                 lobby,

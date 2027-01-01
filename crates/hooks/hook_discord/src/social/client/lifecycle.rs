@@ -215,15 +215,10 @@ ffi_fn! {
         cb: LogCb,
         free: Discord_FreeFn,
         ud: *mut c_void,
-        _min_severity: i32,
+        min_severity: i32,
     ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        if let Some(state) = client_state(client) {
-            let mut st = lock_social(&state, "discord.social.log");
-            if st.on_log.len() < MAX_LOG_CALLBACKS {
-                st.on_log.push(boxed);
-            }
-        }
+        // SAFETY: Forwarding identical ABI arguments to `Discord_Client_AddLogCallback`.
+        unsafe { Discord_Client_AddLogCallback(client, cb, free, ud, min_severity) };
     }
 }
 

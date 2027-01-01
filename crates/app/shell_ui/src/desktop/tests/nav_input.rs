@@ -182,7 +182,7 @@ fn pad_mode_ignores_startup_pointer_and_jitter_but_exits_on_deliberate_move() {
         noop_backend(),
     );
     shell.desktop_mut().nav.pad_mode = true;
-    widgets::set_nav_mode(true);
+    widgets::set_nav_mode(&ctx, true);
 
     let feed = |shell: &mut IdleShellUi, focused: bool, events: Vec<egui::Event>| {
         let mut raw = egui::RawInput {
@@ -250,7 +250,7 @@ fn pad_mode_ignores_startup_pointer_and_jitter_but_exits_on_deliberate_move() {
 
     // Re-entering pad_mode and clicking immediately exits pad_mode.
     shell.desktop_mut().nav.pad_mode = true;
-    widgets::set_nav_mode(true);
+    widgets::set_nav_mode(&ctx, true);
     feed(
         &mut shell,
         true,
@@ -268,7 +268,7 @@ fn pad_mode_ignores_startup_pointer_and_jitter_but_exits_on_deliberate_move() {
 
     // Touch events also exit pad_mode cleanly.
     shell.desktop_mut().nav.pad_mode = true;
-    widgets::set_nav_mode(true);
+    widgets::set_nav_mode(&ctx, true);
     feed(
         &mut shell,
         true,
@@ -396,7 +396,7 @@ fn pad_mode_text_fields_do_not_trap_dpad_or_auto_open_osk() {
         app.steamos.on_steamos = true;
         app.nav.pad_mode = true;
     }
-    widgets::set_nav_mode(true);
+    widgets::set_nav_mode(&ctx, true);
     widgets::set_pad_mode(&ctx, true);
 
     let mut p2 = "deck (2)".to_string();
@@ -488,7 +488,7 @@ fn pad_mode_text_fields_do_not_trap_dpad_or_auto_open_osk() {
 #[test]
 fn dpad_navigation_scrolls_offscreen_buttons_into_view() {
     let ctx = egui::Context::default();
-    widgets::set_nav_mode(true);
+    widgets::set_nav_mode(&ctx, true);
     widgets::set_pad_mode(&ctx, true);
     widgets::reset_focus_scroll(&ctx);
 
@@ -502,7 +502,7 @@ fn dpad_navigation_scrolls_offscreen_buttons_into_view() {
     let mut time = 0.0;
 
     let mut step = |events: Vec<egui::Event>, focus_first: bool| -> (Vec<egui::Id>, f32) {
-        widgets::set_nav_mode(true);
+        widgets::set_nav_mode(&ctx, true);
         time += 0.05;
         let mut raw = base_raw.clone();
         raw.time = Some(time);

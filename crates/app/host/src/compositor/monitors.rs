@@ -1,4 +1,8 @@
-use super::*;
+use peerparty_protocol::session::LayoutPreset;
+use peerparty_rt::display::{MonitorBounds, MonitorInfo};
+
+use super::surface::{CompositorOutput, OutputOpenConfig};
+use super::types::CompositorWindow;
 
 impl CompositorWindow {
     /// Seeds stable connector/device names and refresh rates for the currently tracked
@@ -332,22 +336,7 @@ impl CompositorWindow {
                 }
             }
             if rescued && zero_sources.len() > 1 {
-                let on_zero: Vec<usize> = slots
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, s)| (s.monitor == 0).then_some(i))
-                    .collect();
-                let preset = match on_zero.len() {
-                    0 | 1 => LayoutPreset::Single,
-                    2 => LayoutPreset::Horizontal,
-                    _ => LayoutPreset::Grid2x2,
-                };
-                let tiled = preset.to_slots_for(on_zero.len(), 1);
-                for (idx, tile) in on_zero.into_iter().zip(tiled) {
-                    if let Some(slot) = slots.get_mut(idx) {
-                        slot.rect = tile.rect;
-                    }
-                }
+                Self::retile_zero_monitor_slots(slots, false);
             }
         }
         let remap_mon = |m: usize| remap.get(m).copied().flatten().filter(|&nm| nm < new_len);
@@ -367,15 +356,7 @@ impl CompositorWindow {
             self.stage_host_monitor = None;
             self.stage_monitor = None;
             if let Some(prev_hm) = prev_stage_host {
-                let clear_count = self.cached_panes.len().max(self.count);
-                if let Some(w) = self.outputs.get_mut(prev_hm).and_then(Option::as_mut) {
-                    w.clear_stage_preview_frames(clear_count);
-                }
-                for owner in &mut self.pane_owner {
-                    if *owner == Some(prev_hm) {
-                        *owner = None;
-                    }
-                }
+                self.clear_stage_preview_host(prev_hm);
             }
         }
         // Reposition Monitor 0 if its bounds changed (clearing stale overlay/stage/cursor
@@ -536,6 +517,43 @@ impl CompositorWindow {
         true
     }
 
+    fn clear_stage_preview_host(&mut self, prev_hm: usize) {
+        let clear_count = self.cached_panes.len().max(self.count);
+        if let Some(w) = self.outputs.get_mut(prev_hm).and_then(Option::as_mut) {
+            w.clear_stage_preview_frames(clear_count);
+        }
+        for owner in &mut self.pane_owner {
+            if *owner == Some(prev_hm) {
+                *owner = None;
+            }
+        }
+    }
+
+    fn retile_zero_monitor_slots(
+        slots: &mut [peerparty_protocol::session::PaneSlot],
+        copy_z: bool,
+    ) {
+        let on_zero: Vec<usize> = slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| (s.monitor == 0).then_some(i))
+            .collect();
+        let preset = match on_zero.len() {
+            0 | 1 => LayoutPreset::Single,
+            2 => LayoutPreset::Horizontal,
+            _ => LayoutPreset::Grid2x2,
+        };
+        let tiled = preset.to_slots_for(on_zero.len(), 1);
+        for (idx, tile) in on_zero.into_iter().zip(tiled) {
+            if let Some(slot) = slots.get_mut(idx) {
+                slot.rect = tile.rect;
+                if copy_z {
+                    slot.z = tile.z;
+                }
+            }
+        }
+    }
+
     /// Removes the virtual Companion Screen display and rescues any panes hosted on it
     /// cleanly back onto Monitor 0 with automatic re-tiling.
     pub fn detach_companion_monitor(&mut self) -> bool {
@@ -543,20 +561,13 @@ impl CompositorWindow {
             return false;
         };
         // If a physical monitor was showing a Live Stage preview of the Companion display,
-        // clear its preview frames and reset `pane_owner` BEFORE removing `cm` so `sync_instances`
-        // cleanly re-attaches all live surfaces on that host monitor instead of leaving it black.
-        if self.stage_monitor == Some(cm) {
+        // or if the Companion display itself was recorded as `stage_host_monitor`, clear
+        // both fields and reset `pane_owner` BEFORE removing `cm` so neither side is left
+        // dangling or black.
+        if self.stage_monitor == Some(cm) || self.stage_host_monitor == Some(cm) {
             self.stage_monitor = None;
             if let Some(prev_hm) = self.stage_host_monitor.take() {
-                let clear_count = self.cached_panes.len().max(self.count);
-                if let Some(w) = self.outputs.get_mut(prev_hm).and_then(Option::as_mut) {
-                    w.clear_stage_preview_frames(clear_count);
-                }
-                for owner in &mut self.pane_owner {
-                    if *owner == Some(prev_hm) {
-                        *owner = None;
-                    }
-                }
+                self.clear_stage_preview_host(prev_hm);
             }
         }
         if cm < self.monitors.len() {
@@ -610,27 +621,46 @@ impl CompositorWindow {
                 }
             }
             if rescued {
-                let on_zero: Vec<usize> = slots
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, s)| (s.monitor == 0).then_some(i))
-                    .collect();
-                let preset = match on_zero.len() {
-                    0 | 1 => LayoutPreset::Single,
-                    2 => LayoutPreset::Horizontal,
-                    _ => LayoutPreset::Grid2x2,
-                };
-                let tiled = preset.to_slots_for(on_zero.len(), 1);
-                for (idx, tile) in on_zero.into_iter().zip(tiled) {
-                    if let Some(slot) = slots.get_mut(idx) {
-                        slot.rect = tile.rect;
-                        slot.z = tile.z;
-                    }
-                }
+                Self::retile_zero_monitor_slots(slots, true);
             }
         }
         self.recompute();
         self.sync_outputs();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detach_companion_clears_stage_monitor_when_host_is_companion() {
+        let mon0 = MonitorBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            dpi: 96,
+        };
+        let mut c = CompositorWindow::new(LayoutPreset::Horizontal, mon0, 2);
+        let cm = c.attach_companion_monitor(
+            MonitorBounds {
+                x: 16_384,
+                y: 0,
+                width: 1280,
+                height: 720,
+                dpi: 96,
+            },
+            60,
+        );
+        c.stage_host_monitor = Some(cm);
+        c.stage_monitor = Some(0);
+        assert!(c.detach_companion_monitor());
+        assert_eq!(c.stage_host_monitor, None);
+        assert_eq!(
+            c.stage_monitor, None,
+            "stage_monitor must not stay dangling when stage_host_monitor is detached"
+        );
     }
 }

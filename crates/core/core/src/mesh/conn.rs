@@ -19,10 +19,6 @@ use crate::wire::{MAX_FRAME, Msg};
 /// of its memory. Both sides of a public session are public to each other, so a sender
 /// drops a frame this big instead of having its connection cut.
 pub(crate) const PUBLIC_FRAME_MAX: usize = 2 << 20;
-/// Bytes queued for one peer that hasn't taken them yet. A peer that stops reading (a
-/// hung game, a broken path) is cut at this point instead of growing our memory without
-/// end: it reconnects and starts again. Four of the largest frames.
-pub(crate) const SEND_QUEUE_MAX: usize = 4 * MAX_FRAME;
 /// How long a connection that lost a tie-break (see `Conn::retire`) gets to deliver what
 /// was already queued on it before it is cut.
 const RETIRE_GRACE: Duration = Duration::from_secs(10);
@@ -56,6 +52,8 @@ pub struct Conn {
     pub addr: SocketAddr,
     /// The peer's identity key, which its id is the hash of (proved in the handshake).
     pub key: [u8; 32],
+    /// The game key the peer advertised (and proved) in its Hello.
+    pub game: String,
     /// The numbers the two sides made up for this connection's handshake: (ours,
     /// theirs). They name this one connection to the peer (see `lan::relay`).
     pub nonces: ([u8; 16], [u8; 16]),
@@ -142,6 +140,12 @@ impl Conn {
         }
     }
 
+    /// Outbound send queue cap for this connection: four of its maximum frames
+    /// (`64 MiB` for friends/LAN, `8 MiB` for public strangers).
+    pub(crate) fn send_queue_max(&self) -> usize {
+        4 * self.frame_max()
+    }
+
     /// Queues a message. Never blocks; a dead connection drops it. False only when it was
     /// dropped as too big for this connection (the peer would never get it, connected or
     /// not).
@@ -212,7 +216,7 @@ impl Conn {
             return;
         };
         let len = frame.len();
-        if self.queued.fetch_add(len, Ordering::Relaxed) + len > SEND_QUEUE_MAX {
+        if self.queued.fetch_add(len, Ordering::Relaxed) + len > self.send_queue_max() {
             self.queued.fetch_sub(len, Ordering::Relaxed);
             drop(guard);
             if !self.overflowed.swap(true, Ordering::Relaxed) {
@@ -355,6 +359,7 @@ impl Conn {
             initiator: local,
             addr,
             key: [0; 32],
+            game: String::new(),
             nonces: ([0; 16], [0; 16]),
             tx: Mutex::new(Some(tx)),
             stream: TransportHandle::Tcp(stream),

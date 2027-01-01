@@ -26,8 +26,27 @@ pub(super) fn default_gateway(route: &str) -> Option<Ipv4Addr> {
     let mut best: Option<(u32, Ipv4Addr)> = None;
     // Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT
     for line in route.lines().skip(1) {
-        let f: Vec<&str> = line.split_whitespace().collect();
-        let [_, dest_s, gw_s, flags_s, _, _, metric_s, mask_s, ..] = f.as_slice() else {
+        let mut f = line.split_whitespace();
+        let (
+            Some(_),
+            Some(dest_s),
+            Some(gw_s),
+            Some(flags_s),
+            Some(_),
+            Some(_),
+            Some(metric_s),
+            Some(mask_s),
+        ) = (
+            f.next(),
+            f.next(),
+            f.next(),
+            f.next(),
+            f.next(),
+            f.next(),
+            f.next(),
+            f.next(),
+        )
+        else {
             continue;
         };
         let (Some(dest), Some(gw), Ok(flags), Ok(metric), Some(mask)) = (
@@ -56,13 +75,19 @@ pub(super) fn sockets(table: &str, listening: bool) -> Vec<(SocketAddr, u64)> {
     let mut out = Vec::new();
     // sl local_address rem_address st tx_queue:rx_queue tr:tm->when retrnsmt uid timeout inode
     for line in table.lines().skip(1) {
-        let f: Vec<&str> = line.split_whitespace().collect();
-        let [_, local_s, _, st_s, _, _, _, _, _, inode_s, ..] = f.as_slice() else {
+        let mut f = line.split_whitespace();
+        let Some(local_s) = f.nth(1) else {
             continue;
         };
-        if listening && *st_s != TCP_LISTEN {
+        let Some(st_s) = f.nth(1) else {
+            continue;
+        };
+        if listening && st_s != TCP_LISTEN {
             continue;
         }
+        let Some(inode_s) = f.nth(5) else {
+            continue;
+        };
         let Some((ip, port)) = local_s.split_once(':') else {
             continue;
         };

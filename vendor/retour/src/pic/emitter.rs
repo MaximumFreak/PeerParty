@@ -30,6 +30,26 @@ impl CodeEmitter {
     result
   }
 
+  /// Generates code for use at the specified address, propagating thunk errors.
+  pub fn try_emit(&self, base: *const ()) -> crate::error::Result<Vec<u8>> {
+    let mut result = Vec::with_capacity(self.len());
+    let mut base = base as usize;
+
+    for thunk in &self.thunks {
+      // Retrieve the code for the segment
+      let code = thunk.try_generate(base)?;
+      if code.len() != thunk.len() {
+        return Err(crate::error::Error::UnsupportedInstruction);
+      }
+
+      // Advance the current EIP address
+      base += thunk.len();
+      result.extend(code);
+    }
+
+    Ok(result)
+  }
+
   /// Adds a position-independant code segment.
   pub fn add_thunk(&mut self, thunk: Box<dyn Thunkable>) {
     self.thunks.push(thunk);

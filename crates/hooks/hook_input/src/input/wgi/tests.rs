@@ -64,7 +64,8 @@ fn first(class: &str, iid: &[u8; 16]) -> Option<usize> {
     }
     // SAFETY: `s` is a valid WinRT statics interface returned by `RoGetActivationFactory`.
     let c = unsafe { first_of(s, 10) };
-    release(s);
+    // SAFETY: `s` is a live WinRT statics object returned by `RoGetActivationFactory`.
+    unsafe { release(s) };
     c
 }
 
@@ -118,7 +119,8 @@ fn hooks_sit_where_the_metadata_says() {
     // SAFETY: `pad` is live and `&mut v` is a valid writable `Vibration` out-pointer.
     assert!(unsafe { get(pad, &mut v) } >= 0);
     assert_eq!(v.left, 0.0);
-    release(pad);
+    // SAFETY: `pad` is a live `IGamepad` returned by `first`.
+    unsafe { release(pad) };
     if let Some(nav) = first(
         "Windows.Gaming.Input.UINavigationController",
         &IID_NAV_STATICS,
@@ -129,7 +131,8 @@ fn hooks_sit_where_the_metadata_says() {
         let mut r = [0u8; 16];
         // SAFETY: `nav` is live and `r` is a valid 16-byte writable reading buffer.
         assert!(unsafe { read(nav, r.as_mut_ptr()) } >= 0);
-        release(nav);
+        // SAFETY: `nav` is a live `IUINavigationController` returned by `first`.
+        unsafe { release(nav) };
     }
 }
 

@@ -198,6 +198,7 @@ pub(super) unsafe fn add_ref(obj: usize) {
 pub(super) fn identity(obj: usize) -> Option<usize> {
     // SAFETY: Caller passes a live GameInput COM object pointer.
     let u = unsafe { query(obj, &IID_UNKNOWN) }?;
-    release(u);
+    // SAFETY: `u` is a live `IUnknown` returned by `query`.
+    unsafe { release(u) };
     Some(u)
 }

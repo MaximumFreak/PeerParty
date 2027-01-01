@@ -89,3 +89,68 @@ fn concurrent_pace_seq_increments_are_atomic() {
         assert_eq!(hdr.pace_seq(), 2);
     });
 }
+
+#[test]
+fn pick_ready_never_reuses_in_flight_or_newest_completed_slot() {
+    loom::model(|| {
+        let hdr = Arc::new(RingHeader::new_for_loom());
+        let generation = 1u32;
+
+        // Slot 0 completed (ready=1), slot 1 still in flight (ready=2).
+        let _ = hdr.publish(generation, 0, 1);
+        let _ = hdr.publish(generation, 1, 2);
+
+        let h_comp = Arc::clone(&hdr);
+        let compositor =
+            thread::spawn(move || h_comp.take_ready(generation, |r| r <= 1).map(|p| p.slot));
+
+        let h_hook = Arc::clone(&hdr);
+        let hook =
+            thread::spawn(move || h_hook.pick_ready(generation, |_| true, |r| r <= 1, |_| false));
+
+        let sampled = compositor.join().unwrap_or(None);
+        let picked = hook.join().unwrap_or(None);
+
+        if let Some(p) = picked {
+            assert_ne!(p, 0, "must protect newest completed slot 0");
+            assert_ne!(p, 1, "must protect in-flight slot 1");
+            assert!(p < SLOTS);
+        }
+        if let (Some(s), Some(p)) = (sampled, picked) {
+            assert_ne!(s, p, "pick_ready must never return the sampled slot");
+        }
+    });
+}
+
+#[test]
+fn pick_ready_respects_taken_slot_and_preserves_reading_invariant() {
+    loom::model(|| {
+        let hdr = Arc::new(RingHeader::new_for_loom());
+        let generation = 2u32;
+
+        let _ = hdr.publish(generation, 0, 0);
+
+        let h_comp = Arc::clone(&hdr);
+        let compositor = thread::spawn(move || {
+            let first = h_comp.take_ready(generation, |_| true);
+            h_comp.release(generation, 0, 1);
+            first.map(|p| p.slot)
+        });
+
+        let h_hook = Arc::clone(&hdr);
+        let hook = thread::spawn(move || {
+            h_hook.pick_ready(generation, |rel| rel >= 1, |_| true, |s| s == 1)
+        });
+
+        let sampled = compositor.join().unwrap_or(None);
+        let picked = hook.join().unwrap_or(None);
+
+        if let Some(p) = picked {
+            assert_ne!(p, 1, "pick_ready must not select a taken slot");
+            assert_ne!(p, 0, "pick_ready must not select the newest published slot");
+        }
+        if let (Some(s), Some(p)) = (sampled, picked) {
+            assert_ne!(s, p);
+        }
+    });
+}

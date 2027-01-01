@@ -268,11 +268,14 @@ impl Inner {
             _ => {}
         }
         if p.phase.is_resuming() || (p.draining && !draining) {
-            if p.early.len() >= MOVE_HOLD_MAX || p.early_bytes > MOVE_HOLD_BYTES {
+            let next_bytes = p.early_bytes.saturating_add(weight(msg));
+            if p.early.len() >= MOVE_HOLD_MAX || next_bytes > MOVE_HOLD_BYTES {
                 // Never seen: its Session is the first thing it sends.
-                p.conn.close();
+                // Close only the overflowing connection; leaves `p.conn` open unless
+                // `conn` is `p.conn`.
+                conn.close();
             } else {
-                p.early_bytes = p.early_bytes.saturating_add(weight(msg));
+                p.early_bytes = next_bytes;
                 p.early.push_back((conn.clone(), msg.clone()));
             }
             return false;
@@ -671,6 +674,13 @@ impl Sink for Inner {
 
     fn upgradable(&self, peer: PeerId) -> bool {
         Sink::conn(self, peer).is_some_and(|c| self.tunnel(&c).is_some())
+    }
+
+    fn is_room_addr(&self, addr: SocketAddr) -> bool {
+        addr.ip().is_loopback()
+            && self.tunnels.lock().get(&addr).is_some_and(|e| {
+                e.relayed == Some(Trust::Room) || (!e.tunnel.public && e.relayed.is_none())
+            })
     }
 
     fn conn(&self, peer: PeerId) -> Option<Arc<Conn>> {

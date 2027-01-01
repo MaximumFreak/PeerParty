@@ -10,9 +10,12 @@ impl Server {
         reliable: bool,
         now: i64,
     ) {
-        let (gk, me) = {
-            let c = &self.conns[&id];
-            (c.game.clone(), if c.left { 0 } else { c.actor })
+        let Some((gk, me)) = self
+            .conns
+            .get(&id)
+            .map(|c| (c.game.clone(), if c.left { 0 } else { c.actor }))
+        else {
+            return;
         };
         let Some(gk) = gk.filter(|_| me != 0) else {
             return;
@@ -240,8 +243,9 @@ impl Server {
             let unique = || {
                 let mut id = [0u8; 8];
                 let bytes = random_bytes(id.len());
-                let n = bytes.len().min(id.len());
-                id[..n].copy_from_slice(&bytes[..n]);
+                for (dst, src) in id.iter_mut().zip(bytes.iter()) {
+                    *dst = *src;
+                }
                 id[7] |= 1;
                 id
             };
@@ -295,6 +299,25 @@ struct EventCacheArgs<'a> {
     data: &'a Option<Value>,
 }
 
+fn push_cached(g: &mut Game, args: &EventCacheArgs<'_>, total_bytes: usize) {
+    let weight = args.data.as_ref().map_or(0, Value::weight);
+    if g.cache.len() < CACHE_EVENTS && total_bytes.saturating_add(weight) <= CACHE_BYTES {
+        let slice = param(args.params, key::CACHE_SLICE_INDEX)
+            .and_then(Value::as_i32)
+            .unwrap_or(g.cache_slice);
+        g.cache.push(Cached {
+            code: args.code,
+            sender: if args.cache_op == 5 { 0 } else { args.me },
+            data: args.data.clone(),
+            weight,
+            channel: args.channel,
+            reliable: true,
+            slice,
+            group: args.group,
+        });
+    }
+}
+
 /// Applies Photon event-cache operations. Returns `true` when the caller should skip broadcast.
 fn apply_event_cache(g: &mut Game, args: EventCacheArgs<'_>) -> bool {
     let EventCacheArgs {
@@ -313,14 +336,14 @@ fn apply_event_cache(g: &mut Game, args: EventCacheArgs<'_>) -> bool {
             // Legacy PUN Classic MergeCache: merge into existing (code, sender == me)
             // entry if present (merging Hashtables when both are Hashtables), else add.
             let total_bytes: usize = g.cache.iter().map(|e| e.weight).sum();
-            if let Some(pos) = g
+            if let Some(entry) = g
                 .cache
-                .iter()
-                .position(|e| e.code == code && e.sender == me && e.group == group)
+                .iter_mut()
+                .find(|e| e.code == code && e.sender == me && e.group == group)
             {
                 let delete_null = g.flags & flag::DELETE_NULL_PROPS != 0;
-                let old_weight = g.cache[pos].weight;
-                let merged = match (&g.cache[pos].data, data) {
+                let old_weight = entry.weight;
+                let merged = match (&entry.data, data) {
                     (Some(Value::Hashtable(existing)), Some(Value::Hashtable(incoming))) => {
                         let mut table = existing.clone();
                         for (k, v) in incoming {
@@ -340,59 +363,21 @@ fn apply_event_cache(g: &mut Game, args: EventCacheArgs<'_>) -> bool {
                     .saturating_add(new_weight)
                     <= CACHE_BYTES
                 {
-                    let entry = &mut g.cache[pos];
                     entry.data = merged;
                     entry.weight = new_weight;
                     entry.channel = channel;
                     entry.reliable = true;
                 }
             } else {
-                let weight = data.as_ref().map_or(0, Value::weight);
-                if g.cache.len() < CACHE_EVENTS && total_bytes.saturating_add(weight) <= CACHE_BYTES
-                {
-                    let slice = param(params, key::CACHE_SLICE_INDEX)
-                        .and_then(Value::as_i32)
-                        .unwrap_or(g.cache_slice);
-                    g.cache.push(Cached {
-                        code,
-                        sender: me,
-                        data: data.clone(),
-                        weight,
-                        channel,
-                        reliable: true,
-                        slice,
-                        group,
-                    });
-                }
+                push_cached(g, &args, total_bytes);
             }
         }
         2 if targets.is_none() && receivers != 2 => {
             // Legacy PUN Classic ReplaceCache: replace all (code, sender == me, group) entries.
             g.cache
                 .retain(|e| !(e.code == code && e.sender == me && e.group == group));
-            let weight = data.as_ref().map_or(0, Value::weight);
-            if g.cache.len() < CACHE_EVENTS
-                && g.cache
-                    .iter()
-                    .map(|e| e.weight)
-                    .sum::<usize>()
-                    .saturating_add(weight)
-                    <= CACHE_BYTES
-            {
-                let slice = param(params, key::CACHE_SLICE_INDEX)
-                    .and_then(Value::as_i32)
-                    .unwrap_or(g.cache_slice);
-                g.cache.push(Cached {
-                    code,
-                    sender: me,
-                    data: data.clone(),
-                    weight,
-                    channel,
-                    reliable: true,
-                    slice,
-                    group,
-                });
-            }
+            let total_bytes: usize = g.cache.iter().map(|e| e.weight).sum();
+            push_cached(g, &args, total_bytes);
         }
         3 => {
             // Legacy PUN Classic RemoveCache: remove cached events by (code, sender == me, group);
@@ -454,29 +439,8 @@ fn apply_event_cache(g: &mut Game, args: EventCacheArgs<'_>) -> bool {
         4 | 5 if targets.is_none() && receivers != 2 => {
             // Past the limits the event still goes to who is here, and isn't kept
             // for who comes later.
-            let weight = data.as_ref().map_or(0, Value::weight);
-            if g.cache.len() < CACHE_EVENTS
-                && g.cache
-                    .iter()
-                    .map(|e| e.weight)
-                    .sum::<usize>()
-                    .saturating_add(weight)
-                    <= CACHE_BYTES
-            {
-                let slice = param(params, key::CACHE_SLICE_INDEX)
-                    .and_then(Value::as_i32)
-                    .unwrap_or(g.cache_slice);
-                g.cache.push(Cached {
-                    code,
-                    sender: if cache_op == 5 { 0 } else { me },
-                    data: data.clone(),
-                    weight,
-                    channel,
-                    reliable: true,
-                    slice,
-                    group,
-                });
-            }
+            let total_bytes: usize = g.cache.iter().map(|e| e.weight).sum();
+            push_cached(g, &args, total_bytes);
         }
         _ => {}
     }

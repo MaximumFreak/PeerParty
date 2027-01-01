@@ -537,25 +537,31 @@ ffi_fn! {
                     );
                     return;
                 }
-                st = lock_sdk(&core.state, "discord.lobby");
-            } else {
-                existing.connected = true;
-                let me = my_user_id();
-                if !existing.members.contains(&me) {
-                    existing.members.push(me);
-                    existing.member_names.insert(me, my_username());
-                    existing.member_metadata.entry(me).or_default();
-                }
-                let c_lobby = existing.to_c();
-                st.push_cb(move || {
+                lock_sdk(&core.state, "discord.lobby").push_cb(move || {
                     if let Some(f) = callback {
-                        let mut out = c_lobby;
-                        // SAFETY: Callback pointer and `data` come from the game; `out` is live.
-                        unsafe { f(data as *mut c_void, DISCORD_RESULT_OK, &mut out) };
+                        let mut l = DiscordLobby::default();
+                        // SAFETY: Callback pointer and `data` come from the game; `l` is live.
+                        unsafe { f(data as *mut c_void, DISCORD_RESULT_NOT_FOUND, &mut l) };
                     }
                 });
                 return;
             }
+            existing.connected = true;
+            let me = my_user_id();
+            if !existing.members.contains(&me) {
+                existing.members.push(me);
+                existing.member_names.insert(me, my_username());
+                existing.member_metadata.entry(me).or_default();
+            }
+            let c_lobby = existing.to_c();
+            st.push_cb(move || {
+                if let Some(f) = callback {
+                    let mut out = c_lobby;
+                    // SAFETY: Callback pointer and `data` come from the game; `out` is live.
+                    unsafe { f(data as *mut c_void, DISCORD_RESULT_OK, &mut out) };
+                }
+            });
+            return;
         }
 
         // Not yet known locally: ask LAN to join by id.

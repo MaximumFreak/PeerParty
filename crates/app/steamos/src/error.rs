@@ -19,17 +19,6 @@ pub enum SteamosError {
         #[source]
         source: std::io::Error,
     },
-    /// Failed copying a binary or asset from `src` to `dst`.
-    #[error("copy {src} -> {dst}: {source}")]
-    Copy {
-        /// Source file path.
-        src: String,
-        /// Destination file path.
-        dst: String,
-        /// Underlying OS I/O error.
-        #[source]
-        source: std::io::Error,
-    },
     /// Failed atomically renaming a staged file into `path`.
     #[error("install {path}: {source}")]
     Install {

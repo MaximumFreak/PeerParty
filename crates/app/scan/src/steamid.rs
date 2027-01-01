@@ -126,7 +126,7 @@ fn library(exe: &Path) -> Option<String> {
                 .and_then(Path::file_name)
                 .is_some_and(|n| n.eq_ignore_ascii_case("steamapps"))
     })?;
-    let dir = install.file_name()?.to_string_lossy().to_string();
+    let dir = install.file_name()?.to_string_lossy();
     manifests(install.parent()?.parent()?)
         .iter()
         .find(|text| acf_value(text, "installdir").is_some_and(|d| d.eq_ignore_ascii_case(&dir)))
@@ -135,7 +135,9 @@ fn library(exe: &Path) -> Option<String> {
 
 /// A `steam_appid.txt` in `dir` that holds an id.
 fn txt(dir: &Path) -> Option<String> {
-    let text = fs::read_to_string(dir.join("steam_appid.txt")).ok()?;
+    let text =
+        crate::read_to_string_bounded(&dir.join("steam_appid.txt"), crate::MAX_APPID_FILE_BYTES)
+            .ok()?;
     let id = text.trim_start_matches('\u{feff}').trim();
     (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_string())
 }
@@ -158,6 +160,7 @@ fn any_library(exe: &Path) -> Option<String> {
 }
 
 /// Case-insensitive ASCII prefix match on raw encoded filename bytes.
+#[cfg(test)]
 fn starts_ci(name: &[u8], prefix: &[u8]) -> bool {
     name.get(..prefix.len())
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
@@ -175,6 +178,7 @@ fn is_steam_api_dll(name: &[u8]) -> bool {
     name.eq_ignore_ascii_case(b"steam_api.dll") || name.eq_ignore_ascii_case(b"steam_api64.dll")
 }
 
+#[cfg(test)]
 fn is_manifest_name(name: &[u8]) -> bool {
     starts_ci(name, b"appmanifest_") && ends_ci(name, b".acf")
 }
@@ -185,11 +189,8 @@ fn manifests(steamapps: &Path) -> Vec<String> {
         return Vec::new();
     };
     dir.flatten()
-        .filter(|e| {
-            let name = e.file_name();
-            is_manifest_name(name.as_encoded_bytes())
-        })
-        .filter_map(|e| fs::read_to_string(e.path()).ok())
+        .filter(|e| crate::scan::is_appmanifest_acf(&e.file_name()))
+        .filter_map(|e| crate::read_to_string_bounded(&e.path(), crate::MAX_SCAN_FILE_BYTES).ok())
         .collect()
 }
 

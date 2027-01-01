@@ -32,7 +32,7 @@
 use peerparty_core::sync::{RwLock, traced};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use crate::log;
 use crate::sys::vtable::vmethod;
@@ -100,7 +100,7 @@ pub fn set(own: u64, steam: u64) {
 fn pair() -> Option<(u64, u64)> {
     let mut own = STATE.own.load(Ordering::Acquire);
     if own == 0 {
-        crate::steam::lan::sync_own_id();
+        crate::steam::abi::sync_own_id();
         own = STATE.own.load(Ordering::Acquire);
     }
     (own != 0).then(|| (own, STATE.steam.load(Ordering::Acquire)))
@@ -137,9 +137,9 @@ pub fn rewrite(data: &mut [u8]) -> usize {
     let (from, to) = (steam.to_le_bytes(), own.to_le_bytes());
     let mut n = 0;
     let mut i = 0;
-    while i + 8 <= data.len() {
-        if data[i..i + 8] == from {
-            data[i..i + 8].copy_from_slice(&to);
+    while let Some(chunk) = data.get_mut(i..i + 8) {
+        if chunk == from {
+            chunk.copy_from_slice(&to);
             n += 1;
             i += 8;
         } else {
@@ -186,7 +186,7 @@ const MAX_SLOTS: usize = 256;
 fn wrap_wanted() -> bool {
     crate::net::enabled()
         && !crate::net::skip("steamown")
-        && (crate::steam::lan::own_id_on()
+        && (crate::steam::abi::own_id_on()
             || crate::window::session_slot().is_some_and(|s| s != 0)
             || crate::net::lan().is_some_and(|l| l.slot() != 0 && !l.server())
             || std::env::var_os(peerparty_protocol::env::MULTI_INSTANCE).is_some())
@@ -218,9 +218,12 @@ pub unsafe fn wrap(obj: usize) {
             }
         }
     };
-    if writable(obj, W) {
-        // SAFETY: `writable(obj, W)` verified the vtable pointer word is writable.
-        unsafe { *(obj as *mut usize) = copy };
+    if writable(obj, W) && obj.is_multiple_of(align_of::<AtomicUsize>()) {
+        // SAFETY: `obj` is non-null, `writable(obj, W)` verified the vtable pointer word is
+        // writable, and `obj` is aligned for `AtomicUsize`. Using `compare_exchange` against
+        // the `vtable` we observed ensures we do not clobber a concurrent swap.
+        let slot = unsafe { &*(obj as *const AtomicUsize) };
+        let _ = slot.compare_exchange(vtable, copy, Ordering::AcqRel, Ordering::Acquire);
     }
 }
 
@@ -259,8 +262,12 @@ fn copy_vtable(vtable: usize) -> Option<usize> {
     }
     // MSVC puts the two Run overloads in reverse declaration order: the call result's
     // first, then the callback's (steam.rs `deliver_registered`).
-    v[2] = run_result as *const () as usize;
-    v[3] = run as *const () as usize;
+    if let Some(s0) = v.get_mut(2) {
+        *s0 = run_result as *const () as usize;
+    }
+    if let Some(s1) = v.get_mut(3) {
+        *s1 = run as *const () as usize;
+    }
     let leaked: &'static mut [usize] = Box::leak(v.into_boxed_slice());
     Some(leaked.as_ptr() as usize + 2 * W)
 }
@@ -296,7 +303,7 @@ pub unsafe fn original_vtable(obj: usize) -> usize {
 unsafe fn param_size(this: usize, vtable: usize) -> usize {
     // SAFETY: `vtable` is a valid `CCallbackBase` vtable with slot 2 readable.
     let f = unsafe { *((vtable + 2 * W) as *const usize) };
-    crate::steam::obj::call_vmethod!(f, this, fn() -> i32).max(0) as usize
+    crate::steam::abi::call_vmethod!(f, this, fn() -> i32).max(0) as usize
 }
 
 vmethod! {
@@ -310,7 +317,7 @@ vmethod! {
         }
         // SAFETY: `vtable` is the original `CCallbackBase` vtable with slot 1 readable.
         let f = unsafe { *((vtable + W) as *const usize) };
-        crate::steam::obj::call_vmethod!(f, this, fn(*mut u8), param);
+        crate::steam::abi::call_vmethod!(f, this, fn(*mut u8), param);
     }
 }
 
@@ -325,7 +332,7 @@ vmethod! {
         }
         // SAFETY: `vtable` is the original `CCallbackBase` vtable with slot 0 readable.
         let f = unsafe { *(vtable as *const usize) };
-        crate::steam::obj::call_vmethod!(f, this, fn(*mut u8, bool, u64), param, failed, call);
+        crate::steam::abi::call_vmethod!(f, this, fn(*mut u8, bool, u64), param, failed, call);
     }
 }
 

@@ -147,8 +147,8 @@ fn handle_room_data(
             }
         }
         wire::PEER_USER_DATA => {
-            let tail = &bytes[1..];
-            let payload = &tail[..tail.len().min(MAX_USER_DATA)];
+            let tail = bytes.get(1..).unwrap_or(&[]);
+            let payload = tail.get(..tail.len().min(MAX_USER_DATA)).unwrap_or(tail);
             if let Some(r) = s.rooms.get(&rid)
                 && let Some(rp) = r.peers.get(&peer)
             {
@@ -170,8 +170,8 @@ fn handle_room_data(
             }
         }
         wire::ROOM_USER_DATA => {
-            let tail = &bytes[1..];
-            let payload = &tail[..tail.len().min(MAX_USER_DATA)];
+            let tail = bytes.get(1..).unwrap_or(&[]);
+            let payload = tail.get(..tail.len().min(MAX_USER_DATA)).unwrap_or(tail);
             if let Some(r) = s.rooms.get_mut(&rid) {
                 r.room_user_data = payload.to_vec();
                 if let Some(on_rpc) = r.callbacks.on_rpc {
@@ -194,8 +194,8 @@ fn handle_room_data(
             let _ = decode_position(bytes);
         }
         wire::MESSAGE => {
-            let tail = &bytes[1..];
-            let payload = &tail[..tail.len().min(MAX_MSG_LEN)];
+            let tail = bytes.get(1..).unwrap_or(&[]);
+            let payload = tail.get(..tail.len().min(MAX_MSG_LEN)).unwrap_or(tail);
             if let Some(r) = s.rooms.get_mut(&rid) {
                 let odin_id = r
                     .peers
@@ -261,7 +261,8 @@ fn handle_room_data(
             }
         }
         wire::V2_RPC => {
-            if let Ok(text) = std::str::from_utf8(&bytes[1..])
+            if let Some(rest) = bytes.get(1..)
+                && let Ok(text) = std::str::from_utf8(rest)
                 && let Some(r) = s.rooms.get(&rid)
                 && let Some(on_rpc) = r.callbacks.on_rpc
             {

@@ -75,8 +75,7 @@ pub(super) fn parse_filter(s: &str) -> Vec<Clause> {
     let mut t = tokens(s);
     let mut out = Vec::new();
     let mut i = 0;
-    while i + 2 < t.len() {
-        let op_tok = &t[i + 1];
+    while let (Some(op_tok), Some(raw)) = (t.get(i + 1), t.get(i + 2)) {
         let op = if op_tok.eq_ignore_ascii_case("eq") {
             CmpOp::Eq
         } else if op_tok.eq_ignore_ascii_case("ne") {
@@ -93,7 +92,6 @@ pub(super) fn parse_filter(s: &str) -> Vec<Clause> {
             i += 1;
             continue;
         };
-        let raw = &t[i + 2];
         let value = match raw.strip_prefix('\'') {
             Some(text) => Operand::Text(text.to_string()),
             None => match raw.parse::<f64>() {
@@ -101,11 +99,8 @@ pub(super) fn parse_filter(s: &str) -> Vec<Clause> {
                 Err(_) => Operand::Text(raw.to_ascii_lowercase()),
             },
         };
-        out.push(Clause {
-            key: std::mem::take(&mut t[i]),
-            op,
-            value,
-        });
+        let key = t.get_mut(i).map(std::mem::take).unwrap_or_default();
+        out.push(Clause { key, op, value });
         i += 3;
         if t.get(i).is_some_and(|w| w.eq_ignore_ascii_case("and")) {
             i += 1;
@@ -261,8 +256,9 @@ pub(super) fn sort_lobbies(lobbies: &mut [Lobby], me: PeerId, keys: &[SortKey]) 
     if keys.is_empty() || lobbies.len() < 2 {
         return;
     }
-    if keys.len() == 1 {
-        let k = &keys[0];
+    if let Some((k, rest)) = keys.split_first()
+        && rest.is_empty()
+    {
         lobbies.sort_by_cached_key(|l| lobby_rank_key(l, me, k));
         return;
     }
@@ -469,7 +465,7 @@ pub(super) fn watch_ticket(h: usize, id: String) {
     spawn_watcher(move || {
         loop {
             std::thread::sleep(Duration::from_millis(750));
-            let active = crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
+            let active = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state")
                 .tickets
                 .get(&h)
                 .is_some_and(|t| !t.done && t.outcome.is_none());
@@ -480,7 +476,7 @@ pub(super) fn watch_ticket(h: usize, id: String) {
             if matches!(poll, Poll::Waiting) {
                 continue;
             }
-            if let Some(t) = crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
+            if let Some(t) = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state")
                 .tickets
                 .get_mut(&h)
                 && t.outcome.is_none()

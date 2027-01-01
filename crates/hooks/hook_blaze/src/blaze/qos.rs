@@ -15,14 +15,9 @@ static QOS_UDP_PORT: AtomicU16 = AtomicU16::new(0);
 /// Default fallback UDP QoS port when the local probe responder is not bound.
 const DEFAULT_QOS_PORT: u16 = 17502;
 
-/// Returns the local UDP QoS probe port (0 if not yet bound).
-pub fn udp_port() -> u16 {
-    QOS_UDP_PORT.load(Ordering::Relaxed)
-}
-
 /// Returns the bound local UDP QoS probe port, or `DEFAULT_QOS_PORT` if not yet bound.
 pub fn udp_port_or_default() -> u16 {
-    let port = udp_port();
+    let port = QOS_UDP_PORT.load(Ordering::Relaxed);
     if port == 0 { DEFAULT_QOS_PORT } else { port }
 }
 
@@ -54,13 +49,39 @@ pub fn ensure_udp_server(ip: Ipv4Addr) -> u16 {
     })
 }
 
+fn is_transient_recv_err(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::ConnectionReset
+    ) || err.raw_os_error() == Some(10054)
+}
+
 fn serve_udp_loop(sock: UdpSocket) {
     let mut buf = [0u8; 2048];
     loop {
-        let Ok((n, peer)) = sock.recv_from(&mut buf) else {
+        let (n, peer) = match sock.recv_from(&mut buf) {
+            Ok(v) => v,
+            Err(e) if is_transient_recv_err(&e) => {
+                if !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                continue;
+            }
+            Err(e) => {
+                crate::log!("blaze qos udp: fatal recv error, stopping loop: {e}");
+                break;
+            }
+        };
+        let Some(pkt) = buf.get(..n) else {
             continue;
         };
-        if let Some(reply) = handle_udp_probe(&buf[..n], peer) {
+        if let Some(reply) = handle_udp_probe(pkt, peer) {
             let _ = sock.send_to(&reply, peer);
         }
     }
@@ -74,17 +95,18 @@ fn serve_udp_loop(sock: UdpSocket) {
 /// - Bandwidth probes (`len >= 20`, `u32::from_be_bytes([4..8]) >= 2`): echoes the packet.
 /// - Malformed or undersized packets: ignored (`None`).
 pub fn handle_udp_probe(packet: &[u8], peer: SocketAddr) -> Option<Vec<u8>> {
-    if packet.len() < 20 || packet.len() > 2048 {
+    if packet.len() > 2048 {
         return None;
     }
-    let probe_count = u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]);
+    let head = packet.first_chunk::<20>()?;
+    let probe_count = u32::from_be_bytes([head[4], head[5], head[6], head[7]]);
     if probe_count < 2 {
         let ipv4 = match peer.ip() {
             std::net::IpAddr::V4(v4) => v4,
             std::net::IpAddr::V6(_) => Ipv4Addr::LOCALHOST,
         };
         let mut reply = Vec::with_capacity(30);
-        reply.extend_from_slice(&packet[..20]);
+        reply.extend_from_slice(head);
         reply.extend_from_slice(&ipv4.octets());
         reply.extend_from_slice(&peer.port().to_be_bytes());
         reply.extend_from_slice(&0u32.to_be_bytes());
@@ -102,8 +124,7 @@ pub fn handle_http(
     main_port: u16,
     qos_port: u16,
 ) -> HttpResponse {
-    let path_only = req.path.split('?').next().unwrap_or(req.path.as_str());
-    let query = req.path.split_once('?').map_or("", |(_, q)| q);
+    let (path_only, pairs) = peerparty_hook_rt::util::http::split_path_query(&req.path);
     let lower = path_only.to_ascii_lowercase();
     let ip_u32 = u32::from(server_ip);
 
@@ -135,12 +156,20 @@ pub fn handle_http(
 
     // DirtySDK Demangler NAT helper
     if lower.contains("getpeeraddress") {
-        let peer_ip = query_param(query, "myIP")
-            .or_else(|| query_param(query, "ip"))
+        let peer_ip = peerparty_hook_rt::util::http::query_one_ignore_case(&pairs, "myIP")
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                peerparty_hook_rt::util::http::query_one_ignore_case(&pairs, "ip")
+                    .filter(|v| !v.is_empty())
+            })
             .and_then(|v| v.parse::<Ipv4Addr>().ok())
             .unwrap_or(server_ip);
-        let peer_port = query_param(query, "myPort")
-            .or_else(|| query_param(query, "port"))
+        let peer_port = peerparty_hook_rt::util::http::query_one_ignore_case(&pairs, "myPort")
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                peerparty_hook_rt::util::http::query_one_ignore_case(&pairs, "port")
+                    .filter(|v| !v.is_empty())
+            })
             .and_then(|v| v.parse::<u16>().ok())
             .filter(|&p| p > 0)
             .unwrap_or(qos_port);
@@ -169,22 +198,11 @@ pub fn handle_http(
         return xml_ok(xml);
     }
 
-    // ByteVault / Unlocks endpoints: strictly empty (never grant store/DLC items).
-    if lower.contains("bytevault") || lower.contains("entitlement") || lower.contains("unlock") {
-        return HttpResponse::json(200, "{}");
-    }
-
-    // Generic OK for ancillary health / config checks on Blaze hosts.
+    // ByteVault / Unlocks endpoints strictly return empty (never grant store/DLC items),
+    // matching the generic empty OK for ancillary health / config checks on Blaze hosts.
     HttpResponse::json(200, "{}")
 }
 
 fn xml_ok(xml: String) -> HttpResponse {
     HttpResponse::binary(200, "application/xml; charset=utf-8", xml.into_bytes())
-}
-
-fn query_param(query: &str, key: &str) -> Option<String> {
-    let pairs = peerparty_hook_rt::util::http::parse_form(query);
-    peerparty_hook_rt::util::http::query_one_ignore_case(&pairs, key)
-        .filter(|v| !v.is_empty())
-        .map(str::to_string)
 }

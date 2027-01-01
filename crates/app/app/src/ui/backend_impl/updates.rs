@@ -103,6 +103,14 @@ pub(super) fn update_download(
 ) {
     if let Some(r) = resolve_release(last_release, release) {
         crate::update::download(r, wake);
+    } else {
+        let msg = format!(
+            "update download skipped: release {} is no longer available",
+            release.version
+        );
+        crate::launch::shell_note(&msg);
+        crate::update::report_failed(msg);
+        wake();
     }
 }
 

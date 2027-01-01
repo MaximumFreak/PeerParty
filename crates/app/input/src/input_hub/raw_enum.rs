@@ -2,7 +2,7 @@ use peerparty_base::sync::Mutex;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use peerparty_protocol::input_shm::kbm_device_key;
 use windows_sys::Win32::Foundation::HWND;
@@ -309,20 +309,12 @@ fn enumerate_devices_static() -> Vec<KbmDeviceInfo> {
     out
 }
 
-#[derive(Default)]
-struct KbmListCache {
-    entries: Vec<KbmDeviceInfo>,
-    cached_gen: u64,
-    updated_at: Option<Instant>,
-    in_flight: bool,
-    wake: Option<Box<dyn FnOnce() + Send>>,
-}
-
 /// Enumerates all physical keyboards and mice with friendly names & Touch-to-Identify status
 /// without blocking the caller: returns the cached snapshot immediately and refreshes static
 /// HID descriptors on a background thread when uninitialized, stale, or after a HID hotplug
 /// event, invoking `wake` once fresh data is stored.
 pub(crate) fn list_devices_with_wake(wake: Option<Box<dyn FnOnce() + Send>>) -> Vec<KbmDeviceInfo> {
+    use super::routing::{KbmListCache, refresh_kbm_list_cache};
     static CACHE: OnceLock<Mutex<KbmListCache>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(KbmListCache::default()));
     let cur_gen = DEVICE_CACHE_GEN.load(Ordering::Acquire);
@@ -331,68 +323,14 @@ pub(crate) fn list_devices_with_wake(wake: Option<Box<dyn FnOnce() + Send>>) -> 
     } else {
         Duration::from_secs(5)
     };
-    let (mut out, spawn) = {
-        let mut guard = cache.lock();
-        let stale = guard
-            .updated_at
-            .is_none_or(|at| guard.cached_gen != cur_gen || at.elapsed() >= ttl);
-        let mut should_spawn = false;
-        if stale {
-            if wake.is_some() && guard.wake.is_none() {
-                guard.wake = wake;
-            }
-            if !guard.in_flight {
-                guard.in_flight = true;
-                should_spawn = true;
-            }
-        }
-        (guard.entries.clone(), should_spawn)
-    };
-    if spawn
-        && std::thread::Builder::new()
-            .name("peerparty-kbm-enum".into())
-            .spawn(move || {
-                let mut any_changed = false;
-                for attempt in 0..4 {
-                    let gen_before = DEVICE_CACHE_GEN.load(Ordering::Acquire);
-                    let fresh = enumerate_devices_static();
-                    let gen_after = DEVICE_CACHE_GEN.load(Ordering::Acquire);
-                    let (done, wake_cb) = {
-                        let mut guard = cache.lock();
-                        let changed = guard.entries != fresh || guard.updated_at.is_none();
-                        any_changed |= changed;
-                        guard.entries = fresh;
-                        guard.cached_gen = gen_before;
-                        guard.updated_at = Some(Instant::now());
-                        if gen_after != gen_before && attempt < 3 {
-                            (false, None)
-                        } else {
-                            guard.in_flight = false;
-                            let cb = if any_changed || gen_after != gen_before {
-                                guard.wake.take()
-                            } else {
-                                None
-                            };
-                            guard.wake = None;
-                            (true, cb)
-                        }
-                    };
-                    if done {
-                        if let Some(w) = wake_cb {
-                            w();
-                        }
-                        break;
-                    }
-                    // Brief settle delay to coalesce multi-interface USB arrival bursts.
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-            })
-            .is_err()
-    {
-        let mut guard = cache.lock();
-        guard.in_flight = false;
-        guard.wake = None;
-    }
+    let mut out = refresh_kbm_list_cache(
+        cache,
+        cur_gen,
+        ttl,
+        wake,
+        || DEVICE_CACHE_GEN.load(Ordering::Acquire),
+        enumerate_devices_static,
+    );
     populate_device_activities(&mut out);
     out
 }

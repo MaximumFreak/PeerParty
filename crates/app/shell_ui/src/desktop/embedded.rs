@@ -169,32 +169,7 @@ impl DesktopState {
                     if det_ease < 1.0 {
                         ui.multiply_opacity(det_ease);
                     }
-                    let card_out = egui::Frame::new()
-                        .fill(Color32::from_rgba_unmultiplied(
-                            theme::SURFACE.r(),
-                            theme::SURFACE.g(),
-                            theme::SURFACE.b(),
-                            248,
-                        ))
-                        .stroke(egui::Stroke::new(1.0, theme::line_strong()))
-                        .corner_radius(egui::CornerRadius::same(14))
-                        .shadow(egui::Shadow {
-                            offset: [0, 4],
-                            blur: 12,
-                            spread: 0,
-                            color: Color32::from_black_alpha(76),
-                        })
-                        .inner_margin(Margin::ZERO)
-                        .show(ui, |ui| {
-                            nav::scope(ui, "shell-details", |ui| self.details(ui, key));
-                        });
-                    let pr = card_out.response.rect;
-                    let phi = Rect::from_min_size(
-                        pr.min + vec2(14.0, 1.0),
-                        vec2((pr.width() - 28.0).max(0.0), 1.0),
-                    );
-                    ui.painter()
-                        .rect_filled(phi, 0.5, Color32::from_white_alpha(26));
+                    self.draw_details_card(ui, key, "shell-details", false);
                 });
         } else {
             self.lib.details_rect = None;
@@ -217,29 +192,8 @@ impl DesktopState {
                 ctx.request_repaint();
             } else {
                 stage.pad_scroll_vel = self.nav.pad_scroll_y;
-                let key = stage.game_key.clone();
-                let mut o = self.settings.options(&key);
-                let count = usize::from(o.players.clamp(
-                    2,
-                    peerparty_rt::launch_types::SplitScreen::MAX_INSTANCES as u8,
-                ));
-                let names: Vec<String> = (0..count).map(|i| self.player_name(i as u32)).collect();
                 let active_pad = live_pads.iter().find(|d| d.active);
-                let (closed, changed) = input_stage::show_modal(
-                    ctx, &mut stage, &mut o, &names, live_pads, active_pad, live_kbm,
-                );
-                if changed {
-                    self.settings.games.insert(key, o);
-                    self.save_settings();
-                }
-                if closed {
-                    if self.nav.pad_mode || widgets::nav_mode() {
-                        self.nav.focus_configure = true;
-                    }
-                    ctx.request_repaint();
-                } else {
-                    self.modals.input_stage = Some(stage);
-                }
+                self.run_input_stage_modal(ctx, stage, live_pads, active_pad, live_kbm, false);
             }
         }
     }
@@ -283,7 +237,7 @@ fn embedded_now_playing_bar(
                                         *confirm_close = false;
                                     } else {
                                         *confirm_close = true;
-                                        armed_now = widgets::nav_mode();
+                                        armed_now = widgets::nav_mode(ui.ctx());
                                     }
                                 }
                                 if *confirm_close {

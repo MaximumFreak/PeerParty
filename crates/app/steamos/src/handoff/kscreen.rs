@@ -198,11 +198,3 @@ pub fn build_kscreen_doctor_args_with_modes(
     }
     args
 }
-
-/// Builds the `kscreen-doctor` argument list to enable and lay out `connectors` side by
-/// side from left to right, marking `connectors[0]` primary at `(0, 0)` so `--monitor`
-/// and `PaneSlot::monitor` indices match Gaming Mode's preview 1:1.
-#[cfg(test)]
-pub fn build_kscreen_doctor_args(connectors: &[ConnectorTarget]) -> Vec<String> {
-    build_kscreen_doctor_args_with_modes(connectors, &[])
-}

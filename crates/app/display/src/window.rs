@@ -193,42 +193,51 @@ impl Layered {
             return;
         }
         let full = resized || !self.shown || self.pos != (x, y);
-        let rects: Vec<[usize; 4]> = if full {
-            vec![[0, 0, canvas.w, canvas.h]]
-        } else {
-            dirty
-                .iter()
-                .map(|r| peerparty_gfx::raster::clamp_rect(*r, canvas.w, canvas.h))
-                .filter(|r| r[0] < r[2] && r[1] < r[3])
-                .collect()
-        };
-        if rects.is_empty() {
-            return;
-        }
-        for &[x0, y0, x1, y1] in &rects {
-            for row in y0..y1 {
-                let at = row * canvas.w + x0;
-                // SAFETY: `rects` are clamped to `(canvas.w, canvas.h)` and `self.bits` matches
-                // that DIB size; source and destination buffers do not overlap.
+        // Windows takes one rectangle: the one around them all.
+        let [x0, y0, x1, y1] = if full {
+            for row in 0..canvas.h {
+                let at = row * canvas.w;
+                // SAFETY: `row < canvas.h` and `self.bits` matches `(canvas.w, canvas.h)`;
+                // source and destination buffers do not overlap.
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         canvas.px.as_ptr().add(at),
                         self.bits.add(at),
-                        x1 - x0,
+                        canvas.w,
                     );
                 }
             }
-        }
-        // Windows takes one rectangle: the one around them all.
-        let [x0, y0, x1, y1] = if full {
             [0, 0, canvas.w, canvas.h]
         } else {
-            let u = rects.iter().fold([0i32; 4], |acc, r| {
-                peerparty_gfx::raster::union(
-                    acc,
-                    [r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32],
-                )
-            });
+            let mut u = [0i32; 4];
+            let mut any = false;
+            for r in dirty {
+                let [rx0, ry0, rx1, ry1] =
+                    peerparty_gfx::raster::clamp_rect(*r, canvas.w, canvas.h);
+                if rx0 >= rx1 || ry0 >= ry1 {
+                    continue;
+                }
+                for row in ry0..ry1 {
+                    let at = row * canvas.w + rx0;
+                    // SAFETY: `rx0..rx1` and `ry0..ry1` are clamped to `(canvas.w, canvas.h)` and
+                    // `self.bits` matches that DIB size; source and destination do not overlap.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            canvas.px.as_ptr().add(at),
+                            self.bits.add(at),
+                            rx1 - rx0,
+                        );
+                    }
+                }
+                u = peerparty_gfx::raster::union(
+                    u,
+                    [rx0 as i32, ry0 as i32, rx1 as i32, ry1 as i32],
+                );
+                any = true;
+            }
+            if !any {
+                return;
+            }
             peerparty_gfx::raster::clamp_rect(u, canvas.w, canvas.h)
         };
         let pos = POINT { x, y };

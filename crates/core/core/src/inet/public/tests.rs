@@ -65,6 +65,7 @@ fn our_name_is_never_the_user_name() {
     }
     assert_eq!(our_name(Some("  "), "abcd"), "Player-abcd");
     assert_eq!(our_name(Some("1.2.3.4"), "abcd"), "Player");
+    assert_eq!(our_name(None, "éαβγδ"), "Player-éαβγ");
 }
 
 #[test]

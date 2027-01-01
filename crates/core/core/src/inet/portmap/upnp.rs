@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use super::chunked::{chunked_complete, dechunk, split_http};
 use super::types::{Control, Mapping, Method, PortMapError, is_lan};
 
-const UPNP_LEASE: u32 = 3600;
+pub(super) const UPNP_LEASE: u32 = 3600;
 const DESCRIPTION: &str = "peerparty";
 const MAX_HTTP: usize = 256 << 10;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(3);
@@ -31,6 +31,9 @@ pub(super) fn parse_url(u: &str) -> Option<(SocketAddr, String)> {
         Some((h, p)) => (h, p.parse().ok()?),
         None => (hostport, 80),
     };
+    if p == 0 {
+        return None;
+    }
     let ip: Ipv4Addr = h.parse().ok()?;
     clean(path).then(|| (SocketAddr::new(ip.into(), p), path.to_string()))
 }
@@ -76,9 +79,8 @@ pub(super) fn take_ssdp_reply(
 
 pub(super) fn is_chunked(head: &str) -> bool {
     header(head, "transfer-encoding").is_some_and(|v| {
-        v.as_bytes()
-            .windows(7)
-            .any(|w| w.eq_ignore_ascii_case(b"chunked"))
+        v.split(',')
+            .any(|tok| tok.trim().as_bytes().eq_ignore_ascii_case(b"chunked"))
     })
 }
 
@@ -101,18 +103,23 @@ pub(super) fn parse_http(raw: &[u8]) -> Result<(u16, String), PortMapError> {
     Ok((status, String::from_utf8_lossy(body).into_owned()))
 }
 
+const MAX_HTTP_HEADERS: usize = 16 << 10;
+
 /// Whether a response has all its body (so we needn't wait for the close).
 pub(super) fn complete(raw: &[u8]) -> bool {
-    let Some((head, body)) = split_http(raw) else {
+    let hdr_scan = raw.get(..MAX_HTTP_HEADERS).unwrap_or(raw);
+    let Some(hdr_end) = super::chunked::find(hdr_scan, b"\r\n\r\n") else {
         return false;
     };
+    let head = String::from_utf8_lossy(raw.get(..hdr_end).unwrap_or(&[]));
+    let body = raw.get(hdr_end + 4..).unwrap_or(&[]);
     if is_chunked(&head) {
         return chunked_complete(body);
     }
     if let Some(n) = header(&head, "content-length").and_then(|v| v.parse::<usize>().ok()) {
         return body.len() >= n;
     }
-    raw.ends_with(b"\r\n0\r\n\r\n")
+    false
 }
 
 pub(super) fn http(
@@ -120,19 +127,23 @@ pub(super) fn http(
     req: &str,
     timeout: Duration,
 ) -> Result<(u16, String), PortMapError> {
-    let mut s = TcpStream::connect_timeout(&host, timeout)?;
-    s.set_read_timeout(Some(timeout))?;
-    s.set_write_timeout(Some(timeout))?;
-    s.write_all(req.as_bytes())?;
     let deadline = Instant::now() + timeout;
+    let mut s = TcpStream::connect_timeout(&host, timeout)?;
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
+    }
+    s.set_read_timeout(Some(left))?;
+    s.set_write_timeout(Some(left))?;
+    s.write_all(req.as_bytes())?;
     let mut raw = Vec::new();
     let mut buf = [0u8; 8192];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            break;
+            return Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
         }
-        let _ = s.set_read_timeout(Some(left));
+        s.set_read_timeout(Some(left))?;
         match s.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
@@ -147,8 +158,7 @@ pub(super) fn http(
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) if raw.is_empty() => return Err(e.into()),
-            Err(_) => break,
+            Err(e) => return Err(e.into()),
         }
     }
     parse_http(&raw)
@@ -156,10 +166,10 @@ pub(super) fn http(
 
 pub(super) fn next_element<'a>(s: &'a str, name: &str) -> Option<(&'a str, usize)> {
     let mut i = 0;
-    while let Some(off) = s[i..].find('<') {
+    while let Some(off) = s.get(i..)?.find('<') {
         let start = i + off + 1;
-        let len = s[start..].find('>')?;
-        let tag = &s[start..start + len];
+        let len = s.get(start..)?.find('>')?;
+        let tag = s.get(start..start + len)?;
         let after = start + len + 1;
         let tname = tag
             .split(|c: char| c.is_whitespace() || c == '/')
@@ -170,16 +180,19 @@ pub(super) fn next_element<'a>(s: &'a str, name: &str) -> Option<(&'a str, usize
             && tname.rsplit(':').next() == Some(name)
         {
             let mut from = after;
-            while let Some(coff) = s[from..].find("</") {
+            while let Some(coff) = s.get(from..)?.find("</") {
                 let pos = from + coff;
-                if s[pos + 2..]
-                    .strip_prefix(tname)
-                    .is_some_and(|r| r.starts_with('>'))
+                if let Some(after_name) = s.get(pos + 2..).and_then(|rest| rest.strip_prefix(tname))
                 {
-                    return Some((&s[after..pos], pos + 3 + tname.len()));
+                    let trimmed = after_name.trim_start_matches(|c: char| c.is_ascii_whitespace());
+                    if trimmed.starts_with('>') {
+                        let ws = after_name.len() - trimmed.len();
+                        return Some((s.get(after..pos)?, pos + 2 + tname.len() + ws + 1));
+                    }
                 }
                 from = pos + 2;
             }
+            return None;
         }
         i = after;
     }
@@ -319,9 +332,10 @@ pub(super) fn soap(
         a.push_str(k);
         a.push('>');
     }
+    let mut service_xml = String::with_capacity(c.service.len());
+    push_escaped(&mut service_xml, &c.service);
     let body = format!(
-        "<?xml version=\"1.0\"?>\r\n<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{action} xmlns:u=\"{}\">{a}</u:{action}></s:Body></s:Envelope>\r\n",
-        c.service
+        "<?xml version=\"1.0\"?>\r\n<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{action} xmlns:u=\"{service_xml}\">{a}</u:{action}></s:Body></s:Envelope>\r\n",
     );
     let req = format!(
         "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: text/xml; charset=\"utf-8\"\r\nSOAPAction: \"{}#{action}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

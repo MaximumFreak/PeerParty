@@ -28,11 +28,15 @@ verify-json *args:
 
 # Scaffold a new BaaS hook crate (usage: just new-sdk my_sdk "My SDK" --wire; supports --dry-run)
 new-sdk name display *args:
-    {{python}} tools/new_sdk.py --name {{name}} --display "{{display}}" {{args}}
+    {{python}} tools/new_sdk.py --name {{quote(name)}} --display {{quote(display)}} {{args}}
 
 # Recompile Vulkan GLSL shaders to SPIR-V Rust modules
 shaders:
     {{python}} tools/vk_shaders.py
+
+# Verify checked-in Vulkan SPIR-V shader words match GLSL sources
+shaders-check:
+    {{python}} tools/vk_shaders.py --check
 
 # Run non-Cargo hygiene and Python unit tests (fast pre-push check)
 hygiene:
@@ -53,8 +57,8 @@ install-hooks:
 # Fast workspace unit and loopback tests without building/embedding hook DLLs
 [unix]
 unit *args:
-    PEERPARTY_HOOKS=none PEERPARTY_LOOPBACK=1 sh -c 'set -eu; pkgs=$(python3 tools/workspace_graph.py linux-test-pkgs --cargo-args); if command -v cargo-nextest >/dev/null 2>&1; then exec cargo nextest run --locked $pkgs "$@"; else exec cargo test --locked $pkgs "$@"; fi' -- {{args}}
+    exec bash tests/unit.sh {{args}}
 
 [windows]
 unit *args:
-    @pwsh -NoProfile -Command "$env:PEERPARTY_HOOKS='none'; $env:PEERPARTY_LOOPBACK='1'; if (Get-Command cargo-nextest -ErrorAction SilentlyContinue) { cargo nextest run --workspace --locked {{args}} } else { cargo test --workspace --locked {{args}} }; exit $LASTEXITCODE"
+    {{python}} -c "import shutil, subprocess, sys; ps = shutil.which('pwsh') or 'powershell.exe'; raise SystemExit(subprocess.call([ps, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'tests/unit.ps1', *sys.argv[1:]]))" {{args}}

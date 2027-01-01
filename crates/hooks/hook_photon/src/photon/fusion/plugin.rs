@@ -768,9 +768,8 @@ impl Plugin {
                 .collect();
             remaining.sort_unstable();
             if let Some(snap) = self.snapshot.take()
-                && !remaining.is_empty()
+                && let Some(&new_host) = remaining.first()
             {
-                let new_host = remaining[0];
                 self.topology = RoomTopology::Migrating { new_host };
                 for p in self.peers.values_mut() {
                     p.started = false;
@@ -806,7 +805,7 @@ impl Plugin {
                         )),
                     ));
                 }
-                for &client in &remaining[1..] {
+                for &client in remaining.iter().skip(1) {
                     if let Some(v) = self.peers.get(&client).map(|p| p.version) {
                         out.push((
                             client,

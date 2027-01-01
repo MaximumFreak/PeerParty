@@ -9,7 +9,6 @@
 //! bare `wine` binary that doesn't exist on SteamOS.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -22,13 +21,14 @@ pub use common::{
     ResolvedRunner, compat_mounts_for_paths, find_steam_linux_runtime, is_container_reserved_path,
 };
 use common::{
-    canonical_or_lexical, find_linux_runtime, find_proton_in_roots, is_ascii_digits_only,
-    is_single_normal_component, join_library_paths, prefix_slug,
+    build_proton_env, build_proton_prefix_args, canonical_or_lexical, find_proton_in_roots,
+    is_ascii_digits_only, is_single_normal_component, prefix_slug,
 };
 #[cfg(test)]
 use common::{exe_is_in_dir, lexical_normalize};
 use heroic::resolve_heroic;
 use lutris::resolve_lutris;
+pub use lutris::{expand_lutris_path, strip_yaml_inline_comment, strip_yaml_scalar};
 pub use slot::{
     command_for_split_slot, compat_data_for_split_slot, proton_log_dir_for_slot,
     seed_vkd3d_slot_cache, shared_shader_cache_dir, shared_shader_cache_env,
@@ -97,7 +97,15 @@ fn match_steam_app_with_root(
         for entry in rd.flatten() {
             let name = entry.file_name();
             let s = name.to_string_lossy();
-            if !(s.starts_with("appmanifest_") && s.ends_with(".acf")) {
+            let bytes = s.as_bytes();
+            let is_manifest = bytes.len() >= 16
+                && bytes
+                    .get(..12)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(b"appmanifest_"))
+                && bytes
+                    .get(bytes.len() - 4..)
+                    .is_some_and(|x| x.eq_ignore_ascii_case(b".acf"));
+            if !is_manifest {
                 continue;
             }
             let Ok(text) = fs::read_to_string(entry.path()) else {
@@ -238,54 +246,15 @@ fn build_steam_proton_runner(
         (cd, "0".to_string(), install, lbl)
     };
     let _ = fs::create_dir_all(&compat_data);
-    let mut prefix_args: Vec<OsString> = Vec::new();
-    if let Some(slr) = find_linux_runtime(libraries, home, xdg_data_home) {
-        prefix_args.push(slr.into_os_string());
-        prefix_args.push("--verb=waitforexitandrun".into());
-        prefix_args.push("--".into());
-    }
-    prefix_args.push(proton.into_os_string());
-    prefix_args.push("waitforexitandrun".into());
-
-    let mut env = vec![
-        (
-            "STEAM_COMPAT_DATA_PATH".into(),
-            compat_data.to_string_lossy().into_owned(),
-        ),
-        (
-            "STEAM_COMPAT_CLIENT_INSTALL_PATH".into(),
-            steam_root.to_string_lossy().into_owned(),
-        ),
-        ("STEAM_COMPAT_APP_ID".into(), app_id_str.clone()),
-        (
-            "STEAM_COMPAT_INSTALL_PATH".into(),
-            install_path.to_string_lossy().into_owned(),
-        ),
-        (
-            "WINEPREFIX".into(),
-            compat_data.join("pfx").to_string_lossy().into_owned(),
-        ),
-    ];
-    if let Some(lib_paths) = join_library_paths(libraries) {
-        env.push(("STEAM_COMPAT_LIBRARY_PATHS".into(), lib_paths));
-    }
-    if let Some(mounts) = compat_mounts_for_paths(home, &[&install_path, &compat_data]) {
-        env.push(("STEAM_COMPAT_MOUNTS".into(), mounts));
-    }
-    let mut env_remove = Vec::new();
-    if app_id_str != "0" {
-        env.push(("SteamAppId".into(), app_id_str.clone()));
-        env.push(("SteamGameId".into(), app_id_str));
-    } else {
-        // Zero SteamAppId and unset SteamGameId so PeerParty's own Gaming Mode
-        // shortcut ID never leaks and Proton's steam_helper skips host Steam IPC.
-        env.push(("SteamAppId".into(), "0".into()));
-        env_remove.push("SteamGameId".into());
-    }
-    // Clear SteamOverlayGameId so Gaming Mode's shortcut ID never leaks and
-    // hook::ipc::foreign_overlays() does not mistake PeerParty's direct Proton
-    // launch for an active Steam GameOverlayUI session.
-    env.push(("SteamOverlayGameId".into(), String::new()));
+    let prefix_args = build_proton_prefix_args(proton, true, libraries, home, xdg_data_home);
+    let (env, env_remove) = build_proton_env(
+        steam_root,
+        &app_id_str,
+        &install_path,
+        &compat_data,
+        home,
+        libraries,
+    );
     ResolvedRunner {
         prefix_args,
         env,

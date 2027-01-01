@@ -158,16 +158,28 @@ impl Tree {
         }
         let result = Arc::new(Mutex::new(None));
         let (out, first_raw, ev_raw) = (result.clone(), first_dup as usize, done_dup as usize);
-        std::thread::spawn(move || {
-            let ended = self.wait(first_raw as HANDLE, pid, exe, fallback);
-            *out.lock() = Some(ended);
-            // SAFETY: `ev_raw` and `first_raw` are duplicated handles owned exclusively by this thread.
+        if std::thread::Builder::new()
+            .name("peerparty-tree-watch".into())
+            .spawn(move || {
+                let ended = self.wait(first_raw as HANDLE, pid, exe, fallback);
+                *out.lock() = Some(ended);
+                // SAFETY: `ev_raw` and `first_raw` are duplicated handles owned exclusively by this thread.
+                unsafe {
+                    SetEvent(ev_raw as HANDLE);
+                    CloseHandle(ev_raw as HANDLE);
+                    CloseHandle(first_raw as HANDLE);
+                }
+            })
+            .is_err()
+        {
+            // SAFETY: Thread spawn failed, so all three handles created/duplicated here are closed once.
             unsafe {
-                SetEvent(ev_raw as HANDLE);
-                CloseHandle(ev_raw as HANDLE);
-                CloseHandle(first_raw as HANDLE);
+                CloseHandle(first_dup);
+                CloseHandle(done_dup);
+                CloseHandle(done);
             }
-        });
+            return None;
+        }
         Some((done, result))
     }
 
@@ -444,23 +456,34 @@ fn ask_windows_to_close(pids: &[u32], first: HANDLE, known: u64) -> usize {
 
 /// The ids of a job's running programs.
 fn members(job: HANDLE) -> Vec<u32> {
+    use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, GetLastError};
     // JOBOBJECT_BASIC_PROCESS_ID_LIST: two u32 counts, then the ids (ULONG_PTRs).
-    const MAX: usize = 1024;
+    const INITIAL: usize = 1024;
+    const MAX_CAP: usize = 65_536;
     let w = std::mem::size_of::<usize>();
-    let mut buf = vec![0usize; 8 / w + MAX];
-    // SAFETY: `buf` is writable for `buf.len() * w` bytes, matching `JobObjectBasicProcessIdList`.
-    let ok = unsafe {
-        QueryInformationJobObject(
-            job,
-            JobObjectBasicProcessIdList,
-            buf.as_mut_ptr().cast(),
-            (buf.len() * w) as u32,
-            std::ptr::null_mut(),
-        )
-    };
-    if ok == 0 {
+    let mut cap = INITIAL;
+    let buf = loop {
+        let mut buf = vec![0usize; 8 / w + cap];
+        // SAFETY: `buf` is writable for `buf.len() * w` bytes, matching `JobObjectBasicProcessIdList`.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                job,
+                JobObjectBasicProcessIdList,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * w) as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok != 0 {
+            break buf;
+        }
+        // SAFETY: `GetLastError` reads the calling thread's last-error value.
+        if unsafe { GetLastError() } == ERROR_MORE_DATA && cap < MAX_CAP {
+            cap = (cap * 2).min(MAX_CAP);
+            continue;
+        }
         return Vec::new();
-    }
+    };
     // SAFETY: `buf` is initialized zeroed memory of length `buf.len() * w` bytes.
     let bytes: &[u8] = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast(), buf.len() * w) };
     let listed = bytes
@@ -468,7 +491,7 @@ fn members(job: HANDLE) -> Vec<u32> {
         .and_then(|s| s.first_chunk::<4>())
         .map_or(0, |&b| u32::from_le_bytes(b) as usize);
     let start = 8 / w;
-    let end = start.saturating_add(listed.min(MAX));
+    let end = start.saturating_add(listed.min(cap));
     buf.get(start..end)
         .unwrap_or(&[])
         .iter()

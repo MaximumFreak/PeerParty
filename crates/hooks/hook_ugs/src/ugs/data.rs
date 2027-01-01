@@ -422,7 +422,9 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
             match items.iter().position(|(k, _)| *k == key) {
                 Some(i)
                     if lock.is_some_and(|l| {
-                        !l.is_empty() && Some(l) != items[i].1.get("writeLock").as_str()
+                        !l.is_empty()
+                            && Some(l)
+                                != items.get(i).and_then(|(_, v)| v.get("writeLock").as_str())
                     }) =>
                 {
                     conflict(&key)

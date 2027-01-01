@@ -1,5 +1,4 @@
-use super::flat::*;
-use super::netutils::*;
+use super::rtti;
 use super::*;
 
 // ---- steam_api exports that hand out interfaces ----
@@ -14,7 +13,7 @@ pub(super) type LegacyFn = unsafe extern "C" fn() -> usize;
 pub(super) struct Legacy {
     pub(super) export: &'static str,
     /// Its inline hook, when one could go in.
-    pub(super) hook: Option<GenericDetour<LegacyFn>>,
+    pub(super) hook: DetourSlot<LegacyFn>,
     pub(super) addr: usize,
     /// "SteamMatchMaking", as versions are named.
     pub(super) family: &'static str,
@@ -185,7 +184,7 @@ macro_rules! legacy_accessors {
                     else {
                         return 0;
                     };
-                    let real = match &l.hook {
+                    let real = match l.hook.get() {
                         // SAFETY: forwards to the original legacy accessor detour target.
                         Some(h) => unsafe { h.call() },
                         // SAFETY: calls the resolved legacy accessor export with the same ABI.
@@ -260,72 +259,6 @@ pub(super) fn flat_accessor(name: &str) -> Option<(String, bool)> {
         _ => return None,
     };
     Some((format!("{family}{digits:0>3}"), server))
-}
-
-/// Notes steam_api's flat accessors and methods, before the swap first resolves one.
-/// A flat function takes its arguments as the C++ method it stands for does, `self` as
-/// `this`, so the flat layer can be served by the stand-ins' own vtables: on x64 the
-/// conventions are the same; on x86 a trampoline turns the cdecl call into a thiscall.
-pub fn note_flat(exports: &[Export]) {
-    let _ = STATE.flat.internal.set(
-        INTERNAL_NAMES
-            .iter()
-            .filter_map(|n| {
-                exports
-                    .iter()
-                    .find(|e| e.name == *n)
-                    .map(|e| (*n, e.addr as usize))
-            })
-            .collect(),
-    );
-    let found: Vec<_> = exports
-        .iter()
-        .filter_map(|e| {
-            flat_accessor(&e.name).map(|(v, s)| (e.name.clone(), e.addr as usize, v, s))
-        })
-        .filter(|(_, _, v, _)| layout(v).is_some())
-        .collect();
-    // SAFETY: `make_accessor_stubs` allocates executable stubs for `found.len()` accessors.
-    let base = unsafe { make_accessor_stubs(found.len()) };
-    if base != 0 {
-        log!(
-            "steam-lan flat accessors handing out stand-ins: {}",
-            found.len()
-        );
-        let _ = STATE.flat.accessors.set((found, base));
-    }
-    let real: HashMap<String, usize> = exports
-        .iter()
-        .filter(|e| flat_interface(&e.name).is_some())
-        .map(|e| (e.name.clone(), e.addr as usize))
-        .collect();
-    let methods: Vec<_> = exports
-        .iter()
-        .filter_map(|e| {
-            flat_method(&e.name).map(|m| (e.name.clone(), e.addr as usize, m.to_string()))
-        })
-        .collect();
-    // SAFETY: `make_flat_thunks` allocates executable trampolines for `methods.len()` methods.
-    let base = unsafe { make_flat_thunks(methods.len()) };
-    if base != 0 {
-        log!(
-            "steam-lan flat methods served by the stand-ins: {}",
-            methods.len()
-        );
-        let _ = STATE.flat.methods.set((methods, base));
-    }
-    let class = returns_class_flat(exports.iter().map(|e| e.name.as_str()));
-    STATE.flat.returns_class.store(class, Ordering::Relaxed);
-    STATE.flat.public_ip_struct.store(
-        public_ip_returns_struct(exports.iter().map(|e| e.name.as_str())),
-        Ordering::Relaxed,
-    );
-    if class && exports.iter().any(|e| flat_interface(&e.name).is_some()) {
-        log!(
-            "steam-lan flat API without versioned accessors: its CSteamID returns may come through a hidden pointer before self or in a register; PeerParty's first such call finds out which"
-        );
-    }
-    let _ = STATE.flat.real.set(real);
 }
 
 pub(super) const ID_UNKNOWN: u8 = 0;
@@ -493,9 +426,17 @@ pub(super) fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -
     None
 }
 
-/// The decoy object's vtable: every slot the same method, which notes it was called,
-/// writes an invalid SteamID through its hidden return pointer and returns it, popping
-/// on x86 (thiscall) the hidden pointer and `arg_bytes` of arguments. One per size.
+/// Static zeroed `CSteamID` slot returned by the Win64 decoy probe stub so MSVC `steam_api64`
+/// wrappers that execute `mov rax, [rax]` on the returned `CSteamID*` never dereference null.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) static DECOY_ZERO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The decoy object's vtable: every slot the same method, which notes it was called and
+/// returns zero (on x86 thiscall, also writing an invalid SteamID through its hidden return
+/// pointer and popping the hidden pointer and `arg_bytes` of arguments). One per size.
+/// On Win64, returns a static zeroed `CSteamID` pointer without dereferencing `rdx` so both
+/// MSVC `steam_api64` wrappers (which do `mov rax, [rax]`) and callers without an sret pointer
+/// stay safe. On other non-x86 targets, returns zero without dereferencing `rdx`.
 pub(super) fn decoy_vtable(arg_bytes: usize) -> Option<usize> {
     let mut tables = crate::sys::lock(&STATE.flat.decoy_tables);
     if let Some(&vt) = tables.get(&arg_bytes) {
@@ -515,14 +456,24 @@ pub(super) fn decoy_vtable(arg_bytes: usize) -> Option<usize> {
         c.extend(((4 + arg_bytes) as u16).to_le_bytes());
         c
     };
-    #[cfg(not(target_arch = "x86"))]
+    #[cfg(all(windows, target_arch = "x86_64"))]
     let code = {
-        // mov rax,flag; mov byte [rax],1; mov qword [rdx],0; mov rax,rdx; ret
+        let zero = &DECOY_ZERO as *const std::sync::atomic::AtomicU64 as u64;
+        // mov rax,flag; mov byte [rax],1; mov rax,zero; ret
         let mut c = vec![0x48, 0xB8];
         c.extend((flag as u64).to_le_bytes());
-        c.extend([
-            0xC6, 0x00, 0x01, 0x48, 0xC7, 0x02, 0, 0, 0, 0, 0x48, 0x89, 0xD0, 0xC3,
-        ]);
+        c.extend([0xC6, 0x00, 0x01, 0x48, 0xB8]);
+        c.extend(zero.to_le_bytes());
+        c.push(0xC3);
+        let _ = arg_bytes;
+        c
+    };
+    #[cfg(all(not(target_arch = "x86"), not(all(windows, target_arch = "x86_64"))))]
+    let code = {
+        // mov rax,flag; mov byte [rax],1; xor eax,eax; ret
+        let mut c = vec![0x48, 0xB8];
+        c.extend((flag as u64).to_le_bytes());
+        c.extend([0xC6, 0x00, 0x01, 0x31, 0xC0, 0xC3]);
         let _ = arg_bytes;
         c
     };
@@ -565,18 +516,204 @@ pub(super) fn public_ip_returns_struct<'a>(mut names: impl Iterator<Item = &'a s
     })
 }
 
-/// PeerParty's function for a flat accessor or method `name`, for the by-name swap.
-pub fn flat_swap(name: &str) -> Option<usize> {
-    if let Some(f) = accessor_swap(name) {
-        log::throttled_key(("steam-lan resolve", name), 1, |_| {
-            log!("steam-lan {name}: hands out PeerParty's stand-in");
+/// The version an old accessor's object `real` is: the one steam_api names, else the
+/// one its vtable matches (once, logged).
+pub(super) fn legacy_version(l: &Legacy, real: usize) -> Option<&str> {
+    if real == 0 {
+        return l.named.as_deref();
+    }
+    *l.seen.get_or_init(|| {
+        // The object's own class says it best: a steam_api that holds several versions'
+        // names, or none, still builds each version as a class of its own.
+        let rtti = version_from_rtti(real, l.family);
+        if let Ok(v) = rtti {
+            log!(
+                "steam-lan {}: its object's class is {v}'s, so it's taken as {v}",
+                l.export
+            );
+            return Some(v);
+        }
+        if let Some(v) = l.named.as_deref().and_then(layout).map(|(v, _)| v) {
+            return Some(v);
+        }
+        let flat = STATE.flat.flat_all.get();
+        let v = flat.and_then(|flat| {
+            // SAFETY: every pointer read is guarded by `crate::sys::read::readable`.
+            version_from_vtable(l.family, flat, |i| unsafe {
+                if !crate::sys::read::readable(real, size_of::<usize>()) {
+                    return None;
+                }
+                let vt = (real as *const usize).read_unaligned();
+                let p = vt.checked_add(i.checked_mul(size_of::<usize>())?)?;
+                crate::sys::read::readable(p, size_of::<usize>())
+                    .then(|| (p as *const usize).read_unaligned())
+            })
         });
-        return Some(f);
+        if let Some(v) = v {
+            log!(
+                "steam-lan {}: its object's methods are steam_api's own in {v}'s order, so it's taken as {v}",
+                l.export
+            );
+            return Some(v);
+        }
+        let why = rtti.err().map(|e| e.to_string()).unwrap_or_default();
+        log!(
+            "steam-lan {}: can't tell which {} version its object is ({why}), so it's left as is",
+            l.export,
+            l.family
+        );
+        None
+    })
+}
+
+/// The family a class name's stem stands for: "SteamMatchmaking" (from
+/// "SteamMatchmaking9", "ISteamMatchmaking009", "CSteamMatchmaking009").
+pub(super) fn family_of_class(stem: &str) -> Option<&'static str> {
+    let stem = stem
+        .strip_prefix('I')
+        .or_else(|| stem.strip_prefix('C'))
+        .filter(|s| s.starts_with("Steam"))
+        .unwrap_or(stem);
+    Some(match stem.to_ascii_lowercase().as_str() {
+        "steamclient" => "SteamClient",
+        "steamuser" => "SteamUser",
+        "steamfriends" => "SteamFriends",
+        "steammatchmaking" => "SteamMatchMaking",
+        "steammatchmakingservers" => "SteamMatchMakingServers",
+        "steamnetworking" => "SteamNetworking",
+        "steamgameserver" => "SteamGameServer",
+        "steamutils" => "SteamUtils",
+        "steamuserstats" => "STEAMUSERSTATS_INTERFACE_VERSION",
+        "steamapps" => "STEAMAPPS_INTERFACE_VERSION",
+        "steamugc" => "STEAMUGC_INTERFACE_VERSION",
+        "steamremotestorage" => "STEAMREMOTESTORAGE_INTERFACE_VERSION",
+        "steamcontroller" => "SteamController",
+        _ => return None,
+    })
+}
+
+/// The interface version a decorated MSVC class name (".?AVSteamMatchmaking9@@") stands
+/// for, when it names one of PeerParty's layouts.
+pub(super) fn version_of_class(decorated: &str) -> Option<&'static str> {
+    let name = decorated
+        .strip_prefix(".?AV")
+        .or_else(|| decorated.strip_prefix(".?AU"))?;
+    let name = name.split('@').next()?;
+    let digits_at = name.find(|c: char| c.is_ascii_digit())?;
+    let (stem, digits) = name.split_at(digits_at);
+    if digits.is_empty() || digits.len() > 3 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
     }
-    if let Some((_, f)) = adapters().into_iter().find(|(n, _)| *n == name) {
-        return Some(f);
+    let family = family_of_class(stem)?;
+    layout(&format!("{family}{digits:0>3}")).map(|(v, _)| v)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum RttiVersionError {
+    #[error("no MSVC RTTI behind its vtable")]
+    NoRtti,
+    #[error("its class ({class}) names no {family} version")]
+    NoMatchingFamily { class: String, family: String },
+    #[error("its classes name {0}")]
+    AmbiguousClasses(String),
+    #[error("its class is {version}'s, but its vtable has {got} methods, not {want}")]
+    VtableLenMismatch {
+        version: &'static str,
+        got: usize,
+        want: usize,
+    },
+}
+
+/// The version of `family` an MSVC-built object says it is: its class's name, or a base
+/// class's, from the RTTI beside its vtable ("SteamMatchmaking9" is SteamMatchMaking009).
+/// Taken only when exactly one version of `family` is named, and, where the vtable's end
+/// can be seen (the next vtable's RTTI), when its length is that version's.
+pub(super) fn version_from_rtti(
+    real: usize,
+    family: &str,
+) -> Result<&'static str, RttiVersionError> {
+    // SAFETY: `rtti::class_names` guards every pointer dereference with `readable` checks.
+    let names = unsafe { rtti::class_names(real) }.ok_or(RttiVersionError::NoRtti)?;
+    let mut found: Vec<&'static str> = names
+        .iter()
+        .filter_map(|n| version_of_class(n))
+        .filter(|v| self::family(v) == family)
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    let v = match found.as_slice() {
+        [v] => *v,
+        [] => {
+            return Err(RttiVersionError::NoMatchingFamily {
+                class: names.first().map_or("?", |n| n.as_str()).to_string(),
+                family: family.to_string(),
+            });
+        }
+        many => return Err(RttiVersionError::AmbiguousClasses(many.join(", "))),
+    };
+    let want = layout(v).map_or(0, |(_, n)| n.len());
+    // SAFETY: `rtti::vtable_len` guards every pointer dereference with `readable` checks.
+    match unsafe { rtti::vtable_len(real) } {
+        Some(n) if n != want => Err(RttiVersionError::VtableLenMismatch {
+            version: v,
+            got: n,
+            want,
+        }),
+        _ => Ok(v),
     }
-    let (methods, base) = STATE.flat.methods.get()?;
-    let i = methods.iter().position(|(n, ..)| n == name)?;
-    Some(base + i * FLAT_THUNK)
+}
+
+/// steam_api's flat-function prefix for a version family's methods.
+pub(super) fn flat_iface(family: &str) -> Option<&'static str> {
+    Some(match family {
+        "SteamClient" => "ISteamClient",
+        "SteamUser" => "ISteamUser",
+        "SteamFriends" => "ISteamFriends",
+        "SteamMatchMaking" => "ISteamMatchmaking",
+        "SteamMatchMakingServers" => "ISteamMatchmakingServers",
+        "SteamNetworking" => "ISteamNetworking",
+        "SteamGameServer" => "ISteamGameServer",
+        "SteamUtils" => "ISteamUtils",
+        "STEAMUSERSTATS_INTERFACE_VERSION" => "ISteamUserStats",
+        "STEAMAPPS_INTERFACE_VERSION" => "ISteamApps",
+        "STEAMUGC_INTERFACE_VERSION" => "ISteamUGC",
+        "STEAMREMOTESTORAGE_INTERFACE_VERSION" => "ISteamRemoteStorage",
+        "SteamController" => "ISteamController",
+        _ => return None,
+    })
+}
+
+/// The version of `family` whose slot order an object's vtable follows, for a
+/// steam_api whose objects' vtables hold the very functions it exports flat (slot i is
+/// `SteamAPI_ISteamMatchmaking_CreateLobby` where the version has CreateLobby). `slot(i)`
+/// reads the object's slot i (None past readable memory). A version counts when most of
+/// the slots it has a flat function for hold that function; the best one wins, and of
+/// equals the oldest (whose changed signatures are forwarded, not served). None when
+/// none counts: a steam_api whose flat functions only call into its objects (Steam's)
+/// leaves the object as is.
+pub(super) fn version_from_vtable(
+    family: &str,
+    flat: &HashMap<String, usize>,
+    slot: impl Fn(usize) -> Option<usize>,
+) -> Option<&'static str> {
+    let iface = flat_iface(family)?;
+    let mut best: Option<(i64, &'static str)> = None;
+    for (v, names) in tables().filter(|(v, _)| self::family(v) == family) {
+        let (mut hit, mut miss) = (0i64, 0i64);
+        for (i, n) in names.iter().enumerate() {
+            let method = n.split('~').next().unwrap_or(n);
+            let Some(&f) = flat.get(&format!("SteamAPI_{iface}_{method}")) else {
+                continue;
+            };
+            if slot(i) == Some(f) {
+                hit += 1;
+            } else {
+                miss += 1;
+            }
+        }
+        if hit >= 3 && hit > miss && best.is_none_or(|(s, _)| hit - miss > s) {
+            best = Some((hit - miss, v));
+        }
+    }
+    best.map(|(_, v)| v)
 }

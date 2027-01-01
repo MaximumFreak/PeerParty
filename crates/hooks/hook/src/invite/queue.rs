@@ -79,7 +79,7 @@ pub(super) fn auto_rule(
 /// Whether the overlay can show waiting invites. Tests run without the launcher's pipe
 /// and test the waiting itself, so they count as having one.
 fn overlay_on() -> bool {
-    cfg!(test) || crate::ipc::enabled()
+    cfg!(test) || super::ipc_enabled()
 }
 
 /// A fresh invite from the LAN (net.rs, before it reaches the front ends). Unless
@@ -153,7 +153,7 @@ pub fn type_clipboard() {
         Some(code) => crate::invite::typing::type_code(code),
         None => {
             log!("type: nothing on the clipboard that looks like a room code");
-            crate::ipc::note_notice(Notice::no_code_to_paste());
+            super::note_notice(Notice::no_code_to_paste());
         }
     }
 }
@@ -188,10 +188,12 @@ pub(super) enum Accepted {
 pub(super) fn accept_pending(id: u64) -> Option<Accepted> {
     let mut p = crate::sys::lock(&STATE.pending);
     let i = p.items.iter().position(|x| x.id == id)?;
-    if let Some(code) = p.items[i].code().map(str::to_string) {
-        p.items[i].at = Instant::now();
+    if let Some(item) = p.items.get_mut(i)
+        && let Some(code) = item.code().map(str::to_string)
+    {
+        item.at = Instant::now();
         return Some(Accepted::Code {
-            from: p.items[i].from,
+            from: item.from,
             code,
         });
     }

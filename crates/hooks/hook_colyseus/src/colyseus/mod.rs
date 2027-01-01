@@ -10,6 +10,7 @@
 pub mod config;
 pub mod protocol;
 pub(crate) mod rooms;
+pub(crate) mod search;
 pub mod ws;
 
 use crate::config::HookConfig;
@@ -93,6 +94,7 @@ pub fn handle(req: &Request) -> HttpResponse {
             crate::log!("colyseus OPTIONS {clean} -> 204");
             HttpResponse::empty(204)
         } else {
+            ws::ensure_pump();
             let (code, resp) = rooms::handle_matchmake(&method, clean, body);
             crate::log!("colyseus {method} {clean} -> {code}");
             HttpResponse::json(code, resp)

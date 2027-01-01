@@ -81,6 +81,12 @@ pub(super) unsafe fn find_load_library(h: HANDLE) -> Result<u32, Wow64Error> {
     }
 }
 
+/// Adds `off` to `addr`, returning a PE header overflow error on `u32` wrap.
+fn add_off(addr: u32, off: u32) -> Result<u32, Wow64Error> {
+    addr.checked_add(off)
+        .ok_or_else(|| Wow64Error("PE header overflow".into()))
+}
+
 /// Address of a code export of a PE32 image mapped in the game, or `None` for a
 /// forwarder or a missing name.
 ///
@@ -89,26 +95,21 @@ pub(super) unsafe fn find_load_library(h: HANDLE) -> Result<u32, Wow64Error> {
 unsafe fn export32(h: HANDLE, base: u32, name: &str) -> Result<Option<u32>, Wow64Error> {
     // SAFETY: Caller guarantees `h` is valid and `base` is a mapped PE32 image in that process.
     unsafe {
-        let lfanew = read_u32(h, base + 0x3c)?;
-        let coff = base
-            .checked_add(lfanew)
-            .and_then(|a| a.checked_add(4))
-            .ok_or_else(|| Wow64Error("PE header overflow".into()))?;
-        let opt_size = read_u16(h, coff + 16)?;
-        let opt = coff
-            .checked_add(20)
-            .ok_or_else(|| Wow64Error("PE header overflow".into()))?;
+        let lfanew = read_u32(h, add_off(base, 0x3c)?)?;
+        let coff = add_off(add_off(base, lfanew)?, 4)?;
+        let opt_size = read_u16(h, add_off(coff, 16)?)?;
+        let opt = add_off(coff, 20)?;
         if opt_size < 96 || read_u16(h, opt)? != 0x10b {
             return Err(Wow64Error("32-bit kernel32 isn't PE32".into()));
         }
-        let num_dirs = read_u32(h, opt + 92)?;
+        let num_dirs = read_u32(h, add_off(opt, 92)?)?;
         if !pe32_has_data_dir(opt_size, num_dirs, 0) {
             return Ok(None);
         }
-        let image_size = read_u32(h, opt + 56)?;
+        let image_size = read_u32(h, add_off(opt, 56)?)?;
         // PE32 data directories start at +96; the export directory is the first.
-        let export_rva = read_u32(h, opt + 96)?;
-        let export_size = read_u32(h, opt + 100)?;
+        let export_rva = read_u32(h, add_off(opt, 96)?)?;
+        let export_size = read_u32(h, add_off(opt, 100)?)?;
         if export_rva == 0 || export_size < 40 {
             return Ok(None);
         }
@@ -121,11 +122,11 @@ unsafe fn export32(h: HANDLE, base: u32, name: &str) -> Result<Option<u32>, Wow6
         let dir = base
             .checked_add(export_rva)
             .ok_or_else(|| Wow64Error("export directory overflow".into()))?;
-        let n_funcs = read_u32(h, dir + 20)?;
-        let n_names = read_u32(h, dir + 24)?;
-        let funcs_rva = read_u32(h, dir + 28)?;
-        let names_rva = read_u32(h, dir + 32)?;
-        let ords_rva = read_u32(h, dir + 36)?;
+        let n_funcs = read_u32(h, add_off(dir, 20)?)?;
+        let n_names = read_u32(h, add_off(dir, 24)?)?;
+        let funcs_rva = read_u32(h, add_off(dir, 28)?)?;
+        let names_rva = read_u32(h, add_off(dir, 32)?)?;
+        let ords_rva = read_u32(h, add_off(dir, 36)?)?;
         // Export names are sorted, so binary search.
         let (mut lo, mut hi) = (0u32, n_names);
         while lo < hi {
@@ -253,22 +254,18 @@ pub(super) unsafe fn hide_import(
     // access and `base`/`lfanew` point to its PE32 headers; `saved` is sized to `len` and
     // page protections are restored after each write.
     unsafe {
-        let coff = base
-            .checked_add(lfanew)
-            .and_then(|a| a.checked_add(4))
-            .ok_or_else(|| Wow64Error("PE header overflow".into()))?;
-        let opt_size = read_u16(h, coff + 16)?;
-        let opt = coff
-            .checked_add(20)
-            .ok_or_else(|| Wow64Error("PE header overflow".into()))?;
+        let coff = add_off(add_off(base, lfanew)?, 4)?;
+        let opt_size = read_u16(h, add_off(coff, 16)?)?;
+        let opt = add_off(coff, 20)?;
         if opt_size < 96 || read_u16(h, opt)? != 0x10b {
             return Ok(None);
         }
-        let num_dirs = read_u32(h, opt + 92)?;
+        let num_dirs = read_u32(h, add_off(opt, 92)?)?;
         if !pe32_has_data_dir(opt_size, num_dirs, 1) {
             return Ok(None);
         }
-        let imp_rva = read_u32(h, opt + 96 + 8)?;
+        let image_size = read_u32(h, add_off(opt, 56)?)?;
+        let imp_rva = read_u32(h, add_off(opt, 96 + 8)?)?;
         if imp_rva == 0 {
             return Ok(None);
         }
@@ -278,16 +275,22 @@ pub(super) unsafe fn hide_import(
         let mut matches = Vec::new();
         let mut end = None;
         for i in 0..256u32 {
-            let Some(desc) = imp_base.checked_add(i * 20) else {
-                break;
+            let Some(desc_rva) = pe32_table_entry_rva(imp_rva, i, 20, image_size) else {
+                return Ok(None);
+            };
+            let Some(desc) = base.checked_add(desc_rva) else {
+                return Ok(None);
             };
             let Some(name_rva_addr) = desc.checked_add(12) else {
-                break;
+                return Ok(None);
             };
             let name_rva = read_u32(h, name_rva_addr)?;
             if name_rva == 0 {
                 end = Some(i);
                 break;
+            }
+            if name_rva >= image_size {
+                return Ok(None);
             }
             if let Some(name_addr) = base.checked_add(name_rva)
                 && read_cstr(h, name_addr)?.eq_ignore_ascii_case(dll_name)
@@ -298,7 +301,7 @@ pub(super) unsafe fn hide_import(
         let (Some(&first), Some(end)) = (matches.first(), end) else {
             return Ok(None);
         };
-        let addr = imp_base + first * 20;
+        let addr = add_off(imp_base, first * 20)?;
         let len = (end - first + 1) as usize * 20;
         let mut saved = vec![0u8; len];
         if ReadProcessMemory(
@@ -342,7 +345,7 @@ pub(super) unsafe fn hide_import(
         // don't interfere while the import array is shifted.
         let mut bound_dir = None;
         if pe32_has_data_dir(opt_size, num_dirs, 11) {
-            let b_addr = opt + 96 + 11 * 8;
+            let b_addr = add_off(opt, 96 + 11 * 8)?;
             let b_bytes = read_bytes::<8>(h, b_addr)?;
             if b_bytes != [0u8; 8] {
                 let mut b_old = 0u32;

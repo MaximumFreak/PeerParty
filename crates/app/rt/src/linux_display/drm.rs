@@ -29,20 +29,18 @@ pub fn parse_edid_monitor_name(edid: &[u8]) -> Option<String> {
             continue;
         };
         if let [0, 0, 0, 0xFC, 0, raw @ ..] = block {
-            let end = raw
-                .iter()
-                .position(|&b| b == 0x0A || b == 0x00)
-                .unwrap_or(raw.len());
-            let name: String = raw
-                .iter()
-                .take(end)
-                .copied()
-                .filter(|b| b.is_ascii_graphic() || *b == b' ')
-                .map(char::from)
-                .collect();
-            let trimmed = name.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
+            let mut name = String::with_capacity(raw.len());
+            for &b in raw {
+                if b == 0x0A || b == 0x00 {
+                    break;
+                }
+                if (b.is_ascii_graphic() || b == b' ') && !(name.is_empty() && b == b' ') {
+                    name.push(char::from(b));
+                }
+            }
+            name.truncate(name.trim_end_matches(' ').len());
+            if !name.is_empty() {
+                return Some(name);
             }
         }
     }
@@ -137,8 +135,8 @@ pub fn read_drm_displays_with_edid(drm_root: &Path) -> Vec<DrmDisplayInfo> {
         let Some((w, h, hz)) = modes.lines().find_map(parse_mode_line) else {
             continue;
         };
-        let raw_name = entry.file_name().to_string_lossy().into_owned();
-        let connector = clean_drm_connector(&raw_name);
+        let os_name = entry.file_name();
+        let connector = clean_drm_connector(&os_name.to_string_lossy());
         let is_internal = connector.starts_with("eDP")
             || connector.starts_with("DSI")
             || connector.starts_with("LVDS");
@@ -242,8 +240,8 @@ pub fn connected_drm_count_in(drm_root: &Path) -> usize {
         if !connected {
             continue;
         }
-        let raw_name = entry.file_name().to_string_lossy().into_owned();
-        let connector = clean_drm_connector(&raw_name);
+        let os_name = entry.file_name();
+        let connector = clean_drm_connector(&os_name.to_string_lossy());
         if is_phantom_output(&connector) {
             phantom += 1;
         } else {

@@ -142,49 +142,6 @@ pub fn wine_path_lists(
         .collect()
 }
 
-/// Parses the parent PID (`ppid`, field 4) from a Linux `/proc/<pid>/stat` line, handling
-/// process names that contain spaces or nested parentheses.
-#[cfg_attr(
-    all(not(target_os = "linux"), not(test)),
-    expect(dead_code, reason = "used only on Linux targets")
-)]
-fn parse_proc_ppid(stat: &str) -> Option<u32> {
-    let after_comm = stat.rsplit_once(')')?.1;
-    after_comm
-        .split_whitespace()
-        .nth(1)?
-        .parse::<u32>()
-        .ok()
-        .filter(|&p| p > 0)
-}
-
-/// Collects all descendant PIDs of `root_pid` from a `ppid -> children` map, skipping
-/// PIDs `<= 1`, `self_pid`, and cycles.
-#[cfg_attr(
-    all(not(target_os = "linux"), not(test)),
-    expect(dead_code, reason = "used only on Linux targets")
-)]
-fn collect_descendants(
-    root_pid: u32,
-    self_pid: u32,
-    children: &std::collections::HashMap<u32, Vec<u32>>,
-) -> Vec<u32> {
-    let mut stack = vec![root_pid];
-    let mut seen = std::collections::HashSet::from([root_pid]);
-    let mut out = Vec::new();
-    while let Some(p) = stack.pop() {
-        if let Some(kids) = children.get(&p) {
-            for &k in kids {
-                if k > 1 && k != self_pid && seen.insert(k) {
-                    out.push(k);
-                    stack.push(k);
-                }
-            }
-        }
-    }
-    out
-}
-
 /// Logical core count reported to each copy (`PEERPARTY_CPU_CORES`) so engines under
 /// Proton/Wine don't spawn `instances * total_logical` worker threads. Matches the
 /// Windows launcher: keeps at least 4 logical cores per copy up to 4 copies (2 for 5+
@@ -246,7 +203,7 @@ fn patch_wine_user_reg_x11_grab(contents: &str) -> String {
             return;
         }
         let trailing_blanks = out.iter().rev().take_while(|l| l.trim().is_empty()).count();
-        let insert_at = out.len() - trailing_blanks;
+        let insert_at = out.len().saturating_sub(trailing_blanks);
         let mut extra = Vec::new();
         if !saw_fs {
             extra.push(GRAB_FS.to_string());
@@ -268,6 +225,8 @@ fn patch_wine_user_reg_x11_grab(contents: &str) -> String {
             in_section = sec.eq_ignore_ascii_case(SECTION);
             if in_section {
                 found_section = true;
+                saw_grab_fs = false;
+                saw_grab_ptr = false;
             }
             out.push(line.to_string());
             continue;
@@ -518,6 +477,20 @@ fn append_wine_dll_overrides(existing: Option<&str>, extra: &[&str]) -> String {
     all(not(unix), not(test)),
     expect(dead_code, reason = "used only on Unix targets")
 )]
+fn set_compat_install_path_if_unset(env: &mut crate::launch::ChildEnv, game_exe: &Path) {
+    if env
+        .get("STEAM_COMPAT_INSTALL_PATH")
+        .is_none_or(|v| v.is_empty())
+        && let Some(game_dir) = game_exe.parent().filter(|p| !p.as_os_str().is_empty())
+    {
+        env.set("STEAM_COMPAT_INSTALL_PATH", game_dir);
+    }
+}
+
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "used only on Unix targets")
+)]
 fn apply_umu_env(
     env: &mut crate::launch::ChildEnv,
     game_exe: &Path,
@@ -531,13 +504,7 @@ fn apply_umu_env(
             env.set("PROTON_VERB", "run");
         }
     }
-    if env
-        .get("STEAM_COMPAT_INSTALL_PATH")
-        .is_none_or(|v| v.is_empty())
-        && let Some(game_dir) = game_exe.parent().filter(|p| !p.as_os_str().is_empty())
-    {
-        env.set("STEAM_COMPAT_INSTALL_PATH", game_dir);
-    }
+    set_compat_install_path_if_unset(env, game_exe);
 }
 
 /// Returns the `WINEPREFIX` path for an isolated split-screen slot: `<slot_compat>` under

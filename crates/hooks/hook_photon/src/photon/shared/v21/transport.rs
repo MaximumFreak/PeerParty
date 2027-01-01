@@ -48,10 +48,15 @@ impl Server {
             wire::GAME_RELIABLE => 2,
             _ => return,
         };
-        let body = &data[wire::HEADER..];
+        let Some(body) = data.get(wire::HEADER..) else {
+            return;
+        };
+        let Some(r) = c.recv.get_mut(ch) else {
+            return;
+        };
         // Already delivered: still record the packet's sequence and process its acks so a
         // retransmitting client stops resending it.
-        if h.group <= c.recv[ch].group {
+        if h.group <= r.group {
             let is_new = record_recv(c);
             c.acks_dirty = true;
             if is_new {
@@ -61,12 +66,14 @@ impl Server {
         }
         // More than this server holds for a client: not taken (and not acknowledged: a
         // reliable one comes again).
-        if h.index >= GROUP_FRAGMENTS_MAX || c.recv[ch].bytes + body.len() > RECV_BYTES_MAX {
+        if h.index >= GROUP_FRAGMENTS_MAX || r.bytes + body.len() > RECV_BYTES_MAX {
             return;
         }
         let is_new = record_recv(c);
         c.acks_dirty = true;
-        let r = &mut c.recv[ch];
+        let Some(r) = c.recv.get_mut(ch) else {
+            return;
+        };
         if let std::collections::btree_map::Entry::Vacant(e) = r.queue.entry((h.group, h.index)) {
             r.bytes += body.len();
             e.insert((h.last(), body.to_vec()));
@@ -85,7 +92,9 @@ impl Server {
             let Some(c) = self.conns.get_mut(&actor) else {
                 return;
             };
-            let r = &mut c.recv[ch];
+            let Some(r) = c.recv.get_mut(ch) else {
+                return;
+            };
             let Some(&(head, _)) = r.queue.keys().next() else {
                 return;
             };
@@ -255,7 +264,9 @@ impl Server {
             }
         }
         let message_bytes = (b.len() - 8) as i32;
-        b[4..8].copy_from_slice(&message_bytes.to_le_bytes());
+        if let Some(dst) = b.get_mut(4..8) {
+            dst.copy_from_slice(&message_bytes.to_le_bytes());
+        }
         b.push(0);
         for v in [
             c.input_offset.val,

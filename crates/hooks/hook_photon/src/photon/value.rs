@@ -349,7 +349,11 @@ impl TableIn {
         });
         match Key::of(&key) {
             Some(k) => match seen.entry(k) {
-                std::collections::hash_map::Entry::Occupied(e) => self.t[*e.get()].1 = val,
+                std::collections::hash_map::Entry::Occupied(e) => {
+                    if let Some(slot) = self.t.get_mut(*e.get()) {
+                        slot.1 = val;
+                    }
+                }
                 std::collections::hash_map::Entry::Vacant(e) => {
                     e.insert(self.t.len());
                     self.t.push((key, val));
@@ -403,12 +407,12 @@ impl<'a> Rd<'a> {
         if self.left() < n {
             return Err("truncated");
         }
-        let s = &self.b[self.p..self.p + n];
+        let s = self.b.get(self.p..self.p + n).ok_or("truncated")?;
         self.p += n;
         Ok(s)
     }
     pub fn u8(&mut self) -> R<u8> {
-        Ok(self.take(1)?[0])
+        self.take(1)?.first().copied().ok_or("truncated")
     }
     pub fn be<const N: usize>(&mut self) -> R<[u8; N]> {
         self.take(N)?.try_into().map_err(|_| "truncated")

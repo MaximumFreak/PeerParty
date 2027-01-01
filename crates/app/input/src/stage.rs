@@ -192,15 +192,15 @@ pub fn unassign_device_from_instance(
 /// Pure helper: applies the "Split KB/M" preset, assigning distinct detected keyboards
 /// and mice 1-to-1 across instances (leaving remaining instances as `Auto`).
 pub fn apply_preset_split_kbm(count: usize, kbm: &[KbmDeviceInfo]) -> Vec<InstanceInputs> {
-    let kbs: Vec<&KbmDeviceInfo> = kbm.iter().filter(|d| d.kind == KbmKind::Keyboard).collect();
-    let mice: Vec<&KbmDeviceInfo> = kbm.iter().filter(|d| d.kind == KbmKind::Mouse).collect();
+    let mut kbs = kbm.iter().filter(|d| d.kind == KbmKind::Keyboard);
+    let mut mice = kbm.iter().filter(|d| d.kind == KbmKind::Mouse);
     (0..count)
-        .map(|i| {
+        .map(|_| {
             let keyboard = kbs
-                .get(i)
+                .next()
                 .map_or(KbmDeviceBinding::None, |d| KbmDeviceBinding::Pinned(d.key));
             let mouse = mice
-                .get(i)
+                .next()
                 .map_or(KbmDeviceBinding::None, |d| KbmDeviceBinding::Pinned(d.key));
             if keyboard == KbmDeviceBinding::None && mouse == KbmDeviceBinding::None {
                 InstanceInputs::auto()
@@ -243,7 +243,7 @@ pub fn apply_preset_pads_only(count: usize) -> Vec<InstanceInputs> {
 
 /// Returns `true` when active (non-watch-only) profiles route multiple distinct mice.
 pub fn multi_mouse_in(profiles: &[InstanceInputs]) -> bool {
-    let mut mice = Vec::new();
+    let mut first_pinned: Option<u64> = None;
     let mut has_shared = false;
     for p in profiles {
         if p.mode == InstanceInputMode::WatchOnly {
@@ -251,13 +251,25 @@ pub fn multi_mouse_in(profiles: &[InstanceInputs]) -> bool {
         }
         match p.mouse {
             KbmDeviceBinding::Pinned(k) => {
-                if !mice.contains(&k) {
-                    mice.push(k);
+                if let Some(first) = first_pinned {
+                    if first != k {
+                        return true;
+                    }
+                } else {
+                    if has_shared {
+                        return true;
+                    }
+                    first_pinned = Some(k);
                 }
             }
-            KbmDeviceBinding::Shared => has_shared = true,
+            KbmDeviceBinding::Shared => {
+                if first_pinned.is_some() {
+                    return true;
+                }
+                has_shared = true;
+            }
             KbmDeviceBinding::None => {}
         }
     }
-    mice.len() >= 2 || (mice.len() == 1 && has_shared)
+    false
 }

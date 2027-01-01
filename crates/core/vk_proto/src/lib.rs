@@ -25,7 +25,10 @@
     clippy::undocumented_unsafe_blocks,
     clippy::missing_safety_doc
 )]
-#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
+)]
 
 pub mod dmabuf;
 pub mod pace;

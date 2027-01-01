@@ -159,7 +159,12 @@ impl<'a> StateGuard<'a> {
 
 fn uav_span<T>(uavs: &[Option<T>]) -> Option<(usize, usize)> {
     let first = uavs.iter().position(Option::is_some)?;
-    let last = first + uavs[first..].iter().rposition(Option::is_some).unwrap_or(0);
+    let last = first
+        + uavs
+            .get(first..)?
+            .iter()
+            .rposition(Option::is_some)
+            .unwrap_or(0);
     Some((first, last))
 }
 
@@ -173,13 +178,19 @@ impl Drop for StateGuard<'_> {
             // each append/consume buffer's counter where the game left it.
             let n = last - first + 1;
             let counts = [u32::MAX; UAV_SLOTS_11_1];
-            self.ctx.om_set_render_targets_and_uavs(
-                &self.om.rtvs[..first.min(8)],
-                self.om.dsv.as_ref(),
-                first as u32,
-                &self.om.uavs[first..first + n],
-                &counts[..n],
-            );
+            if let (Some(rtvs), Some(uavs), Some(cnts)) = (
+                self.om.rtvs.get(..first.min(8)),
+                self.om.uavs.get(first..first + n),
+                counts.get(..n),
+            ) {
+                self.ctx.om_set_render_targets_and_uavs(
+                    rtvs,
+                    self.om.dsv.as_ref(),
+                    first as u32,
+                    uavs,
+                    cnts,
+                );
+            }
         } else {
             self.ctx
                 .om_set_render_targets(&self.om.rtvs, self.om.dsv.as_ref());
@@ -189,8 +200,9 @@ impl Drop for StateGuard<'_> {
         self.ctx
             .om_set_depth_stencil_state(self.depth.as_ref(), self.stencil_ref);
         self.ctx.rs_set_state(self.raster.as_ref());
-        self.ctx
-            .rs_set_viewports(&self.vps[..(self.nvp as usize).min(self.vps.len())]);
+        if let Some(vps) = self.vps.get(..(self.nvp as usize).min(self.vps.len())) {
+            self.ctx.rs_set_viewports(vps);
+        }
         self.ctx.ia_set_input_layout_opt(self.layout.as_ref());
         self.ctx.ia_set_primitive_topology(self.topology);
         self.ctx.vs_set_shader_opt(self.vs.as_ref());
@@ -501,7 +513,7 @@ fn shader_code(which: Shader) -> Option<&'static [u8]> {
         Shader::PsScRgb => (3, c"ps_scrgb", c"ps_4_0"),
         Shader::PsPq => (4, c"ps_pq", c"ps_4_0"),
     };
-    CODE[i]
+    CODE.get(i)?
         .get_or_init(|| {
             compile(
                 &format!("#define SDR_WHITE {SDR_WHITE}\n{HLSL}"),
@@ -539,6 +551,19 @@ pub fn read_pixels(device: usize, ctx: usize, tex: usize, w: u32, h: u32) -> Vec
         .expect("staging texture");
     ctx.copy_resource(&staging, &tex);
     let m = ctx.map(&staging, 0, 1, 0).expect("map staging");
+    assert!(!m.data.is_null(), "mapped staging buffer is null");
+    assert!(
+        (m.data as usize).is_multiple_of(4),
+        "mapped staging buffer pointer is not 4-byte aligned"
+    );
+    assert!(
+        (m.row_pitch as usize).is_multiple_of(4),
+        "mapped staging buffer row_pitch is not 4-byte aligned"
+    );
+    assert!(
+        (w as usize) * 4 <= m.row_pitch as usize,
+        "mapped staging buffer row_pitch smaller than requested width"
+    );
     let mut out = Vec::with_capacity((w * h) as usize);
     for y in 0..h as usize {
         // SAFETY: `m.data` points to the mapped `w`x`h` BGRA8 staging buffer with pitch `m.row_pitch`.
@@ -559,11 +584,9 @@ mod tests {
     use super::super::com::ref_count;
     use super::*;
 
-    /// A WARP device, an offscreen render target filled blue, and a frame that is half
-    /// clear and half 50% red: the blend must leave blue on the clear half and mix the
-    /// other. No window, no GPU.
-    #[test]
-    fn draws_a_frame_over_a_render_target() {
+    fn create_warp_device(
+        level: Option<u32>,
+    ) -> (ComPtr<ID3D11Device>, ComPtr<ID3D11DeviceContext>) {
         let m = super::super::com::load("d3d11.dll");
         type Create = unsafe extern "system" fn(
             usize,
@@ -581,27 +604,64 @@ mod tests {
         let create: Create = unsafe {
             std::mem::transmute(super::super::com::proc(m, c"D3D11CreateDevice").unwrap())
         };
+        let (levels_ptr, levels_len) = match &level {
+            Some(l) => (l as *const u32, 1),
+            None => (std::ptr::null(), 0),
+        };
         let (mut device, mut ctx, mut fl) = (0usize, 0usize, 0u32);
-        // SAFETY: Local out-parameters are valid for `D3D11CreateDevice`.
+        // SAFETY: Local out-parameters and optional feature level pointer are valid for `D3D11CreateDevice`.
         let hr = unsafe {
             create(
                 0,
                 5,
                 0,
                 0x20,
-                std::ptr::null(),
-                0,
+                levels_ptr,
+                levels_len,
                 7,
                 &mut device,
                 &mut fl,
                 &mut ctx,
             )
         };
-        assert!(hr >= 0, "D3D11CreateDevice {hr:#x}");
+        assert!(hr >= 0, "D3D11CreateDevice {level:?} {hr:#x}");
         // SAFETY: `D3D11CreateDevice` succeeded and returned owned `device` and `ctx` pointers.
         let device = unsafe { ComPtr::<ID3D11Device>::from_raw(device) }.unwrap();
         // SAFETY: `D3D11CreateDevice` succeeded and returned an owned `ID3D11DeviceContext`.
         let ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx) }.unwrap();
+        (device, ctx)
+    }
+
+    fn upload_test_frame(
+        r: &mut Renderer,
+        ctx: &ComPtr<ID3D11DeviceContext>,
+        w: u32,
+        h: u32,
+        px: &[u32],
+    ) {
+        assert!(r.ensure_texture(w, h));
+        let tex = r.tex.as_ref().expect("tex");
+        let m = ctx.map(tex, 0, 4, 0).unwrap();
+        for y in 0..h as usize {
+            // SAFETY: `px` holds `w * h` u32s and `m.data` is a mapped `w`x`h` BGRA8 texture.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    px.as_ptr().add(y * w as usize) as *const u8,
+                    m.data.add(y * m.row_pitch as usize),
+                    w as usize * 4,
+                );
+            }
+        }
+        ctx.unmap(tex, 0);
+        r.seq = Some(2);
+    }
+
+    /// A WARP device, an offscreen render target filled blue, and a frame that is half
+    /// clear and half 50% red: the blend must leave blue on the clear half and mix the
+    /// other. No window, no GPU.
+    #[test]
+    fn draws_a_frame_over_a_render_target() {
+        let (device, ctx) = create_warp_device(None);
         let (w, h) = (64u32, 32u32);
         let desc = Texture2dDesc {
             width: w,
@@ -635,23 +695,7 @@ mod tests {
             header: None,
         };
         // The frame isn't in shared memory: upload it by hand.
-        assert!(r.ensure_texture(w, h));
-        {
-            let tex = r.tex.as_ref().expect("tex");
-            let m = ctx.map(tex, 0, 4, 0).unwrap();
-            for y in 0..h as usize {
-                // SAFETY: `px` holds `w * h` u32s and `m.data` is a mapped `w`x`h` BGRA8 texture.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        px.as_ptr().add(y * w as usize) as *const u8,
-                        m.data.add(y * m.row_pitch as usize),
-                        w as usize * 4,
-                    );
-                };
-            }
-            ctx.unmap(tex, 0);
-        }
-        r.seq = Some(2);
+        upload_test_frame(&mut r, &ctx, w, h, &px);
         r.draw_rtv(&rtv, w, h, &f);
         let out = read_pixels(device.as_raw(), ctx.as_raw(), target.as_raw(), w, h);
         let left = out[(h as usize / 2) * w as usize + 4];
@@ -670,32 +714,8 @@ mod tests {
     /// eight, at 11_1.
     #[test]
     fn keeps_the_games_pixel_shader_uavs() {
-        let m = super::super::com::load("d3d11.dll");
-        type Create = unsafe extern "system" fn(
-            usize,
-            u32,
-            usize,
-            u32,
-            *const u32,
-            u32,
-            u32,
-            *mut usize,
-            *mut u32,
-            *mut usize,
-        ) -> i32;
-        // SAFETY: `D3D11CreateDevice` matches the `Create` signature from d3d11.h.
-        let create: Create = unsafe {
-            std::mem::transmute(super::super::com::proc(m, c"D3D11CreateDevice").unwrap())
-        };
         for (level, slot) in [(0xb000u32, 1usize), (0xb100, 9)] {
-            let (mut device, mut ctx, mut fl) = (0usize, 0usize, 0u32);
-            // SAFETY: Local out-parameters and `&level` are valid for `D3D11CreateDevice`.
-            let hr = unsafe { create(0, 5, 0, 0x20, &level, 1, 7, &mut device, &mut fl, &mut ctx) };
-            assert!(hr >= 0, "D3D11CreateDevice {level:#x} {hr:#x}");
-            // SAFETY: `D3D11CreateDevice` succeeded and returned an owned `ID3D11Device`.
-            let device = unsafe { ComPtr::<ID3D11Device>::from_raw(device) }.unwrap();
-            // SAFETY: `D3D11CreateDevice` succeeded and returned an owned `ID3D11DeviceContext`.
-            let ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx) }.unwrap();
+            let (device, ctx) = create_warp_device(Some(level));
             let (w, h) = (16u32, 16u32);
             let desc = Texture2dDesc {
                 width: w,
@@ -777,44 +797,7 @@ mod tests {
     /// same grey (encoded once), not brightened by a second encoding.
     #[test]
     fn an_srgb_target_gets_the_frame_encoded_once() {
-        let m = super::super::com::load("d3d11.dll");
-        type Create = unsafe extern "system" fn(
-            usize,
-            u32,
-            usize,
-            u32,
-            *const u32,
-            u32,
-            u32,
-            *mut usize,
-            *mut u32,
-            *mut usize,
-        ) -> i32;
-        // SAFETY: `D3D11CreateDevice` matches the `Create` signature from d3d11.h.
-        let create: Create = unsafe {
-            std::mem::transmute(super::super::com::proc(m, c"D3D11CreateDevice").unwrap())
-        };
-        let (mut device, mut ctx, mut fl) = (0usize, 0usize, 0u32);
-        // SAFETY: Local out-parameters are valid for `D3D11CreateDevice`.
-        let hr = unsafe {
-            create(
-                0,
-                5,
-                0,
-                0x20,
-                std::ptr::null(),
-                0,
-                7,
-                &mut device,
-                &mut fl,
-                &mut ctx,
-            )
-        };
-        assert!(hr >= 0, "D3D11CreateDevice {hr:#x}");
-        // SAFETY: `D3D11CreateDevice` succeeded and returned an owned `ID3D11Device`.
-        let device = unsafe { ComPtr::<ID3D11Device>::from_raw(device) }.unwrap();
-        // SAFETY: `D3D11CreateDevice` succeeded and returned an owned `ID3D11DeviceContext`.
-        let ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx) }.unwrap();
+        let (device, ctx) = create_warp_device(None);
         let (w, h) = (16u32, 16u32);
         let desc = Texture2dDesc {
             width: w,
@@ -841,23 +824,7 @@ mod tests {
             px: px.as_ptr(),
             header: None,
         };
-        assert!(r.ensure_texture(w, h));
-        {
-            let tex = r.tex.as_ref().expect("tex");
-            let mp = ctx.map(tex, 0, 4, 0).unwrap();
-            for y in 0..h as usize {
-                // SAFETY: `px` holds `w * h` u32s and `mp.data` is a mapped `w`x`h` BGRA8 texture.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        px.as_ptr().add(y * w as usize) as *const u8,
-                        mp.data.add(y * mp.row_pitch as usize),
-                        w as usize * 4,
-                    );
-                };
-            }
-            ctx.unmap(tex, 0);
-        }
-        r.seq = Some(2);
+        upload_test_frame(&mut r, &ctx, w, h, &px);
         r.draw_rtv(&rtv, w, h, &f);
         let out = read_pixels(device.as_raw(), ctx.as_raw(), target.as_raw(), w, h);
         let g = out[(h as usize / 2) * w as usize + 4] & 0xff;

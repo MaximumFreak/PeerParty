@@ -219,7 +219,9 @@ pub(in crate::input) fn place(d: &Hid) -> Option<(u64, bool)> {
     };
     let shown: Vec<String> = matching
         .iter()
-        .map(|(p, _)| String::from_utf16_lossy(&p[..p.len().saturating_sub(1)]))
+        .map(|(p, _)| {
+            String::from_utf16_lossy(p.get(..p.len().saturating_sub(1)).unwrap_or_default())
+        })
         .collect();
     let what = match (side, places.len()) {
         (None, 0) => format!(
@@ -281,7 +283,8 @@ pub(in crate::input) fn kbm_key_of_raw(dev: isize) -> u64 {
     let key = raw_path(dev)
         .map(|w| {
             let n = w.iter().position(|&c| c == 0).unwrap_or(w.len());
-            peerparty_protocol::input_shm::kbm_device_key(&String::from_utf16_lossy(&w[..n]))
+            let s = String::from_utf16_lossy(w.get(..n).unwrap_or(w.as_slice()));
+            peerparty_protocol::input_shm::kbm_device_key(&s)
         })
         .unwrap_or(0);
     let key = if key != 0 { key } else { dev as usize as u64 };
