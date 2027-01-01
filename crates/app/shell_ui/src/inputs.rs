@@ -243,12 +243,41 @@ impl ShellUi {
                     actions.push(ShellAction::ToggleKbmOff);
                 }
                 if multi_mouse_in(profiles) {
-                    let lbl = t!("input_stage.cursor_multi");
-                    let gal = ui.painter().layout_no_wrap(
-                        lbl.to_string(),
-                        theme::strong(10.5),
-                        ACCENT_HI,
+                    type MultiMouseBadgeCache =
+                        Option<((u32, &'static str, u64), std::sync::Arc<egui::Galley>)>;
+                    let cache_id = egui::Id::unique("inputs-multi-mouse-badge-galley");
+                    let key = (
+                        ui.ctx().pixels_per_point().to_bits(),
+                        peerparty_rt::i18n::code(),
+                        theme::font_gen(),
                     );
+                    let cached = ui.ctx().data_mut(|d| {
+                        let slot = d
+                            .get_temp_mut_or_insert_with::<MultiMouseBadgeCache>(cache_id, || None);
+                        slot.as_ref()
+                            .filter(|(k, _)| *k == key)
+                            .map(|(_, g)| std::sync::Arc::clone(g))
+                    });
+                    let gal = match cached {
+                        Some(g) => g,
+                        None => {
+                            let lbl = t!("input_stage.cursor_multi");
+                            let g = ui.painter().layout_no_wrap(
+                                lbl.to_string(),
+                                theme::strong(10.5),
+                                egui::Color32::PLACEHOLDER,
+                            );
+                            let ins = std::sync::Arc::clone(&g);
+                            ui.ctx().data_mut(|d| {
+                                let slot = d.get_temp_mut_or_insert_with::<MultiMouseBadgeCache>(
+                                    cache_id,
+                                    || None,
+                                );
+                                *slot = Some((key, ins));
+                            });
+                            g
+                        }
+                    };
                     let (r, _) =
                         ui.allocate_exact_size(gal.size() + vec2(12.0, 8.0), Sense::hover());
                     ui.painter()

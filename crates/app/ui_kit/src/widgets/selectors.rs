@@ -446,6 +446,19 @@ pub fn vscroll() -> egui::ScrollArea {
 /// A bespoke glassmorphic popup/dropdown menu item with optional leading icon, active
 /// checkmark, smooth hover/selection transitions, focus ring, and clean truncation.
 pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -> Response {
+    const MAX_MENU_ITEM_GALLEY_CACHE: usize = 128;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    struct MenuItemGalleyKey {
+        ppp_bits: u32,
+        lang: &'static str,
+        font_gen: u64,
+        selected: bool,
+        text_w_bits: u32,
+        label_hash: u64,
+        label_len: usize,
+    }
+
     let enabled = ui.is_enabled();
     let w = ui.available_width().max(80.0);
     let (rect, mut resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
@@ -509,9 +522,55 @@ pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -
         } else {
             theme::font(13.5)
         };
-        let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), font, fg);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
-        let g = p.layout_job(job);
+        let label_hash = {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut hasher = DefaultHasher::new();
+            label.hash(&mut hasher);
+            hasher.finish()
+        };
+        let key = MenuItemGalleyKey {
+            ppp_bits: p.ctx().pixels_per_point().to_bits(),
+            lang: peerparty_rt::i18n::code(),
+            font_gen: theme::font_gen(),
+            selected,
+            text_w_bits: text_w.to_bits(),
+            label_hash,
+            label_len: label.len(),
+        };
+        let cache_id = egui::Id::unique("ui-kit-menu-item-galleys");
+        let cached = p.ctx().data_mut(|d| {
+            let map = d.get_temp_mut_or_insert_with::<std::collections::HashMap<
+                MenuItemGalleyKey,
+                (String, std::sync::Arc<egui::Galley>),
+            >>(cache_id, std::collections::HashMap::new);
+            map.get(&key)
+                .filter(|(s, _)| s == label)
+                .map(|(_, gal)| std::sync::Arc::clone(gal))
+        });
+        let g = match cached {
+            Some(gal) => gal,
+            None => {
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    label.to_string(),
+                    font,
+                    egui::Color32::PLACEHOLDER,
+                );
+                job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+                let gal = p.layout_job(job);
+                let ins = std::sync::Arc::clone(&gal);
+                p.ctx().data_mut(|d| {
+                    let map = d.get_temp_mut_or_insert_with::<std::collections::HashMap<
+                        MenuItemGalleyKey,
+                        (String, std::sync::Arc<egui::Galley>),
+                    >>(cache_id, std::collections::HashMap::new);
+                    if map.len() >= MAX_MENU_ITEM_GALLEY_CACHE {
+                        map.clear();
+                    }
+                    map.insert(key, (label.to_string(), ins));
+                });
+                gal
+            }
+        };
         elided = g.elided;
         let text_clip = Rect::from_min_max(
             pos2(x, rect.top()),

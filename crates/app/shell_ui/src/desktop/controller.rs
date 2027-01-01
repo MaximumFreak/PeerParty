@@ -45,7 +45,11 @@ impl DesktopState {
             if front {
                 self.record_chord(held, now);
             }
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            ctx.request_repaint_after(std::time::Duration::from_millis(if front {
+                100
+            } else {
+                400
+            }));
             return;
         }
         if self.nav.binding_input.is_some() {
