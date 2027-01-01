@@ -171,34 +171,65 @@ pub(in super::super) fn canvas_size(
     }
 }
 
-/// The controller kind whose button pictures copy `i`'s overlay shows: its own
-/// player's controller in a split-screen session, else the one last used.
-pub(in super::super) fn pane_styles(
+thread_local! {
+    /// Reused per-thread scratch buffer for [`fill_pane_styles`].
+    pub(in super::super) static PANE_STYLES_SCRATCH: std::cell::RefCell<Vec<pad::Style>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Fills `out` with the controller kind whose button pictures each copy's overlay shows:
+/// its own player's controller in a split-screen session, else the one last used.
+pub(in super::super) fn fill_pane_styles(
+    out: &mut Vec<pad::Style>,
     input: &mut InputHub,
     routing: &InputRoutingState,
     instance_count: usize,
     pane_count: usize,
     has_compositor: bool,
-) -> Vec<pad::Style> {
+) {
+    out.clear();
     let pads = input.pads();
     let last = pads.style;
     if !has_compositor || instance_count <= 1 {
-        return vec![last; pane_count];
+        out.resize(pane_count, last);
+        return;
     }
     let seats = pads.seat_info();
-    (0..pane_count)
-        .map(|i| {
-            routing
-                .seat_map
-                .get(i)
-                .and_then(|ports| {
-                    ports
-                        .iter()
-                        .find_map(|&flat| seats.get(flat).and_then(|s| s.as_ref()))
-                })
-                .map_or(last, |s| s.style)
-        })
-        .collect()
+    out.reserve(pane_count);
+    for i in 0..pane_count {
+        let style = routing
+            .seat_map
+            .get(i)
+            .and_then(|ports| {
+                ports
+                    .iter()
+                    .find_map(|&flat| seats.get(flat).and_then(|s| s.as_ref()))
+            })
+            .map_or(last, |s| s.style);
+        out.push(style);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_pane_styles_reuses_scratch_capacity() {
+        let mut hub = InputHub::new();
+        let routing = InputRoutingState::default();
+        let mut buf = Vec::with_capacity(8);
+        let cap = buf.capacity();
+        fill_pane_styles(&mut buf, &mut hub, &routing, 1, 3, false);
+        assert_eq!(buf.len(), 3);
+        assert_eq!(buf.capacity(), cap);
+        let first = buf.first().copied();
+        assert!(buf.iter().all(|&s| Some(s) == first));
+
+        fill_pane_styles(&mut buf, &mut hub, &routing, 2, 2, true);
+        assert_eq!(buf.len(), 2);
+        assert_eq!(buf.capacity(), cap);
+    }
 }
 
 /// Returns which monitor currently hosts an active UI overlay for capture-scoping purposes.

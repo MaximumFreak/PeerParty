@@ -161,6 +161,7 @@ pub struct Settings {
     pub onboarded: bool,
     /// The window's settings layout this file was written with (`UI_VERSION`); 0 is a
     /// file from before the redesign.
+    #[serde(default)]
     pub ui_version: u32,
     /// Ask GitHub once a day whether a newer PeerParty is out (update.rs).
     pub check_updates: bool,
@@ -313,12 +314,7 @@ impl Settings {
     }
 
     fn parse(text: &str) -> Option<Settings> {
-        let v: serde_json::Value = serde_json::from_str(text).ok()?;
-        let missing_version = v.get("ui_version").is_none();
-        let mut s: Settings = serde_json::from_value(v).ok()?;
-        if missing_version {
-            s.ui_version = 0;
-        }
+        let mut s: Settings = serde_json::from_str(text).ok()?;
         for game in s.games.values_mut() {
             game.normalize_companion_servers();
         }

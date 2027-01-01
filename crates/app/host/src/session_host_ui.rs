@@ -227,15 +227,18 @@ impl SessionHost {
             .overlay
             .hotkeys(&self.prefs, *self.focus, self.compositor.is_some());
         let pad = self.pane_pad(i);
-        let style = session_loop::focus::pane_styles(
-            &mut self.input.hub,
-            &self.input.routing,
-            self.instances.len(),
-            self.overlay.panes.len(),
-            self.compositor.is_some(),
-        )
-        .get(i)
-        .copied();
+        let style = session_loop::focus::PANE_STYLES_SCRATCH.with(|buf| {
+            let mut styles = buf.borrow_mut();
+            session_loop::focus::fill_pane_styles(
+                &mut styles,
+                &mut self.input.hub,
+                &self.input.routing,
+                self.instances.len(),
+                self.overlay.panes.len(),
+                self.compositor.is_some(),
+            );
+            styles.get(i).copied()
+        });
         self.overlay
             .gather(i, r, i == *self.focus, hotkeys, pad, style)
     }
