@@ -37,6 +37,28 @@ use crate::x11::{
 use peerparty_rt::display::MonitorBounds;
 use peerparty_rt::linux_display::scale_to_dpi;
 
+/// Syncs `shared.live_scale_120`, `shared.bounds.dpi`, and `shared.resized` when
+/// the effective Wayland scale changes (including constant-swapchain scale changes
+/// where `wp_viewport.set_destination` changed without rebuilding the swapchain).
+pub(super) fn sync_wayland_scale(shared: &Shared, eff_s120: u32) -> bool {
+    let prev_s120 = shared.live_scale_120.swap(eff_s120, Ordering::AcqRel);
+    let next_dpi = scale_to_dpi(eff_s120 as f32 / 120.0);
+    let dpi_changed = {
+        let mut bnd = lock(&shared.bounds);
+        if bnd.dpi != next_dpi {
+            bnd.dpi = next_dpi;
+            true
+        } else {
+            false
+        }
+    };
+    let changed = prev_s120 != eff_s120 || dpi_changed;
+    if changed {
+        shared.resized.store(true, Ordering::Release);
+    }
+    changed
+}
+
 pub(super) type OutputModes = (Option<(u32, u32)>, Option<(u32, u32)>);
 pub(super) type SwapchainExtent = ((u32, u32), (u32, u32), (u32, u32), bool, bool);
 
@@ -474,16 +496,7 @@ impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, ()> for WlState {
                 state.scale_changed = true;
                 let (next_swap, _, _, _, _) = state.resolve_swapchain_extent();
                 let eff_s120 = swapchain_scale_120(next_swap, state.logical_size, s120);
-                state
-                    .shared
-                    .live_scale_120
-                    .store(eff_s120, Ordering::Release);
-                let dpi = scale_to_dpi(eff_s120 as f32 / 120.0);
-                let mut bnd = lock(&state.shared.bounds);
-                if bnd.dpi != dpi {
-                    bnd.dpi = dpi;
-                    state.shared.resized.store(true, Ordering::Release);
-                }
+                sync_wayland_scale(&state.shared, eff_s120);
             }
         }
     }
@@ -766,8 +779,12 @@ impl Dispatch<zwp_relative_pointer_v1::ZwpRelativePointerV1, ()> for WlState {
             {
                 return;
             }
-            state.rel_rem_x += dx_unaccel;
-            state.rel_rem_y += dy_unaccel;
+            if dx_unaccel.is_finite() {
+                state.rel_rem_x += dx_unaccel;
+            }
+            if dy_unaccel.is_finite() {
+                state.rel_rem_y += dy_unaccel;
+            }
             let dx = state.rel_rem_x.trunc() as i32;
             let dy = state.rel_rem_y.trunc() as i32;
             state.rel_rem_x -= f64::from(dx);

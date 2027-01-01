@@ -884,6 +884,8 @@ pub(super) fn run(
     drop(b);
     shared.supports_gpu_egui.store(false, Ordering::Release);
     shared.xid.store(0, Ordering::Release);
+    // Skip teardown on hangup: calling XCloseDisplay on a dead socket triggers a fatal
+    // XIOError handler that calls exit(1) and kills the whole process.
     if !x11_hangup {
         xwin.teardown(blank_cursor);
     }

@@ -32,10 +32,13 @@ pub mod input {
     }
     /// Monitor index currently owning captured input (`usize::MAX` = any monitor).
     static CAPTURE_MONITOR: AtomicUsize = AtomicUsize::new(usize::MAX);
+    /// Maximum distinct monitor cursor entries retained in `LAST_CURSOR`.
+    const MAX_CURSOR_MONITORS: usize = 16;
     /// Last desktop-space cursor coordinates observed from X11/Wayland pointer events,
-    /// tagged with the originating monitor index when known so mixed-DPI multi-monitor
-    /// layouts with overlapping logical/physical bounds never cross-match monitors.
-    static LAST_CURSOR: Mutex<Option<(Option<usize>, i32, i32)>> = Mutex::new(None);
+    /// stored per originating monitor index so uncaptured motion on another monitor never
+    /// clobbers the captured monitor's last position, and mixed-DPI layouts with overlapping
+    /// bounds never cross-match monitors.
+    static LAST_CURSOR: Mutex<Vec<(Option<usize>, i32, i32)>> = Mutex::new(Vec::new());
     static KEYS_DOWN: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
     static HOTKEY_HIT: AtomicU32 = AtomicU32::new(0);
     static QUEUE: Mutex<Vec<Input>> = Mutex::new(Vec::new());
@@ -209,28 +212,48 @@ pub mod input {
     /// Records the latest desktop-space pointer position without a monitor tag (used by
     /// unscoped callers and tests).
     pub fn record_cursor_pos(x: i32, y: i32) {
-        *LAST_CURSOR.lock() = Some((None, x, y));
+        let mut c = LAST_CURSOR.lock();
+        c.clear();
+        c.push((None, x, y));
     }
 
     /// Records the latest desktop-space pointer position observed on `monitor` (even when
-    /// uncaptured) so monitor-scoped consumers never confuse overlapping mixed-DPI bounds.
+    /// uncaptured) without clobbering other monitors' last positions, so monitor-scoped
+    /// consumers never lose the captured monitor's coordinates or confuse overlapping
+    /// mixed-DPI bounds.
     pub fn record_cursor_pos_on(monitor: usize, x: i32, y: i32) {
-        *LAST_CURSOR.lock() = Some((Some(monitor), x, y));
+        let mut c = LAST_CURSOR.lock();
+        c.retain(|&(m, _, _)| m.is_some() && m != Some(monitor));
+        if c.len() >= MAX_CURSOR_MONITORS {
+            let drop_count = c.len() - MAX_CURSOR_MONITORS + 1;
+            c.drain(0..drop_count);
+        }
+        c.push((Some(monitor), x, y));
+    }
+
+    /// Clears recorded cursor coordinates (tests only).
+    #[cfg(test)]
+    pub(super) fn clear_last_cursor() {
+        LAST_CURSOR.lock().clear();
     }
 
     /// Last desktop-space pointer coordinates seen from X11/Wayland, if any.
     pub fn last_cursor_pos() -> Option<(i32, i32)> {
-        LAST_CURSOR.lock().map(|(_, x, y)| (x, y))
+        LAST_CURSOR.lock().last().map(|&(_, x, y)| (x, y))
     }
 
     /// Last desktop-space pointer coordinates seen on `monitor` (or unscoped when recorded
     /// without a monitor tag).
     pub fn last_cursor_pos_on(monitor: usize) -> Option<(i32, i32)> {
-        match *LAST_CURSOR.lock() {
-            Some((None, x, y)) => Some((x, y)),
-            Some((Some(m), x, y)) if m == monitor => Some((x, y)),
-            _ => None,
-        }
+        let c = LAST_CURSOR.lock();
+        c.iter()
+            .rev()
+            .find_map(|&(m, x, y)| (m == Some(monitor)).then_some((x, y)))
+            .or_else(|| {
+                c.iter()
+                    .rev()
+                    .find_map(|&(m, x, y)| m.is_none().then_some((x, y)))
+            })
     }
 
     fn push_pos_queued(x: i32, y: i32) {
@@ -429,6 +452,7 @@ mod tests {
     fn last_cursor_pos_on_isolates_monitors_with_overlapping_mixed_dpi_bounds() {
         let _guard = input::TEST_LOCK.lock();
         input::capture(false);
+        input::clear_last_cursor();
         // Mixed-DPI Wayland: monitor 0 (4K @ 200%, x=0, w=3840) and monitor 1 (1080p @ 100%,
         // x=1920, w=1920) overlap in [1920, 3840). A pointer at (2500, 400) on monitor 0 must
         // only match monitor 0, not monitor 1.
@@ -437,9 +461,11 @@ mod tests {
         assert_eq!(input::last_cursor_pos_on(1), None);
         assert_eq!(input::last_cursor_pos(), Some((2500, 400)));
 
+        // Motion on monitor 1 does not clobber monitor 0's last recorded position.
         input::record_cursor_pos_on(1, 2100, 300);
-        assert_eq!(input::last_cursor_pos_on(0), None);
+        assert_eq!(input::last_cursor_pos_on(0), Some((2500, 400)));
         assert_eq!(input::last_cursor_pos_on(1), Some((2100, 300)));
+        assert_eq!(input::last_cursor_pos(), Some((2100, 300)));
 
         // Unscoped positions remain visible to any monitor.
         input::record_cursor_pos(640, 360);

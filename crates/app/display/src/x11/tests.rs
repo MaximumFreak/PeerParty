@@ -271,13 +271,10 @@ fn test_shared(bounds: MonitorBounds, supports_gpu_egui: bool) -> Shared {
     Shared {
         want: Mutex::new((0, Vec::new())),
         live: Mutex::new(Vec::new()),
-        overlay: Mutex::new((0, None)),
-        egui_overlay: Mutex::new(super::EguiOverlayState::default()),
-        egui_toast: Mutex::new(super::EguiOverlayState::default()),
+        overlay_stage: Mutex::new(super::OverlayStageState::default()),
+        toast_state: Mutex::new(super::ToastState::default()),
         supports_gpu_egui: AtomicBool::new(supports_gpu_egui),
         host_dmabuf_caps: Mutex::new(None),
-        toast: Mutex::new((0, None)),
-        stage: Mutex::new((0, None)),
         bounds: Mutex::new(bounds),
         pending_bounds: Mutex::new(None),
         pending_warp: Mutex::new(None),
@@ -409,20 +406,20 @@ fn set_shared_toast_pixels_skips_redundant_clear_and_bumps_generation() {
         false,
     );
     assert!(!set_shared_toast_pixels(&shared, None));
-    assert_eq!(lock(&shared.toast).0, 0);
+    assert_eq!(lock(&shared.toast_state).toast.0, 0);
     let toast = Arc::new(OverlayPixels {
         width: 2,
         height: 2,
         rgba: vec![255; 16],
     });
     assert!(set_shared_toast_pixels(&shared, Some(toast)));
-    assert_eq!(lock(&shared.toast).0, 1);
-    assert!(lock(&shared.toast).1.is_some());
+    assert_eq!(lock(&shared.toast_state).toast.0, 1);
+    assert!(lock(&shared.toast_state).toast.1.is_some());
     assert!(set_shared_toast_pixels(&shared, None));
-    assert_eq!(lock(&shared.toast).0, 2);
-    assert!(lock(&shared.toast).1.is_none());
+    assert_eq!(lock(&shared.toast_state).toast.0, 2);
+    assert!(lock(&shared.toast_state).toast.1.is_none());
     assert!(!set_shared_toast_pixels(&shared, None));
-    assert_eq!(lock(&shared.toast).0, 2);
+    assert_eq!(lock(&shared.toast_state).toast.0, 2);
 }
 
 #[test]
@@ -446,9 +443,9 @@ fn set_shared_toast_ui_and_pixels_switch_cleanly_without_touching_main_overlay()
         pixels_per_point: 1.5,
     });
     {
-        let mut eg = lock(&shared.egui_overlay);
-        eg.rev = 7;
-        eg.layer = Some(Arc::clone(&main_layer));
+        let mut os = lock(&shared.overlay_stage);
+        os.egui_overlay.rev = 7;
+        os.egui_overlay.layer = Some(Arc::clone(&main_layer));
     }
 
     // Redundant clear when both toast layers are empty is a no-op.
@@ -457,7 +454,7 @@ fn set_shared_toast_ui_and_pixels_switch_cleanly_without_touching_main_overlay()
         None,
         TexturesDelta::default()
     ));
-    assert_eq!(lock(&shared.egui_toast).rev, 0);
+    assert_eq!(lock(&shared.toast_state).egui_toast.rev, 0);
 
     // Pushing CPU toast pixels then switching to GPU egui toast clears CPU pixels.
     let cpu_toast = Arc::new(OverlayPixels {
@@ -466,7 +463,7 @@ fn set_shared_toast_ui_and_pixels_switch_cleanly_without_touching_main_overlay()
         rgba: vec![255; 16],
     });
     assert!(set_shared_toast_pixels(&shared, Some(cpu_toast.clone())));
-    assert!(lock(&shared.toast).1.is_some());
+    assert!(lock(&shared.toast_state).toast.1.is_some());
 
     let gpu_toast = EguiLayer {
         shapes: Vec::new(),
@@ -478,24 +475,24 @@ fn set_shared_toast_ui_and_pixels_switch_cleanly_without_touching_main_overlay()
         TexturesDelta::default()
     ));
     assert!(
-        lock(&shared.toast).1.is_none(),
+        lock(&shared.toast_state).toast.1.is_none(),
         "GPU egui toast clears stale CPU toast fallback"
     );
-    assert!(lock(&shared.egui_toast).layer.is_some());
-    assert_eq!(lock(&shared.egui_toast).rev, 1);
+    assert!(lock(&shared.toast_state).egui_toast.layer.is_some());
+    assert_eq!(lock(&shared.toast_state).egui_toast.rev, 1);
 
     // Falling back to CPU toast pixels clears stale GPU egui toast layer.
     assert!(set_shared_toast_pixels(&shared, Some(cpu_toast)));
     assert!(
-        lock(&shared.egui_toast).layer.is_none(),
+        lock(&shared.toast_state).egui_toast.layer.is_none(),
         "CPU fallback clears stale GPU egui toast"
     );
-    assert!(lock(&shared.toast).1.is_some());
-    assert_eq!(lock(&shared.egui_toast).rev, 2);
+    assert!(lock(&shared.toast_state).toast.1.is_some());
+    assert_eq!(lock(&shared.toast_state).egui_toast.rev, 2);
 
     // Main overlay state is completely untouched.
-    assert_eq!(lock(&shared.egui_overlay).rev, 7);
-    assert!(lock(&shared.egui_overlay).layer.is_some());
+    assert_eq!(lock(&shared.overlay_stage).egui_overlay.rev, 7);
+    assert!(lock(&shared.overlay_stage).egui_overlay.layer.is_some());
 
     // Precedence: main GPU overlay > main CPU overlay > GPU toast.
     let ov_cache = EguiTextureCache::default();

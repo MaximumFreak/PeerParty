@@ -136,11 +136,17 @@ impl Layered {
         if self.size == (w, h) && !self.bits.is_null() {
             return true;
         }
+        let (Ok(bi_w), Ok(bi_h)) = (i32::try_from(w), i32::try_from(h)) else {
+            return false;
+        };
+        let Some(neg_h) = bi_h.checked_neg() else {
+            return false;
+        };
         // SAFETY: `BITMAPINFO` is plain-old-data and valid when zero-initialized.
         let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
         bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-        bi.bmiHeader.biWidth = w as i32;
-        bi.bmiHeader.biHeight = -(h as i32);
+        bi.bmiHeader.biWidth = bi_w;
+        bi.bmiHeader.biHeight = neg_h;
         bi.bmiHeader.biPlanes = 1;
         bi.bmiHeader.biBitCount = 32;
         bi.bmiHeader.biCompression = BI_RGB;

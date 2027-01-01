@@ -172,18 +172,15 @@ fn sync_wayland_scale_updates_dpi_and_flags_resize_only_on_change() {
 
     use peerparty_base::sync::Mutex;
 
-    use crate::x11::{EguiOverlayState, Shared, lock};
+    use crate::x11::{OverlayStageState, Shared, ToastState, lock};
 
     let shared = Shared {
         want: Mutex::new((0, Vec::new())),
         live: Mutex::new(Vec::new()),
-        overlay: Mutex::new((0, None)),
-        egui_overlay: Mutex::new(EguiOverlayState::default()),
-        egui_toast: Mutex::new(EguiOverlayState::default()),
+        overlay_stage: Mutex::new(OverlayStageState::default()),
+        toast_state: Mutex::new(ToastState::default()),
         supports_gpu_egui: AtomicBool::new(false),
         host_dmabuf_caps: Mutex::new(None),
-        toast: Mutex::new((0, None)),
-        stage: Mutex::new((0, None)),
         bounds: Mutex::new(MonitorBounds {
             x: 0,
             y: 0,
@@ -209,12 +206,12 @@ fn sync_wayland_scale_updates_dpi_and_flags_resize_only_on_change() {
     };
 
     // Unchanged scale/DPI does not spuriously flag resized.
-    assert!(!imp::sync_wayland_scale(&shared, 180));
+    assert!(!super::dispatch::sync_wayland_scale(&shared, 180));
     assert!(!shared.resized.load(Ordering::Acquire));
 
     // Constant-swapchain scale change (e.g. 150% -> 200% on 4K) updates live_scale_120,
     // bounds.dpi, and resized.
-    assert!(imp::sync_wayland_scale(&shared, 240));
+    assert!(super::dispatch::sync_wayland_scale(&shared, 240));
     assert_eq!(shared.live_scale_120.load(Ordering::Acquire), 240);
     assert_eq!(lock(&shared.bounds).dpi, 192);
     assert!(shared.resized.load(Ordering::Acquire));

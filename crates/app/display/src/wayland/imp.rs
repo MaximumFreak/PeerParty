@@ -13,7 +13,7 @@ use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1;
 use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel};
 
-use super::dispatch::{WlState, select_live_target_output_index};
+use super::dispatch::{WlState, select_live_target_output_index, sync_wayland_scale};
 use super::{physical_to_logical_pos, wayland_sync_bucket};
 use crate::linux_present;
 use crate::x11::{
@@ -310,28 +310,6 @@ fn create_wayland_vk(
         surface: vk_surface,
         swap,
     })
-}
-
-/// Syncs `shared.live_scale_120`, `shared.bounds.dpi`, and `shared.resized` when
-/// the effective Wayland scale changes (including constant-swapchain scale changes
-/// where `wp_viewport.set_destination` changed without rebuilding the swapchain).
-pub(super) fn sync_wayland_scale(shared: &Shared, eff_s120: u32) -> bool {
-    let prev_s120 = shared.live_scale_120.swap(eff_s120, Ordering::AcqRel);
-    let next_dpi = scale_to_dpi(eff_s120 as f32 / 120.0);
-    let dpi_changed = {
-        let mut bnd = lock(&shared.bounds);
-        if bnd.dpi != next_dpi {
-            bnd.dpi = next_dpi;
-            true
-        } else {
-            false
-        }
-    };
-    let changed = prev_s120 != eff_s120 || dpi_changed;
-    if changed {
-        shared.resized.store(true, Ordering::Release);
-    }
-    changed
 }
 
 fn apply_wayland_resize(

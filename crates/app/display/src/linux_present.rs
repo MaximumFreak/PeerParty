@@ -402,33 +402,41 @@ impl PresentLoop {
     pub(super) fn sync_overlays(&mut self, shared: &Shared) -> bool {
         let mut shell_opened = false;
         {
-            let ov = lock(&shared.overlay);
-            if ov.0 != self.ov_seen {
-                self.ov_seen = ov.0;
-                if self.cur_overlay.is_none() && self.cur_egui.is_none() && ov.1.is_some() {
-                    shell_opened = true;
-                }
-                self.cur_overlay = ov.1.clone();
-                self.dirty = true;
-            }
-        }
-        {
-            let (deltas, next_layer) = {
-                let mut eg = lock(&shared.egui_overlay);
-                let deltas = std::mem::take(&mut eg.deltas);
-                let next_layer = if eg.rev != self.egui_seen {
-                    self.egui_seen = eg.rev;
-                    Some(eg.layer.clone())
+            let (ov_update, egui_deltas, egui_next, stage_update) = {
+                let mut os = lock(&shared.overlay_stage);
+                let ov_update = if os.overlay.0 != self.ov_seen {
+                    self.ov_seen = os.overlay.0;
+                    Some(os.overlay.1.clone())
                 } else {
                     None
                 };
-                (deltas, next_layer)
+                let egui_deltas = std::mem::take(&mut os.egui_overlay.deltas);
+                let egui_next = if os.egui_overlay.rev != self.egui_seen {
+                    self.egui_seen = os.egui_overlay.rev;
+                    Some(os.egui_overlay.layer.clone())
+                } else {
+                    None
+                };
+                let stage_update = if os.stage.0 != self.stage_seen {
+                    self.stage_seen = os.stage.0;
+                    Some(os.stage.1)
+                } else {
+                    None
+                };
+                (ov_update, egui_deltas, egui_next, stage_update)
             };
-            let had_deltas = !deltas.is_empty();
-            for d in deltas {
+            if let Some(ov) = ov_update {
+                if self.cur_overlay.is_none() && self.cur_egui.is_none() && ov.is_some() {
+                    shell_opened = true;
+                }
+                self.cur_overlay = ov;
+                self.dirty = true;
+            }
+            let had_deltas = !egui_deltas.is_empty();
+            for d in egui_deltas {
                 self.egui_tex_cache.apply_delta(d);
             }
-            if let Some(layer) = next_layer {
+            if let Some(layer) = egui_next {
                 if self.cur_overlay.is_none() && self.cur_egui.is_none() && layer.is_some() {
                     shell_opened = true;
                 }
@@ -437,24 +445,34 @@ impl PresentLoop {
             } else if had_deltas && self.cur_egui.is_some() {
                 self.dirty = true;
             }
+            if let Some(st) = stage_update {
+                self.cur_stage = st;
+                self.dirty = true;
+            }
         }
         {
-            let (deltas, next_layer) = {
-                let mut et = lock(&shared.egui_toast);
-                let deltas = std::mem::take(&mut et.deltas);
-                let next_layer = if et.rev != self.egui_toast_seen {
-                    self.egui_toast_seen = et.rev;
-                    Some(et.layer.clone())
+            let (egui_deltas, egui_next, toast_update) = {
+                let mut ts = lock(&shared.toast_state);
+                let egui_deltas = std::mem::take(&mut ts.egui_toast.deltas);
+                let egui_next = if ts.egui_toast.rev != self.egui_toast_seen {
+                    self.egui_toast_seen = ts.egui_toast.rev;
+                    Some(ts.egui_toast.layer.clone())
                 } else {
                     None
                 };
-                (deltas, next_layer)
+                let toast_update = if ts.toast.0 != self.toast_seen {
+                    self.toast_seen = ts.toast.0;
+                    Some(ts.toast.1.clone())
+                } else {
+                    None
+                };
+                (egui_deltas, egui_next, toast_update)
             };
-            let had_deltas = !deltas.is_empty();
-            for d in deltas {
+            let had_deltas = !egui_deltas.is_empty();
+            for d in egui_deltas {
                 self.egui_toast_tex_cache.apply_delta(d);
             }
-            if let Some(layer) = next_layer {
+            if let Some(layer) = egui_next {
                 self.cur_egui_toast = layer;
                 if !self.overlay_open() {
                     self.dirty = true;
@@ -462,23 +480,11 @@ impl PresentLoop {
             } else if had_deltas && self.cur_egui_toast.is_some() && !self.overlay_open() {
                 self.dirty = true;
             }
-        }
-        {
-            let t = lock(&shared.toast);
-            if t.0 != self.toast_seen {
-                self.toast_seen = t.0;
-                self.cur_toast = t.1.clone();
+            if let Some(t) = toast_update {
+                self.cur_toast = t;
                 if !self.overlay_open() {
                     self.dirty = true;
                 }
-            }
-        }
-        {
-            let st = lock(&shared.stage);
-            if st.0 != self.stage_seen {
-                self.stage_seen = st.0;
-                self.cur_stage = st.1;
-                self.dirty = true;
             }
         }
         shell_opened
