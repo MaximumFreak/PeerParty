@@ -367,8 +367,11 @@ fn handle_state(i: usize, state: &peerparty_protocol::Json, ctx: IpcStateCtx<'_>
             .toast(ui::other_version_title(&st), ui::other_version_detail(&st));
     }
     inst.other_version = st.other_version;
-    inst.seen_pending = st.pending.iter().map(|p| p.id).collect();
-    inst.seen_peers = st.peers.iter().map(|p| p.id.clone()).collect();
+    inst.seen_pending.clear();
+    inst.seen_pending.extend(st.pending.iter().map(|p| p.id));
+    inst.seen_peers.clear();
+    inst.seen_peers
+        .extend(st.peers.iter().map(|p| p.id.clone()));
     inst.first_state = false;
     pane.overlay.state = st.clone();
     pane.render.dirty = true;
