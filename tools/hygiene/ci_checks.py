@@ -19,6 +19,7 @@ from .ci_policy_checks import (  # noqa: F401
     _iter_yaml_steps,
     check_action_sha_pinning,
     check_fuzz_deny_parity,
+    check_hardening_rustflags_parity,
     check_signing_steps,
 )
 from .common import CI_IMAGE_TAG_RE

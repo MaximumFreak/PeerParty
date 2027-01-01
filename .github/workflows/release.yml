@@ -48,7 +48,7 @@ jobs:
       - name: Check out Cargo.toml
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && 0 || 1 }}
+          fetch-depth: 0
           persist-credentials: false
           sparse-checkout: Cargo.toml
           sparse-checkout-cone-mode: false
@@ -66,10 +66,10 @@ jobs:
           INPUT_TITLE: ${{ inputs.title }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$EVENT_NAME" = "push" ]; then
             git fetch --no-tags origin main
             if ! git merge-base --is-ancestor HEAD FETCH_HEAD; then
-              echo "Refusing workflow_dispatch release: HEAD ($(git rev-parse --short HEAD)) is not an ancestor of origin/main." >&2
+              echo "Refusing ${EVENT_NAME} release: HEAD ($(git rev-parse --short HEAD)) is not an ancestor of origin/main." >&2
               exit 1
             fi
           fi
