@@ -270,15 +270,17 @@ if [ "$no_nextest" -eq 1 ] || ! command -v cargo-nextest >/dev/null 2>&1; then
     if [ "$targets_core" -eq 1 ] && [ "$has_test_threads" -eq 0 ] && [ "$has_manifest_path" -eq 0 ] && [ "${#target_pkgs[@]}" -gt 1 ]; then
         core_cargo_args=(test --locked -p peerparty_core)
         append_cargo_test_threads core_cargo_args --test-threads 6 ":::" "${rest_args[@]}"
-        cargo "${core_cargo_args[@]}"
-        other_cargo_args=(test --locked)
+        other_cargo_args=()
         for pkg in "${target_pkgs[@]}"; do
             if [ "$pkg" != "peerparty_core" ]; then
                 other_cargo_args+=(-p "$pkg")
             fi
         done
-        other_cargo_args+=("${rest_args[@]}")
-        exec cargo "${other_cargo_args[@]}"
+        if [ "${#other_cargo_args[@]}" -gt 0 ]; then
+            cargo "${core_cargo_args[@]}"
+            exec cargo test --locked "${other_cargo_args[@]}" "${rest_args[@]}"
+        fi
+        exec cargo "${core_cargo_args[@]}"
     fi
     cargo_args=(test --locked)
     if [ "$has_target" -eq 0 ]; then

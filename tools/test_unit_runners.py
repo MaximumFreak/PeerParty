@@ -271,6 +271,16 @@ class UnitRunnersTests(unittest.TestCase):
             ],
         )
 
+        # Duplicate peerparty_core packages skip the empty second pass.
+        rc_dup, calls_dup = self._run_unit_sh(
+            ["--no-nextest", "-p", "peerparty_core", "-p", "peerparty_core"]
+        )
+        self.assertEqual(rc_dup, 0)
+        self.assertEqual(
+            calls_dup,
+            ["test --locked -p peerparty_core -- --test-threads 6"],
+        )
+
         # Workspace splits peerparty_core with 6 threads and excludes it from the second pass.
         rc_ws, calls_ws = self._run_unit_sh(["--no-nextest", "--workspace"], with_nextest=False)
         self.assertEqual(rc_ws, 0)
