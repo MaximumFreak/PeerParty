@@ -53,6 +53,104 @@ pub struct CapturedFrameRef<'a> {
     pub is_bgra: bool,
 }
 
+#[cfg(unix)]
+struct CachedDmaBufMap {
+    ptr: *mut libc::c_void,
+    map_len: usize,
+    raw_fd: std::os::fd::RawFd,
+    /// Keeps the backing DMA-BUF `OwnedFd` alive for the full lifetime of `ptr` even if
+    /// `DmabufReceiver` swaps its active surface set between frames.
+    _surface: Arc<peerparty_gfx::dmabuf::DmabufSurfaceSet>,
+}
+
+// SAFETY: `CachedDmaBufMap` only exposes read-only `MAP_SHARED` memory mapped from an owned
+// DMA-BUF fd kept alive by `_surface`, and `FrameTap` lives on a single capture/encode thread.
+#[cfg(unix)]
+unsafe impl Send for CachedDmaBufMap {}
+
+#[cfg(unix)]
+impl Drop for CachedDmaBufMap {
+    fn drop(&mut self) {
+        // SAFETY: `self.ptr` was returned by a successful `libc::mmap` with length
+        // `self.map_len`, and `_surface` kept the backing DMA-BUF fd open until now.
+        unsafe {
+            libc::munmap(self.ptr, self.map_len);
+        }
+    }
+}
+
+#[cfg(unix)]
+struct DmaBufMapCache {
+    surface_epoch: u64,
+    slots: Vec<Option<CachedDmaBufMap>>,
+}
+
+#[cfg(unix)]
+impl DmaBufMapCache {
+    fn new() -> Self {
+        Self {
+            surface_epoch: 0,
+            slots: Vec::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.surface_epoch = 0;
+        self.slots.clear();
+    }
+
+    fn get_or_map(
+        &mut self,
+        set: &Arc<peerparty_gfx::dmabuf::DmabufSurfaceSet>,
+        slot: usize,
+        raw_fd: std::os::fd::RawFd,
+        map_len: usize,
+    ) -> Option<*mut libc::c_void> {
+        if self.surface_epoch != set.surface_epoch {
+            self.surface_epoch = set.surface_epoch;
+            self.slots.clear();
+        }
+        if self.slots.len() <= slot {
+            self.slots.resize_with(slot + 1, || None);
+        }
+        let entry = self.slots.get_mut(slot)?;
+        if let Some(existing) = entry.as_ref() {
+            if existing.raw_fd == raw_fd && existing.map_len == map_len {
+                return Some(existing.ptr);
+            }
+            *entry = None;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(fd_size) = dmabuf_fd_size(raw_fd)
+            && fd_size < map_len
+        {
+            return None;
+        }
+        // SAFETY: `raw_fd` is a valid owned DMA-BUF fd kept alive inside `_surface` for the
+        // lifetime of `CachedDmaBufMap`; `map_len` bytes are mapped read-only and unmapped on Drop.
+        let mapped = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                map_len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                raw_fd,
+                0,
+            )
+        };
+        if mapped == libc::MAP_FAILED {
+            return None;
+        }
+        *entry = Some(CachedDmaBufMap {
+            ptr: mapped,
+            map_len,
+            raw_fd,
+            _surface: Arc::clone(set),
+        });
+        Some(mapped)
+    }
+}
+
 /// Stateful per-thread frame reader caching GPU staging textures and scratch buffers.
 pub struct FrameTap {
     last_seq: u32,
@@ -67,7 +165,7 @@ pub struct FrameTap {
     #[cfg(unix)]
     dmabuf_rejected_epoch: u64,
     #[cfg(unix)]
-    dmabuf_row_scratch: Vec<u8>,
+    dmabuf_maps: DmaBufMapCache,
 }
 
 impl Default for FrameTap {
@@ -98,7 +196,7 @@ impl FrameTap {
             #[cfg(unix)]
             dmabuf_rejected_epoch: 0,
             #[cfg(unix)]
-            dmabuf_row_scratch: Vec::new(),
+            dmabuf_maps: DmaBufMapCache::new(),
         }
     }
 
@@ -115,8 +213,11 @@ impl FrameTap {
         }
         self.active_owns = false;
         #[cfg(unix)]
-        if let Some((dmabuf, peer_id)) = self.active_dmabuf.take() {
-            dmabuf.release_import(peer_id);
+        {
+            self.dmabuf_maps.clear();
+            if let Some((dmabuf, peer_id)) = self.active_dmabuf.take() {
+                dmabuf.release_import(peer_id);
+            }
         }
     }
 
@@ -131,6 +232,7 @@ impl FrameTap {
         #[cfg(unix)]
         {
             self.dmabuf_rejected_epoch = 0;
+            self.dmabuf_maps.clear();
         }
     }
 
@@ -408,79 +510,45 @@ impl FrameTap {
         }
 
         let raw_fd = fd.as_raw_fd();
-        #[cfg(target_os = "linux")]
-        if let Some(fd_size) = dmabuf_fd_size(raw_fd)
-            && fd_size < map_len
-        {
-            dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
-            return None;
-        }
-        #[cfg(target_os = "linux")]
-        dmabuf_sync(raw_fd, true);
-
-        // SAFETY: `raw_fd` is a valid owned DMA-BUF fd; `map_len` bytes are read-only mapped
-        // and unmapped before returning.
-        let mapped = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                map_len,
-                libc::PROT_READ,
-                libc::MAP_SHARED,
-                raw_fd,
-                0,
-            )
-        };
-        if mapped == libc::MAP_FAILED {
-            #[cfg(target_os = "linux")]
-            dmabuf_sync(raw_fd, false);
-            dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
-            return None;
-        }
-
         let Some(needed) = w.checked_mul(h).and_then(|n| n.checked_mul(4)) else {
-            // SAFETY: `mapped` was returned by `mmap` with length `map_len`.
-            unsafe { libc::munmap(mapped, map_len) };
-            #[cfg(target_os = "linux")]
-            dmabuf_sync(raw_fd, false);
+            dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
+            return None;
+        };
+        let Some(mapped) = self.dmabuf_maps.get_or_map(&set, slot, raw_fd, map_len) else {
             dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
             return None;
         };
         if self.scratch.len() != needed {
             self.scratch.resize(needed, 0);
         }
-        // SAFETY: `mapped` succeeded for `map_len` bytes and `offset + src_len == map_len`.
+        #[cfg(target_os = "linux")]
+        dmabuf_sync(raw_fd, true);
+        // SAFETY: `mapped` is valid for `map_len` bytes for the lifetime of `self.dmabuf_maps`
+        // (not mutated while `src` is live), and `offset + src_len == map_len`.
         let src = unsafe { std::slice::from_raw_parts(mapped.cast::<u8>().add(offset), src_len) };
-        tonemap::to_bgra(
-            s.dxgi_format,
-            s.color_space,
-            src,
-            stride,
-            w,
-            h,
-            &mut self.scratch,
-        );
-        // SAFETY: `mapped` was returned by `mmap` with length `map_len`.
-        unsafe { libc::munmap(mapped, map_len) };
+        if s.y_flip {
+            tonemap::to_bgra_y_flip(
+                s.dxgi_format,
+                s.color_space,
+                src,
+                stride,
+                w,
+                h,
+                &mut self.scratch,
+            );
+        } else {
+            tonemap::to_bgra(
+                s.dxgi_format,
+                s.color_space,
+                src,
+                stride,
+                w,
+                h,
+                &mut self.scratch,
+            );
+        }
         #[cfg(target_os = "linux")]
         dmabuf_sync(raw_fd, false);
-
-        if s.y_flip && h > 1 {
-            let row_bytes = w * 4;
-            if self.dmabuf_row_scratch.len() != row_bytes {
-                self.dmabuf_row_scratch.resize(row_bytes, 0);
-            }
-            for y in 0..(h / 2) {
-                let top = y * row_bytes;
-                let bot = (h - 1 - y) * row_bytes;
-                if let Some(top_row) = self.scratch.get(top..top + row_bytes) {
-                    self.dmabuf_row_scratch.copy_from_slice(top_row);
-                }
-                self.scratch.copy_within(bot..bot + row_bytes, top);
-                if let Some(bot_row) = self.scratch.get_mut(bot..bot + row_bytes) {
-                    bot_row.copy_from_slice(&self.dmabuf_row_scratch);
-                }
-            }
-        }
 
         dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
         if owns_pane {

@@ -119,6 +119,32 @@ pub fn to_bgra(
     h: usize,
     dst: &mut [u8],
 ) {
+    to_bgra_inner::<false>(format, color_space, src, stride, w, h, dst);
+}
+
+/// Same as [`to_bgra`], writing rows bottom-up so callers handling vertically flipped
+/// surfaces avoid a second full-frame row-reversal copy pass.
+pub fn to_bgra_y_flip(
+    format: u32,
+    color_space: u32,
+    src: &[u8],
+    stride: usize,
+    w: usize,
+    h: usize,
+    dst: &mut [u8],
+) {
+    to_bgra_inner::<true>(format, color_space, src, stride, w, h, dst);
+}
+
+fn to_bgra_inner<const Y_FLIP: bool>(
+    format: u32,
+    color_space: u32,
+    src: &[u8],
+    stride: usize,
+    w: usize,
+    h: usize,
+    dst: &mut [u8],
+) {
     use peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
     let row = w * 4;
     if dst.len() < row * h {
@@ -126,10 +152,11 @@ pub fn to_bgra(
     }
     let t = tables();
     for y in 0..h {
+        let dst_y = if Y_FLIP { h - 1 - y } else { y };
         let Some(s) = src.get(y * stride..) else {
             return;
         };
-        let Some(d) = dst.get_mut(y * row..(y + 1) * row) else {
+        let Some(d) = dst.get_mut(dst_y * row..(dst_y + 1) * row) else {
             return;
         };
         match format {
@@ -332,6 +359,8 @@ mod tests {
         let mut out = vec![0u8; 8];
         to_bgra(87, 0, &src, 8, 1, 2, &mut out);
         assert_eq!(out, [1, 2, 3, 255, 5, 6, 7, 255]);
+        to_bgra_y_flip(87, 0, &src, 8, 1, 2, &mut out);
+        assert_eq!(out, [5, 6, 7, 255, 1, 2, 3, 255]);
         assert!(!supported(2) && supported(10));
     }
 }
