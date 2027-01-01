@@ -524,9 +524,12 @@ mod win {
             let mut meta_cache: std::collections::HashMap<usize, CachedMeta> =
                 std::collections::HashMap::new();
             let mut seen_ptrs: Vec<usize> = Vec::with_capacity(MAX_WGI_PADS);
+            let mut prev_seen_ptrs: Vec<usize> = Vec::with_capacity(MAX_WGI_PADS);
+            let mut out: Vec<WgiPad> = Vec::with_capacity(MAX_WGI_PADS);
+            let mut prev_out: Vec<WgiPad> = Vec::with_capacity(MAX_WGI_PADS);
             let mut last_was_empty = true;
             while !stop.load(Ordering::Acquire) {
-                let mut out = Vec::new();
+                out.clear();
                 seen_ptrs.clear();
                 let mut view = 0usize;
                 // SAFETY: `gp_statics` is live and `view` is a valid out-pointer.
@@ -602,13 +605,23 @@ mod win {
                     // SAFETY: `view` was returned by `get_gamepads` and is released once here.
                     unsafe { release(view) };
                 }
-                meta_cache.retain(|k, _| seen_ptrs.contains(k));
+                if seen_ptrs != prev_seen_ptrs {
+                    meta_cache.retain(|k, _| seen_ptrs.contains(k));
+                    prev_seen_ptrs.clear();
+                    prev_seen_ptrs.extend_from_slice(&seen_ptrs);
+                }
                 let pad_count = out.len();
                 let is_empty = pad_count == 0;
-                if !(is_empty && last_was_empty) {
-                    *list.lock() = Arc::new(out);
+                let changed = if is_empty {
+                    !last_was_empty
+                } else {
+                    last_was_empty || out != prev_out
+                };
+                if changed {
+                    *list.lock() = Arc::new(out.clone());
                     generation.fetch_add(1, Ordering::Release);
                     last_was_empty = is_empty;
+                    std::mem::swap(&mut prev_out, &mut out);
                 }
                 // Poll at 250 Hz only when >4 Xbox/GIP pads are active (XInput covers 0..4
                 // with 0 ms latency); 20 Hz when 1..=4 pads exist, 4 Hz when idle.

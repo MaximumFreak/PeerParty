@@ -597,6 +597,7 @@ fn run_evdev_monitor() {
     let mut pfds: Vec<libc::pollfd> = Vec::new();
     let mut cleared_kbs: Vec<u64> = Vec::new();
     let mut mouse_batch: Vec<RawEvent> = Vec::new();
+    let mut read_batch: Vec<RawEvent> = Vec::new();
     EVDEV
         .inotify_active
         .store(inotify_fd >= 0, Ordering::Release);
@@ -701,17 +702,32 @@ fn run_evdev_monitor() {
                         break;
                     }
                     Ok(n) => {
+                        read_batch.clear();
                         for ev in events(buf.get(..n).unwrap_or(&buf)) {
                             match dev.packet.push(ev, dev.kb_key, dev.ms_key) {
                                 PacketStep::Pending => {}
-                                PacketStep::Emit(raw_evs) => dispatch_events_with_scratch(
-                                    &raw_evs,
-                                    true,
-                                    &mut cleared_kbs,
-                                    &mut mouse_batch,
-                                ),
-                                PacketStep::Dropped => release_device(dev.kb_key, dev.ms_key),
+                                PacketStep::Emit(raw_evs) => read_batch.extend_from_slice(&raw_evs),
+                                PacketStep::Dropped => {
+                                    if !read_batch.is_empty() {
+                                        dispatch_events_with_scratch(
+                                            &read_batch,
+                                            true,
+                                            &mut cleared_kbs,
+                                            &mut mouse_batch,
+                                        );
+                                        read_batch.clear();
+                                    }
+                                    release_device(dev.kb_key, dev.ms_key);
+                                }
                             }
+                        }
+                        if !read_batch.is_empty() {
+                            dispatch_events_with_scratch(
+                                &read_batch,
+                                true,
+                                &mut cleared_kbs,
+                                &mut mouse_batch,
+                            );
                         }
                     }
                     Err(e)

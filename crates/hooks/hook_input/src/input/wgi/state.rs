@@ -611,10 +611,13 @@ pub(super) struct WgiState {
     /// Each gamepad's last reading handed out: `(gamepad, what it said, its timestamp)`.
     pub(super) stamps: traced::Mutex<Vec<(usize, VirtualPad, u64)>>,
     stamp_cache: StampCache,
-    /// Raw controllers' axes when held, per controller (`MAX_HELD_RAW` of them at most).
-    pub(super) axes: traced::Mutex<Vec<(usize, Vec<f64>)>>,
+    /// Raw controllers' axes when held, per controller (`MAX_HELD_RAW` of them at most),
+    /// paired with the `rest_gen` at which `STATE.rest` was last folded in (`0` = unresolved).
+    pub(super) axes: traced::Mutex<Vec<(usize, Vec<f64>, u64)>>,
     /// Where each raw controller's axes sit while passing through.
     pub(super) rest: traced::Mutex<Vec<(usize, Vec<Rest>)>>,
+    /// Monotonic generation bumped when `rest` is updated or cleared (starts at 1 so 0 never matches).
+    pub(super) rest_gen: AtomicU64,
     /// Weak-ref-validated metadata cache for `IRawGameController` COM pointers.
     pub(super) raw_meta: RawMetaCache,
 }
@@ -635,6 +638,7 @@ impl WgiState {
             stamp_cache: StampCache::new(),
             axes: traced::Mutex::new("input.wgi.axes", Vec::new()),
             rest: traced::Mutex::new("input.wgi.rest", Vec::new()),
+            rest_gen: AtomicU64::new(1),
             raw_meta: RawMetaCache::new(),
         }
     }
@@ -660,6 +664,7 @@ impl WgiState {
         }
         super::super::lock_state(&self.axes, "wgi::axes").clear();
         self.rest.lock().clear();
+        self.rest_gen.fetch_add(1, Ordering::Release);
         // SAFETY: Cached `IWeakReference` pointers are live and owned by `raw_meta`.
         self.raw_meta.clear(|p| unsafe { release(p) });
         self.counters.tried.store(0, Ordering::Relaxed);
