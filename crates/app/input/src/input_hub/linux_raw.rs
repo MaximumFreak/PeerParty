@@ -34,13 +34,12 @@ pub(crate) fn is_steam_virtual_kbm(bustype: u16, vendor: u16, product: u16, name
         return true;
     }
     if bustype == BUS_VIRTUAL {
-        let lower = name.to_ascii_lowercase();
-        if lower.is_empty()
-            || lower.contains("steam")
-            || lower.contains("valve")
-            || lower.contains("virtual")
-            || lower.contains("xtest")
-        {
+        if name.is_empty() {
+            return true;
+        }
+        let b = name.as_bytes();
+        let has = |kw: &[u8]| b.windows(kw.len()).any(|w| w.eq_ignore_ascii_case(kw));
+        if has(b"steam") || has(b"valve") || has(b"virtual") || has(b"xtest") {
             return true;
         }
     }

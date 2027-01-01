@@ -30,9 +30,9 @@ const MAX_CODE: usize = 64;
 pub fn clean_code(s: &str) -> Option<String> {
     let t = s.trim();
     (!t.is_empty()
-        && t.chars().count() <= MAX_CODE
-        && t.chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        && t.len() <= MAX_CODE
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
     .then(|| t.to_string())
 }
 
