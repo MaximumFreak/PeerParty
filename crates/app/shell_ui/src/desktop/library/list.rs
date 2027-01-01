@@ -3,7 +3,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
+use eframe::egui::{self, Color32, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 
 use super::chrome::{PadPillStyle, QuickPlayStyle, paint_pad_pill_chrome, paint_quick_play_button};
 use crate::backend::GameEntry as Game;
@@ -424,20 +424,10 @@ impl App {
                     Stroke::new(1.0, Color32::from_white_alpha(22)),
                     StrokeKind::Inside,
                 );
-                let letter = g
-                    .name
-                    .chars()
-                    .next()
-                    .unwrap_or('?')
-                    .to_uppercase()
-                    .to_string();
-                p.text(
-                    icon.center(),
-                    Align2::CENTER_CENTER,
-                    letter,
-                    theme::strong(18.0),
-                    Color32::from_white_alpha(200),
-                );
+                let ch = g.name.chars().next().unwrap_or('?');
+                let color = Color32::from_white_alpha(200);
+                let gal = super::grid::cached_initial_galley(p, ch, 18.0, color);
+                p.galley(icon.center() - gal.size() * 0.5, gal, color);
             }
         }
     }
