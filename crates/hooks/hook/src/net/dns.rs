@@ -485,6 +485,41 @@ impl DnsChar for u16 {
     }
 }
 
+fn redact_addrinfos_for_log(addrs: &str) -> String {
+    if addrs.is_empty() {
+        return String::new();
+    }
+    addrs
+        .split(',')
+        .map(|raw| {
+            let s = raw.trim();
+            match s.parse::<std::net::IpAddr>() {
+                Ok(std::net::IpAddr::V4(ip))
+                    if ip.is_loopback()
+                        || ip.is_private()
+                        || ip.is_link_local()
+                        || ip.is_unspecified()
+                        || peerparty_core::fwd::is_stand_in(ip)
+                        || peerparty_core::fwd::is_vlan_ip(ip) =>
+                {
+                    s.to_string()
+                }
+                Ok(std::net::IpAddr::V6(ip))
+                    if ip.is_loopback()
+                        || ip.is_unique_local()
+                        || ip.is_unicast_link_local()
+                        || ip.is_unspecified() =>
+                {
+                    s.to_string()
+                }
+                Ok(_) => "<redacted>".to_string(),
+                Err(_) => s.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// # Safety
 ///
 /// `node`, `service`, and `result` (when non-null) must be valid pointers for the
@@ -520,7 +555,8 @@ unsafe fn gai_impl<C: DnsChar>(
     };
     note_resolved_v4(&addrs);
     log::throttled_key((label, &host), 4, |n| {
-        log!("{label} n={n} host={host} service={service_name} -> {rc} {addrs}");
+        let shown = redact_addrinfos_for_log(&addrs);
+        log!("{label} n={n} host={host} service={service_name} -> {rc} {shown}");
     });
     rc
 }
@@ -563,7 +599,8 @@ unsafe fn gaiex_impl<C: DnsChar>(
     };
     note_resolved_v4(&addrs);
     log::throttled_key((label, &host), 4, |n| {
-        log!("{label} n={n} host={host} service={service_name} -> {rc} {addrs}");
+        let shown = redact_addrinfos_for_log(&addrs);
+        log!("{label} n={n} host={host} service={service_name} -> {rc} {shown}");
     });
     rc
 }

@@ -14,7 +14,7 @@
 //! recvfrom and WSARecvFrom. An overlapped WSARecvFrom that completes later has its
 //! sender fixed when the game learns it finished, however it asks: its completion
 //! routine, GetQueuedCompletionStatus(Ex), WSAGetOverlappedResult,
-//! GetOverlappedResult(Ex) (padblock's detours, shared), a thread-pool IO object's
+//! GetOverlappedResult(Ex) (overlapped.rs detours, shared), a thread-pool IO object's
 //! callback (CreateThreadpoolIo) or BindIoCompletionCallback's. The last two are wrapped
 //! for socket and pipe handles only (GetFileType says "pipe" for both).
 //! `PEERPARTY_SKIP=ipfwd` turns it off.

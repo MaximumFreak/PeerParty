@@ -488,7 +488,7 @@ fn finish_pending(p: Pending, ok: bool, fix: impl FnOnce(usize, *mut u8, *mut i3
     p
 }
 
-/// GetOverlappedResult(Ex) returned `ok` (padblock's detours call this): a receive
+/// GetOverlappedResult(Ex) returned `ok` (overlapped.rs detours call this): a receive
 /// that finished has its sender fixed. The thread's last error is kept.
 pub fn overlapped_result(ov: usize, ok: bool) {
     if ov == 0 || !PENDING.any_pending() {

@@ -273,3 +273,14 @@ fn redirect_respects_bypass_for_peer_ip_port() {
     BYPASS.with(|b| b.set(false));
     assert_eq!(bypassed, None);
 }
+
+#[test]
+fn redact_addrinfos_for_log_preserves_local_and_redacts_public_ips() {
+    assert_eq!(redact_addrinfos_for_log(""), "");
+    assert_eq!(
+        redact_addrinfos_for_log(
+            "127.0.0.1,192.168.1.5,198.18.0.2,10.240.1.3,198.51.100.42,::1,fe80::1,2001:db8::1"
+        ),
+        "127.0.0.1,192.168.1.5,198.18.0.2,10.240.1.3,<redacted>,::1,fe80::1,<redacted>"
+    );
+}

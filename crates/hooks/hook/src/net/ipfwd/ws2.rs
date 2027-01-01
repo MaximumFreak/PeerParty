@@ -753,8 +753,9 @@ crate::sys::ffi::ffi_fn! {
                             }
                         })
                     } else {
-                        (n > 0 && !data.is_null() && (n as usize) <= max)
-                            .then(|| std::slice::from_raw_parts(data, n as usize).to_vec())
+                        (n > 0 && max > 0 && !data.is_null()).then(|| {
+                            std::slice::from_raw_parts(data, (n as usize).min(max)).to_vec()
+                        })
                     }
                 },
                 |addr, alen, _, _, _| real.call(s, data, n, flags, addr, alen),
@@ -937,11 +938,13 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = HOOKS.closesocket.get() else {
             return -1;
         };
+        // Forget pending receives *before* `real.call(s)` so Windows SOCKET handle reuse
+        // cannot drop a newly opened socket's pending overlapped receive entries.
+        PENDING.forget_socket(s);
         // SAFETY: Forwarding original `closesocket` argument to the hooked real function.
         let rc = unsafe { real.call(s) };
         let _err = LastErrorGuard::new();
         STATE.forget_local_port(s);
-        PENDING.forget_socket(s);
         rc
     }
 }

@@ -52,6 +52,7 @@ pub(super) const MAX_ALIASED_PEERS_PER_SOCK: usize = 64;
 type NativeLoopbackPortCache = (HashSet<(bool, u16)>, VecDeque<(bool, u16)>);
 pub(super) const MAX_EXT_ALIASES_PER_SOCK: usize = 512;
 pub(super) const HARD_MAX_EXT_ALIASES_PER_SOCK: usize = 1024;
+pub(super) const MAX_CONNECTED_EXT_ALIASES_PER_SOCK: usize = 32;
 pub(super) const EXT_ALIAS_REUSE_IDLE: Duration = Duration::from_secs(1);
 pub(super) const EXT_UDP_RCVBUF_BYTES: i32 = 512 * 1024;
 pub(super) const SNAPSHOT_TTL: Duration = Duration::from_millis(50);
