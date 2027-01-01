@@ -38,6 +38,13 @@ impl SessionSlot {
     }
 }
 
+/// Stack-backed result for `SessionRegistry::alt_candidates`, avoiding heap allocation
+/// on the common single-session IPv6 `T_DATA` path.
+pub(super) enum AltHits {
+    One((SocketAddr, Arc<SessionSlot>)),
+    Many(Vec<(SocketAddr, Arc<SessionSlot>)>),
+}
+
 /// Thin concurrent driver over `Shared::sessions` and `Shared::alt_sessions` that centralizes
 /// slot lookup, admission, migration, replacement, removal, and IPv6 alt-index pruning.
 #[derive(Clone, Copy)]
@@ -66,13 +73,18 @@ impl<'a> SessionRegistry<'a> {
         out
     }
 
-    pub(super) fn alt_candidates(
-        &self,
-        from: SocketAddr,
-    ) -> Option<Vec<(SocketAddr, Arc<SessionSlot>)>> {
+    pub(super) fn alt_candidates(&self, from: SocketAddr) -> Option<AltHits> {
         // Drop the read guard before returning so callers never hold `alt_sessions` while
         // locking a `SessionSlot::inner` or writing `alt_sessions`.
-        self.sh.alt_sessions.read().get(&from).cloned()
+        let alts = self.sh.alt_sessions.read();
+        let list = alts.get(&from)?;
+        if list.len() == 1 {
+            list.first().cloned().map(AltHits::One)
+        } else if list.is_empty() {
+            None
+        } else {
+            Some(AltHits::Many(list.clone()))
+        }
     }
 
     fn prune_alt_sessions_in(

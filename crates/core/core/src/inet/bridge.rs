@@ -94,8 +94,12 @@ impl PipeHalf {
         if s.buf.len().saturating_add(data.len()) > max_bytes {
             return Err(PushError::Full);
         }
+        let was_empty = s.buf.is_empty();
         s.buf.extend(data);
-        self.wake_read.notify_one();
+        drop(s);
+        if was_empty {
+            self.wake_read.notify_one();
+        }
         Ok(())
     }
 
@@ -104,6 +108,7 @@ impl PipeHalf {
         let mut s = self.state.lock();
         if !s.write_closed {
             s.write_closed = true;
+            drop(s);
             self.wake_read.notify_all();
         }
     }
@@ -114,6 +119,7 @@ impl PipeHalf {
         s.write_closed = true;
         s.read_closed = true;
         s.buf.clear();
+        drop(s);
         self.wake_read.notify_all();
     }
 
@@ -121,6 +127,7 @@ impl PipeHalf {
         let mut s = self.state.lock();
         s.read_closed = true;
         s.buf.clear();
+        drop(s);
         self.wake_read.notify_all();
     }
 }
