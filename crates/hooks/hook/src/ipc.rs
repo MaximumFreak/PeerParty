@@ -24,7 +24,7 @@
 
 use peerparty_core::sync::traced::Mutex;
 use std::io::{BufReader, Read, Write};
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
@@ -482,13 +482,46 @@ fn writer(mut up: Up, rx: Receiver<String>) {
     }
 }
 
+const MAX_INVITE_WORKERS: usize = 4;
+const MAX_INTERNET_WORKERS: usize = 2;
+
+struct WorkerSlot(&'static AtomicUsize);
+
+impl WorkerSlot {
+    fn try_acquire(counter: &'static AtomicUsize, max: usize) -> Option<Self> {
+        counter
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < max).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Self(counter))
+    }
+}
+
+impl Drop for WorkerSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn command(cmd: HostMsg) {
+    static ACTIVE_INVITE_WORKERS: AtomicUsize = AtomicUsize::new(0);
     match cmd {
         HostMsg::Invite { to } => {
+            let Some(slot) = WorkerSlot::try_acquire(&ACTIVE_INVITE_WORKERS, MAX_INVITE_WORKERS)
+            else {
+                log!(
+                    "ipc: dropping invite command; {MAX_INVITE_WORKERS} invite workers already running"
+                );
+                return;
+            };
             let to = to.as_deref().and_then(PeerId::from_hex);
             if let Err(err) = std::thread::Builder::new()
                 .name("peerparty-invite".into())
-                .spawn(move || crate::invite::to(to))
+                .spawn(move || {
+                    let _slot = slot;
+                    crate::invite::to(to);
+                })
             {
                 log!("ipc: failed to spawn peerparty-invite thread: {err}");
             }
@@ -645,6 +678,7 @@ fn command(cmd: HostMsg) {
 fn set_internet(value: &str) {
     static INTERNET_SEQ: AtomicU64 = AtomicU64::new(0);
     static INTERNET_LOCK: Mutex<()> = Mutex::new("ipc.internet", ());
+    static ACTIVE_INTERNET_WORKERS: AtomicUsize = AtomicUsize::new(0);
     let on = env::parse_bool(value) != Some(false);
     let seq = INTERNET_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
     let Some(lan) = crate::net::lan_if_started() else {
@@ -657,9 +691,17 @@ fn set_internet(value: &str) {
         return;
     };
     peerparty_core::choose_internet(on);
+    let Some(slot) = WorkerSlot::try_acquire(&ACTIVE_INTERNET_WORKERS, MAX_INTERNET_WORKERS) else {
+        log!(
+            "ipc: internet worker cap reached ({MAX_INTERNET_WORKERS}); queued latest state ({})",
+            if on { "on" } else { "off" }
+        );
+        return;
+    };
     if let Err(err) = std::thread::Builder::new()
         .name("peerparty-internet".into())
         .spawn(move || {
+            let _slot = slot;
             let _guard = crate::sys::lock(&INTERNET_LOCK);
             if INTERNET_SEQ.load(Ordering::Acquire) != seq {
                 return;

@@ -211,7 +211,7 @@ pub(super) fn has_server_arg(cmdline: &str) -> bool {
 }
 
 /// Whether `path` (normalized) is a companion server child: either its exe name looks
-/// like a dedicated server (`net::server_exe`, e.g. `TerrariaServer.exe`), or the game
+/// like a dedicated server (`net::server_exe`, e.g. `game.exe`), or the game
 /// is re-executing its own binary with server-mode flags.
 fn is_companion_server(path: &str, cmdline: &str, self_path: Option<&str>) -> bool {
     let file = path.rsplit('\\').next().unwrap_or(path);

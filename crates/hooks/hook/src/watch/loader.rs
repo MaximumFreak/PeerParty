@@ -261,9 +261,7 @@ pub(super) fn start_packed_poller() {
                 }
                 recheck(None);
             }
-            if crate::sys::lock(&STATE.packed).is_empty() {
-                STATE.any_packed.store(false, Ordering::Release);
-            }
+            STATE.any_packed.store(false, Ordering::Release);
         });
     if spawned.is_err() {
         STATE.any_packed.store(false, Ordering::Release);

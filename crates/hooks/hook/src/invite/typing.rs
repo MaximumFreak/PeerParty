@@ -3,6 +3,7 @@
 //! presses into the game's window, which has the code box focused (the player opened it).
 //! The clipboard gets the code too, so Ctrl+V works where typing doesn't.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::GlobalFree;
@@ -249,11 +250,30 @@ fn shifted(found: i16) -> bool {
 /// A split-screen copy gets it in its own window: the PC's keyboard goes to whichever
 /// pane has the focus, which needn't be the one whose player asked.
 pub fn type_code(code: String) {
+    static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+    struct InFlightGuard;
+
+    impl Drop for InFlightGuard {
+        fn drop(&mut self) {
+            IN_FLIGHT.store(false, Ordering::Release);
+        }
+    }
+
     set_clipboard(&code);
+    if IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        log!("type: already typing a room code; {code} is on the clipboard instead");
+        return;
+    }
+    let guard = InFlightGuard;
     let spoofed = crate::window::focus_spoofed();
     if let Err(err) = std::thread::Builder::new()
         .name("peerparty-type".into())
         .spawn(move || {
+            let _guard = guard;
             let until = Instant::now() + Duration::from_secs(5);
             let ready = || {
                 !super::overlay_visible()

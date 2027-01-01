@@ -83,6 +83,9 @@ struct SwapState {
     get_proc_for_caller: DetourSlot<GetProcAddressForCallerFn>,
     /// kernelbase's own GetProcAddress, which the import-table detour calls.
     real_get_proc: AtomicUsize,
+    /// Cached base addresses of `kernel32.dll` and `kernelbase.dll` to avoid loader-lock walks.
+    loader_k32: AtomicUsize,
+    loader_kb: AtomicUsize,
     /// Modules whose GetProcAddress imports point here, and modules never to touch.
     iat_done: LazyLock<Mutex<HashSet<usize>>>,
     leave_alone: LazyLock<Mutex<HashSet<usize>>>,
@@ -111,6 +114,8 @@ impl SwapState {
             get_proc: DetourSlot::new(),
             get_proc_for_caller: DetourSlot::new(),
             real_get_proc: AtomicUsize::new(0),
+            loader_k32: AtomicUsize::new(0),
+            loader_kb: AtomicUsize::new(0),
             iat_done: LazyLock::new(init_iat_done),
             leave_alone: LazyLock::new(init_leave_alone),
             inline: OnceLock::new(),
@@ -149,6 +154,12 @@ pub fn on_unload(base: usize) {
     // older generation observes the mismatch while holding each set's lock and refuses
     // to re-insert stale entries after our removals.
     STATE.generation.fetch_add(1, Ordering::AcqRel);
+    let _ = STATE
+        .loader_k32
+        .compare_exchange(base, 0, Ordering::AcqRel, Ordering::Acquire);
+    let _ = STATE
+        .loader_kb
+        .compare_exchange(base, 0, Ordering::AcqRel, Ordering::Acquire);
     crate::sys::lock(&STATE.modules).retain(|m| m.base != base);
     crate::sys::lock(&STATE.iat_done).remove(&base);
     crate::sys::lock(&STATE.leave_alone).remove(&base);
@@ -244,7 +255,9 @@ pub fn patch_get_proc_imports() {
             .to_ascii_lowercase()
     });
     let mut pending = false;
-    for (base, full) in watch_modules_full() {
+    let modules = watch_modules_full();
+    for (base, full) in &modules {
+        let base = *base;
         if crate::sys::lock(&STATE.iat_done).contains(&base)
             || crate::sys::lock(&STATE.leave_alone).contains(&base)
         {
@@ -283,12 +296,13 @@ pub fn patch_get_proc_imports() {
             // Doorstop does this from its DllMain, before the hook loads, to see the
             // runtime's init lookups): its function stays in the chain, called for
             // whatever PeerParty doesn't answer itself.
-            let ours = if is_loader_module(module_of(now)) {
+            let target_mod = module_of(now);
+            let ours = if is_loader_module_in(&modules, target_mod) {
                 detour_get_proc as *const () as usize
             } else {
                 match chain(now) {
                     Some(f) => {
-                        chained.push(module_name(module_of(now)));
+                        chained.push(module_name_in(&modules, target_mod));
                         f
                     }
                     None => {
@@ -336,11 +350,11 @@ fn loader_dll(dll: &str) -> bool {
             .is_some_and(|p| p.eq_ignore_ascii_case(PREFIX))
 }
 
-fn module_name(base: usize) -> String {
-    watch_modules_full()
-        .into_iter()
+fn module_name_in(modules: &[(usize, String)], base: usize) -> String {
+    modules
+        .iter()
         .find(|(b, _)| *b == base)
-        .map(|(_, f)| f)
+        .map(|(_, f)| f.clone())
         .unwrap_or_else(|| format!("{base:#x}"))
 }
 
@@ -365,16 +379,44 @@ fn is_ours(f: usize) -> bool {
     f == detour_get_proc as *const () as usize || CHAINED.iter().any(|c| *c as usize == f)
 }
 
+fn ends_ci(hay: &str, suffix: &[u8]) -> bool {
+    let b = hay.as_bytes();
+    b.len() >= suffix.len()
+        && b.get(b.len() - suffix.len()..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+}
+
+fn is_loader_module_in(modules: &[(usize, String)], module: usize) -> bool {
+    let mut found = false;
+    for &(b, ref full) in modules {
+        let is_k32 = ends_ci(full, br"\kernel32.dll");
+        let is_kb = ends_ci(full, br"\kernelbase.dll");
+        if is_k32 {
+            STATE.loader_k32.store(b, Ordering::Release);
+        } else if is_kb {
+            STATE.loader_kb.store(b, Ordering::Release);
+        }
+        if b == module && (is_k32 || is_kb) {
+            found = true;
+        }
+    }
+    found
+}
+
 fn is_loader_module(module: usize) -> bool {
-    let ends_ci = |hay: &str, suffix: &[u8]| {
-        let b = hay.as_bytes();
-        b.len() >= suffix.len()
-            && b.get(b.len() - suffix.len()..)
-                .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
-    };
-    watch_modules_full().iter().any(|(b, full)| {
-        *b == module && (ends_ci(full, br"\kernel32.dll") || ends_ci(full, br"\kernelbase.dll"))
-    })
+    if module == 0 {
+        return false;
+    }
+    let k32 = STATE.loader_k32.load(Ordering::Acquire);
+    let kb = STATE.loader_kb.load(Ordering::Acquire);
+    if k32 == module || kb == module {
+        return true;
+    }
+    if k32 != 0 && kb != 0 {
+        return false;
+    }
+    let modules = watch_modules_full();
+    is_loader_module_in(&modules, module)
 }
 
 pub fn register(base: usize, name: &str, resolve: Resolver) {

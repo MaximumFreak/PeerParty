@@ -526,6 +526,11 @@ impl SearchHub {
                             .map(|(k, _)| *k)
                     {
                         st.early.remove(&oldest);
+                        st.next_early_expire = st
+                            .early
+                            .values()
+                            .filter_map(|(ts, _)| ts.checked_add(self.early_ttl))
+                            .min();
                     }
                 }
                 st.early.insert(search_id, (now, results));
