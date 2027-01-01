@@ -263,13 +263,18 @@ pub(in crate::video) fn clear_surface_for(generations: &[u32]) {
     }
 }
 
-/// Whether a frame of `generation` goes to the session. A game with two swap chains (one
-/// made for a fullscreen switch, say) can go back to presenting the first, whose set was
-/// reported before the other's and isn't made again: the session draws only the set
-/// reported last, so it kept the other's last frame for good. Once the set it draws has
-/// had no frame for `TAKE_OVER_MS`, a set still presenting is reported again and drawn.
+#[cfg(test)]
 pub(super) fn take_over(generation: u32) -> bool {
-    let now = now_ms();
+    take_over_at(generation, now_ms())
+}
+
+/// Whether a frame of `generation` goes to the session at monotonic timestamp `now` (ms).
+/// A game with two swap chains (one made for a fullscreen switch, say) can go back to
+/// presenting the first, whose set was reported before the other's and isn't made again:
+/// the session draws only the set reported last, so it kept the other's last frame for
+/// good. Once the set it draws has had no frame for `TAKE_OVER_MS`, a set still
+/// presenting is reported again and drawn.
+pub(super) fn take_over_at(generation: u32, now: u64) -> bool {
     let cur = STATE.atomics.current.load(Ordering::Acquire);
     if cur == generation {
         STATE.atomics.current_at.store(now, Ordering::Release);
@@ -318,10 +323,11 @@ pub(super) fn take_over(generation: u32) -> bool {
 /// session is told. The event is set while the link is held: a `HostMsg::Capture` closing
 /// it meanwhile would leave a handle that may already be another object's.
 pub fn publish(generation: u32, slot: usize, ready: u64) {
-    if !take_over(generation) {
+    let now = mono_us();
+    // Derive integer ms from the same monotonic sample to avoid a second QPC syscall per frame.
+    if !take_over_at(generation, now.saturating_sub(1) / 1000) {
         return;
     }
-    let now = mono_us();
     let mut state = crate::sys::lock(&STATE.link);
     let LinkState { link, frame_window } = &mut *state;
     let Some(link) = link.as_ref() else { return };

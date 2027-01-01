@@ -888,3 +888,27 @@ fn announce_surface_allows_same_swapchain_downward_resize_and_larger_takeover() 
     );
     assert_eq!(STATE.atomics.current.load(Ordering::Acquire), g3);
 }
+
+#[test]
+fn take_over_at_uses_supplied_timestamp_without_premature_switch() {
+    let _turn = scoped_capture_test();
+    let (a, b) = (next_generation(), next_generation());
+    for g in [a, b] {
+        send_surface(SurfaceMsg {
+            generation: g,
+            width: 8,
+            height: 8,
+            ..SurfaceMsg::default()
+        });
+    }
+    let start_ms = STATE.atomics.current_at.load(Ordering::Acquire);
+    assert!(ring::take_over_at(b, start_ms + 10));
+    assert_eq!(
+        STATE.atomics.current_at.load(Ordering::Acquire),
+        start_ms + 10
+    );
+    assert!(!ring::take_over_at(a, start_ms + 10 + TAKE_OVER_MS - 1));
+    assert_eq!(STATE.atomics.current.load(Ordering::Acquire), b);
+    assert!(ring::take_over_at(a, start_ms + 10 + TAKE_OVER_MS));
+    assert_eq!(STATE.atomics.current.load(Ordering::Acquire), a);
+}
