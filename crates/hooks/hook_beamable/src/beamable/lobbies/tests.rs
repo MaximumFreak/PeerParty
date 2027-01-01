@@ -533,3 +533,28 @@ fn remove_player_self_leave_transfers_host_and_publishes_to_lan() {
     };
     assert!(!still_present);
 }
+
+#[test]
+fn remove_player_self_leave_without_lan_id_skips_publish() {
+    let lobby_id = "test-self-leave-no-lan-id";
+    let mut rec = make_test_lobby(lobby_id, "no-lan", "p1", &["p1", "p2"]);
+    rec.lan_id = None;
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
+        st.insert_lobby(lobby_id.to_string(), rec);
+    }
+
+    let mut called = false;
+    let (code, _) = remove_player_from_lobby_with(lobby_id, "p1", "p1", false, |_| {
+        called = true;
+        Ok(())
+    });
+    assert_eq!(code, 200);
+    assert!(!called);
+
+    let still_present = {
+        let st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
+        st.lobbies.contains_key(lobby_id)
+    };
+    assert!(!still_present);
+}

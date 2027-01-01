@@ -603,6 +603,7 @@ fn remove_player_from_lobby_with(
         emit_lobby_event("LobbyDisbanded", id);
     } else if !kicked {
         if let Some(mut s) = snap
+            && s.lan_id.is_some()
             && let Err(err) = publish(&mut s)
         {
             crate::log!("beamable lobbies: leave publish failed for {id}: {err}");

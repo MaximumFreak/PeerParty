@@ -331,3 +331,36 @@ fn remove_member_self_leave_transfers_leader_and_publishes_to_lan() {
     };
     assert!(!still_present);
 }
+
+#[test]
+fn remove_member_self_leave_without_lan_id_skips_publish() {
+    let id = "party-self-leave-no-lan-id".to_string();
+    let rec = PartyRec {
+        id: id.clone(),
+        restriction: "Open".into(),
+        leader: "m1".into(),
+        max_size: 4,
+        members: vec!["m1".into(), "m2".into()],
+        lan_id: None,
+        lan_lobby: None,
+        pending_invites: Vec::new(),
+    };
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+        st.insert_party(id.clone(), rec);
+    }
+
+    let mut called = false;
+    let (code, _) = party::remove_member_from_party_with(&id, "m1", "m1", false, |_| {
+        called = true;
+        Ok(())
+    });
+    assert_eq!(code, 200);
+    assert!(!called);
+
+    let still_present = {
+        let st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+        st.parties.contains_key(&id)
+    };
+    assert!(!still_present);
+}
