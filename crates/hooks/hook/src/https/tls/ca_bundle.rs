@@ -20,10 +20,9 @@ const MAX_EXISTING_CA_BUNDLE_BYTES: u64 = 16 * 1024 * 1024;
 pub(super) const CERT_SYSTEM_STORE_CURRENT_USER: u32 = 0x0001_0000;
 pub(super) const CERT_STORE_READONLY_FLAG: u32 = 0x0000_8000;
 
-/// Encodes a DER X.509 certificate as standard PEM with 64-character base64 lines.
-pub(super) fn der_to_pem(der: &[u8]) -> String {
+fn push_der_pem(out: &mut String, der: &[u8]) {
     let b64 = crate::util::encoding::base64(der);
-    let mut out = String::with_capacity(b64.len() + 80);
+    out.reserve(b64.len() + 80);
     out.push_str("-----BEGIN CERTIFICATE-----\n");
     for chunk in b64.as_bytes().chunks(64) {
         if let Ok(line) = std::str::from_utf8(chunk) {
@@ -32,6 +31,12 @@ pub(super) fn der_to_pem(der: &[u8]) -> String {
         }
     }
     out.push_str("-----END CERTIFICATE-----\n");
+}
+
+/// Encodes a DER X.509 certificate as standard PEM with 64-character base64 lines.
+pub(super) fn der_to_pem(der: &[u8]) -> String {
+    let mut out = String::new();
+    push_der_pem(&mut out, der);
     out
 }
 
@@ -43,8 +48,8 @@ pub(super) fn build_ca_bundle_pem(
     session_ca_der: &[u8],
     existing_pem: Option<&str>,
 ) -> (String, usize) {
-    let session_pem = der_to_pem(session_ca_der);
     if let Some(existing) = existing_pem {
+        let session_pem = der_to_pem(session_ca_der);
         let mut out = String::with_capacity(existing.len() + session_pem.len() + 2);
         out.push_str(existing);
         if !out.is_empty() && !out.ends_with('\n') {
@@ -66,11 +71,11 @@ pub(super) fn build_ca_bundle_pem(
         if der.is_empty() || !seen.insert(der.as_slice()) {
             continue;
         }
-        out.push_str(&der_to_pem(der));
+        push_der_pem(&mut out, der);
         count += 1;
     }
     if !session_ca_der.is_empty() && !seen.contains(session_ca_der) {
-        out.push_str(&session_pem);
+        push_der_pem(&mut out, session_ca_der);
         count += 1;
     }
     (out, count)
