@@ -199,14 +199,41 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// Read-mostly side map caching `VkQueue -> Dev::fence_wait_lock` so `capture` / `read_back`
+/// avoid acquiring `STATE.world` twice per `vkQueuePresentKHR`. Leaf lock: always acquired
+/// alone (read) or after `STATE.world` (write in `note_queue` / `forget_device`).
+static QUEUE_WAIT_LOCKS: LazyLock<peerparty_base::sync::RwLock<HashMap<usize, Arc<Mutex<()>>>>> =
+    LazyLock::new(|| peerparty_base::sync::RwLock::new(HashMap::new()));
+
+pub(in crate::video::vulkan) fn queue_wait_lock(queue: usize) -> Option<Arc<Mutex<()>>> {
+    QUEUE_WAIT_LOCKS.read().get(&queue).cloned()
+}
+
+pub(in crate::video::vulkan) fn register_queue_wait_lock(queue: usize, lock: Arc<Mutex<()>>) {
+    QUEUE_WAIT_LOCKS.write().insert(queue, lock);
+}
+
+pub(in crate::video::vulkan) fn remove_queue_wait_locks(queues: &[usize]) {
+    if !queues.is_empty() {
+        let mut wait_locks = QUEUE_WAIT_LOCKS.write();
+        for &q in queues {
+            wait_locks.remove(&q);
+        }
+    }
+}
+
 pub(in crate::video::vulkan) fn note_queue(out: *mut usize, dev: usize, family: u32) {
     if !out.is_null() {
         // SAFETY: Caller checked `out` is non-null.
         let q = unsafe { *out };
         if q != 0 {
-            crate::sys::lock(&STATE.world)
-                .queues
-                .insert(q, (dev, family));
+            {
+                let mut w = crate::sys::lock(&STATE.world);
+                w.queues.insert(q, (dev, family));
+                if let Some(lock) = w.devices.get(&dev).map(|d| Arc::clone(&d.fence_wait_lock)) {
+                    register_queue_wait_lock(q, lock);
+                }
+            }
             HOOKS.queue_devs.insert(q, dev);
             virtual_swapchain::ensure_queue_submit_lock(q);
         }

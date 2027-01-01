@@ -346,8 +346,9 @@ enum SubmitOutcome {
         generation: u32,
         slot: usize,
         in_flight: Arc<[AtomicU32; SLOTS]>,
+        tx: Option<std::sync::mpsc::Sender<Job>>,
     },
-    Readback(Done),
+    Readback(Done, Option<std::sync::mpsc::Sender<Job>>),
 }
 
 fn pick_free_entry(entries: &[super::Entry], next: &mut usize) -> Option<usize> {
@@ -391,9 +392,7 @@ fn prepare_entry(
 }
 
 fn queue_fence_wait_lock(queue: usize) -> Option<Arc<peerparty_base::sync::traced::Mutex<()>>> {
-    let w = crate::sys::lock(&STATE.world);
-    let &(dev, _) = w.queues.get(&queue)?;
-    w.devices.get(&dev).map(|d| Arc::clone(&d.fence_wait_lock))
+    super::super::queue_wait_lock(queue)
 }
 
 fn capture_locked(
@@ -552,6 +551,7 @@ fn capture_locked_with(
             generation,
             slot,
             in_flight: c.in_flight.clone(),
+            tx: c.tx.clone(),
         }
     };
     Some((entry, submit_fn, outcome, busy))
@@ -639,14 +639,14 @@ fn submit_copy(
                 entry.gpu_pending = false;
             }
         }
-        if !matches!(outcome, SubmitOutcome::Readback(_)) {
+        if !matches!(outcome, SubmitOutcome::Readback(_, _)) {
             crate::log_throttled!(3, |n| log!(
                 "video: a Vulkan frame's copy couldn't be submitted (call {n}); the session keeps the one before"
             ));
         }
         return None;
     }
-    let (in_flight_ref, pending) = match outcome {
+    let (in_flight_ref, done, tx) = match outcome {
         SubmitOutcome::Timeline {
             generation,
             slot,
@@ -660,40 +660,42 @@ fn submit_copy(
             generation,
             slot,
             in_flight,
-        } => (Some((slot, in_flight)), Ok((generation, slot))),
-        SubmitOutcome::Readback(done) => (None, Err(done)),
+            tx,
+        } => (
+            Some((slot, in_flight.clone())),
+            Done::Publish {
+                generation,
+                slot,
+                in_flight,
+            },
+            tx,
+        ),
+        SubmitOutcome::Readback(done, tx) => (None, done, tx),
     };
+    let sent = if let (Some(tx), Some(busy_for_job)) = (tx.as_ref(), busy.clone()) {
+        tx.send(Job {
+            fence: id.fence,
+            done,
+            busy: busy_for_job,
+        })
+        .is_ok()
+    } else {
+        false
+    };
+    if sent {
+        return Some(id.sem);
+    }
+    // Worker channel closed or unavailable: fall back under `STATE.world` and mark the
+    // submitted command buffer `gpu_pending` so `reclaim_gpu` / `idle` wait on its fence.
     let mut w = crate::sys::lock(&STATE.world);
     if let Some(c) = w.devices.get_mut(&id.dev).and_then(|d| d.capture.as_mut())
         && let Some(entry) = c.entries.get_mut(id.e)
         && (entry.cmd, entry.fence, entry.sem) == (id.cmd, id.fence, id.sem)
     {
-        let busy = entry.busy.clone();
-        let done = match pending {
-            Ok((generation, slot)) => Done::Publish {
-                generation,
-                slot,
-                in_flight: c.in_flight.clone(),
-            },
-            Err(done) => done,
-        };
-        if c.tx.as_ref().is_none_or(|tx| {
-            tx.send(Job {
-                fence: id.fence,
-                done,
-                busy,
-            })
-            .is_err()
-        }) {
-            // The command buffer was already submitted to the GPU: mark it `gpu_pending` so
-            // `reclaim_gpu` / `idle` wait for its fence before resetting or destroying it.
-            if let Some(en) = c.entries.get_mut(id.e) {
-                en.busy.store(false, Ordering::Release);
-                en.gpu_pending = true;
-            }
-            if let Some((slot, _)) = in_flight_ref {
-                clear_in_flight(c.in_flight.as_ref(), slot);
-            }
+        entry.busy.store(false, Ordering::Release);
+        entry.gpu_pending = true;
+        if let Some((slot, _)) = in_flight_ref {
+            clear_in_flight(c.in_flight.as_ref(), slot);
         }
     } else {
         if let Some(busy) = busy {
@@ -828,7 +830,7 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
     }
     let wait_lock = queue_fence_wait_lock(queue)?;
     let _wait_guard = crate::sys::lock(&wait_lock);
-    let (entry, done, busy, submit_fn) = {
+    let (entry, done, busy, submit_fn, tx) = {
         let mut w = crate::sys::lock(&STATE.world);
         let (dev, family) = *w.queues.get(&queue)?;
         // SAFETY: `info.swap_count > 0` and `info.swaps` / `info.indices` are checked non-null.
@@ -969,7 +971,8 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         };
         // Reserve via `busy` so `reclaim_gpu` cannot reuse `cmd`/`fence` before worker enqueue.
         let (entry, busy) = prepare_entry(c, dev, e, true)?;
-        (entry, done, busy, fx.submit)
+        let tx = c.tx.clone();
+        (entry, done, busy, fx.submit, tx)
     };
     submit_copy(
         queue,
@@ -977,7 +980,7 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         wait,
         submit_fn,
         entry,
-        SubmitOutcome::Readback(done),
+        SubmitOutcome::Readback(done, tx),
         busy,
     )
 }
