@@ -544,7 +544,7 @@ impl SlotSpawnContext {
         let group = ProcessGroup::new(pid);
         let waiter_group = group.clone();
         // How long this copy ran, its own clock.
-        let waiter = std::thread::spawn(move || {
+        let waiter = Waiter::spawn(move || {
             let status = waiter_group.wait_and_reap(child);
             (status, started.elapsed())
         });
@@ -613,10 +613,8 @@ fn collect_session_exits(
     let mut kill_until = until;
     let mut exits = Vec::with_capacity(waiters.len());
     for (i, (pid, waiter)) in waiters.into_iter().enumerate() {
-        while !waiter.is_finished() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        if !waiter.is_finished() {
+        let mut finished = waiter.wait_until(until);
+        if !finished {
             if !killed_remaining {
                 killed_remaining = true;
                 for group in groups {
@@ -624,11 +622,9 @@ fn collect_session_exits(
                 }
                 kill_until = Instant::now() + SIGKILL_GRACE_TIMEOUT;
             }
-            while !waiter.is_finished() && Instant::now() < kill_until {
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            finished = waiter.wait_until(kill_until);
         }
-        if !waiter.is_finished() {
+        if !finished {
             launch::shell_note(&format!(
                 "session: player {} (pid {pid}) waiter did not exit within {}s + {}ms SIGKILL grace; detaching (unreaped)",
                 i + 1,

@@ -3,8 +3,8 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use peerparty_host as host;
@@ -317,13 +317,23 @@ pub fn start(
         // kept for `--invite`).
         Some(pipe) => {
             const MAX_DRAIN_PER_TICK: usize = 1024;
+            const DRAIN_POLL_INTERVAL: Duration = Duration::from_millis(250);
             while !group.ended.load(Ordering::SeqCst) {
-                for _ in 0..MAX_DRAIN_PER_TICK {
-                    if pipe.rx.try_recv().is_err() {
-                        break;
+                match pipe.rx.recv_timeout(DRAIN_POLL_INTERVAL) {
+                    Ok(_) => {
+                        for _ in 0..MAX_DRAIN_PER_TICK {
+                            if pipe.rx.try_recv().is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        let _ = group
+                            .exit_signal
+                            .wait_until(Instant::now() + DRAIN_POLL_INTERVAL);
                     }
                 }
-                std::thread::sleep(Duration::from_millis(100));
             }
         }
         None => {}
@@ -399,8 +409,96 @@ pub(super) fn disable_wine_x11_pointer_grab(prefix: &Path) {
     }
 }
 
-pub(super) type Waiter =
-    std::thread::JoinHandle<(std::io::Result<std::process::ExitStatus>, Duration)>;
+/// Condvar-backed one-shot signal woken immediately when a child process group
+/// or waiter thread exits.
+#[derive(Clone, Default)]
+pub(super) struct ExitSignal(Arc<(Mutex<bool>, Condvar)>);
+
+impl ExitSignal {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(super) fn notify(&self) {
+        let (lock, cvar) = &*self.0;
+        let mut done = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        *done = true;
+        cvar.notify_all();
+    }
+
+    /// Waits until signaled or `deadline` passes. Returns `true` if signaled.
+    pub(super) fn wait_until(&self, deadline: Instant) -> bool {
+        let (lock, cvar) = &*self.0;
+        let mut done = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*done {
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            if rem.is_zero() {
+                return false;
+            }
+            let (guard, timeout) = cvar
+                .wait_timeout_while(done, rem, |signaled| !*signaled)
+                .unwrap_or_else(PoisonError::into_inner);
+            done = guard;
+            if *done {
+                return true;
+            }
+            if timeout.timed_out() {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Drop guard that notifies an [`ExitSignal`] when a waiter thread finishes
+/// (including on panic unwinding).
+struct ExitSignalGuard(ExitSignal);
+
+impl ExitSignalGuard {
+    fn new(signal: ExitSignal) -> Self {
+        Self(signal)
+    }
+}
+
+impl Drop for ExitSignalGuard {
+    fn drop(&mut self) {
+        self.0.notify();
+    }
+}
+
+/// Join handle paired with a per-waiter [`ExitSignal`] so callers can wait on
+/// exit with bounded deadlines and immediate wakeups without sleep polling.
+pub(super) struct Waiter {
+    handle: std::thread::JoinHandle<(std::io::Result<std::process::ExitStatus>, Duration)>,
+    done: ExitSignal,
+}
+
+impl Waiter {
+    pub(super) fn spawn<F>(f: F) -> Self
+    where
+        F: FnOnce() -> (std::io::Result<std::process::ExitStatus>, Duration) + Send + 'static,
+    {
+        let done = ExitSignal::new();
+        let signal = done.clone();
+        let handle = std::thread::spawn(move || {
+            let _guard = ExitSignalGuard::new(signal);
+            f()
+        });
+        Self { handle, done }
+    }
+
+    pub(super) fn wait_until(&self, deadline: Instant) -> bool {
+        self.handle.is_finished() || self.done.wait_until(deadline)
+    }
+
+    pub(super) fn join(
+        self,
+    ) -> std::thread::Result<(std::io::Result<std::process::ExitStatus>, Duration)> {
+        self.handle.join()
+    }
+}
 
 /// Sends `sig` to any live Linux descendant processes of `root_pid` discovered via `/proc`,
 /// catching children (such as `pressure-vessel` / `setsid` Wine helpers) that moved into a
@@ -424,6 +522,7 @@ pub(super) fn is_unified_launch_canceled() -> bool {
 pub(super) struct ProcessGroup {
     pub(super) pid: u32,
     pub(super) ended: Arc<AtomicBool>,
+    pub(super) exit_signal: ExitSignal,
     reap: Arc<peerparty_core::sync::Mutex<bool>>,
 }
 
@@ -432,6 +531,7 @@ impl ProcessGroup {
         Self {
             pid,
             ended: Arc::new(AtomicBool::new(false)),
+            exit_signal: ExitSignal::new(),
             reap: Arc::new(peerparty_core::sync::Mutex::new(false)),
         }
     }
@@ -472,6 +572,7 @@ impl ProcessGroup {
             self.ended.store(true, Ordering::SeqCst);
             child.wait()
         };
+        self.exit_signal.notify();
         host::notify_ended();
         status
     }
@@ -512,10 +613,7 @@ pub(super) fn stop_and_wait_copies(groups: &[ProcessGroup], waiters: Vec<(u32, W
     }
     let until = Instant::now() + Duration::from_secs(3);
     for (_, w) in waiters {
-        while !w.is_finished() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        if w.is_finished() {
+        if w.wait_until(until) {
             let _ = w.join();
         }
     }
@@ -554,12 +652,41 @@ fn close_group(group: ProcessGroup) {
         return;
     }
     std::thread::spawn(move || {
-        for _ in 0..50 {
-            std::thread::sleep(Duration::from_millis(100));
-            if group.ended.load(Ordering::SeqCst) {
-                return;
-            }
+        if group
+            .exit_signal
+            .wait_until(Instant::now() + Duration::from_secs(5))
+        {
+            return;
         }
         group.signal(libc::SIGKILL);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ExitSignal, ExitSignalGuard};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn exit_signal_wait_until_returns_immediately_when_notified() {
+        let sig = ExitSignal::new();
+        sig.notify();
+        assert!(sig.wait_until(Instant::now() + Duration::from_secs(2)));
+
+        let sig2 = ExitSignal::new();
+        let notify_sig = sig2.clone();
+        let start = Instant::now();
+        let t = std::thread::spawn(move || {
+            let _guard = ExitSignalGuard::new(notify_sig);
+        });
+        assert!(sig2.wait_until(start + Duration::from_secs(2)));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(t.join().is_ok());
+    }
+
+    #[test]
+    fn exit_signal_wait_until_times_out_when_unnotified() {
+        let sig = ExitSignal::new();
+        assert!(!sig.wait_until(Instant::now() + Duration::from_millis(40)));
+    }
 }
