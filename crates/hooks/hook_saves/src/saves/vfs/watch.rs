@@ -16,7 +16,12 @@ pub(super) fn first_use(st: &State, zone: Zone, rel: &str, full: &str) {
     let Some(seed) = layout::seed_root(zone, rel) else {
         return;
     };
-    let key = format!("{}\\{}", zone.dir_name(), seed).to_lowercase();
+    let mut key = format!("{}\\{}", zone.dir_name(), seed);
+    if key.is_ascii() {
+        key.make_ascii_lowercase();
+    } else {
+        key = key.to_lowercase();
+    }
     if lock_sdk(&VFS.seeded, "saves.vfs.seeded").contains(&key) {
         return;
     }
@@ -178,7 +183,11 @@ pub fn note(st: &State, line: Discovered) {
         return;
     }
     all.push(line.clone());
-    let out: String = all.iter().map(|d| d.to_line() + "\r\n").collect();
+    let mut out = String::with_capacity(all.len() * 64);
+    for d in &all {
+        out.push_str(&d.to_line());
+        out.push_str("\r\n");
+    }
     match std::fs::create_dir_all(&st.first).and_then(|()| write_whole(&path, out.as_bytes())) {
         Ok(()) => log!(
             "saves: player 1's saves seen at {}",

@@ -149,11 +149,11 @@ const BACKUPS: usize = 3;
 /// first.
 fn backup_name(save: &Path, n: usize) -> PathBuf {
     let mut name = save.as_os_str().to_owned();
-    name.push(if n <= 1 {
-        ".peerparty-before".to_string()
+    if n <= 1 {
+        name.push(".peerparty-before");
     } else {
-        format!(".peerparty-before-{n}")
-    });
+        name.push(format!(".peerparty-before-{n}"));
+    }
     PathBuf::from(name)
 }
 
@@ -209,7 +209,8 @@ pub(super) fn replace(from: &Path, to: &Path) -> std::io::Result<(usize, Option<
 /// this game's save), not PeerParty's own peer board or identity slots (a copy's
 /// `.peer` file carries its hex peer id), and not under the temp folder.
 pub(super) fn worth_copying(root: &str, temp: Option<&str>) -> bool {
-    let lower = root.replace('/', "\\").to_ascii_lowercase();
+    let mut lower = root.replace('/', "\\");
+    lower.make_ascii_lowercase();
     if lower.starts_with(r"\\.\")
         || lower.starts_with(r"\\?\globalroot")
         || lower.starts_with(r"\\?\pipe\")
@@ -230,12 +231,17 @@ pub(super) fn worth_copying(root: &str, temp: Option<&str>) -> bool {
     }
     let temp = temp
         .map(|t| {
-            t.replace('/', "\\")
-                .trim_end_matches('\\')
-                .to_ascii_lowercase()
+            let mut s = t.replace('/', "\\");
+            s.make_ascii_lowercase();
+            s.truncate(s.trim_end_matches('\\').len());
+            s
         })
         .filter(|t| !t.is_empty());
-    !temp.is_some_and(|t| lower.starts_with(&format!("{t}\\")))
+    !temp.is_some_and(|t| {
+        lower
+            .strip_prefix(&t)
+            .is_some_and(|rest| rest.starts_with('\\'))
+    })
 }
 
 pub(super) fn is_empty_dir(p: &Path) -> bool {
