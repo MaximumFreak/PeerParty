@@ -240,6 +240,11 @@ impl D3d11Ring {
         self.content.completed_value()
     }
 
+    /// Returns `true` once at least one copy has been submitted on this ring.
+    pub fn has_submitted(&self) -> bool {
+        self.value > 0
+    }
+
     /// Whether either shared fence reports device removal (`GetCompletedValue() == u64::MAX`).
     pub fn is_device_removed(&self) -> bool {
         is_fence_device_removed(self.released()) || is_fence_device_removed(self.content_done())

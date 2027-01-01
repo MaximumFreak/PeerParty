@@ -220,7 +220,11 @@ impl D3d12Capture {
     fn prepare_slot(&mut self) -> Option<(usize, usize)> {
         let content = self.content.as_ref()?;
         let release_fence = self.release_fence.as_ref()?;
-        let done = content.completed_value();
+        let done = if self.value == 0 {
+            0
+        } else {
+            content.completed_value()
+        };
         let released = release_fence.completed_value();
         if is_fence_device_removed(done) || is_fence_device_removed(released) {
             self.device_removed = true;

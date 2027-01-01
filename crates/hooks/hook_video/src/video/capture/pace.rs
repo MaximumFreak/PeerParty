@@ -66,7 +66,7 @@ pub fn pace() {
     if !enabled() {
         return;
     }
-    let link = {
+    let (link, hdr_ptr) = {
         let guard = crate::sys::lock(&STATE.link);
         let Some(link) = guard.link.as_ref() else {
             return;
@@ -82,14 +82,11 @@ pub fn pace() {
         if !((!link.pace.is_null() && h.sync_active()) || h.pace_active()) {
             return;
         }
-        std::sync::Arc::clone(link)
+        (std::sync::Arc::clone(link), h as *const RingHeader)
     };
-    let Some(h) =
-        // SAFETY: `link` is held as an `Arc<Link>` so `link.view` stays mapped for `BLOCK_SIZE` bytes.
-        (unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) })
-    else {
-        return;
-    };
+    // SAFETY: `link` is held as an `Arc<Link>` so `link.view` stays mapped for `BLOCK_SIZE` bytes,
+    // and `RingHeader` is accessed strictly through atomics.
+    let h = unsafe { &*hdr_ptr };
     // When zero-copy Linux DMA-BUF capture is active, `libpeerparty_vk_layer.so` paces
     // `vkQueuePresentKHR` natively via cross-process Linux futex on `RingHeader`, so
     // `PaceConfig::WINDOWS` skips Wine-side pacing here to avoid double-pacing.
