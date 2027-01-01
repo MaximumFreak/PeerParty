@@ -871,7 +871,7 @@ fn poll_relay(sh: &Arc<Shared>, d: &mut Disc, now: Instant) {
     if d.relay_peers.is_empty() {
         return;
     }
-    let (pending, slots): (Vec<(SocketAddr, [u8; 16])>, Vec<Arc<SessionSlot>>) = {
+    let (pending, slots) = {
         let ss = sh.sessions.read();
         if ss.len() >= sh.max_sessions {
             return;
