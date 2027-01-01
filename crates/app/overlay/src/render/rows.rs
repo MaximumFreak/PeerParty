@@ -114,7 +114,8 @@ impl Overlay {
         let selected = row.selectable && i == self.sel;
         let (right_w, measured_val, btns) =
             measure_row_right_controls(ui, row, selected, self.audio_muted);
-        let stack_btns = !btns.is_empty() && (width - text_x - right_w - 8.0) < 130.0;
+        let stack_btns =
+            btns.iter().any(Option::is_some) && (width - text_x - right_w - 8.0) < 130.0;
         let tw = if stack_btns {
             (width - text_x - 16.0).max(80.0)
         } else {
@@ -335,8 +336,8 @@ fn measure_row_right_controls(
     row: &Row,
     selected: bool,
     _audio_muted: bool,
-) -> (f32, MeasuredValue, Vec<MeasuredBtn>) {
-    let mut btns = Vec::new();
+) -> (f32, MeasuredValue, [Option<MeasuredBtn>; 3]) {
+    let mut btns: [Option<MeasuredBtn>; 3] = [const { None }; 3];
     let mut measured = MeasuredValue::None;
     let right_w = if !row.value.is_empty() {
         if row.main == Action::ToggleGameAudioMute {
@@ -357,11 +358,11 @@ fn measure_row_right_controls(
         }
     } else if row.selectable {
         let mut total = 0.0f32;
-        for (action, label, glyph) in [
+        for (slot, (action, label, glyph)) in btns.iter_mut().zip([
             (row.third, row.third_label, Glyph::North),
             (row.second, row.second_label, Glyph::West),
             (row.main, row.main_label, Glyph::South),
-        ] {
+        ]) {
             if action == Action::None || label.is_empty() {
                 continue;
             }
@@ -371,7 +372,7 @@ fn measure_row_right_controls(
                 total += 8.0;
             }
             total += width;
-            btns.push(MeasuredBtn {
+            *slot = Some(MeasuredBtn {
                 action,
                 glyph,
                 width,
@@ -463,11 +464,11 @@ fn draw_row_buttons(
     ui: &mut egui::Ui,
     ctx: &FrameCtx<'_>,
     layout: &RowBtnLayout,
-    btns: Vec<MeasuredBtn>,
+    btns: [Option<MeasuredBtn>; 3],
 ) -> Action {
     let mut rx = layout.rx;
     let mut clicked_action = Action::None;
-    for (btn_idx, btn) in btns.into_iter().enumerate() {
+    for (btn_idx, btn) in btns.into_iter().flatten().enumerate() {
         let br = Rect::from_min_size(
             Pos2::new(rx - btn.width, layout.btn_cy - 15.0),
             Vec2::new(btn.width, 30.0),
@@ -555,7 +556,7 @@ fn draw_row_buttons(
 struct OverlayGalleyCache {
     ppp: u32,
     lang: &'static str,
-    headers: std::collections::HashMap<(u32, String), Arc<egui::Galley>>,
+    headers: std::collections::HashMap<String, (u32, Arc<egui::Galley>)>,
     pills: std::collections::HashMap<String, Arc<egui::Galley>>,
     btns: std::collections::HashMap<String, Arc<egui::Galley>>,
 }
@@ -570,6 +571,16 @@ impl OverlayGalleyCache {
             btns: std::collections::HashMap::new(),
         }
     }
+
+    fn reset_if_stale(&mut self, ppp: u32, lang: &'static str) {
+        if self.ppp != ppp || self.lang != lang {
+            self.ppp = ppp;
+            self.lang = lang;
+            self.headers.clear();
+            self.pills.clear();
+            self.btns.clear();
+        }
+    }
 }
 
 fn cached_header_galley(p: &egui::Painter, title: &str, max_w: f32) -> Arc<egui::Galley> {
@@ -577,10 +588,13 @@ fn cached_header_galley(p: &egui::Painter, title: &str, max_w: f32) -> Arc<egui:
     let lang = peerparty_rt::i18n::code();
     let w_bits = max_w.to_bits();
     let id = egui::Id::unique("overlay-row-galley-cache");
-    if let Some(hit) = p.ctx().data(|d| {
-        d.get_temp::<OverlayGalleyCache>(id)
-            .filter(|c| c.ppp == ppp && c.lang == lang)
-            .and_then(|c| c.headers.get(&(w_bits, title.to_owned())).cloned())
+    if let Some(hit) = p.ctx().data_mut(|d| {
+        let c = d.get_temp_mut_or_insert_with(id, || OverlayGalleyCache::new(ppp, lang));
+        c.reset_if_stale(ppp, lang);
+        c.headers
+            .get(title)
+            .filter(|(w, _)| *w == w_bits)
+            .map(|(_, g)| Arc::clone(g))
     }) {
         return hit;
     }
@@ -591,17 +605,13 @@ fn cached_header_galley(p: &egui::Painter, title: &str, max_w: f32) -> Arc<egui:
     };
     let gal = p.layout(upper, theme::strong(11.5), theme::TEXT3, max_w);
     p.ctx().data_mut(|d| {
-        let mut cache = d
-            .get_temp::<OverlayGalleyCache>(id)
-            .filter(|c| c.ppp == ppp && c.lang == lang)
-            .unwrap_or_else(|| OverlayGalleyCache::new(ppp, lang));
-        if cache.headers.len() >= 128 {
-            cache.headers.clear();
+        let c = d.get_temp_mut_or_insert_with(id, || OverlayGalleyCache::new(ppp, lang));
+        c.reset_if_stale(ppp, lang);
+        if c.headers.len() >= 128 {
+            c.headers.clear();
         }
-        cache
-            .headers
-            .insert((w_bits, title.to_owned()), Arc::clone(&gal));
-        d.insert_temp(id, cache);
+        c.headers
+            .insert(title.to_owned(), (w_bits, Arc::clone(&gal)));
     });
     gal
 }
@@ -610,24 +620,21 @@ fn cached_pill_galley(p: &egui::Painter, value: &str) -> Arc<egui::Galley> {
     let ppp = p.ctx().pixels_per_point().to_bits();
     let lang = peerparty_rt::i18n::code();
     let id = egui::Id::unique("overlay-row-galley-cache");
-    if let Some(hit) = p.ctx().data(|d| {
-        d.get_temp::<OverlayGalleyCache>(id)
-            .filter(|c| c.ppp == ppp && c.lang == lang)
-            .and_then(|c| c.pills.get(value).cloned())
+    if let Some(hit) = p.ctx().data_mut(|d| {
+        let c = d.get_temp_mut_or_insert_with(id, || OverlayGalleyCache::new(ppp, lang));
+        c.reset_if_stale(ppp, lang);
+        c.pills.get(value).map(Arc::clone)
     }) {
         return hit;
     }
     let gal = p.layout_no_wrap(value.to_owned(), theme::strong(12.5), Color32::PLACEHOLDER);
     p.ctx().data_mut(|d| {
-        let mut cache = d
-            .get_temp::<OverlayGalleyCache>(id)
-            .filter(|c| c.ppp == ppp && c.lang == lang)
-            .unwrap_or_else(|| OverlayGalleyCache::new(ppp, lang));
-        if cache.pills.len() >= 128 {
-            cache.pills.clear();
+        let c = d.get_temp_mut_or_insert_with(id, || OverlayGalleyCache::new(ppp, lang));
+        c.reset_if_stale(ppp, lang);
+        if c.pills.len() >= 128 {
+            c.pills.clear();
         }
-        cache.pills.insert(value.to_owned(), Arc::clone(&gal));
-        d.insert_temp(id, cache);
+        c.pills.insert(value.to_owned(), Arc::clone(&gal));
     });
     gal
 }
@@ -636,24 +643,94 @@ fn cached_btn_galley(p: &egui::Painter, label: &str) -> Arc<egui::Galley> {
     let ppp = p.ctx().pixels_per_point().to_bits();
     let lang = peerparty_rt::i18n::code();
     let id = egui::Id::unique("overlay-row-galley-cache");
-    if let Some(hit) = p.ctx().data(|d| {
-        d.get_temp::<OverlayGalleyCache>(id)
-            .filter(|c| c.ppp == ppp && c.lang == lang)
-            .and_then(|c| c.btns.get(label).cloned())
+    if let Some(hit) = p.ctx().data_mut(|d| {
+        let c = d.get_temp_mut_or_insert_with(id, || OverlayGalleyCache::new(ppp, lang));
+        c.reset_if_stale(ppp, lang);
+        c.btns.get(label).map(Arc::clone)
     }) {
         return hit;
     }
     let gal = p.layout_no_wrap(label.to_owned(), theme::strong(13.0), Color32::PLACEHOLDER);
     p.ctx().data_mut(|d| {
-        let mut cache = d
-            .get_temp::<OverlayGalleyCache>(id)
-            .filter(|c| c.ppp == ppp && c.lang == lang)
-            .unwrap_or_else(|| OverlayGalleyCache::new(ppp, lang));
-        if cache.btns.len() >= 128 {
-            cache.btns.clear();
+        let c = d.get_temp_mut_or_insert_with(id, || OverlayGalleyCache::new(ppp, lang));
+        c.reset_if_stale(ppp, lang);
+        if c.btns.len() >= 128 {
+            c.btns.clear();
         }
-        cache.btns.insert(label.to_owned(), Arc::clone(&gal));
-        d.insert_temp(id, cache);
+        c.btns.insert(label.to_owned(), Arc::clone(&gal));
     });
     gal
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_galley_cache_hits_in_place_and_invalidates_on_width_and_ppp() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut h_narrow = None;
+        let mut p1 = None;
+        let mut b1 = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            let h1 = cached_header_galley(painter, "Section", 240.0);
+            let h2 = cached_header_galley(painter, "Section", 240.0);
+            assert!(Arc::ptr_eq(&h1, &h2));
+
+            let hn = cached_header_galley(painter, "Section", 120.0);
+            assert!(!Arc::ptr_eq(&h1, &hn));
+            h_narrow = Some(hn);
+
+            let pa = cached_pill_galley(painter, "Muted");
+            let pb = cached_pill_galley(painter, "Muted");
+            assert!(Arc::ptr_eq(&pa, &pb));
+            p1 = Some(pa);
+
+            let ba = cached_btn_galley(painter, "Kick");
+            let bb = cached_btn_galley(painter, "Kick");
+            assert!(Arc::ptr_eq(&ba, &bb));
+            b1 = Some(ba);
+        })
+        .textures_delta
+        .clear();
+        ctx.set_pixels_per_point(1.5);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            let h_dpi = cached_header_galley(painter, "Section", 120.0);
+            let p_dpi = cached_pill_galley(painter, "Muted");
+            let b_dpi = cached_btn_galley(painter, "Kick");
+            assert!(h_narrow.as_ref().is_some_and(|h| !Arc::ptr_eq(h, &h_dpi)));
+            assert!(p1.as_ref().is_some_and(|p| !Arc::ptr_eq(p, &p_dpi)));
+            assert!(b1.as_ref().is_some_and(|b| !Arc::ptr_eq(b, &b_dpi)));
+        })
+        .textures_delta
+        .clear();
+    }
+
+    #[test]
+    fn reset_if_stale_clears_all_maps_on_lang_or_ppp_change() {
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            let mut cache = OverlayGalleyCache::new(1.0f32.to_bits(), "en");
+            let g = painter.layout_no_wrap("x".to_owned(), theme::strong(12.0), Color32::WHITE);
+            cache.headers.insert("H".to_owned(), (100, Arc::clone(&g)));
+            cache.pills.insert("P".to_owned(), Arc::clone(&g));
+            cache.btns.insert("B".to_owned(), g);
+
+            cache.reset_if_stale(1.0f32.to_bits(), "en");
+            assert_eq!(cache.headers.len(), 1);
+            assert_eq!(cache.pills.len(), 1);
+            assert_eq!(cache.btns.len(), 1);
+
+            cache.reset_if_stale(1.0f32.to_bits(), "es");
+            assert!(cache.headers.is_empty());
+            assert!(cache.pills.is_empty());
+            assert!(cache.btns.is_empty());
+        })
+        .textures_delta
+        .clear();
+    }
 }
