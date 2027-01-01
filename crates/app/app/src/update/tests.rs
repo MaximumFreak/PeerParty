@@ -340,3 +340,26 @@ fn linux_swap_in_backup_copy_rejects_preexisting_symlink() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stale_check_cannot_overwrite_download_ready_or_restarting() {
+    let (r, _) = parse(&answer(), false).unwrap();
+    let active_gen = CHECK_GEN.load(AtomicOrdering::SeqCst);
+    let prev = state().lock().clone();
+
+    let cases = [
+        Status::Downloading(r.clone(), 1, Some(5)),
+        Status::Ready(r, std::path::PathBuf::from("peerparty-update-test.tmp")),
+        Status::Restarting,
+    ];
+    for expected in cases {
+        *state().lock() = Some(expected.clone());
+        assert!(
+            !set_if_check_active(active_gen, Status::UpToDate),
+            "stale check must not overwrite {expected:?}"
+        );
+        assert_eq!(status(), Some(expected));
+    }
+
+    *state().lock() = prev;
+}
