@@ -45,6 +45,53 @@ fn game_saves_for(
     peerparty_scan::saves::GameSaves::for_game(&k, Some(exe), game_dir)
 }
 
+fn backup_dir_size(path: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(path) else {
+        return std::fs::symlink_metadata(path)
+            .ok()
+            .filter(|m| m.is_file())
+            .map_or(0, |m| m.len());
+    };
+    let mut total = 0u64;
+    for entry in rd.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_file() {
+            total = total.saturating_add(meta.len());
+        } else if meta.is_dir() {
+            total = total.saturating_add(backup_dir_size(&entry.path()));
+        }
+    }
+    total
+}
+
+fn backup_label(id: &str) -> String {
+    // Backup IDs are formatted `<yyyymmdd-hhmmss>-<why>`.
+    let bytes = id.as_bytes();
+    if bytes.len() > 16
+        && bytes.get(8) == Some(&b'-')
+        && bytes.get(15) == Some(&b'-')
+        && let (Some(date), Some(time), Some(why)) = (id.get(..8), id.get(9..15), id.get(16..))
+        && date.bytes().all(|b| b.is_ascii_digit())
+        && time.bytes().all(|b| b.is_ascii_digit())
+        && !why.is_empty()
+    {
+        return format!(
+            "{}-{}-{} {}:{} ({why})",
+            &date[..4],
+            &date[4..6],
+            &date[6..8],
+            &time[..2],
+            &time[2..4]
+        );
+    }
+    id.to_string()
+}
+
 pub(super) fn inspect_saves(
     key: &str,
     exe: &Path,
@@ -65,10 +112,10 @@ pub(super) fn inspect_saves(
                 .backups
                 .into_iter()
                 .map(|b| SaveBackupInfo {
-                    label: b.id.clone(),
+                    label: backup_label(&b.id),
+                    size: backup_dir_size(&b.path),
                     id: b.id,
                     created: b.when.unwrap_or(SystemTime::UNIX_EPOCH),
-                    size: 0,
                 })
                 .collect(),
             folder: p.folder,

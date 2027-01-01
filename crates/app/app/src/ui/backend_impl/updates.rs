@@ -85,7 +85,7 @@ pub(super) fn update_in_addon() -> bool {
 }
 
 pub(super) fn update_now_secs() -> u64 {
-    crate::update::now_secs()
+    peerparty_rt::os::now_unix_secs()
 }
 
 pub(super) fn update_every_secs() -> u64 {

@@ -351,32 +351,7 @@ fn attach_kill_on_close_job(child: &std::process::Child) -> windows_sys::Win32::
 
 #[cfg(target_os = "linux")]
 fn signal_proc_descendants(root_pid: u32, sig: libc::c_int) {
-    let self_pid = std::process::id();
-    let Ok(rd) = std::fs::read_dir("/proc") else {
-        return;
-    };
-    let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
-    for entry in rd.flatten() {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|s| s.parse::<u32>().ok())
-        else {
-            continue;
-        };
-        if pid <= 1 || pid == self_pid {
-            continue;
-        }
-        if let Ok(stat) = std::fs::read_to_string(entry.path().join("stat"))
-            && let Some(ppid) = peerparty_rt::os::linux::parse_proc_ppid(&stat)
-        {
-            children.entry(ppid).or_default().push(pid);
-        }
-    }
-    for k in peerparty_rt::os::linux::collect_descendants(root_pid, self_pid, &children) {
-        // SAFETY: `k` is a positive descendant PID (> 1, != `self_pid`) discovered under `/proc`.
-        unsafe { libc::kill(k as libc::pid_t, sig) };
-    }
+    peerparty_rt::os::linux::signal_descendants(root_pid, sig);
 }
 
 /// Sets SDL2/SDL3 and FNA environment defaults needed for split-screen panes that

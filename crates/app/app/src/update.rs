@@ -193,10 +193,6 @@ pub fn in_addon() -> bool {
         .unwrap_or(false)
 }
 
-pub fn now_secs() -> u64 {
-    peerparty_rt::os::now_unix_secs()
-}
-
 /// Asks GitHub on its own thread; `wake` runs when the answer is in [`status`].
 pub fn check_in_background(channel: Channel, wake: impl Fn() + Send + 'static) {
     let gen_id = {

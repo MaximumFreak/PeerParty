@@ -39,7 +39,7 @@ pub fn cancel() {
 /// Puts the downloaded `file` in place of the running binary and starts it. On success the
 /// window closes; on failure everything is as it was and [`Status`] says why.
 pub fn install(r: Release, file: PathBuf) -> bool {
-    if !matches!(status_snapshot(), Some(Status::Ready(..))) {
+    if !matches!(state().lock().clone(), Some(Status::Ready(..))) {
         return false;
     }
     if other_copies().is_some() {
@@ -66,10 +66,6 @@ pub fn install(r: Release, file: PathBuf) -> bool {
             false
         }
     }
-}
-
-fn status_snapshot() -> Option<Status> {
-    state().lock().clone()
 }
 
 #[cfg(not(target_os = "linux"))]
