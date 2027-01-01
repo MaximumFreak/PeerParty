@@ -888,7 +888,7 @@ fn poll_relay(sh: &Arc<Shared>, d: &mut Disc, now: Instant) {
         if pending.is_empty() {
             return;
         }
-        (pending, ss.values().cloned().collect())
+        (pending, ss.values().cloned().collect::<Vec<_>>())
     };
     let mut direct_tokens = HashSet::new();
     for slot in &slots {
