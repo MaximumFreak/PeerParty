@@ -420,7 +420,7 @@ impl Overlay {
     /// Players: what keeps them out, what there is to do now (a room code, inviting
     /// everyone, undoing a block, your microphone), then everyone once: invites first,
     /// then this PC's other copies, your network, the internet, dedicated servers.
-    pub(super) fn player_rows_into(&self, rows: &mut Vec<Row>) {
+    pub(super) fn player_rows_into(&self, rows: &mut Vec<Row>, now: std::time::Instant) {
         let st = &self.state;
         let in_real_lobby = st.lobby.as_ref().is_some_and(|l| l.kind != "photon.room");
         rows.extend(self.alert());
@@ -441,7 +441,7 @@ impl Overlay {
         }
         rows.extend(self.invite_all());
         if let BlockState::Blocked { name, at, .. } = &self.block_state
-            && at.elapsed() < BLOCK_UNDO
+            && now.saturating_duration_since(*at) < BLOCK_UNDO
         {
             rows.push(
                 Row::action(

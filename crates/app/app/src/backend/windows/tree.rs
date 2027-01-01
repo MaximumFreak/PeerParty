@@ -304,6 +304,8 @@ pub struct Closer {
 // Its handles are only used by the one thread that closes.
 // SAFETY: Win32 job and process `HANDLE`s have no thread affinity and are accessed only via `&self`.
 unsafe impl Send for Closer {}
+// SAFETY: All `&self` methods on `Closer` only invoke thread-safe Win32 queries/termination on immutable handles.
+unsafe impl Sync for Closer {}
 
 const CLOSE_WAIT: Duration = Duration::from_secs(6);
 

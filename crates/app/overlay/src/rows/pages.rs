@@ -199,7 +199,7 @@ impl Overlay {
     /// One player's page: who and where they are, how they're connected, and only what
     /// can be done with them (no Invite or Join once they're with you, no Invite for a
     /// server or where the game can't).
-    pub(super) fn profile_rows_into(&self, id: &str, rows: &mut Vec<Row>) {
+    pub(super) fn profile_rows_into(&self, id: &str, rows: &mut Vec<Row>, now: Instant) {
         let st = &self.state;
         let Some((i, p)) = st.peers.iter().enumerate().find(|(_, p)| p.id == id) else {
             rows.push(Row::info(t!("overlay.left"), ""));
@@ -273,7 +273,7 @@ impl Overlay {
             );
         }
         if p.public() {
-            let armed = matches!(&self.block_state, BlockState::Armed { id, at } if id == &p.id && at.elapsed() < BLOCK_ARMED);
+            let armed = matches!(&self.block_state, BlockState::Armed { id, at } if id == &p.id && now.saturating_duration_since(*at) < BLOCK_ARMED);
             let row = if armed {
                 Row::action(
                     t!("overlay.block_sure", name = p.name),
@@ -296,21 +296,21 @@ impl Overlay {
         }
     }
 
-    pub(crate) fn rows_into(&self, out: &mut Vec<Row>) {
+    pub(crate) fn rows_into_at(&self, out: &mut Vec<Row>, now: Instant) {
         out.clear();
         match &self.page {
             Page::SplitScreen => self.split_rows_into(out),
-            Page::Players => self.player_rows_into(out),
+            Page::Players => self.player_rows_into(out, now),
             Page::Network => self.network_rows_into(out),
             Page::Details => self.details_rows_into(out),
-            Page::Profile(id) => self.profile_rows_into(id, out),
+            Page::Profile(id) => self.profile_rows_into(id, out, now),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn rows(&self) -> Vec<Row> {
         let mut out = Vec::new();
-        self.rows_into(&mut out);
+        self.rows_into_at(&mut out, Instant::now());
         out
     }
 
@@ -469,5 +469,49 @@ impl Overlay {
             Page::Details => Some(Page::Network),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::GameState;
+
+    #[test]
+    fn block_undo_and_armed_respect_explicit_now() {
+        let mut o = Overlay::new("Sample".into());
+        let at = Instant::now();
+        o.block_state = BlockState::Blocked {
+            id: "p1".into(),
+            name: "Player 1".into(),
+            at,
+        };
+        let mut rows = Vec::new();
+        o.rows_into_at(&mut rows, at);
+        assert!(rows.iter().any(|r| r.main == Action::Unblock));
+        o.rows_into_at(&mut rows, at + BLOCK_UNDO);
+        assert!(!rows.iter().any(|r| r.main == Action::Unblock));
+
+        let st = GameState::from_json(&serde_json::json!({
+            "t": "state",
+            "me": {"id": "me", "name": "Me"},
+            "peers": [{"id": "p1", "name": "Player 1", "via": "public", "same_build": true}]
+        }));
+        o.state = st;
+        o.page = Page::Profile("p1".into());
+        o.block_state = BlockState::Armed {
+            id: "p1".into(),
+            at,
+        };
+        o.rows_into_at(&mut rows, at);
+        assert!(
+            rows.iter()
+                .any(|r| r.id == "block" && r.main_label == t!("overlay.block_again"))
+        );
+        o.rows_into_at(&mut rows, at + BLOCK_ARMED);
+        assert!(
+            rows.iter()
+                .any(|r| r.id == "block" && r.main_label == t!("overlay.block_button"))
+        );
     }
 }

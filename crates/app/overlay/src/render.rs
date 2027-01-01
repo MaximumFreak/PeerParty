@@ -115,7 +115,7 @@ impl Overlay {
         }
         // The rows are built once a frame, and again only when something this frame
         // changed them (another page opened, a row's action done).
-        self.rows_into(rows);
+        self.rows_into_at(rows, now);
         self.follow_at(rows, now);
         if self
             .sel_moved
@@ -152,15 +152,14 @@ impl Overlay {
             if let Some(tab) = tabs.get(i) {
                 self.open(tab.clone(), false);
             }
-        }
-        if nav.act.back {
+        } else if nav.act.back {
             match self.parent() {
                 Some(p) => self.open(p, false),
                 None => out.push(Cmd::Close),
             }
         }
         if page_sig(&self.page) != page_before || self.players_mode != mode_before {
-            self.rows_into(rows);
+            self.rows_into_at(rows, now);
         }
         let (next_sel, scrolled) = move_sel(rows, self.sel, nav.dir.down, nav.dir.up);
         self.sel = next_sel;
@@ -190,7 +189,7 @@ impl Overlay {
                 .get(out_len_before..)
                 .is_some_and(|added| added.iter().any(|c| matches!(c, Cmd::Close)));
             if !closing {
-                self.rows_into(rows);
+                self.rows_into_at(rows, now);
                 self.sel = clamp_sel(rows, self.sel);
             }
         }
@@ -391,5 +390,22 @@ mod tests {
         o.process_frame_nav_at(&mut rows, nav, &mut prefs, &mut out, Instant::now());
         assert_eq!(o.page, initial_page);
         assert!(out.iter().any(|c| matches!(c, Cmd::Close)));
+    }
+
+    #[test]
+    fn tab_switch_with_back_does_not_close_overlay() {
+        let mut o = Overlay::new("Sample".into());
+        let initial_page = o.page.clone();
+        let mut prefs = Prefs::default();
+        let mut out = Vec::new();
+        let mut nav = Nav {
+            next_tab: true,
+            ..Nav::default()
+        };
+        nav.act.back = true;
+        let mut rows = Vec::new();
+        o.process_frame_nav_at(&mut rows, nav, &mut prefs, &mut out, Instant::now());
+        assert_ne!(o.page, initial_page);
+        assert!(!out.iter().any(|c| matches!(c, Cmd::Close)));
     }
 }

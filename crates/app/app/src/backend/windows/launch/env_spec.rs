@@ -150,7 +150,6 @@ pub fn attach(rest: &[String]) -> Result<u32, LaunchError> {
 /// arguments don't name one: every copy of a game writes the same `Player.log` under
 /// LocalLow otherwise, their lines mixed mid-word, and nothing says which copy wrote an
 /// error. It goes beside PeerParty's logs: `<game>-<start>-player<N>.unity.log`.
-#[cfg(test)]
 pub(super) fn unity_log_for(
     exe: &Path,
     args: &[OsString],

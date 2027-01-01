@@ -12,7 +12,7 @@ use windows_sys::Win32::System::Threading::{PROCESS_INFORMATION, WaitForMultiple
 
 use super::env_spec::{
     Target, copy_spec, follow_all_env, is_fake_epic_launcher_stub, pane_env_defaults,
-    resolve_player_name, solo_inputs,
+    resolve_player_name, solo_inputs, unity_log_for,
 };
 use super::inject::{
     StartInjectedArgs, listen_for_close_with, pe_machine, quote, same_path, seed_compositor_hwnd,
@@ -621,19 +621,15 @@ impl SpawnCtx {
             line.push(quote(a));
         }
         if self.is_unity_game
-            && !expanded_args.iter().any(|a| {
-                a.to_string_lossy()
-                    .trim_start_matches('-')
-                    .eq_ignore_ascii_case("logFile")
-            })
-            && let Some(os_stem) = self.exe.file_stem()
+            && let Some(unity_log) = unity_log_for(
+                &self.exe,
+                &expanded_args,
+                &self.log_dir,
+                &self.stamp,
+                player + 1,
+                self.count,
+            )
         {
-            let unity_log = self.log_dir.join(format!(
-                "{}-{}-player{}.unity.log",
-                os_stem.to_string_lossy(),
-                self.stamp,
-                player + 1
-            ));
             launch::shell_note(&format!(
                 "player {}'s Unity log is {}",
                 player + 1,
@@ -743,15 +739,32 @@ impl SpawnCtx {
             dwThreadId: raw.thread_id,
         };
         let loaded = raw.loaded.map(|h| h as HANDLE);
-        let closer = tree.as_ref().map_or_else(
-            || tree::Closer::process(pi.hProcess),
-            |tr| tr.closer(pi.hProcess),
-        );
+        let (stop, job_closer): (
+            Box<dyn peerparty_host::StopCopy + Send>,
+            Option<std::sync::Arc<tree::Closer>>,
+        ) = match tree.as_ref() {
+            Some(tr) => {
+                struct SharedCloser(std::sync::Arc<tree::Closer>);
+                impl peerparty_host::StopCopy for SharedCloser {
+                    fn ask(&self, known: u64) -> usize {
+                        self.0.ask(known)
+                    }
+                    fn force(&self) {
+                        self.0.force();
+                    }
+                }
+                let shared = std::sync::Arc::new(tr.closer(pi.hProcess));
+                (
+                    Box::new(SharedCloser(std::sync::Arc::clone(&shared))),
+                    Some(shared),
+                )
+            }
+            None => (Box::new(tree::Closer::process(pi.hProcess)), None),
+        };
         let fallback = loaded.map(|starter_loaded| tree::FallbackAttach {
             starter_loaded,
             dll: self.dll.clone(),
         });
-        let job_closer = tree.as_ref().map(|tr| tr.closer(pi.hProcess));
         let watch =
             tree.and_then(|tr| tr.watch(pi.hProcess, pi.dwProcessId, self.exe.clone(), fallback));
         let done = watch.as_ref().map_or(pi.hProcess, |w| w.0);
@@ -762,7 +775,7 @@ impl SpawnCtx {
             spec: meta.spec,
             input: self.split.input(meta.slot),
             input_block: meta.input_block,
-            stop: Some(Box::new(closer)),
+            stop: Some(stop),
         };
         let copy = SessionCopy {
             pi,

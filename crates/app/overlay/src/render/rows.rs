@@ -110,8 +110,7 @@ impl Overlay {
         let width = ui.available_width();
         let text_x = if row.icon.is_some() { 57.0 } else { 16.0 };
         let selected = row.selectable && i == self.sel;
-        let (right_w, measured_val, btns) =
-            measure_row_right_controls(ui, row, selected, self.audio_muted);
+        let (right_w, measured_val, btns) = measure_row_right_controls(ui, row, selected);
         let stack_btns =
             btns.iter().any(Option::is_some) && (width - text_x - right_w - 8.0) < 130.0;
         let tw = if stack_btns {
@@ -325,7 +324,6 @@ fn measure_row_right_controls(
     ui: &egui::Ui,
     row: &Row,
     selected: bool,
-    _audio_muted: bool,
 ) -> (f32, MeasuredValue, [Option<MeasuredBtn>; 3]) {
     let mut btns: [Option<MeasuredBtn>; 3] = [const { None }; 3];
     let mut measured = MeasuredValue::None;
@@ -335,7 +333,10 @@ fn measure_row_right_controls(
             let vw = vg.size().x;
             measured = MeasuredValue::Pill(vg);
             vw + 42.0
-        } else if row.change.is_none() && (row.is_on() || row.value == t!("common.off")) {
+        } else if row.selectable
+            && row.change.is_none()
+            && (row.is_on() || row.value == t!("common.off"))
+        {
             measured = MeasuredValue::Switch;
             58.0
         } else {
@@ -766,6 +767,28 @@ fn cached_btn_galley(p: &egui::Painter, label: &str) -> Arc<egui::Galley> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_selectable_on_off_row_measures_as_text_not_switch() {
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut info_on = Row::info("Status", "Detail");
+            info_on.value = t!("common.on").to_string();
+            let (_, measured_on, _) = measure_row_right_controls(ui, &info_on, false);
+            assert!(matches!(measured_on, MeasuredValue::Text(_)));
+
+            let mut info_off = Row::info("Status", "Detail");
+            info_off.value = t!("common.off").to_string();
+            let (_, measured_off, _) = measure_row_right_controls(ui, &info_off, false);
+            assert!(matches!(measured_off, MeasuredValue::Text(_)));
+
+            let toggle_on = Row::toggle("Switch", "Detail", true, Action::ToggleMic);
+            let (_, measured_sw, _) = measure_row_right_controls(ui, &toggle_on, false);
+            assert!(matches!(measured_sw, MeasuredValue::Switch));
+        })
+        .textures_delta
+        .clear();
+    }
 
     #[test]
     fn row_galley_cache_hits_in_place_and_invalidates_on_width_and_ppp() {
