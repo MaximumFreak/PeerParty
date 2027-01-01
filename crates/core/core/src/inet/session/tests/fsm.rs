@@ -43,6 +43,7 @@ impl TestCtx {
             signer: None,
             relay: None,
             tx: Some(&mut self.tx),
+            relay_scratch: Vec::new(),
         }
     }
 }
