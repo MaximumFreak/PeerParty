@@ -107,12 +107,13 @@ impl Pads {
             if self.hid_meta_sig != sig || self.hid_meta.len() != hid.len() {
                 self.hid_meta.clear();
                 for h in hid.iter() {
+                    let hk = if cfg!(windows) { h.key(&hid) } else { 0 };
                     self.hid_meta
-                        .push((device_seat(h, &hid), hid_pin_key(h, &hid)));
+                        .push((device_seat(h, &hid), hid_pin_key(h, &hid), hk));
                 }
                 self.hid_meta_sig = sig;
             }
-            for (h, (id, pin_key)) in hid.iter_mut().zip(self.hid_meta.iter()) {
+            for (h, (id, pin_key, _)) in hid.iter_mut().zip(self.hid_meta.iter()) {
                 let s = *h.state.lock();
                 #[cfg(target_os = "linux")]
                 if h.ff.is_some()
@@ -151,6 +152,7 @@ impl Pads {
         let prev_ry_active = self.right_stick_y.abs() > 0.35;
         let prev_lt = self.triggers & TRIG_LT != 0;
         let prev_rt = self.triggers & TRIG_RT != 0;
+        let has_twins = self.known.iter().any(|k| k.twin_of.is_some());
         for l in &live {
             let b = l.state.buttons | l.dir;
             all |= b;
@@ -167,10 +169,11 @@ impl Pads {
             if fresh_input {
                 self.style = l.style;
             }
-            let twin = self
-                .known
-                .iter()
-                .any(|k| k.id.same(&l.id) && k.twin_of.is_some());
+            let twin = has_twins
+                && self
+                    .known
+                    .iter()
+                    .any(|k| k.id.same(&l.id) && k.twin_of.is_some());
             let seat = self.seat_of(&l.id);
             match seat {
                 Some(k) => {
@@ -582,8 +585,9 @@ impl Pads {
                     }),
                 Some(s @ Seat::Device { .. }) => hid
                     .iter()
-                    .find(|h| h.alive.load(Ordering::Relaxed) && same_device_seat(h, &hid, s))
-                    .map(|h| Reading {
+                    .enumerate()
+                    .find(|(_, h)| h.alive.load(Ordering::Relaxed) && same_device_seat(h, &hid, s))
+                    .map(|(idx, h)| Reading {
                         name: if with_names {
                             format!("HID {:04x}:{:04x}", h.vid, h.pid)
                         } else {
@@ -593,11 +597,16 @@ impl Pads {
                         kind: h.kind,
                         state: *h.state.lock(),
                         xinput: None,
-                        // On Linux/SteamOS, `h.key(&hid)` is a Linux evdev hash (`phys`/`path`/`uniq`)
-                        // that never matches Windows/Wine HID paths inside Proton. Sending a
-                        // non-zero unmatchable `hid_key` makes the hook delay XInput waiting for
-                        // a native HID open that can never match; `0` marks a pure SHM VirtualPad.
-                        hid_key: if cfg!(windows) { h.key(&hid) } else { 0 },
+                        // Linux evdev hashes never match Wine HID paths inside Proton.
+                        hid_key: if !cfg!(windows) {
+                            0
+                        } else if let Some((_, _, k)) =
+                            self.hid_meta.get(idx).filter(|(st, _, _)| st == s)
+                        {
+                            *k
+                        } else {
+                            h.key(&hid)
+                        },
                         wgi_id: 0,
                         claim_press,
                     }),

@@ -368,9 +368,9 @@ pub struct Pads {
     live_buf: Vec<Live>,
     /// Preformatted XInput slot names (`"XInput slot 0"`..`"XInput slot 3"`).
     x_names: [Arc<str>; 4],
-    /// Cached `(Seat, pin_key)` per alive `Hid`, refreshed only when the `Hid` list changes.
+    /// Cached `(Seat, pin_key, hid_key)` per alive `Hid`, refreshed only when the `Hid` list changes.
     hid_meta_sig: u64,
-    hid_meta: Vec<(Seat, u64)>,
+    hid_meta: Vec<(Seat, u64, u64)>,
     /// Reusable snapshot buffer for `correlate_xinput_hid()` on Windows.
     #[cfg(windows)]
     ig_snap: Vec<(u16, u16, Option<u8>, u64, State)>,
