@@ -83,11 +83,26 @@ impl InputHub {
                     continue;
                 }
                 let is_focus = focus == Some(idx);
+                let is_remote_overlay = self.remote_overlay.is_some_and(|ov| ov.instance == idx);
+                let has_pinned = matches!(prof.keyboard, KbmDeviceBinding::Pinned(_))
+                    || matches!(prof.mouse, KbmDeviceBinding::Pinned(_));
+                let prev = s;
+                let prev_remote_kbm = block.remote_kbm();
                 let pane_hwnd = pane_hwnd_for(pane_hwnds, idx, focus_pane.compositor_hwnd);
                 let idle_pane = PaneProjection {
                     compositor_hwnd: pane_hwnd,
                     ..Default::default()
                 };
+                if !is_focus
+                    && !has_pinned
+                    && !is_remote_overlay
+                    && prev_remote_kbm == (false, false)
+                    && prev.pane == idle_pane
+                    && prev.mouse == Default::default()
+                    && prev.keyboard == Default::default()
+                {
+                    continue;
+                }
                 let active_focus_pane = PaneProjection {
                     compositor_hwnd: pane_hwnd,
                     ..focus_pane
@@ -109,7 +124,9 @@ impl InputHub {
                     rk = ov.keyboard.active;
                     merge_overlay_kbm(&mut s, &ov);
                 }
-                pending.push((idx, s, rm, rk));
+                if s != prev || (rm, rk) != prev_remote_kbm {
+                    pending.push((idx, s, rm, rk));
+                }
             }
             #[cfg(any(windows, unix))]
             drop(kbm_guard);

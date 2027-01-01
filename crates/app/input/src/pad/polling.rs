@@ -93,7 +93,8 @@ impl Pads {
                 self.hid_last_active = None;
             }
             let mut gen_now = self.hid_gen.load(Ordering::Acquire);
-            if self.hid_meta_gen != gen_now || self.hid_meta.len() != hid.len() {
+            let meta_stale = self.hid_meta_gen != gen_now || self.hid_meta.len() != hid.len();
+            if meta_stale {
                 if self.hid_meta.len() != hid.len() {
                     gen_now = self.hid_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
                 }
@@ -111,32 +112,46 @@ impl Pads {
                 self.hid_meta_gen = gen_now;
                 self.hid_meta_sig = gen_now;
             }
-            self.hid_states.clear();
-            let mut hid_active_sig = 0u64;
-            for (h, (id, pin_key, _)) in hid.iter_mut().zip(self.hid_meta.iter()) {
-                let s = *h.state.lock();
-                self.hid_states.push(HidSnap {
-                    vid: h.vid,
-                    pid: h.pid,
-                    style: h.style,
-                    kind: h.kind,
-                    state: s,
-                });
-                if s.in_use() {
-                    hid_active_sig = hid_active_sig.wrapping_add(
-                        pin_key
-                            .wrapping_add(1)
-                            .rotate_left(13)
-                            .wrapping_mul(0x9E37_79B9_7F4A_7C15),
-                    );
-                }
-                #[cfg(target_os = "linux")]
-                if h.ff.is_some()
-                    && s.in_use()
-                    && self.hid_last_active.as_deref() != Some(h.path.as_str())
-                {
-                    self.hid_last_active = Some(h.path.clone());
-                }
+            let seq_now = input_seq();
+            let refresh_hid =
+                meta_stale || self.hid_input_seq != seq_now || self.hid_states.len() != hid.len();
+            if refresh_hid {
+                self.hid_states.clear();
+                self.hid_active_sig = 0;
+                self.hid_input_seq = seq_now;
+            }
+            for (idx, (h, (id, pin_key, _))) in hid.iter_mut().zip(self.hid_meta.iter()).enumerate()
+            {
+                let s = if refresh_hid {
+                    let s = *h.state.lock();
+                    let (vid, pid, style, kind) = (h.vid, h.pid, h.style, h.kind);
+                    self.hid_states.push(HidSnap {
+                        vid,
+                        pid,
+                        style,
+                        kind,
+                        state: s,
+                    });
+                    if s.in_use() {
+                        let k = pin_key.wrapping_add(1).rotate_left(13);
+                        self.hid_active_sig = self
+                            .hid_active_sig
+                            .wrapping_add(k.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                    }
+                    #[cfg(target_os = "linux")]
+                    if h.ff.is_some()
+                        && s.in_use()
+                        && self.hid_last_active.as_deref() != Some(h.path.as_str())
+                    {
+                        self.hid_last_active = Some(h.path.clone());
+                    }
+                    s
+                } else {
+                    self.hid_states
+                        .get(idx)
+                        .map(|sn| sn.state)
+                        .unwrap_or_default()
+                };
                 let home = s.buttons & HOME != 0;
                 let pressed = home && !h.home;
                 h.home = home;
@@ -152,7 +167,6 @@ impl Pads {
                     home: pressed,
                 });
             }
-            self.hid_active_sig = hid_active_sig;
         }
         self.poll_wgi_overflow(&mut live);
         self.place(&live);
@@ -968,26 +982,5 @@ impl Pads {
             }
         }
         out
-    }
-}
-
-/// Shared keys cannot identify a device, so both fall back to the virtual pad.
-pub(super) fn unique_keys(mut readings: &mut [Option<Reading>]) {
-    while let Some((first, rest)) = readings.split_first_mut() {
-        if let Some(key) = first.as_ref().map(|r| r.hid_key).filter(|&k| k != 0) {
-            let mut dup = false;
-            for slot in rest.iter_mut() {
-                if let Some(r) = slot.as_mut()
-                    && r.hid_key == key
-                {
-                    r.hid_key = 0;
-                    dup = true;
-                }
-            }
-            if dup && let Some(r) = first.as_mut() {
-                r.hid_key = 0;
-            }
-        }
-        readings = rest;
     }
 }

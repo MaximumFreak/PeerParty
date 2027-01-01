@@ -293,18 +293,48 @@ fn enumerate_devices_static() -> Vec<KbmDeviceInfo> {
             last_activity: String::new(),
         });
     }
-    // Disambiguate identical product names ("Logitech G502" -> "Logitech G502 #1", "#2").
-    let mut counts: HashMap<(KbmKind, String), usize> = HashMap::new();
-    for d in &out {
-        *counts.entry((d.kind, d.label.clone())).or_insert(0) += 1;
-    }
-    let mut seen_idx: HashMap<(KbmKind, String), usize> = HashMap::new();
-    for d in &mut out {
-        if counts.get(&(d.kind, d.label.clone())).copied().unwrap_or(0) > 1 {
-            let idx = seen_idx.entry((d.kind, d.label.clone())).or_insert(0);
-            *idx += 1;
-            d.label = format!("{} #{}", d.label, *idx);
+    // Disambiguate identical product names ("Logitech G502" -> "Logitech G502 #1", "#2")
+    // using a sorted index pass with zero HashMaps and zero key String clones.
+    let mut order: Vec<usize> = (0..out.len()).collect();
+    order.sort_by(|&a, &b| {
+        let da = out.get(a);
+        let db = out.get(b);
+        match (da, db) {
+            (Some(x), Some(y)) => (x.kind as u8, x.label.as_str())
+                .cmp(&(y.kind as u8, y.label.as_str()))
+                .then_with(|| a.cmp(&b)),
+            _ => std::cmp::Ordering::Equal,
         }
+    });
+    let mut start = 0usize;
+    while start < order.len() {
+        let Some(&first_idx) = order.get(start) else {
+            break;
+        };
+        let Some(first) = out.get(first_idx) else {
+            start += 1;
+            continue;
+        };
+        let first_kind = first.kind;
+        let mut end = start + 1;
+        while let Some(&next_idx) = order.get(end) {
+            let same = out
+                .get(next_idx)
+                .is_some_and(|d| d.kind == first_kind && d.label == first.label);
+            if same {
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        if end - start > 1 {
+            for (rank, &idx) in order.get(start..end).unwrap_or(&[]).iter().enumerate() {
+                if let Some(d) = out.get_mut(idx) {
+                    d.label = format!("{} #{}", d.label, rank + 1);
+                }
+            }
+        }
+        start = end;
     }
     out
 }
