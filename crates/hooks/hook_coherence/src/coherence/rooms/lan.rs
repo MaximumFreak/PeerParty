@@ -170,16 +170,7 @@ pub(super) fn all_visible_rooms() -> Vec<RoomRecord> {
     merge_visible_rooms(lan_rooms, &st.rooms)
 }
 
-pub(super) fn leave_lan_lobbies(ids: Vec<String>) {
-    if ids.is_empty() {
-        return;
-    }
-    if let Some(lan) = crate::net::lan_if_started() {
-        for id in ids {
-            let _ = lan.leave(&id);
-        }
-    }
-}
+pub(super) use crate::util::baas::leave_lan_lobbies;
 
 pub(super) fn ensure_lan_room_membership(
     is_owner: bool,

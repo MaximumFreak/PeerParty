@@ -31,6 +31,26 @@ pub const INVITE_SOCK: &str = "beamable:invite";
 pub const CHAT_SOCK: &str = "beamable:chat";
 pub const SIG_SOCK: &str = "beamable:sig";
 
+/// Error returned when synchronizing a Beamable lobby or party with LAN discovery.
+#[derive(Debug, Clone)]
+pub(super) enum LanSyncError {
+    /// Updating the backing LAN lobby failed.
+    Update(String),
+    /// Creating the backing LAN lobby failed.
+    Create(String),
+}
+
+impl std::fmt::Display for LanSyncError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Update(detail) => write!(f, "lan.update failed: {detail}"),
+            Self::Create(detail) => write!(f, "lan.create_lobby failed: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for LanSyncError {}
+
 /// Maximum accepted JSON HTTP request body size (2 MiB).
 const MAX_HTTP_BODY: usize = 2 * 1024 * 1024;
 /// Maximum accepted cloudsave blob upload size (16 MiB).

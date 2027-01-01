@@ -298,3 +298,36 @@ fn delete_player_party_propagates_forbidden_error() {
         st.parties.remove(&id);
     }
 }
+
+#[test]
+fn remove_member_self_leave_transfers_leader_and_publishes_to_lan() {
+    let id = "party-self-leave-leader-handoff".to_string();
+    let rec = PartyRec {
+        id: id.clone(),
+        restriction: "Open".into(),
+        leader: "m1".into(),
+        max_size: 4,
+        members: vec!["m1".into(), "m2".into()],
+        lan_id: Some("lan-party-handoff".into()),
+        lan_lobby: None,
+        pending_invites: Vec::new(),
+    };
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+        st.insert_party(id.clone(), rec);
+    }
+
+    let mut published: Option<(String, Vec<String>)> = None;
+    let (code, _) = party::remove_member_from_party_with(&id, "m1", "m1", false, |snap| {
+        published = Some((snap.leader.clone(), snap.members.clone()));
+        Ok(())
+    });
+    assert_eq!(code, 200);
+    assert_eq!(published, Some(("m2".to_string(), vec!["m2".to_string()])));
+
+    let still_present = {
+        let st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+        st.parties.contains_key(&id)
+    };
+    assert!(!still_present);
+}

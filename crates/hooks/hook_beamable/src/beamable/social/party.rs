@@ -1,30 +1,12 @@
 use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::util::baas::leave_lan_lobbies;
 
+use super::super::LanSyncError;
 use super::super::auth::error_json;
 use super::{
     ChatRoomRec, MAX_CHAT_ROOMS, MAX_PARTIES, MAX_PRESENCE, PartyRec, PresenceRec, SocialState,
     emit_party_event, publish_party_to_lan, state,
 };
-
-/// Error returned when synchronizing a Beamable party with LAN discovery.
-#[derive(Debug, Clone)]
-pub(super) enum PartySyncError {
-    /// Updating the backing LAN lobby failed.
-    Update(String),
-    /// Creating the backing LAN lobby failed.
-    Create(String),
-}
-
-impl std::fmt::Display for PartySyncError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Update(detail) => write!(f, "lan.update failed: {detail}"),
-            Self::Create(detail) => write!(f, "lan.create_lobby failed: {detail}"),
-        }
-    }
-}
-
-impl std::error::Error for PartySyncError {}
 
 pub(super) fn sync_party_lan_id(party_id: &str, lan_id: Option<&str>) {
     let Some(lid) = lan_id else {
@@ -35,17 +17,6 @@ pub(super) fn sync_party_lan_id(party_id: &str, lan_id: Option<&str>) {
         && party.lan_id.is_none()
     {
         party.lan_id = Some(lid.to_string());
-    }
-}
-
-pub(super) fn leave_lan_parties(ids: Vec<String>) {
-    if ids.is_empty() {
-        return;
-    }
-    if let Some(lan) = crate::net::lan_if_started() {
-        for id in ids {
-            let _ = lan.leave(&id);
-        }
     }
 }
 
@@ -125,6 +96,16 @@ pub(super) fn remove_member_from_party(
     actor: &str,
     kicked: bool,
 ) -> (u16, String) {
+    remove_member_from_party_with(id, target, actor, kicked, publish_party_to_lan)
+}
+
+pub(super) fn remove_member_from_party_with(
+    id: &str,
+    target: &str,
+    actor: &str,
+    kicked: bool,
+    publish: impl FnOnce(&mut PartyRec) -> Result<(), LanSyncError>,
+) -> (u16, String) {
     let (left_lan_id, destroy_lan_id, prev_snap, snap) = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
         let Some(p) = st.parties.get_mut(id) else {
@@ -144,34 +125,44 @@ pub(super) fn remove_member_from_party(
         if p.members.is_empty() {
             let removed = st.remove_party(id);
             (None, removed.and_then(|r| r.lan_id), None, None)
-        } else if !kicked {
-            let removed = st.remove_party(id);
-            (removed.and_then(|r| r.lan_id), None, None, None)
         } else {
             if p.leader == target
                 && let Some(first) = p.members.first()
             {
                 p.leader = first.clone();
             }
-            (None, None, Some(prev), Some(p.clone()))
+            if !kicked {
+                let updated = p.clone();
+                let removed = st.remove_party(id);
+                (removed.and_then(|r| r.lan_id), None, None, Some(updated))
+            } else {
+                (None, None, Some(prev), Some(p.clone()))
+            }
         }
     };
     if let Some(lid) = destroy_lan_id
         && let Some(lan) = crate::net::lan_if_started()
     {
         let _ = lan.destroy(&lid);
-    } else if let Some(lid) = left_lan_id
-        && let Some(lan) = crate::net::lan_if_started()
-    {
-        let _ = lan.leave(&lid);
+    } else if !kicked {
+        if let Some(mut s) = snap
+            && let Err(err) = publish(&mut s)
+        {
+            crate::log!("beamable social: leave publish failed for {id}: {err}");
+        }
+        if let Some(lid) = left_lan_id
+            && let Some(lan) = crate::net::lan_if_started()
+        {
+            let _ = lan.leave(&lid);
+        }
     } else if let Some(mut s) = snap {
-        if let Err(err) = publish_party_to_lan(&mut s) {
+        if let Err(err) = publish(&mut s) {
             if let Some(prev) = prev_snap {
                 let evicted = {
                     let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
                     st.insert_party(id.to_string(), prev)
                 };
-                leave_lan_parties(evicted);
+                leave_lan_lobbies(evicted);
             }
             return (
                 500,

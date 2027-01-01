@@ -341,16 +341,7 @@ impl LobbyState {
     }
 }
 
-fn leave_lan_lobbies(ids: Vec<String>) {
-    if ids.is_empty() {
-        return;
-    }
-    if let Some(lan) = crate::net::lan_if_started() {
-        for id in ids {
-            let _ = lan.leave(&id);
-        }
-    }
-}
+pub(super) use crate::util::baas::{attr_string as attr_str, leave_lan_lobbies, pub_attr};
 
 use super::social::format_i64_stack as format_i64_tag;
 
@@ -358,8 +349,6 @@ fn state() -> &'static Mutex<LobbyState> {
     static STATE: OnceLock<Mutex<LobbyState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new("beamable.lobbies", LobbyState::default()))
 }
-
-pub(super) use crate::util::baas::{attr_string as attr_str, pub_attr};
 
 fn lobby_to_lan_attrs(rec: &LobbyRec) -> Vec<Attr> {
     let players_json =
@@ -385,27 +374,9 @@ fn lobby_to_lan_attrs(rec: &LobbyRec) -> Vec<Attr> {
     ]
 }
 
-/// Error returned when synchronizing a Beamable lobby with LAN discovery.
-#[derive(Debug, Clone)]
-enum LobbySyncError {
-    /// Updating the backing LAN lobby failed.
-    Update(String),
-    /// Creating the backing LAN lobby failed.
-    Create(String),
-}
+use super::LanSyncError;
 
-impl std::fmt::Display for LobbySyncError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Update(detail) => write!(f, "lan.update failed: {detail}"),
-            Self::Create(detail) => write!(f, "lan.create_lobby failed: {detail}"),
-        }
-    }
-}
-
-impl std::error::Error for LobbySyncError {}
-
-fn publish_lobby_to_lan(rec: &mut LobbyRec) -> Result<(), LobbySyncError> {
+fn publish_lobby_to_lan(rec: &mut LobbyRec) -> Result<(), LanSyncError> {
     let Some(lan) = crate::net::lan_if_started() else {
         return Ok(());
     };
@@ -419,14 +390,14 @@ fn publish_lobby_to_lan(rec: &mut LobbyRec) -> Result<(), LobbySyncError> {
             && let Err(err) = lan.update(lan_id, Some(&lob), &[], &[])
         {
             crate::log!("beamable lobbies: lan.update({lan_id}) failed: {err:?}");
-            return Err(LobbySyncError::Update(format!("{err:?}")));
+            return Err(LanSyncError::Update(format!("{err:?}")));
         }
     } else {
         match lan.create_lobby(lob) {
             Ok(created) => rec.lan_id = Some(created.id),
             Err(err) => {
                 crate::log!("beamable lobbies: lan.create_lobby failed: {err:?}");
-                return Err(LobbySyncError::Create(format!("{err:?}")));
+                return Err(LanSyncError::Create(format!("{err:?}")));
             }
         }
     }
@@ -572,6 +543,16 @@ fn remove_player_from_lobby(
     target_pid: &str,
     kicked: bool,
 ) -> (u16, String) {
+    remove_player_from_lobby_with(id, local_pid, target_pid, kicked, publish_lobby_to_lan)
+}
+
+fn remove_player_from_lobby_with(
+    id: &str,
+    local_pid: &str,
+    target_pid: &str,
+    kicked: bool,
+    publish: impl FnOnce(&mut LobbyRec) -> Result<(), LanSyncError>,
+) -> (u16, String) {
     let (disbanded, left_lan_id, destroy_lan_id, prev_snap, snap) = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
         let Some(lobby) = st.lobbies.get_mut(id) else {
@@ -591,16 +572,25 @@ fn remove_player_from_lobby(
         if lobby.players.is_empty() {
             let removed = st.remove_lobby(id);
             (true, None, removed.and_then(|r| r.lan_id), None, None)
-        } else if !kicked {
-            let removed = st.remove_lobby(id);
-            (false, removed.and_then(|r| r.lan_id), None, None, None)
         } else {
             if lobby.host == target_pid
                 && let Some(first) = lobby.players.first()
             {
                 lobby.host = first.player_id.clone();
             }
-            (false, None, None, prev, Some(lobby.clone()))
+            if !kicked {
+                let updated = lobby.clone();
+                let removed = st.remove_lobby(id);
+                (
+                    false,
+                    removed.and_then(|r| r.lan_id),
+                    None,
+                    None,
+                    Some(updated),
+                )
+            } else {
+                (false, None, None, prev, Some(lobby.clone()))
+            }
         }
     };
 
@@ -611,13 +601,20 @@ fn remove_player_from_lobby(
             let _ = lan.destroy(&lan_id);
         }
         emit_lobby_event("LobbyDisbanded", id);
-    } else if let Some(lan_id) = left_lan_id {
-        if let Some(lan) = crate::net::lan_if_started() {
+    } else if !kicked {
+        if let Some(mut s) = snap
+            && let Err(err) = publish(&mut s)
+        {
+            crate::log!("beamable lobbies: leave publish failed for {id}: {err}");
+        }
+        if let Some(lan_id) = left_lan_id
+            && let Some(lan) = crate::net::lan_if_started()
+        {
             let _ = lan.leave(&lan_id);
         }
         emit_lobby_event("PlayerLeft", id);
     } else if let Some(mut s) = snap {
-        if let Err(err) = publish_lobby_to_lan(&mut s) {
+        if let Err(err) = publish(&mut s) {
             crate::log!("beamable lobbies: kick publish failed for {id}: {err}");
             if let Some(prev) = prev_snap {
                 let evicted = {
