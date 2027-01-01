@@ -15,7 +15,7 @@ use peerparty_vk_proto::dmabuf::{
 };
 pub(crate) use peerparty_vk_proto::vk_swapchain::find_device_local_memory_type as find_memory_type;
 use peerparty_vk_proto::vk_swapchain::{
-    CaptureCopyBarriers, PresentWaitStages, full_image_copy_2d, pick_round_robin_slot,
+    CaptureCopyBarriers, PresentWaitStages, full_image_copy_2d,
 };
 
 use crate::vk;
@@ -293,6 +293,23 @@ fn poll_retry_eintr(mut poll_once: impl FnMut() -> (libc::c_int, libc::c_int)) -
     }
 }
 
+fn poll_sync_fds(pfds: &mut [libc::pollfd]) -> libc::c_int {
+    let nfds = pfds.len() as libc::nfds_t;
+    let mut last_rc = 0;
+    let _ = poll_retry_eintr(|| {
+        // SAFETY: `pfds` points to `nfds` initialized `pollfd` structs for the duration of the call.
+        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), nfds, 0) };
+        last_rc = rc;
+        let errno = if rc == -1 {
+            std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+        } else {
+            0
+        };
+        (rc, errno)
+    });
+    last_rc
+}
+
 /// Checks whether a Linux `sync_file` fd has signaled without blocking.
 /// Returns `true` if signaled (or invalid/error so we don't stall permanently).
 pub(crate) fn poll_sync_fd_signaled(fd: RawFd) -> bool {
@@ -301,16 +318,7 @@ pub(crate) fn poll_sync_fd_signaled(fd: RawFd) -> bool {
         events: libc::POLLIN,
         revents: 0,
     };
-    poll_retry_eintr(|| {
-        // SAFETY: `pfd` points to a valid initialized `pollfd` for the duration of the call.
-        let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
-        let errno = if rc == -1 {
-            std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
-        } else {
-            0
-        };
-        (rc, errno)
-    })
+    poll_sync_fds(std::slice::from_mut(&mut pfd)) != 0
 }
 
 pub(crate) unsafe fn create_capture_cmd_pool(
@@ -615,14 +623,72 @@ impl SwapchainCapture {
         }
     }
 
-    fn is_slot_ready(&mut self, device: vk::VkDevice, funcs: &CaptureFuncs, idx: usize) -> bool {
-        let Some(slot) = self.slots.get_mut(idx) else {
-            return false;
-        };
-        if slot.host_busy {
-            return false;
+    fn pick_ready_slot(&mut self, device: vk::VkDevice, funcs: &CaptureFuncs) -> Option<usize> {
+        let len = self.slots.len();
+        if len == 0 {
+            return None;
         }
-        slot.sync.poll_ready(device, funcs, slot.export_fence)
+        let start = (self.seq as usize) % len;
+        if let Some(slot) = self.slots.get_mut(start)
+            && !slot.host_busy
+            && slot.sync.poll_ready(device, funcs, slot.export_fence)
+        {
+            return Some(start);
+        }
+        let mut pfds = [libc::pollfd {
+            fd: -1,
+            events: libc::POLLIN,
+            revents: 0,
+        }; SLOTS];
+        let mut pending_idxs = [0usize; SLOTS];
+        let mut pending_len = 0usize;
+        for offset in 1..len {
+            let idx = (start + offset) % len;
+            let Some(slot) = self.slots.get_mut(idx) else {
+                continue;
+            };
+            if slot.host_busy {
+                continue;
+            }
+            match slot.sync {
+                SlotSync::Ready => return Some(idx),
+                SlotSync::Fence => {
+                    if slot.sync.poll_ready(device, funcs, slot.export_fence) {
+                        return Some(idx);
+                    }
+                }
+                SlotSync::SyncFd(fd) => {
+                    if let (Some(pfd_slot), Some(idx_slot)) =
+                        (pfds.get_mut(pending_len), pending_idxs.get_mut(pending_len))
+                    {
+                        pfd_slot.fd = fd;
+                        pfd_slot.events = libc::POLLIN;
+                        pfd_slot.revents = 0;
+                        *idx_slot = idx;
+                        pending_len += 1;
+                    } else if slot.sync.poll_ready(device, funcs, slot.export_fence) {
+                        return Some(idx);
+                    }
+                }
+            }
+        }
+        if pending_len == 0 {
+            return None;
+        }
+        let active_pfds = pfds.get_mut(..pending_len)?;
+        let rc = poll_sync_fds(active_pfds);
+        if rc == 0 {
+            return None;
+        }
+        for (pfd, &idx) in active_pfds.iter().zip(pending_idxs.iter()) {
+            if rc < 0 || pfd.revents != 0 {
+                if let Some(slot) = self.slots.get_mut(idx) {
+                    slot.sync.close_if_fd();
+                }
+                return Some(idx);
+            }
+        }
+        None
     }
 
     fn ensure_queue_family_with(
@@ -704,9 +770,7 @@ impl SwapchainCapture {
             return (None, PresentAction::Keep, None);
         };
 
-        let Some(slot_idx) = pick_round_robin_slot(self.slots.len(), self.seq as usize, |idx| {
-            self.is_slot_ready(device, funcs, idx)
-        }) else {
+        let Some(slot_idx) = self.pick_ready_slot(device, funcs) else {
             return (None, PresentAction::Keep, retired_pool);
         };
         let Some(slot) = self.slots.get_mut(slot_idx) else {
