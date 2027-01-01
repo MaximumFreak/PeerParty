@@ -132,7 +132,7 @@ impl Gpu {
         let (s, f, w, h) = (shared.clone(), frames.clone(), wake.clone(), hwnd as usize);
         let thread = std::thread::Builder::new()
             .name("peerparty-compositor".into())
-            .spawn(move || run(h, &s, f.0, w.0, pause_on_occluded))
+            .spawn(move || run(h, &s, f.0, w, pause_on_occluded))
             .ok()?;
         Some(Gpu {
             shared,

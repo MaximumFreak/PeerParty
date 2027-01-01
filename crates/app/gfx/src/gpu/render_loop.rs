@@ -11,7 +11,7 @@ use windows_sys::Win32::System::Threading::{
 use super::display::*;
 use super::draw::DrawLayeredArgs;
 use super::renderer::Renderer;
-use super::types::{Shared, StageTransform};
+use super::types::{Shared, StageTransform, WakeHandle};
 use crate::frame_plan::{LateLatchAction, decide_late_latch, should_defer_pace};
 
 mod frame_sync;
@@ -233,9 +233,14 @@ impl LoopState {
                 wait_for_events(frames, wake, deadline_timer, rem);
             }
         } else {
+            let timeout_ms = if self.occluded.is_some() {
+                OCCLUDED_RETRY.as_millis() as u32
+            } else {
+                windows_sys::Win32::System::Threading::INFINITE
+            };
             let events = [frames, wake];
             // SAFETY: Both `frames` and `wake` are valid Win32 event handles owned for the loop lifetime.
-            unsafe { WaitForMultipleObjects(2, events.as_ptr(), 0, 250) };
+            unsafe { WaitForMultipleObjects(2, events.as_ptr(), 0, timeout_ms) };
         }
     }
 
@@ -276,7 +281,7 @@ impl LoopState {
         unpack_size_override(override_packed)
     }
 
-    fn ensure_device(&mut self, shared: &Shared) -> bool {
+    fn ensure_device(&mut self, shared: &Shared, wake: &Arc<WakeHandle>) -> bool {
         let has_ui = self.underlay.is_some()
             || self.overlay.is_some()
             || self
@@ -302,7 +307,7 @@ impl LoopState {
         {
             // Always start in DirectComposition; the check below switches to HWND flip
             // only once the display HDR state and sync interval permit it.
-            self.gpu = Renderer::new_with_mode(self.hwnd, luid, true);
+            self.gpu = Renderer::new_with_mode_and_wake(self.hwnd, luid, true, Some(wake.clone()));
             self.wait_timeouts = 0;
             self.hwnd_flip_stalls = 0;
             self.waitable_ready = false;
@@ -447,6 +452,9 @@ impl LoopState {
         // Minimized: nothing is shown, so nothing is taken, uploaded or presented.
         // SAFETY: `self.hwnd` is the compositor window handle checked for iconic state.
         if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(self.hwnd) } != 0 {
+            if let Some(r) = self.gpu.as_ref() {
+                r.probe.set_paused(true);
+            }
             self.reset_pacing(false);
             self.set_live(shared, false);
             return true;
@@ -462,6 +470,9 @@ impl LoopState {
                     .and_then(|r| r.swap.as_ref())
                     .is_none_or(|s| s.present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED);
             if still_occluded {
+                if let Some(r) = self.gpu.as_ref() {
+                    r.probe.set_paused(true);
+                }
                 if since.elapsed() >= OCCLUDED_RETRY {
                     self.occluded = Some(std::time::Instant::now());
                 }
@@ -477,6 +488,9 @@ impl LoopState {
             );
             self.occluded = None;
             self.dirty = true;
+        }
+        if let Some(r) = self.gpu.as_ref() {
+            r.probe.set_paused(false);
         }
         false
     }
@@ -763,7 +777,7 @@ pub(super) fn run(
     hwnd: usize,
     shared: &Shared,
     frames: HANDLE,
-    wake: HANDLE,
+    wake: Arc<WakeHandle>,
     pause_on_occluded: bool,
 ) {
     let mut state = LoopState::new(hwnd as HWND, pause_on_occluded);
@@ -778,12 +792,12 @@ pub(super) fn run(
         )
     };
     loop {
-        state.wait_next_cycle(shared, frames, wake, deadline_timer);
+        state.wait_next_cycle(shared, frames, wake.0, deadline_timer);
         if shared.quit.load(Ordering::Acquire) {
             break;
         }
         let size_override = state.sync_shared_state(shared);
-        if !state.ensure_device(shared) {
+        if !state.ensure_device(shared, &wake) {
             continue;
         }
         if shared.hold_frame.load(Ordering::Acquire) && state.panes.is_empty() {

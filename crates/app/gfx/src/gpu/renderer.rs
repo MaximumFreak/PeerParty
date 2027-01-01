@@ -18,7 +18,7 @@ use super::display::*;
 use super::pane::{
     PipelineStates, SwapFallbacks, client_size, create_pipeline_states, note_external_osd,
 };
-use super::types::{SharedSurface, system_proc};
+use super::types::{SharedSurface, WakeHandle, system_proc};
 use crate::frame_plan::resolve_target_size;
 
 pub(super) struct Renderer {
@@ -70,9 +70,11 @@ pub(super) struct Renderer {
     pub(super) display: Display,
     pub(super) monitor: usize,
     pub(super) probe: Arc<DisplayProbe>,
-    /// Reusable scratch buffers for `draw_layered` to avoid per-frame `Vec` allocations.
+    /// Reusable scratch buffers for `draw_layered` and `sync_cursor_tex` to avoid
+    /// per-frame / per-shape `Vec` allocations.
     pub(super) order_scratch: Vec<usize>,
     pub(super) drawn_scratch: Vec<(usize, usize)>,
+    pub(super) cursor_scratch: Vec<u8>,
 }
 
 // SAFETY: `Renderer` is owned and used exclusively by the single compositor render thread.
@@ -80,6 +82,7 @@ unsafe impl Send for Renderer {}
 
 impl Drop for Renderer {
     fn drop(&mut self) {
+        self.probe.stop();
         self.egui = None;
         if !self.waitable.is_null() {
             // SAFETY: `self.waitable` is non-null, owned by `self`, and closed once on drop.
@@ -110,8 +113,23 @@ impl Renderer {
     /// A device on the adapter `luid` and a swap chain on `hwnd`, choosing
     /// DirectComposition when `use_composition` is true or an opaque HWND flip-model swap
     /// chain (Independent Flip + tearing eligible) when false.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by callers without a wake handle")
+    )]
     pub(super) fn new_with_mode(hwnd: HWND, luid: Luid, use_composition: bool) -> Option<Renderer> {
-        let r = Renderer::try_new_with_mode(hwnd, luid, use_composition);
+        Renderer::new_with_mode_and_wake(hwnd, luid, use_composition, None)
+    }
+
+    /// Like `new_with_mode`, also passing the compositor's `wake` event so `DisplayProbe`
+    /// wakes the render loop only when the monitor's display properties actually change.
+    pub(super) fn new_with_mode_and_wake(
+        hwnd: HWND,
+        luid: Luid,
+        use_composition: bool,
+        wake: Option<Arc<WakeHandle>>,
+    ) -> Option<Renderer> {
+        let r = Renderer::try_new_with_mode(hwnd, luid, use_composition, wake);
         if r.is_none() {
             eprintln!(
                 "peerparty: session: the window can't draw the copies' frames itself; their windows are shown instead"
@@ -120,7 +138,12 @@ impl Renderer {
         r
     }
 
-    fn try_new_with_mode(hwnd: HWND, luid: Luid, use_composition: bool) -> Option<Renderer> {
+    fn try_new_with_mode(
+        hwnd: HWND,
+        luid: Luid,
+        use_composition: bool,
+        wake: Option<Arc<WakeHandle>>,
+    ) -> Option<Renderer> {
         let f = factory()?;
         let f4 = f.query::<IDXGIFactory4>()?;
         let f2 = f.query::<IDXGIFactory2>()?;
@@ -228,9 +251,10 @@ impl Renderer {
             params: None,
             display,
             monitor,
-            probe: DisplayProbe::start(monitor),
+            probe: DisplayProbe::start_with_wake(monitor, display, wake),
             order_scratch: Vec::with_capacity(8),
             drawn_scratch: Vec::with_capacity(8),
+            cursor_scratch: Vec::new(),
         };
         if !r.attach_swap_chain(&f2, use_composition, true) {
             return None;
@@ -502,9 +526,7 @@ impl Renderer {
         let monitor = monitor_of(self.hwnd);
         let d = if monitor != self.monitor {
             self.monitor = monitor;
-            self.probe
-                .monitor
-                .store(monitor, std::sync::atomic::Ordering::Release);
+            self.probe.set_monitor(monitor);
             display_of(monitor)
         } else {
             match self.probe.take(monitor) {
