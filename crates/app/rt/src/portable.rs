@@ -105,11 +105,6 @@ pub fn mode() -> Mode {
     MODE.get().copied().unwrap_or(Mode::Usual)
 }
 
-/// Returns the destination folder if this process migrated PeerParty's files via [`switch`].
-pub fn moved_to() -> Option<PathBuf> {
-    crate::os::moved_to()
-}
-
 /// A line for the launcher's messages (and so the game's log): where PeerParty's files
 /// are, when they aren't in the usual place.
 pub fn describe(dir: &Path) -> Option<String> {

@@ -52,19 +52,6 @@ pub fn discover_lan_ipv4s() -> Vec<Ipv4Addr> {
     out
 }
 
-/// Picks the single best local IPv4 address for the QR code URL.
-pub fn primary_lan_ipv4() -> Ipv4Addr {
-    if let Some(primary) = probe_primary_route_ipv4()
-        && is_usable_lan_ipv4(primary)
-    {
-        return primary;
-    }
-    discover_lan_ipv4s()
-        .into_iter()
-        .next()
-        .unwrap_or(Ipv4Addr::LOCALHOST)
-}
-
 /// Probes the OS routing table without sending any packets by connecting an unbound UDP socket
 /// to a non-local address and reading `local_addr()`.
 fn probe_primary_route_ipv4() -> Option<Ipv4Addr> {

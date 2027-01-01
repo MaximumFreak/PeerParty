@@ -433,7 +433,7 @@ impl FrameTap {
         // Only linear DMA-BUF buffers (`DRM_FORMAT_MOD_LINEAR == 0`) can be CPU-mapped
         // cleanly. If tiled and we own the pane, ask the Vulkan capture layer for linear.
         if s.drm_modifier != 0 {
-            if owns_pane && self.dmabuf_rejected_epoch != set.surface_epoch {
+            if self.dmabuf_rejected_epoch != set.surface_epoch {
                 self.dmabuf_rejected_epoch = set.surface_epoch;
                 dmabuf.send_surface_reject_for_peer(set.peer_id, s.generation, true);
             }
@@ -450,11 +450,9 @@ impl FrameTap {
             if let Some((prev, pid)) = self.active_dmabuf.take() {
                 prev.release_import(pid);
             }
-            if owns_pane {
-                dmabuf.bind_ring(Some(Arc::clone(ring)));
-                dmabuf.acquire_import(set.peer_id);
-                self.active_dmabuf = Some((Arc::clone(dmabuf), set.peer_id));
-            }
+            dmabuf.bind_ring(Some(Arc::clone(ring)));
+            dmabuf.acquire_import(set.peer_id);
+            self.active_dmabuf = Some((Arc::clone(dmabuf), set.peer_id));
         }
 
         let (frame, sync_fd) = dmabuf.take_frame_for_epoch(set.surface_epoch)?;
@@ -551,10 +549,8 @@ impl FrameTap {
         dmabuf_sync(raw_fd, false);
 
         dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
-        if owns_pane {
-            ring.header().presented();
-            ring.signal_pace();
-        }
+        ring.header().presented();
+        ring.signal_pace();
         Some((s.width, s.height))
     }
 }

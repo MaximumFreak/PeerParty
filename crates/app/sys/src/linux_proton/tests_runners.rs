@@ -947,22 +947,6 @@ fn heroic_sideload_library_checks_store_subdir_and_games_key() {
 
 #[test]
 fn lutris_yaml_inline_comment_handles_escaped_quotes() {
-    let root =
-        std::env::temp_dir().join(format!("peerparty-lutris-yaml-esc-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    let yml = r#"
-game:
-  exe: "/tmp/\"quoted # not comment\"/game.exe" # trailing comment
-  prefix: '/tmp/it''s # not comment/pfx' # another comment
-"#;
-    let game_yml = root.join("test.yml");
-    mkfile(&game_yml, yml);
-    let text = fs::read_to_string(&game_yml).unwrap();
-    assert!(
-        text.lines().any(|l| l.contains("quoted # not comment")),
-        "fixture should contain escaped quote comment"
-    );
-    // Verify via direct parser helper
     let line = r#""/tmp/\"quoted # not comment\"/game.exe" # trailing comment"#;
     let stripped = super::lutris::strip_yaml_inline_comment(line);
     assert_eq!(
@@ -974,5 +958,4 @@ game:
         super::lutris::strip_yaml_inline_comment(single).trim(),
         r#"'/tmp/it''s # not comment/pfx'"#
     );
-    let _ = fs::remove_dir_all(&root);
 }
