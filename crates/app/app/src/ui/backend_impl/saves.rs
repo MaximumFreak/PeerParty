@@ -1,7 +1,9 @@
 //! Save-slot inspection, backup, restore, swap, copy, and folder helpers
 //! for [`super::AppBackendImpl`].
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 use peerparty_shell_ui::backend::{SaveBackupInfo, SaveOpError, SavePlayerInfo, SaveSourceKind};
@@ -45,7 +47,42 @@ fn game_saves_for(
     peerparty_scan::saves::GameSaves::for_game(&k, Some(exe), game_dir)
 }
 
+const BACKUP_SIZE_CACHE_CAP: usize = 512;
+type BackupSizeCache = HashMap<PathBuf, (Option<SystemTime>, u64)>;
+
+fn backup_size_cache() -> &'static Mutex<BackupSizeCache> {
+    static CACHE: OnceLock<Mutex<BackupSizeCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn backup_dir_size(path: &Path) -> u64 {
+    let mtime = std::fs::symlink_metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok());
+    backup_dir_size_with_mtime(path, mtime)
+}
+
+fn backup_dir_size_with_mtime(path: &Path, mtime: Option<SystemTime>) -> u64 {
+    if mtime.is_some()
+        && let Ok(cache) = backup_size_cache().lock()
+        && let Some(&(cached_mtime, cached_size)) = cache.get(path)
+        && cached_mtime == mtime
+    {
+        return cached_size;
+    }
+    let total = backup_dir_size_uncached(path);
+    if mtime.is_some()
+        && let Ok(mut cache) = backup_size_cache().lock()
+    {
+        if cache.len() >= BACKUP_SIZE_CACHE_CAP && !cache.contains_key(path) {
+            cache.clear();
+        }
+        cache.insert(path.to_path_buf(), (mtime, total));
+    }
+    total
+}
+
+fn backup_dir_size_uncached(path: &Path) -> u64 {
     let Ok(rd) = std::fs::read_dir(path) else {
         return std::fs::symlink_metadata(path)
             .ok()
@@ -65,7 +102,7 @@ fn backup_dir_size(path: &Path) -> u64 {
                 total = total.saturating_add(meta.len());
             }
         } else if ft.is_dir() {
-            total = total.saturating_add(backup_dir_size(&entry.path()));
+            total = total.saturating_add(backup_dir_size_uncached(&entry.path()));
         }
     }
     total
@@ -228,6 +265,27 @@ mod tests {
         assert_eq!(backup_dir_size(&root), 12);
         assert_eq!(backup_dir_size(&top_file), 5);
         assert_eq!(backup_dir_size(&root.join("missing")), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn backup_dir_size_cache_hits_and_invalidates_on_mtime_change() {
+        let root = std::env::temp_dir().join(format!("pp-saves-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let sub = root.join("nested");
+        assert!(std::fs::create_dir_all(&sub).is_ok());
+        assert!(std::fs::write(root.join("a.bin"), b"12345").is_ok());
+
+        let t1 = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        let t2 = t1 + std::time::Duration::from_secs(2);
+        assert_eq!(backup_dir_size_with_mtime(&root, Some(t1)), 5);
+
+        // Mutate contents while reusing t1: cache hit returns the stale 5 bytes.
+        assert!(std::fs::write(sub.join("b.bin"), b"wxyz").is_ok());
+        assert_eq!(backup_dir_size_with_mtime(&root, Some(t1)), 5);
+
+        // Advancing mtime invalidates the cached entry and recomputes the full size.
+        assert_eq!(backup_dir_size_with_mtime(&root, Some(t2)), 9);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
