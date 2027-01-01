@@ -264,6 +264,18 @@ pub fn join(world: &World, state: &Mutex<State>, id: &str, body: &Json) -> Reply
         }
         return join_error(result);
     }
+    // `JoinReply` can be processed before the owner's `Msg::State` snapshot arrives.
+    // Wait until our own member entry is present in the lobby before reading the session's
+    // teams and sending our member attributes; otherwise `lan.update` fails with
+    // `LobbyError::NotMember` and drops our player fields silently.
+    let state_deadline = deadline.max(Instant::now() + Duration::from_millis(500));
+    while !lan.lobby(&lobby_id).is_some_and(|l| l.member(me).is_some()) {
+        if Instant::now() >= state_deadline {
+            let _ = lan.leave(&lobby_id);
+            return join_error(JoinResult::TimedOut);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let team = requested_team.unwrap_or_else(|| {
         lan.lobby(&lobby_id)
             .and_then(|l| Session::from_lobby(&l).teams.first().map(|t| t.id))
@@ -280,9 +292,11 @@ pub fn join(world: &World, state: &Mutex<State>, id: &str, body: &Json) -> Reply
         ),
         joined: Some(now_iso()),
     };
-    let _ = told(lan, &lobby_id, Why::Other, || {
+    if let Err(e) = told(lan, &lobby_id, Why::Other, || {
         lan.update(&lobby_id, None, &mine.to_attrs(), &[])
-    });
+    }) {
+        log!("rallyhere: failed to publish player fields for session {lobby_id}: {e:?}");
+    }
     log!("rallyhere: joined session {lobby_id}");
     Reply::ok(Json::obj(vec![
         ("player_uuid", Json::str(player_uuid(me))),
