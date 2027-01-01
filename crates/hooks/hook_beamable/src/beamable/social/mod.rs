@@ -10,14 +10,16 @@ use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{Lobby, Permission, Query};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
-use crate::util::baas::{attr_string as attr_str, clamp_trimmed_chars, pub_attr};
+use crate::util::baas::{
+    attr_string as attr_str, clamp_trimmed_chars, leave_lan_lobbies, pub_attr,
+};
 use crate::util::encoding::uuid;
 use crate::util::json::Json;
 
 use super::auth::{
     error_json, gamer_tag_of, iso_utc, local_identity, peer_from_gamer_tag, unix_ms, unix_secs,
 };
-use super::{CHAT_SOCK, INVITE_SOCK, PARTY_NS, hub as ws};
+use super::{CHAT_SOCK, INVITE_SOCK, LanSyncError, PARTY_NS, hub as ws};
 
 const MAX_PARTIES: usize = 64;
 const MAX_CHAT_ROOMS: usize = 64;
@@ -199,9 +201,9 @@ fn state() -> &'static Mutex<SocialState> {
     STATE.get_or_init(|| Mutex::new("beamable.social", SocialState::default()))
 }
 
-use party::{PartySyncError, sync_party_lan_id};
+use party::sync_party_lan_id;
 
-fn publish_party_to_lan(rec: &mut PartyRec) -> Result<(), PartySyncError> {
+fn publish_party_to_lan(rec: &mut PartyRec) -> Result<(), LanSyncError> {
     let Some(lan) = crate::net::lan_if_started() else {
         return Ok(());
     };
@@ -221,14 +223,14 @@ fn publish_party_to_lan(rec: &mut PartyRec) -> Result<(), PartySyncError> {
             && let Err(err) = lan.update(lan_id, Some(&lob), &[], &[])
         {
             crate::log!("beamable social: lan.update({lan_id}) failed: {err:?}");
-            return Err(PartySyncError::Update(format!("{err:?}")));
+            return Err(LanSyncError::Update(format!("{err:?}")));
         }
     } else {
         match lan.create_lobby(lob) {
             Ok(created) => rec.lan_id = Some(created.id),
             Err(err) => {
                 crate::log!("beamable social: lan.create_lobby party failed: {err:?}");
-                return Err(PartySyncError::Create(format!("{err:?}")));
+                return Err(LanSyncError::Create(format!("{err:?}")));
             }
         }
     }
@@ -315,7 +317,7 @@ fn mutate_party_as_leader(
         if let Some(prev) = prev_snap {
             let evicted = lock_ordered(state(), LockLevel::SdkState, "beamable.social")
                 .insert_party(id.to_string(), prev);
-            party::leave_lan_parties(evicted);
+            leave_lan_lobbies(evicted);
         }
         return (
             500,
@@ -432,7 +434,7 @@ fn create_party(local_pid: &str, parsed: &Json) -> (u16, String) {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
         st.insert_party(id.clone(), rec)
     };
-    party::leave_lan_parties(evicted);
+    leave_lan_lobbies(evicted);
     emit_party_event("PartyUpdated", &id);
     (200, resp)
 }
@@ -490,7 +492,7 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
                 st.party_invites.retain(|(pid, _)| pid != *id);
                 st.insert_party((*id).to_string(), rec)
             };
-            party::leave_lan_parties(evicted);
+            leave_lan_lobbies(evicted);
             emit_party_event("PlayerJoined", id);
             (200, resp)
         }

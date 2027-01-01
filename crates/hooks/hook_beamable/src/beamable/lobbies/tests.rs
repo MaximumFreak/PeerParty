@@ -432,3 +432,104 @@ fn from_lan_lobby_caps_oversized_players_and_members() {
     let rec2 = LobbyRec::from_lan_lobby(&lobby).expect("lobby rec");
     assert_eq!(rec2.players.len(), 3);
 }
+
+fn make_test_lobby(id: &str, name: &str, host: &str, players: &[&str]) -> LobbyRec {
+    LobbyRec {
+        lobby_id: id.to_string(),
+        lan_id: Some(format!("lan-{id}")),
+        lan_lobby: None,
+        match_type: String::new(),
+        created: "2026-01-01T00:10:00Z".to_string(),
+        name: name.to_string(),
+        description: String::new(),
+        host: host.to_string(),
+        players: players
+            .iter()
+            .map(|pid| LobbyPlayerRec {
+                player_id: (*pid).to_string(),
+                tags: BTreeMap::new(),
+                joined: "2026-01-01T00:10:00Z".to_string(),
+            })
+            .collect(),
+        passcode: String::new(),
+        restriction: "Open".to_string(),
+        max_players: 4,
+        data: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn commit_lobby_update_rollback_evicts_oldest_and_tracks_order() {
+    let target_id = "test-rollback-evict-target";
+    let prefix = "test-rollback-evict-fill-";
+    let mut inserted_ids = Vec::new();
+    let expected_evicted = {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
+        st.remove_lobby(target_id);
+        let mut idx = 0usize;
+        while st.lobbies.len() < MAX_LOBBIES {
+            let fill_id = format!("{prefix}{idx}");
+            idx += 1;
+            st.insert_lobby(
+                fill_id.clone(),
+                make_test_lobby(&fill_id, "fill", "host", &["host"]),
+            );
+            inserted_ids.push(fill_id);
+        }
+        st.lobby_order.front().cloned()
+    };
+    let prev = make_test_lobby(target_id, "before", "host", &["host"]);
+    let snap = make_test_lobby(target_id, "after", "host", &["host"]);
+
+    let (code, _) = routes::commit_lobby_update(target_id, prev, snap, |_| {
+        Err(LanSyncError::Update("simulated".to_string()))
+    });
+    assert_eq!(code, 500);
+
+    let (restored_name, in_order, evicted_gone, len) = {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
+        let restored_name = st.lobbies.get(target_id).map(|l| l.name.clone());
+        let in_order = st.lobby_order.iter().any(|k| k == target_id);
+        let evicted_gone = expected_evicted
+            .as_deref()
+            .is_some_and(|e| !st.lobbies.contains_key(e));
+        let len = st.lobbies.len();
+        st.remove_lobby(target_id);
+        for fill_id in &inserted_ids {
+            st.remove_lobby(fill_id);
+        }
+        (restored_name, in_order, evicted_gone, len)
+    };
+
+    assert_eq!(restored_name.as_deref(), Some("before"));
+    assert!(in_order);
+    assert!(evicted_gone);
+    assert_eq!(len, MAX_LOBBIES);
+}
+
+#[test]
+fn remove_player_self_leave_transfers_host_and_publishes_to_lan() {
+    let lobby_id = "test-self-leave-host-handoff";
+    let rec = make_test_lobby(lobby_id, "handoff", "p1", &["p1", "p2"]);
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
+        st.insert_lobby(lobby_id.to_string(), rec);
+    }
+
+    let mut published: Option<(String, Vec<String>)> = None;
+    let (code, _) = remove_player_from_lobby_with(lobby_id, "p1", "p1", false, |snap| {
+        published = Some((
+            snap.host.clone(),
+            snap.players.iter().map(|p| p.player_id.clone()).collect(),
+        ));
+        Ok(())
+    });
+    assert_eq!(code, 200);
+    assert_eq!(published, Some(("p2".to_string(), vec!["p2".to_string()])));
+
+    let still_present = {
+        let st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
+        st.lobbies.contains_key(lobby_id)
+    };
+    assert!(!still_present);
+}
