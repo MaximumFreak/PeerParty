@@ -88,9 +88,13 @@ fn removable_libraries(media: &Path) -> Vec<PathBuf> {
 /// Steam's libraries: its own, the listed ones and those on removable drives.
 pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
     let mut libs = crate::scan::steam_libraries(steam);
+    let removable = removable_libraries(Path::new("/run/media"));
+    if removable.is_empty() {
+        return libs;
+    }
     let mut canon_libs: Vec<Option<PathBuf>> =
         libs.iter().map(|l| fs::canonicalize(l).ok()).collect();
-    for lib in removable_libraries(Path::new("/run/media")) {
+    for lib in removable {
         let canon = fs::canonicalize(&lib).ok();
         let same = libs
             .iter()
