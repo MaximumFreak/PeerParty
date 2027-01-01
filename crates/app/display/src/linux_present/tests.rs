@@ -432,9 +432,12 @@ fn sync_overlays_shares_arc_egui_layers_without_deep_clone() {
     use peerparty_rt::display::MonitorBounds;
 
     let shared = Shared {
+        want_rev: AtomicU64::new(0),
         want: Mutex::new((0, Vec::new())),
         live: Mutex::new(Vec::new()),
+        overlay_stage_rev: AtomicU64::new(0),
         overlay_stage: Mutex::new(crate::x11::OverlayStageState::default()),
+        toast_state_rev: AtomicU64::new(0),
         toast_state: Mutex::new(crate::x11::ToastState::default()),
         supports_gpu_egui: AtomicBool::new(true),
         host_dmabuf_caps: Mutex::new(None),
@@ -476,23 +479,44 @@ fn sync_overlays_shares_arc_egui_layers_without_deep_clone() {
         let mut os = lock(&shared.overlay_stage);
         os.egui_overlay.rev = 1;
         os.egui_overlay.layer = Some(Arc::clone(&ov_arc));
+        shared.overlay_stage_rev.fetch_add(1, Ordering::Release);
     }
     {
         let mut ts = lock(&shared.toast_state);
         ts.egui_toast.rev = 1;
         ts.egui_toast.layer = Some(Arc::clone(&toast_arc));
+        shared.toast_state_rev.fetch_add(1, Ordering::Release);
     }
 
     let mut pl = PresentLoop::new();
     pl.dirty = false;
     assert!(pl.sync_overlays(&shared));
     assert!(pl.dirty);
-    assert!(Arc::ptr_eq(
-        pl.cur_egui.as_ref().expect("synced overlay"),
-        &ov_arc
-    ));
-    assert!(Arc::ptr_eq(
-        pl.cur_egui_toast.as_ref().expect("synced toast"),
-        &toast_arc
-    ));
+    assert!(
+        pl.cur_egui
+            .as_ref()
+            .is_some_and(|l| Arc::ptr_eq(l, &ov_arc))
+    );
+    assert!(
+        pl.cur_egui_toast
+            .as_ref()
+            .is_some_and(|l| Arc::ptr_eq(l, &toast_arc))
+    );
+
+    // Steady-state unchanged rev skips both overlay_stage and toast_state locks.
+    pl.dirty = false;
+    assert!(!pl.sync_overlays(&shared));
+    assert!(!pl.dirty);
+
+    // Delta-only push with bumped overlay_stage_rev marks dirty without changing layer rev.
+    let mut delta = peerparty_gfx::gpu_egui::TexturesDelta::default();
+    delta.free.push(egui::TextureId::Managed(42));
+    {
+        let mut os = lock(&shared.overlay_stage);
+        os.egui_overlay.push_delta(delta);
+        shared.overlay_stage_rev.fetch_add(1, Ordering::Release);
+    }
+    assert!(!pl.sync_overlays(&shared));
+    assert!(pl.dirty);
+    assert_eq!(pl.overlay_stage_seen, 2);
 }

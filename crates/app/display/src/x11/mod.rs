@@ -146,9 +146,12 @@ pub(super) struct ToastState {
 }
 
 pub(super) struct Shared {
+    pub(super) want_rev: AtomicU64,
     pub(super) want: Mutex<(u64, Vec<Want>)>,
     pub(super) live: Mutex<Vec<bool>>,
+    pub(super) overlay_stage_rev: AtomicU64,
     pub(super) overlay_stage: Mutex<OverlayStageState>,
+    pub(super) toast_state_rev: AtomicU64,
     pub(super) toast_state: Mutex<ToastState>,
     pub(super) supports_gpu_egui: AtomicBool,
     pub(super) host_dmabuf_caps: Mutex<Option<DmabufHostCaps>>,
@@ -213,9 +216,12 @@ impl LinuxWindow {
     ) -> Option<LinuxWindow> {
         let make_shared = || {
             Arc::new(Shared {
+                want_rev: AtomicU64::new(0),
                 want: Mutex::new((0, Vec::new())),
                 live: Mutex::new(Vec::new()),
+                overlay_stage_rev: AtomicU64::new(0),
                 overlay_stage: Mutex::new(OverlayStageState::default()),
+                toast_state_rev: AtomicU64::new(0),
                 toast_state: Mutex::new(ToastState::default()),
                 supports_gpu_egui: AtomicBool::new(false),
                 host_dmabuf_caps: Mutex::new(None),
@@ -405,7 +411,11 @@ impl LinuxWindow {
                 os.egui_overlay.push_delta(delta);
             }
             os.egui_overlay.rev = os.egui_overlay.rev.wrapping_add(1);
-            std::mem::replace(&mut os.egui_overlay.layer, layer)
+            let prev = std::mem::replace(&mut os.egui_overlay.layer, layer);
+            self.shared
+                .overlay_stage_rev
+                .fetch_add(1, Ordering::Release);
+            prev
         };
         self.shared.wake();
     }
@@ -434,7 +444,11 @@ impl LinuxWindow {
                 os.egui_overlay.push_delta(delta);
             }
             os.egui_overlay.rev = os.egui_overlay.rev.wrapping_add(1);
-            std::mem::replace(&mut os.egui_overlay.layer, layer)
+            let prev = std::mem::replace(&mut os.egui_overlay.layer, layer);
+            self.shared
+                .overlay_stage_rev
+                .fetch_add(1, Ordering::Release);
+            prev
         };
         self.shared.wake();
     }
@@ -444,9 +458,11 @@ impl LinuxWindow {
         if delta.is_empty() || self.shared.xid.load(Ordering::Acquire) == 0 {
             return;
         }
-        lock(&self.shared.overlay_stage)
-            .egui_overlay
-            .push_delta(delta);
+        let mut os = lock(&self.shared.overlay_stage);
+        os.egui_overlay.push_delta(delta);
+        self.shared
+            .overlay_stage_rev
+            .fetch_add(1, Ordering::Release);
     }
 
     /// Clears both the native GPU `egui` overlay and any CPU pixel overlay fallback.
@@ -463,6 +479,11 @@ impl LinuxWindow {
                 os.egui_overlay.rev = os.egui_overlay.rev.wrapping_add(1);
                 os.egui_overlay.layer = None;
                 changed = true;
+            }
+            if changed {
+                self.shared
+                    .overlay_stage_rev
+                    .fetch_add(1, Ordering::Release);
             }
         }
         if changed {
@@ -481,6 +502,9 @@ impl LinuxWindow {
             }
             os.overlay.0 = os.overlay.0.wrapping_add(1);
             os.overlay.1 = overlay;
+            self.shared
+                .overlay_stage_rev
+                .fetch_add(1, Ordering::Release);
         }
         self.shared.wake();
     }
@@ -504,6 +528,9 @@ impl LinuxWindow {
         if os.stage.1 != stage {
             os.stage.0 = os.stage.0.wrapping_add(1);
             os.stage.1 = stage;
+            self.shared
+                .overlay_stage_rev
+                .fetch_add(1, Ordering::Release);
             drop(os);
             self.shared.wake();
         }
@@ -528,6 +555,9 @@ impl LinuxWindow {
             }
             os.overlay.0 = os.overlay.0.wrapping_add(1);
             os.overlay.1 = overlay;
+            self.shared
+                .overlay_stage_rev
+                .fetch_add(1, Ordering::Release);
         }
         self.shared.wake();
     }
@@ -716,6 +746,7 @@ impl LinuxWindow {
         let mut w = lock(&self.shared.want);
         w.0 += 1;
         w.1 = wants;
+        self.shared.want_rev.fetch_add(1, Ordering::Release);
         drop(w);
         self.shared.wake();
     }
@@ -772,13 +803,17 @@ fn set_shared_toast_ui(shared: &Shared, layer: Option<EguiLayer>, delta: Texture
             ts.egui_toast.push_delta(delta);
             changed = true;
         }
-        if ts.egui_toast.layer.is_some() || layer.is_some() {
+        let prev = if ts.egui_toast.layer.is_some() || layer.is_some() {
             ts.egui_toast.rev = ts.egui_toast.rev.wrapping_add(1);
             changed = true;
             std::mem::replace(&mut ts.egui_toast.layer, layer)
         } else {
             None
+        };
+        if changed {
+            shared.toast_state_rev.fetch_add(1, Ordering::Release);
         }
+        prev
     };
     if changed {
         shared.wake();
@@ -796,6 +831,9 @@ fn set_shared_toast_pixels(shared: &Shared, toast: Option<Arc<OverlayPixels>>) -
             cleared_egui = true;
         }
         if ts.toast.1.is_none() && toast.is_none() {
+            if cleared_egui {
+                shared.toast_state_rev.fetch_add(1, Ordering::Release);
+            }
             drop(ts);
             if cleared_egui {
                 shared.wake();
@@ -804,6 +842,7 @@ fn set_shared_toast_pixels(shared: &Shared, toast: Option<Arc<OverlayPixels>>) -
         }
         ts.toast.0 = ts.toast.0.wrapping_add(1);
         ts.toast.1 = toast;
+        shared.toast_state_rev.fetch_add(1, Ordering::Release);
     }
     shared.wake();
     true

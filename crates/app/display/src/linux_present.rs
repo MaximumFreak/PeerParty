@@ -60,11 +60,11 @@ pub(super) fn sync_wants(
     dmabuf_seqs: &mut Vec<u64>,
     blitter: &mut Blitter,
 ) -> bool {
-    let w = lock(&shared.want);
-    if w.0 == *seen {
+    if shared.want_rev.load(Ordering::Acquire) == *seen {
         return false;
     }
-    *seen = w.0;
+    let w = lock(&shared.want);
+    *seen = shared.want_rev.load(Ordering::Acquire);
     for (i, (old, new)) in wants.iter().zip(w.1.iter()).enumerate() {
         let same = match (&old.frames, &new.frames) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -334,6 +334,8 @@ pub(super) fn detach_all_rings(wants: &[Want]) {
 pub(super) struct PresentLoop {
     wants: Vec<Want>,
     seen: u64,
+    overlay_stage_seen: u64,
+    toast_state_seen: u64,
     ov_seen: u64,
     egui_seen: u64,
     egui_toast_seen: u64,
@@ -364,6 +366,8 @@ impl PresentLoop {
         Self {
             wants: Vec::new(),
             seen: u64::MAX,
+            overlay_stage_seen: u64::MAX,
+            toast_state_seen: u64::MAX,
             ov_seen: 0,
             egui_seen: 0,
             egui_toast_seen: 0,
@@ -398,9 +402,10 @@ impl PresentLoop {
     /// Returns `true` if a full overlay/shell layer just opened (was previously closed).
     pub(super) fn sync_overlays(&mut self, shared: &Shared) -> bool {
         let mut shell_opened = false;
-        {
+        if shared.overlay_stage_rev.load(Ordering::Acquire) != self.overlay_stage_seen {
             let (ov_update, egui_deltas, egui_next, stage_update) = {
                 let mut os = lock(&shared.overlay_stage);
+                self.overlay_stage_seen = shared.overlay_stage_rev.load(Ordering::Acquire);
                 let ov_update = if os.overlay.0 != self.ov_seen {
                     self.ov_seen = os.overlay.0;
                     Some(os.overlay.1.clone())
@@ -447,9 +452,10 @@ impl PresentLoop {
                 self.dirty = true;
             }
         }
-        {
+        if shared.toast_state_rev.load(Ordering::Acquire) != self.toast_state_seen {
             let (egui_deltas, egui_next, toast_update) = {
                 let mut ts = lock(&shared.toast_state);
+                self.toast_state_seen = shared.toast_state_rev.load(Ordering::Acquire);
                 let egui_deltas = std::mem::take(&mut ts.egui_toast.deltas);
                 let egui_next = if ts.egui_toast.rev != self.egui_toast_seen {
                     self.egui_toast_seen = ts.egui_toast.rev;

@@ -175,9 +175,12 @@ fn sync_wayland_scale_updates_dpi_and_flags_resize_only_on_change() {
     use crate::x11::{OverlayStageState, Shared, ToastState, lock};
 
     let shared = Shared {
+        want_rev: AtomicU64::new(0),
         want: Mutex::new((0, Vec::new())),
         live: Mutex::new(Vec::new()),
+        overlay_stage_rev: AtomicU64::new(0),
         overlay_stage: Mutex::new(OverlayStageState::default()),
+        toast_state_rev: AtomicU64::new(0),
         toast_state: Mutex::new(ToastState::default()),
         supports_gpu_egui: AtomicBool::new(false),
         host_dmabuf_caps: Mutex::new(None),
