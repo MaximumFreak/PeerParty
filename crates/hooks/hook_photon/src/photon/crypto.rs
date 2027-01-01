@@ -41,13 +41,17 @@ fn from_be(bytes: &[u8]) -> Big {
 }
 
 fn to_be_trimmed(x: &Big) -> Vec<u8> {
-    let mut out: Vec<u8> = x.iter().rev().flat_map(|l| l.to_be_bytes()).collect();
-    let first = out.iter().position(|b| *b != 0).unwrap_or(out.len());
-    out.drain(..first);
-    if out.is_empty() {
-        out.push(0);
+    let mut buf = [0u8; LIMBS * 8];
+    for (dst, limb) in buf.chunks_exact_mut(8).zip(x.iter().rev()) {
+        dst.copy_from_slice(&limb.to_be_bytes());
     }
-    out
+    let first = buf.iter().position(|b| *b != 0).unwrap_or(buf.len());
+    let tail = buf.get(first..).unwrap_or(&[]);
+    if tail.is_empty() {
+        vec![0]
+    } else {
+        tail.to_vec()
+    }
 }
 
 fn geq(a: &[u64], b: &[u64]) -> bool {
