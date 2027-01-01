@@ -217,68 +217,111 @@ fn resample_mono_q32(src: &[i16], src_rate: u32, dst_rate: u32) -> Vec<i16> {
     out
 }
 
-fn resample_to_stereo(
+fn resample_to_stereo_with(
     frames: usize,
     rate: u32,
     sample_pair: impl Fn(usize, usize, u32) -> [i16; 2],
-) -> Vec<[i16; 2]> {
+    mut emit: impl FnMut([i16; 2]),
+) {
     let n = (frames as u64 * DEVICE_RATE as u64 / rate as u64) as usize;
     if n == 0 {
-        return Vec::new();
+        return;
     }
     let step = step_q32(rate, DEVICE_RATE);
     let last = frames - 1;
-    let mut out = Vec::with_capacity(n);
     let mut pos_q32 = 0u64;
     for _ in 0..n {
         let a = ((pos_q32 >> 32) as usize).min(last);
         let b = (a + 1).min(last);
-        out.push(sample_pair(a, b, pos_q32 as u32));
+        emit(sample_pair(a, b, pos_q32 as u32));
         pos_q32 = pos_q32.saturating_add(step);
     }
-    out
 }
 
-/// A frame as 16 kHz stereo: its first two channels, or a mono frame on both sides.
-pub fn to_stereo(f: &Frame) -> Vec<[i16; 2]> {
+/// Output length in 16 kHz stereo frames that [`to_stereo_with`] will emit.
+pub(super) fn stereo_len(f: &Frame) -> usize {
     if f.rate == 0 || f.samples.is_empty() {
-        return Vec::new();
+        return 0;
+    }
+    let ch = f.channels.max(1) as usize;
+    let frames = if ch == 1 {
+        f.samples.len()
+    } else if f.samples.len() < 2 {
+        return 0;
+    } else {
+        (f.samples.len() - 2) / ch + 1
+    };
+    if f.rate == DEVICE_RATE {
+        frames
+    } else {
+        (frames as u64 * DEVICE_RATE as u64 / f.rate as u64) as usize
+    }
+}
+
+/// Streams a frame as 16 kHz stereo pairs into `emit` without allocating.
+pub(super) fn to_stereo_with(f: &Frame, mut emit: impl FnMut([i16; 2])) {
+    if f.rate == 0 || f.samples.is_empty() {
+        return;
     }
     let ch = f.channels.max(1) as usize;
     if ch == 1 {
         if f.rate == DEVICE_RATE {
-            return f.samples.iter().map(|&s| [s, s]).collect();
+            for &s in &f.samples {
+                emit([s, s]);
+            }
+            return;
         }
-        return resample_to_stereo(f.samples.len(), f.rate, |a, b, frac| {
-            let sa = f.samples.get(a).copied().unwrap_or(0);
-            let sb = f.samples.get(b).copied().unwrap_or(0);
-            let s = lerp_q32(sa, sb, frac);
-            [s, s]
-        });
+        resample_to_stereo_with(
+            f.samples.len(),
+            f.rate,
+            |a, b, frac| {
+                let sa = f.samples.get(a).copied().unwrap_or(0);
+                let sb = f.samples.get(b).copied().unwrap_or(0);
+                let s = lerp_q32(sa, sb, frac);
+                [s, s]
+            },
+            emit,
+        );
+        return;
     }
     if f.samples.len() < 2 {
-        return Vec::new();
+        return;
     }
     let frames = (f.samples.len() - 2) / ch + 1;
     if f.rate == DEVICE_RATE {
-        let mut out = Vec::with_capacity(frames);
         for i in 0..frames {
             let base = i * ch;
             let l = f.samples.get(base).copied().unwrap_or(0);
             let r = f.samples.get(base + 1).copied().unwrap_or(0);
-            out.push([l, r]);
+            emit([l, r]);
         }
-        return out;
+        return;
     }
-    resample_to_stereo(frames, f.rate, |a, b, frac| {
-        let base_a = a * ch;
-        let base_b = b * ch;
-        let la = f.samples.get(base_a).copied().unwrap_or(0);
-        let lb = f.samples.get(base_b).copied().unwrap_or(0);
-        let ra = f.samples.get(base_a + 1).copied().unwrap_or(0);
-        let rb = f.samples.get(base_b + 1).copied().unwrap_or(0);
-        [lerp_q32(la, lb, frac), lerp_q32(ra, rb, frac)]
-    })
+    resample_to_stereo_with(
+        frames,
+        f.rate,
+        |a, b, frac| {
+            let base_a = a * ch;
+            let base_b = b * ch;
+            let la = f.samples.get(base_a).copied().unwrap_or(0);
+            let lb = f.samples.get(base_b).copied().unwrap_or(0);
+            let ra = f.samples.get(base_a + 1).copied().unwrap_or(0);
+            let rb = f.samples.get(base_b + 1).copied().unwrap_or(0);
+            [lerp_q32(la, lb, frac), lerp_q32(ra, rb, frac)]
+        },
+        emit,
+    );
+}
+
+/// A frame as 16 kHz stereo: its first two channels, or a mono frame on both sides.
+pub fn to_stereo(f: &Frame) -> Vec<[i16; 2]> {
+    let n = stereo_len(f);
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(n);
+    to_stereo_with(f, |pair| out.push(pair));
+    out
 }
 
 pub(super) fn encode_audio(f: &Frame) -> Vec<u8> {
