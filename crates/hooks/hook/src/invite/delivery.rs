@@ -146,7 +146,8 @@ pub(super) fn deliver_to(to: Option<PeerId>, connect: &str, lobby: Option<Lobby>
     } else {
         None
     };
-    let targets: Vec<PeerId> = lan
+    let room = connect.starts_with(CODE_PREFIX).then(room_lobby).flatten();
+    let reached: Vec<PeerId> = lan
         .peers()
         .into_iter()
         .map(|(p, _)| p)
@@ -167,12 +168,7 @@ pub(super) fn deliver_to(to: Option<PeerId>, connect: &str, lobby: Option<Lobby>
                 .or(inside.as_ref())
                 .is_none_or(|l| l.member(*p).is_none())
         })
-        .filter(|p| {
-            !connect.starts_with(CODE_PREFIX) || room_lobby().is_none_or(|r| r.member(*p).is_none())
-        })
-        .collect();
-    let reached: Vec<PeerId> = targets
-        .into_iter()
+        .filter(|p| room.as_ref().is_none_or(|r| r.member(*p).is_none()))
         .filter(|p| lan.invite(Some(*p), connect, lobby.as_ref()) > 0)
         .collect();
     log!(
