@@ -419,39 +419,27 @@ impl Forwarder {
         st.primary_net
     }
 
-    fn should_relay_to(
-        &self,
-        peer: PeerId,
-        local_peers: &HashSet<PeerId>,
-        vlan: bool,
-        primary_net: Option<(Ipv4Addr, Ipv4Addr)>,
-    ) -> bool {
-        let is_internet = self.lan.peer_is_internet(peer);
-        let is_local_slot = local_peers.contains(&peer);
-        let peer_ip = if is_internet || is_local_slot {
-            None
-        } else {
-            self.lan.game_address(peer)
-        };
-        should_relay_peer(is_internet, peer_ip, is_local_slot, vlan, primary_net)
-    }
-
     fn update_relay_flags(&self, ids: &[PeerId]) {
         let vlan = self.vlan_mode.load(Ordering::Relaxed);
-        let any_inet = ids.iter().any(|p| self.lan.peer_is_internet(*p));
-        let any_relay = if any_inet {
-            true
-        } else if ids.is_empty() {
+        let any_relay = if ids.is_empty() {
             false
         } else {
-            let mut st = self.st.lock();
-            let primary_net = if vlan {
-                None
+            let info = self.lan.relay_peer_info(ids);
+            if info.iter().any(|(_, is_internet, _)| *is_internet) {
+                true
             } else {
-                Self::primary_net(&mut st)
-            };
-            ids.iter()
-                .any(|p| self.should_relay_to(*p, &st.local_peers, vlan, primary_net))
+                let mut st = self.st.lock();
+                let primary_net = if vlan {
+                    None
+                } else {
+                    Self::primary_net(&mut st)
+                };
+                info.iter().any(|(peer, is_internet, game_ip)| {
+                    let is_local_slot = st.local_peers.contains(peer);
+                    let peer_ip = if is_local_slot { None } else { *game_ip };
+                    should_relay_peer(*is_internet, peer_ip, is_local_slot, vlan, primary_net)
+                })
+            }
         };
         self.has_relay.store(any_relay, Ordering::Relaxed);
         self.relay_checked_ms
@@ -903,7 +891,7 @@ impl Forwarder {
                 };
                 let n = u64::from_be_bytes(bytes);
                 let mut f = t.flow.lock();
-                if n <= f.sent && n > f.acked {
+                if n <= t.sent.load(Ordering::Acquire) && n > f.acked {
                     f.acked = n;
                     t.acked.store(n, Ordering::Release);
                 }

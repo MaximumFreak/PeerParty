@@ -178,7 +178,6 @@ pub(super) enum FlowState {
 }
 
 pub(super) struct Flow {
-    pub(super) sent: u64,
     pub(super) acked: u64,
     pub(super) state: FlowState,
     pub(super) reading: bool,
@@ -197,6 +196,8 @@ pub(super) struct Tcp {
     pub(super) local_addr: Option<SocketAddr>,
     pub(super) out: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
     pub(super) queued: AtomicUsize,
+    /// Mirror of bytes accepted for transmission for lock-free ACK/window checks.
+    pub(super) sent: AtomicU64,
     /// Mirror of `flow.acked` for lock-free window checks on the TCP reader fast path.
     pub(super) acked: AtomicU64,
     /// Mirror of `flow.state == FlowState::Closed` for lock-free reader checks.
@@ -475,10 +476,10 @@ impl Forwarder {
             local_addr,
             out: Mutex::new(Some(tx)),
             queued: AtomicUsize::new(0),
+            sent: AtomicU64::new(0),
             acked: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             flow: Mutex::new(Flow {
-                sent: 0,
                 acked: 0,
                 state: if opener {
                     FlowState::Opening
@@ -576,7 +577,9 @@ impl Forwarder {
                 || sent.saturating_sub(t.acked.load(Ordering::Acquire)) >= WINDOW
             {
                 let mut f = t.flow.lock();
-                while f.state != FlowState::Closed && f.sent.saturating_sub(f.acked) >= WINDOW {
+                while f.state != FlowState::Closed
+                    && t.sent.load(Ordering::Acquire).saturating_sub(f.acked) >= WINDOW
+                {
                     f = t.cv.wait_timeout(f, Duration::from_millis(500)).0;
                 }
                 if f.state == FlowState::Closed {
@@ -610,7 +613,7 @@ impl Forwarder {
             ) {
                 SendResult::Sent | SendResult::Held => {
                     sent += n as u64;
-                    t.flow.lock().sent = sent;
+                    t.sent.store(sent, Ordering::Release);
                 }
                 _ => {
                     t.kill();

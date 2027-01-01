@@ -158,6 +158,7 @@ pub(super) struct Alias {
 pub(super) struct UdpRoutes {
     pub(super) udp: HashMap<(PeerId, u16, u16), Arc<Alias>>,
     pub(super) by_addr: HashMap<SocketAddr, Arc<Alias>>,
+    pub(super) route_gen: u64,
 }
 
 pub(super) fn is_fatal_socket_error(err: &std::io::Error) -> bool {
@@ -281,23 +282,26 @@ fn poll_udp_sockets(
     pfds: &mut Vec<PollFd>,
     ready: &mut Vec<usize>,
     invalid: &mut Vec<usize>,
+    rebuild_pfds: bool,
 ) -> PollOutcome {
     use std::os::unix::io::AsRawFd;
 
     ready.clear();
     invalid.clear();
-    pfds.clear();
-    pfds.push(libc::pollfd {
-        fd: wake.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    });
-    for a in aliases {
+    if rebuild_pfds || pfds.len() != aliases.len() + 1 {
+        pfds.clear();
         pfds.push(libc::pollfd {
-            fd: a.sock.as_raw_fd(),
+            fd: wake.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         });
+        for a in aliases {
+            pfds.push(libc::pollfd {
+                fd: a.sock.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+        }
     }
     let deadline = Instant::now().checked_add(timeout);
     loop {
@@ -365,6 +369,7 @@ fn poll_udp_sockets(
     pfds: &mut Vec<PollFd>,
     ready: &mut Vec<usize>,
     invalid: &mut Vec<usize>,
+    rebuild_pfds: bool,
 ) -> PollOutcome {
     use std::os::windows::io::AsRawSocket;
     use windows_sys::Win32::Networking::WinSock::{
@@ -373,18 +378,20 @@ fn poll_udp_sockets(
 
     ready.clear();
     invalid.clear();
-    pfds.clear();
-    pfds.push(WSAPOLLFD {
-        fd: wake.as_raw_socket() as SOCKET,
-        events: POLLRDNORM,
-        revents: 0,
-    });
-    for a in aliases {
+    if rebuild_pfds || pfds.len() != aliases.len() + 1 {
+        pfds.clear();
         pfds.push(WSAPOLLFD {
-            fd: a.sock.as_raw_socket() as SOCKET,
+            fd: wake.as_raw_socket() as SOCKET,
             events: POLLRDNORM,
             revents: 0,
         });
+        for a in aliases {
+            pfds.push(WSAPOLLFD {
+                fd: a.sock.as_raw_socket() as SOCKET,
+                events: POLLRDNORM,
+                revents: 0,
+            });
+        }
     }
     let deadline = Instant::now().checked_add(timeout);
     loop {
@@ -443,6 +450,8 @@ fn poll_udp_sockets(
 
 fn sweep_udp_aliases(me: &Forwarder, idle_limit: Duration) {
     let mut routes = me.udp_routes.write();
+    let before_udp = routes.udp.len();
+    let before_addr = routes.by_addr.len();
     routes.udp.retain(|_, a| {
         if a.dead.load(Ordering::Relaxed) || a.idle() > idle_limit {
             a.dead.store(true, Ordering::Relaxed);
@@ -454,6 +463,9 @@ fn sweep_udp_aliases(me: &Forwarder, idle_limit: Duration) {
     routes
         .by_addr
         .retain(|_, a| !a.dead.load(Ordering::Relaxed));
+    if routes.udp.len() != before_udp || routes.by_addr.len() != before_addr {
+        routes.route_gen = routes.route_gen.wrapping_add(1);
+    }
 }
 
 fn run_udp_reactor(
@@ -468,27 +480,38 @@ fn run_udp_reactor(
     let mut ready: Vec<usize> = Vec::new();
     let mut invalid: Vec<usize> = Vec::new();
     let mut last_sweep = Instant::now();
+    let mut last_route_gen: Option<u64> = None;
+    let mut force_refresh = true;
+    let mut pfds_dirty = true;
 
     while !stop.load(Ordering::Acquire) {
         let Some(me) = weak.upgrade() else { break };
         let idle_limit = me.udp_idle_timeout();
         let sweep_every = UDP_SWEEP_INTERVAL.min(idle_limit);
+        let need_sweep = last_sweep.elapsed() >= sweep_every;
+        let cur_gen = me.udp_routes.read().route_gen;
 
-        aliases.clear();
-        let mut has_evictable = false;
-        {
-            let routes = me.udp_routes.read();
-            for a in routes.udp.values() {
-                if a.dead.load(Ordering::Relaxed) || a.idle() > idle_limit {
-                    has_evictable = true;
-                } else {
-                    aliases.push(a.clone());
+        if force_refresh || need_sweep || last_route_gen != Some(cur_gen) {
+            aliases.clear();
+            let mut has_evictable = false;
+            {
+                let routes = me.udp_routes.read();
+                for a in routes.udp.values() {
+                    if a.dead.load(Ordering::Relaxed) || a.idle() > idle_limit {
+                        has_evictable = true;
+                    } else {
+                        aliases.push(a.clone());
+                    }
                 }
+                last_route_gen = Some(routes.route_gen);
             }
-        }
-        if has_evictable || last_sweep.elapsed() >= sweep_every {
-            sweep_udp_aliases(&me, idle_limit);
-            last_sweep = Instant::now();
+            if has_evictable || need_sweep {
+                sweep_udp_aliases(&me, idle_limit);
+                last_sweep = Instant::now();
+                last_route_gen = Some(me.udp_routes.read().route_gen);
+            }
+            force_refresh = false;
+            pfds_dirty = true;
         }
         if aliases.is_empty() {
             let mut guard = me.udp_reactor.state.lock();
@@ -499,6 +522,7 @@ fn run_udp_reactor(
                 break;
             }
             drop(guard);
+            force_refresh = true;
             continue;
         }
 
@@ -519,12 +543,21 @@ fn run_udp_reactor(
             &mut pfds,
             &mut ready,
             &mut invalid,
+            pfds_dirty,
         );
+        pfds_dirty = false;
+        if outcome.wake_ready {
+            // Event::PeerLeft marks aliases dead and wakes us without bumping route_gen.
+            force_refresh = true;
+        }
         if outcome.wake_broken || (outcome.wake_ready && !wake.drain()) {
             break;
         }
         if stop.load(Ordering::Acquire) {
             break;
+        }
+        if !invalid.is_empty() {
+            force_refresh = true;
         }
         for &idx in &invalid {
             if let Some(a) = aliases.get(idx) {
@@ -613,7 +646,7 @@ impl Forwarder {
             return;
         }
         let vlan = self.vlan_mode.load(Ordering::Relaxed);
-        let standing = self.lan.peers_by_standing();
+        let standing = self.lan.standing_relay_peers();
         let mut peers = [PeerId([0; 16]); MAX_BROADCAST_PEERS];
         let mut n_peers = 0usize;
         {
@@ -623,8 +656,10 @@ impl Forwarder {
             } else {
                 Self::primary_net(&mut st)
             };
-            for p in standing {
-                if self.should_relay_to(p, &st.local_peers, vlan, primary_net) {
+            for (p, is_internet, game_ip) in standing {
+                let is_local_slot = st.local_peers.contains(&p);
+                let peer_ip = if is_local_slot { None } else { game_ip };
+                if should_relay_peer(is_internet, peer_ip, is_local_slot, vlan, primary_net) {
                     let Some(slot) = peers.get_mut(n_peers) else {
                         break;
                     };
@@ -841,12 +876,15 @@ impl Forwarder {
         });
         routes.udp.insert(key, a.clone());
         routes.by_addr.insert(addr, a.clone());
+        routes.route_gen = routes.route_gen.wrapping_add(1);
         drop(routes);
         if !self.ensure_udp_reactor() {
             a.dead.store(true, Ordering::Relaxed);
             let mut routes = self.udp_routes.write();
+            let mut removed = false;
             if routes.udp.get(&key).is_some_and(|x| Arc::ptr_eq(x, &a)) {
                 routes.udp.remove(&key);
+                removed = true;
             }
             if routes
                 .by_addr
@@ -854,6 +892,10 @@ impl Forwarder {
                 .is_some_and(|x| Arc::ptr_eq(x, &a))
             {
                 routes.by_addr.remove(&a.addr);
+                removed = true;
+            }
+            if removed {
+                routes.route_gen = routes.route_gen.wrapping_add(1);
             }
             return None;
         }
