@@ -79,10 +79,11 @@ pub trait SessionBackend: Send + Sync + 'static {
         let trimmed = raw.trim();
         if trimmed.len() >= 4
             && trimmed
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         {
-            let fp: String = trimmed.chars().take(6).collect();
+            let fp_end = trimmed.len().min(6);
+            let fp = trimmed.get(..fp_end).unwrap_or(trimmed).to_string();
             Some(RoomCodeInfo {
                 normalized: trimmed.to_string(),
                 fingerprint: fp,

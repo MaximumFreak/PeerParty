@@ -13,14 +13,16 @@ pub(crate) fn owner(games: &[Game], exe_key: &str) -> Option<String> {
     let exe = Path::new(exe_key);
     games
         .iter()
-        .filter(|g| {
-            g.source != Source::Added
-                && !g.dir.as_os_str().is_empty()
-                && store::key_of(&g.exe) != exe_key
+        .filter(|g| g.source != Source::Added && !g.dir.as_os_str().is_empty())
+        .filter_map(|g| {
+            if !exe.starts_with(store::key_of(&g.dir)) {
+                return None;
+            }
+            let k = store::key_of(&g.exe);
+            (k != exe_key).then_some((g.dir.components().count(), k))
         })
-        .filter(|g| exe.starts_with(store::key_of(&g.dir)))
-        .max_by_key(|g| g.dir.components().count())
-        .map(|g| store::key_of(&g.exe))
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, k)| k)
 }
 
 pub(super) fn build_owner_index(

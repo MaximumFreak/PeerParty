@@ -103,12 +103,37 @@ pub fn local_identity() -> (PeerId, String, String, String) {
 
 /// Resolves the display name for a PeerParty-derived account ID.
 pub fn resolve_display_name(account_id: &str) -> String {
-    let (_, my_id, _, my_name) = local_identity();
+    let slot = HookConfig::global().split.player_slot.unwrap_or(0);
+    let fallback_peer = PeerId([
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        slot.saturating_add(1) as u8,
+    ]);
+    let lan = crate::net::lan_if_started();
+    let peer = lan.map_or(fallback_peer, |l| l.me());
+    let my_id = account_id_of(peer);
     if account_id.eq_ignore_ascii_case(&my_id) {
+        let my_name = lan
+            .map(|l| l.name().to_string())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| format!("Player{}", slot + 1));
         return my_name;
     }
     if let Some(peer) = peer_from_account_id(account_id)
-        && let Some(lan) = crate::net::lan_if_started()
+        && let Some(lan) = lan
         && let Some(name) = lan.peer_name(peer)
         && !name.trim().is_empty()
     {
@@ -119,5 +144,8 @@ pub fn resolve_display_name(account_id: &str) -> String {
         .rev()
         .nth(5)
         .map_or(0, |(idx, _)| idx);
-    format!("Player-{}", &account_id[tail_start..])
+    format!(
+        "Player-{}",
+        account_id.get(tail_start..).unwrap_or(account_id)
+    )
 }
