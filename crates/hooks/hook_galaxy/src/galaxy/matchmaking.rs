@@ -416,7 +416,7 @@ vmethod! {
         listener_live(listener);
         const MAX_PENDING_JOINS: usize = 128;
         const MAX_LISTENERS_PER_JOIN: usize = 64;
-        let known = {
+        let (known, inserted_new) = {
             let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
             let evicted = if let Some(waiting) = st.joins.get_mut(&core) {
                 if waiting.contains(&listener) { return; }
@@ -430,37 +430,51 @@ vmethod! {
                 }
                 return;
             }
-            st.known.get(&id).cloned()
+            // Register the pending join BEFORE calling `lan.join` so an immediate
+            // `Event::JoinDone` cannot race ahead and be dropped as stale.
+            let mut inserted = false;
+            if !st.joins.contains_key(&core) {
+                while st.joins.len() >= MAX_PENDING_JOINS {
+                    let Some(oldest) = st.joins_order.pop_front() else { break };
+                    let oid = lobby_of(&oldest).unwrap_or(0);
+                    cancel_pending_joins(&mut st, &oldest, oid);
+                }
+                st.joins_order.push_back(core.clone());
+                inserted = true;
+            }
+            let q = st.joins.entry(core.clone()).or_default();
+            if !q.contains(&listener) {
+                q.push(listener);
+            }
+            (st.known.get(&id).cloned(), inserted)
         };
         let r = match &known {
             Some(l) => lan.join(l),
             None => lan.join_by_id(NS, &core),
         };
         log!("galaxy JoinLobby {id}: {r:?}");
-        match r {
-            Ok(()) => {
+        if let Err(e) = r {
+            {
                 let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
-                if !st.joins.contains_key(&core) {
-                    while st.joins.len() >= MAX_PENDING_JOINS {
-                        let Some(oldest) = st.joins_order.pop_front() else { break };
-                        let oid = lobby_of(&oldest).unwrap_or(0);
-                        cancel_pending_joins(&mut st, &oldest, oid);
-                    }
-                    st.joins_order.push_back(core.clone());
+                let empty = if let Some(q) = st.joins.get_mut(&core) {
+                    q.retain(|&l| l != listener);
+                    q.is_empty()
+                } else {
+                    false
+                };
+                if empty || (inserted_new && st.joins.get(&core).is_some_and(Vec::is_empty)) {
+                    st.joins.remove(&core);
+                    st.joins_order.retain(|c| c != &core);
                 }
-                let q = st.joins.entry(core).or_default();
-                if !q.contains(&listener) { q.push(listener); }
             }
-            Err(e) => {
-                // Already in it counts as entered.
-                let result = if e == peerparty_core::LobbyError::AlreadyIn { 0 } else { 1 };
-                let to = targets(LOBBY_ENTERED, listener);
-                later(move || {
-                    for l in to {
-                        virt!(l, 1, fn(*const u64, u32), &id, result);
-                    }
-                });
-            }
+            // Already in it counts as entered.
+            let result = if e == peerparty_core::LobbyError::AlreadyIn { 0 } else { 1 };
+            let to = targets(LOBBY_ENTERED, listener);
+            later(move || {
+                for l in to {
+                    virt!(l, 1, fn(*const u64, u32), &id, result);
+                }
+            });
         }
     }
 }
