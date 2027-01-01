@@ -2,15 +2,17 @@ use super::{fanout_sync_result, fanout_wsa_result, require_external_payload};
 
 #[test]
 fn external_payload_sets_wsaemsgsize_when_none() {
+    use std::borrow::Cow;
     use windows_sys::Win32::Networking::WinSock::WSAEMSGSIZE;
     let mut err = None;
     assert_eq!(require_external_payload(None, |e| err = Some(e)), None);
     assert_eq!(err, Some(WSAEMSGSIZE));
 
+    let sample = [1u8, 2, 3];
     let mut err = None;
     assert_eq!(
-        require_external_payload(Some(vec![1, 2, 3]), |e| err = Some(e)),
-        Some(vec![1, 2, 3])
+        require_external_payload(Some(Cow::Borrowed(sample.as_slice())), |e| err = Some(e)),
+        Some(Cow::Borrowed(sample.as_slice()))
     );
     assert_eq!(err, None);
 }

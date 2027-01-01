@@ -112,6 +112,7 @@ pub fn pump(lan: &Lan) {
         }
         let mut reply = false;
         let mut left = false;
+        let mut play: Option<(Frame, [f32; 2])> = None;
         {
             let mut s = crate::sys::lock(&S);
             let Some(r) = s.rooms.get_mut(room) else {
@@ -155,9 +156,9 @@ pub fn pump(lan: &Lan) {
                             if r.device_out && !r.no_play.contains(&p.peer) {
                                 let gain = r.volume_out
                                     * r.peer_volume.get(&p.peer).copied().unwrap_or(1.0);
-                                let [left, right] =
+                                let [l, ri] =
                                     pan_gains(r.peer_pan.get(&p.peer).copied().unwrap_or(0.0));
-                                devices::play(room, p.peer, &f, [gain * left, gain * right]);
+                                play = Some((f.clone(), [gain * l, gain * ri]));
                             }
                             r.push_event(RoomEvent::Audio(p.peer, f));
                         }
@@ -171,6 +172,9 @@ pub fn pump(lan: &Lan) {
                 }
                 _ => {}
             }
+        }
+        if let Some((f, gains)) = play {
+            devices::play(room, p.peer, &f, gains);
         }
         if left {
             devices::drop_room_peer(room, p.peer);
