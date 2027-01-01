@@ -320,6 +320,9 @@ pub struct Pads {
     /// Raw Input / HID device identity.
     #[cfg(windows)]
     x_ig: Arc<Mutex<Vec<IgHid>>>,
+    /// Last `(WIN_HOTPLUG_GEN, hid_gen)` observed by `correlate_xinput_hid()`.
+    #[cfg(windows)]
+    x_ig_sync_gen: (u64, u64),
     /// Logged once when WGI overflow activates or boot pre-seating defers to first use.
     wgi_overflow_logged: bool,
     preseat_defer_logged: bool,
@@ -462,6 +465,8 @@ impl Pads {
             x_hid_locked: [false; 4],
             #[cfg(windows)]
             x_ig: Arc::new(Mutex::new(Vec::new())),
+            #[cfg(windows)]
+            x_ig_sync_gen: (u64::MAX, u64::MAX),
             wgi_overflow_logged: false,
             preseat_defer_logged: false,
             wgi: WgiPads::start(),

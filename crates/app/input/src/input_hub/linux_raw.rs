@@ -187,6 +187,7 @@ pub(crate) struct EvdevPacket {
 }
 
 /// Result of feeding one `input_event` into `EvdevPacket`.
+#[cfg(test)]
 pub(crate) enum PacketStep {
     /// Still accumulating until `SYN_REPORT`.
     Pending,
@@ -197,24 +198,27 @@ pub(crate) enum PacketStep {
 }
 
 impl EvdevPacket {
-    pub(crate) fn push(
+    /// Feeds one `input_event`, appending translated events directly into `out` on
+    /// `SYN_REPORT` without allocating a per-packet `Vec`. Returns `true` when the
+    /// kernel reports `SYN_DROPPED` and the caller should release held state.
+    pub(crate) fn push_into(
         &mut self,
         ev: Event,
         kb_key: Option<u64>,
         ms_key: Option<u64>,
-    ) -> PacketStep {
+        out: &mut Vec<RawEvent>,
+    ) -> bool {
         match (ev.kind, ev.code) {
             (EV_SYN, SYN_DROPPED) => {
                 *self = Self::default();
                 self.dropped = true;
-                PacketStep::Dropped
+                true
             }
             (EV_SYN, SYN_REPORT) => {
                 if std::mem::take(&mut self.dropped) {
                     *self = Self::default();
-                    return PacketStep::Pending;
+                    return false;
                 }
-                let mut out = Vec::new();
                 if let Some(dev) = kb_key {
                     for (vk, down) in self.keys.drain(..) {
                         out.push(RawEvent::Key {
@@ -259,13 +263,9 @@ impl EvdevPacket {
                 self.wheel_hires = 0;
                 self.btn_down = 0;
                 self.btn_up = 0;
-                if out.is_empty() {
-                    PacketStep::Pending
-                } else {
-                    PacketStep::Emit(out)
-                }
+                false
             }
-            _ if self.dropped => PacketStep::Pending,
+            _ if self.dropped => false,
             (EV_KEY, code) => {
                 if let Some(bit) = evdev_mouse_button(code) {
                     if ev.value != 0 {
@@ -279,25 +279,42 @@ impl EvdevPacket {
                     // Skip evdev autorepeat (`value == 2`) so held keys don't spam events.
                     self.keys.push((vk, ev.value != 0));
                 }
-                PacketStep::Pending
+                false
             }
             (EV_REL, REL_X) => {
                 self.dx = self.dx.saturating_add(ev.value);
-                PacketStep::Pending
+                false
             }
             (EV_REL, REL_Y) => {
                 self.dy = self.dy.saturating_add(ev.value);
-                PacketStep::Pending
+                false
             }
             (EV_REL, REL_WHEEL) => {
                 self.wheel_lo = self.wheel_lo.saturating_add(ev.value);
-                PacketStep::Pending
+                false
             }
             (EV_REL, REL_WHEEL_HI_RES) => {
                 self.wheel_hires = self.wheel_hires.saturating_add(ev.value);
-                PacketStep::Pending
+                false
             }
-            _ => PacketStep::Pending,
+            _ => false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push(
+        &mut self,
+        ev: Event,
+        kb_key: Option<u64>,
+        ms_key: Option<u64>,
+    ) -> PacketStep {
+        let mut out = Vec::new();
+        if self.push_into(ev, kb_key, ms_key, &mut out) {
+            PacketStep::Dropped
+        } else if out.is_empty() {
+            PacketStep::Pending
+        } else {
+            PacketStep::Emit(out)
         }
     }
 }

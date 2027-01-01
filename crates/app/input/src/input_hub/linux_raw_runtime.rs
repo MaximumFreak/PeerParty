@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
 
-use super::{EvdevPacket, PacketStep, kbm_device_keys};
+use super::{EvdevPacket, kbm_device_keys};
 use crate::input_hub::direct::{
     self, DirectEngine, KbStep, mono_ms, mouse_button_label, note_activity, vk_short_label,
 };
@@ -704,21 +704,20 @@ fn run_evdev_monitor() {
                     Ok(n) => {
                         read_batch.clear();
                         for ev in events(buf.get(..n).unwrap_or(&buf)) {
-                            match dev.packet.push(ev, dev.kb_key, dev.ms_key) {
-                                PacketStep::Pending => {}
-                                PacketStep::Emit(raw_evs) => read_batch.extend_from_slice(&raw_evs),
-                                PacketStep::Dropped => {
-                                    if !read_batch.is_empty() {
-                                        dispatch_events_with_scratch(
-                                            &read_batch,
-                                            true,
-                                            &mut cleared_kbs,
-                                            &mut mouse_batch,
-                                        );
-                                        read_batch.clear();
-                                    }
-                                    release_device(dev.kb_key, dev.ms_key);
+                            if dev
+                                .packet
+                                .push_into(ev, dev.kb_key, dev.ms_key, &mut read_batch)
+                            {
+                                if !read_batch.is_empty() {
+                                    dispatch_events_with_scratch(
+                                        &read_batch,
+                                        true,
+                                        &mut cleared_kbs,
+                                        &mut mouse_batch,
+                                    );
+                                    read_batch.clear();
                                 }
+                                release_device(dev.kb_key, dev.ms_key);
                             }
                         }
                         if !read_batch.is_empty() {
