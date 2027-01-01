@@ -36,6 +36,13 @@ type Execute = unsafe extern "system" fn(usize, u32, *const usize);
 const MAX_QUEUES: usize = 8;
 /// Maximum tracked `(swap_chain -> queue)` entries before evicting the oldest.
 const MAX_SWAP_QUEUES: usize = 16;
+/// Upper bound on D3D12 swap-chain back-buffer slots (DXGI max buffer count is 16; 64 gives headroom).
+const MAX_BACK_BUFFERS: usize = 64;
+
+/// Returns the `buffers` length required to store back-buffer index `i`, or `None` if out of bounds.
+fn back_buffer_slot_len(i: usize) -> Option<usize> {
+    (i < MAX_BACK_BUFFERS).then(|| i.checked_add(1)).flatten()
+}
 
 /// Armed D3D12 command-queue detour (`DetourSlot`, write-once during install, lock-free on read).
 struct D3d12Hooks {
@@ -606,6 +613,7 @@ impl Renderer {
     }
 
     fn wrap_resource(&mut self, i: usize, res: &ComPtr<ID3D12Resource>) -> Option<usize> {
+        let needed = back_buffer_slot_len(i)?;
         if self.buffers.get(i).and_then(|b| b.as_ref()).is_some() {
             return Some(i);
         }
@@ -613,8 +621,8 @@ impl Renderer {
         let flags = [0x20u32, 0, 0, 0];
         let tex = self.on12.create_wrapped_resource(res, &flags, 0, 0)?;
         let rtv = self.d11.rtv_for_tex(&tex);
-        if self.buffers.len() <= i {
-            self.buffers.resize_with(i + 1, || None);
+        if self.buffers.len() < needed {
+            self.buffers.resize_with(needed, || None);
         }
         *self.buffers.get_mut(i)? = Some(WrappedBuffer { rtv, tex });
         Some(i)
@@ -779,5 +787,16 @@ mod tests {
 
         assert_eq!(table.remove(0x9999), Some(0xAAAA));
         assert_eq!(table.get(0x9999), None);
+    }
+
+    #[test]
+    fn back_buffer_slot_len_bounds_and_checks_overflow() {
+        assert_eq!(back_buffer_slot_len(0), Some(1));
+        assert_eq!(
+            back_buffer_slot_len(MAX_BACK_BUFFERS - 1),
+            Some(MAX_BACK_BUFFERS)
+        );
+        assert_eq!(back_buffer_slot_len(MAX_BACK_BUFFERS), None);
+        assert_eq!(back_buffer_slot_len(usize::MAX), None);
     }
 }
