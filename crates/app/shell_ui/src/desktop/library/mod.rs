@@ -280,7 +280,7 @@ impl App {
                         self.glyph_style(),
                     );
                 } else {
-                    let kg = p.layout_no_wrap("Ctrl+F".into(), theme::strong(10.0), TEXT3);
+                    let kg = cached_ctrl_f_galley(ui.ctx(), p);
                     let kr = Rect::from_center_size(
                         pos2(
                             search.rect.right() - kg.size().x * 0.5 - 12.0,
@@ -570,18 +570,7 @@ impl App {
                 ui.add_space(10.0);
                 let l1 = t!("library.add_game");
                 let l2 = t!("library.add_folder");
-                let w1 = ui
-                    .painter()
-                    .layout_no_wrap(l1.to_string(), theme::strong(14.0), TEXT)
-                    .size()
-                    .x
-                    + 54.0;
-                let w2 = ui
-                    .painter()
-                    .layout_no_wrap(l2.to_string(), theme::strong(14.0), TEXT)
-                    .size()
-                    .x
-                    + 54.0;
+                let (w1, w2) = cached_empty_button_widths(ui.ctx(), ui.painter(), l1, l2);
                 let total_w = w1 + w2 + ui.spacing().item_spacing.x;
                 ui.horizontal(|ui| {
                     ui.add_space((ui.available_width() - total_w).max(0.0) / 2.0);
@@ -599,6 +588,89 @@ impl App {
             }
         });
     }
+}
+
+struct CachedCtrlFGalley {
+    ppp_bits: u32,
+    galley: std::sync::Arc<egui::Galley>,
+}
+
+fn cached_ctrl_f_galley(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+) -> std::sync::Arc<egui::Galley> {
+    let ppp_bits = ctx.pixels_per_point().to_bits();
+    let id = egui::Id::unique("library-ctrl-f-galley");
+    if let Some(hit) = ctx.data(|d| d.get_temp::<std::sync::Arc<CachedCtrlFGalley>>(id))
+        && hit.ppp_bits == ppp_bits
+    {
+        return std::sync::Arc::clone(&hit.galley);
+    }
+    let galley = painter.layout_no_wrap(
+        "Ctrl+F".to_owned(),
+        theme::strong(10.0),
+        Color32::PLACEHOLDER,
+    );
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            id,
+            std::sync::Arc::new(CachedCtrlFGalley {
+                ppp_bits,
+                galley: std::sync::Arc::clone(&galley),
+            }),
+        );
+    });
+    galley
+}
+
+struct CachedEmptyBtnWidths {
+    ppp_bits: u32,
+    lang: &'static str,
+    l1: String,
+    l2: String,
+    widths: (f32, f32),
+}
+
+fn cached_empty_button_widths(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    l1: &str,
+    l2: &str,
+) -> (f32, f32) {
+    let ppp_bits = ctx.pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let id = egui::Id::unique("library-empty-btn-widths");
+    if let Some(hit) = ctx.data(|d| d.get_temp::<std::sync::Arc<CachedEmptyBtnWidths>>(id))
+        && hit.ppp_bits == ppp_bits
+        && hit.lang == lang
+        && hit.l1 == l1
+        && hit.l2 == l2
+    {
+        return hit.widths;
+    }
+    let w1 = painter
+        .layout_no_wrap(l1.to_owned(), theme::strong(14.0), Color32::PLACEHOLDER)
+        .size()
+        .x
+        + 54.0;
+    let w2 = painter
+        .layout_no_wrap(l2.to_owned(), theme::strong(14.0), Color32::PLACEHOLDER)
+        .size()
+        .x
+        + 54.0;
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            id,
+            std::sync::Arc::new(CachedEmptyBtnWidths {
+                ppp_bits,
+                lang,
+                l1: l1.to_owned(),
+                l2: l2.to_owned(),
+                widths: (w1, w2),
+            }),
+        );
+    });
+    (w1, w2)
 }
 
 #[cfg(test)]
@@ -650,5 +722,42 @@ mod tests {
         assert!(play_none.is_none());
         assert!((opt_only.center().x - card.center().x).abs() < 0.01);
         assert!((opt_only.top() - (card.bottom() - 78.0 + 2.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn library_galley_caches_hit_and_invalidate() {
+        let ctx = egui::Context::default();
+        let mut g1 = None;
+        let mut g2 = None;
+        let mut w1 = (0.0, 0.0);
+        let mut w2 = (0.0, 0.0);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            g1 = Some(cached_ctrl_f_galley(ui.ctx(), ui.painter()));
+            g2 = Some(cached_ctrl_f_galley(ui.ctx(), ui.painter()));
+            w1 = cached_empty_button_widths(ui.ctx(), ui.painter(), "Add game", "Add folder");
+            w2 = cached_empty_button_widths(ui.ctx(), ui.painter(), "Add game", "Add folder");
+        })
+        .textures_delta
+        .clear();
+        assert!((w1.0 - w2.0).abs() < f32::EPSILON);
+        assert!((w1.1 - w2.1).abs() < f32::EPSILON);
+        if let (Some(a), Some(b)) = (g1.as_ref(), g2.as_ref()) {
+            assert!(std::sync::Arc::ptr_eq(a, b));
+        } else {
+            panic!("expected cached Ctrl+F galleys");
+        }
+
+        ctx.set_pixels_per_point(2.0);
+        let mut g_scaled = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            g_scaled = Some(cached_ctrl_f_galley(ui.ctx(), ui.painter()));
+        })
+        .textures_delta
+        .clear();
+        if let (Some(a), Some(s)) = (g1.as_ref(), g_scaled.as_ref()) {
+            assert!(!std::sync::Arc::ptr_eq(a, s));
+        } else {
+            panic!("expected scaled Ctrl+F galley");
+        }
     }
 }
