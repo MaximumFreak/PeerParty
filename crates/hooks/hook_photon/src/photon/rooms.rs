@@ -197,7 +197,7 @@ pub fn room_view() -> Option<RoomView> {
             members,
         });
     }
-    for (peer, _) in lan.peers() {
+    for peer in lan.peer_ids() {
         let Some(v) = lan.presence_value(peer, ROOM_PRESENCE) else {
             continue;
         };

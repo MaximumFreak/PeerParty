@@ -96,12 +96,11 @@ pub(super) fn send(params: &[u8]) -> Option<()> {
         return None;
     };
     let lan = crate::net::lan_if_started()?;
-    let peers = lan.peers();
-    let Some((to, _)) = peers.iter().find(|(p, _)| pid_from_peer(*p) == recipient) else {
+    let Some(to) = lan.find_peer(|p| pid_from_peer(p) == recipient) else {
         refused("its player is not here");
         return None;
     };
-    let sent = lan.invite(Some(*to), &format!("{CONNECT_PREFIX}{shared}"), None) > 0;
+    let sent = lan.invite(Some(to), &format!("{CONNECT_PREFIX}{shared}"), None) > 0;
     crate::log!("ubisoft: the game invites {to} to its match (sent: {sent})");
     sent.then_some(())
 }

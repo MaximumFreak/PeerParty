@@ -24,7 +24,7 @@ pub(super) fn others<T>(
         return Vec::new();
     };
     let mut out = Vec::new();
-    for (peer, _) in lan.peers() {
+    for peer in lan.peer_ids() {
         let Some(ip) = host_ip(lan, peer) else {
             continue;
         };
