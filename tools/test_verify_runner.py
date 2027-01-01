@@ -385,6 +385,7 @@ class VerifyRunnerTests(unittest.TestCase):
             no_linters=True,
             skip_tests=False,
             strict=True,
+            allow_network=True,
             fix=False,
             keep_going=True,
             as_json=True,
@@ -392,6 +393,7 @@ class VerifyRunnerTests(unittest.TestCase):
         cmd = verify.build_wsl_command(args, wsl_exe="wsl.exe", wsl_root="/mnt/c/repo")
         self.assertIn("--no-linters", cmd)
         self.assertIn("--strict", cmd)
+        self.assertIn("--allow-network", cmd)
         self.assertIn("--keep-going", cmd)
         self.assertIn("--json", cmd)
 

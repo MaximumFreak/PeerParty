@@ -595,6 +595,7 @@ def build_plan(
     skip_deny: bool = False,
     skip_machete: bool = False,
     strict: bool = False,
+    allow_network: bool = False,
     as_json: bool = False,
     python_exe: str = sys.executable,
     gate_by_paths: bool = True,
@@ -782,6 +783,8 @@ def build_plan(
         notices_args: list[str] = [python_exe, "tools/check_notices.py"]
         if strict:
             notices_args.append("--strict-metadata")
+        if allow_network:
+            notices_args.append("--allow-network")
         if as_json:
             notices_args.append("--json")
         steps.append(Step("check-notices", tuple(notices_args)))

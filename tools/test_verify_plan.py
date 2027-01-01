@@ -718,6 +718,54 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
             ("python3", "tools/check_notices.py", "--strict-metadata", "--json"),
         )
 
+        _, steps_net_cargo, _ = vp.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=["Cargo.toml"],
+            run_all=False,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=False,
+            has_i686_target=False,
+            no_cargo=False,
+            strict=True,
+            allow_network=True,
+            as_json=True,
+            check_linters=False,
+            python_exe="python3",
+        )
+        net_notices = next(s for s in steps_net_cargo if s.name == "check-notices")
+        self.assertEqual(
+            net_notices.cmd,
+            (
+                "python3",
+                "tools/check_notices.py",
+                "--strict-metadata",
+                "--allow-network",
+                "--json",
+            ),
+        )
+
+        _, steps_net_no_cargo, _ = vp.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=["Cargo.toml"],
+            run_all=False,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=False,
+            has_i686_target=False,
+            no_cargo=True,
+            allow_network=True,
+            check_linters=False,
+            python_exe="python3",
+        )
+        net_no_cargo_notices = next(s for s in steps_net_no_cargo if s.name == "check-notices")
+        self.assertEqual(
+            net_no_cargo_notices.cmd,
+            ("python3", "tools/check_notices.py", "--lockfile-only"),
+        )
+
         _, steps_docs, _ = vp.build_plan(
             self.graph,
             platform_name="linux",

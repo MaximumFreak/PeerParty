@@ -67,7 +67,6 @@ RUST_KEYWORDS = frozenset(
         "ref",
         "return",
         "self",
-        "Self",
         "static",
         "struct",
         "super",
@@ -799,7 +798,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.wire
             else []
         )
-    except (ValueError, FileExistsError) as exc:
+    except (ValueError, FileExistsError, OSError) as exc:
         if not args.dry_run:
             _rollback_changes(backups, created_dirs)
         if args.as_json:
@@ -825,6 +824,7 @@ def main(argv: list[str] | None = None) -> int:
         }
         if args.wire:
             payload["wired_files"] = wired
+            payload["requires_manual_steps"] = True
         if warnings:
             payload["warnings"] = warnings
         print(json.dumps(payload, indent=2))

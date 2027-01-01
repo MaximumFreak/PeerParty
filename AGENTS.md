@@ -63,10 +63,11 @@ over broad grep/read loops when starting cold:
   on Windows when not `--dry-run`), `--fix` to format and regenerate
   `docs/architecture-map.md` first, `--strict` to fail if optional tools (`cargo-deny`,
   `cargo-machete`, `actionlint`, `shellcheck`, `ruff`, `mypy`, `typos`) are missing, `--no-linters`
-  to skip those optional linters (install pinned `mypy` locally with `pip install --require-hashes -r .github/requirements-mypy.txt`), or `--json` for structured step results. See
-  [CONTRIBUTING.md](CONTRIBUTING.md#development--verification) for the full 17-flag
+  to skip those optional linters (install pinned `mypy` locally with `pip install --require-hashes -r .github/requirements-mypy.txt`), `--allow-network`
+  to let `check_notices.py` fetch sparse-index metadata (matching CI), or `--json` for structured step results. See
+  [CONTRIBUTING.md](CONTRIBUTING.md#development--verification) for the full 18-flag
   reference.
-- On non-Cargo environments, run `python3 tools/verify.py --no-cargo` for fast local hygiene checks.
+- On non-Cargo environments, run `python3 tools/verify.py --no-cargo` to run hygiene, `check-vendor-retour`, path-gated `tools-tests` and `check-notices --lockfile-only`, plus optional linters unless `--no-linters` is passed.
 - Windows with the MSVC Rust toolchain and `rustup target add i686-pc-windows-msvc`.
   `tests\unit.ps1` (Windows) or `tests/unit.sh` (Linux/Unix) (or `PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`) must
   pass with no new compiler warnings. Setting `PEERPARTY_HOOKS=none` avoids `crates/app/app/build.rs`
