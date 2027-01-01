@@ -4,7 +4,7 @@ use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use super::{
     DECK_HID_INTERFACE, DeckInputBlender, HIDRAW_PATH_PREFIX, HidReadStep, STEAM_DECK_PID,
@@ -214,10 +214,22 @@ pub fn discover_deck_hidraw() -> Option<PathBuf> {
     None
 }
 
+/// Cached result of `discover_deck_hidraw().is_some()`:
+/// `0` = unknown, `1` = absent, `2` = present.
+static DECK_HW_CACHE: AtomicU8 = AtomicU8::new(0);
+
 /// Returns true when the Steam Deck's built-in controller (`28de:1205`, USB
 /// interface 2) is present in `/sys/class/hidraw`.
 pub fn has_deck_hardware() -> bool {
-    discover_deck_hidraw().is_some()
+    match DECK_HW_CACHE.load(Ordering::Acquire) {
+        1 => false,
+        2 => true,
+        _ => {
+            let present = discover_deck_hidraw().is_some();
+            DECK_HW_CACHE.store(if present { 2 } else { 1 }, Ordering::Release);
+            present
+        }
+    }
 }
 
 fn send_feature_65(fd: libc::c_int, packet: &[u8; 65]) -> Result<(), i32> {
@@ -264,12 +276,15 @@ pub(crate) fn scan(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>) {
             .iter()
             .any(|h| h.alive.load(Ordering::Acquire) && h.path.starts_with(HIDRAW_PATH_PREFIX))
         {
+            DECK_HW_CACHE.store(2, Ordering::Release);
             return;
         }
     }
     let Some(dev_path) = discover_deck_hidraw() else {
+        DECK_HW_CACHE.store(1, Ordering::Release);
         return;
     };
+    DECK_HW_CACHE.store(2, Ordering::Release);
     let hid_path = format!("{HIDRAW_PATH_PREFIX}{}", dev_path.display());
 
     let steam_running = is_steam_client_running();

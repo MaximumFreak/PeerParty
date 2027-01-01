@@ -306,13 +306,16 @@ impl Hid {
 static PAD_INPUT_SEQ: AtomicU64 = AtomicU64::new(0);
 static PAD_HOME_SEQ: AtomicU64 = AtomicU64::new(0);
 static INPUT_WAKE: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+static INPUT_WAKE_REGISTERED: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 pub(crate) static TEST_WAKE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Registers a callback invoked immediately whenever an event-driven HID/evdev gamepad
 /// reader publishes a meaningfully changed `State` (e.g. waking `desktop::wait`).
 pub fn set_input_wake(wake: Option<Arc<dyn Fn() + Send + Sync>>) {
+    let registered = wake.is_some();
     *INPUT_WAKE.lock() = wake;
+    INPUT_WAKE_REGISTERED.store(registered, Ordering::Release);
 }
 
 /// Monotonic counter incremented whenever any event-driven HID/evdev gamepad state changes.
@@ -359,9 +362,11 @@ pub(crate) fn publish_hid_state(state: &Mutex<State>, next: State) -> bool {
     if (prev.buttons ^ next.buttons) & (HOME | QUICK_ACCESS) != 0 {
         PAD_HOME_SEQ.fetch_add(1, Ordering::AcqRel);
     }
-    let cb = INPUT_WAKE.lock().clone();
-    if let Some(wake) = cb {
-        wake();
+    if INPUT_WAKE_REGISTERED.load(Ordering::Acquire) {
+        let cb = INPUT_WAKE.lock().clone();
+        if let Some(wake) = cb {
+            wake();
+        }
     }
     true
 }
