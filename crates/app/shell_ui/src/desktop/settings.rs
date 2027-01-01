@@ -626,7 +626,7 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(46.0, 46.0), egui::Sense::hover());
-                super::brand_mark(ui.painter(), r);
+                peerparty_ui_kit::shared::brand_mark(ui.painter(), r);
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
                     ui.label(

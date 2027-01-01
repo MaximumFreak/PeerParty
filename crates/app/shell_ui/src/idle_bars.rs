@@ -216,7 +216,7 @@ impl<S> ShellUi<S> {
             }
             if show_pad {
                 let gp = shell_chrome::gamepad_pill(ui, state.pad_count, state.pad_mode);
-                if gp.hovered() && !state.pad_tooltip.is_empty() {
+                if !state.pad_tooltip.is_empty() {
                     gp.on_hover_text(&state.pad_tooltip);
                 }
             }

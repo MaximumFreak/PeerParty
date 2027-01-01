@@ -678,30 +678,32 @@ impl App {
                 resp
             }
         } else {
-            let label: String = match (o.uses_split_screen() && !xbox, o.players >= 2 && !xbox) {
+            let label: String = if let Some((player, left)) = waiting {
                 // The two-player start's second copy is waiting: Play starts it now.
-                _ if waiting.is_some() => {
-                    let (player, left) = waiting.unwrap_or_default();
-                    t!("game.start_now", player = player, n = left)
-                }
-                (true, _) => {
-                    let n = o.players.clamp(
-                        2,
-                        peerparty_rt::launch_types::SplitScreen::MAX_INSTANCES as u8,
-                    );
-                    if is_one_player_per_monitor(o, monitors(ui.ctx(), &self.backend).len().max(1))
-                    {
-                        t!("game.play_multi_screen", n = n)
-                    } else {
-                        t!("game.play_split", n = n)
+                t!("game.start_now", player = player, n = left)
+            } else {
+                match (o.uses_split_screen() && !xbox, o.players >= 2 && !xbox) {
+                    (true, _) => {
+                        let n = o.players.clamp(
+                            2,
+                            peerparty_rt::launch_types::SplitScreen::MAX_INSTANCES as u8,
+                        );
+                        if is_one_player_per_monitor(
+                            o,
+                            monitors(ui.ctx(), &self.backend).len().max(1),
+                        ) {
+                            t!("game.play_multi_screen", n = n)
+                        } else {
+                            t!("game.play_split", n = n)
+                        }
                     }
+                    (false, true) => t!("game.play_two").to_string(),
+                    (false, false) if o.play_as >= 2 => t!(
+                        "game.play_as",
+                        name = self.player_name(u32::from(o.play_as) - 1)
+                    ),
+                    (false, false) => t!("game.play").to_string(),
                 }
-                (false, true) => t!("game.play_two").to_string(),
-                (false, false) if o.play_as >= 2 => t!(
-                    "game.play_as",
-                    name = self.player_name(u32::from(o.play_as) - 1)
-                ),
-                (false, false) => t!("game.play").to_string(),
             };
             let resp = widgets::wide_button(ui, Some(Icon::Play), &label, Kind::Primary, 54.0);
             first_focus(&resp, &mut self.nav.focus_play);

@@ -320,14 +320,11 @@ pub fn status_pill(
     let border = theme::mix(base_border, theme::line_strong(), hot);
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(13), fill);
-    let top_hi = Rect::from_min_size(
-        rect.min + vec2(10.0, 1.0),
-        vec2((rect.width() - 20.0).max(0.0), 1.0),
-    );
-    p.rect_filled(
-        top_hi,
-        0.5,
-        Color32::from_white_alpha((14.0 + 10.0 * hot * (1.0 - 0.4 * press)) as u8),
+    fx::paint_top_hairline(
+        p,
+        rect,
+        10.0,
+        (14.0 + 10.0 * hot * (1.0 - 0.4 * press)) as u8,
     );
     p.rect_stroke(
         rect,
@@ -468,15 +465,7 @@ pub fn gamepad_pill(ui: &mut egui::Ui, count: usize, pad_active: bool) -> Respon
         theme::line()
     };
     p.rect_filled(rect, CornerRadius::same(13), fill);
-    let top_hi = Rect::from_min_size(
-        rect.min + vec2(10.0, 1.0),
-        vec2((rect.width() - 20.0).max(0.0), 1.0),
-    );
-    p.rect_filled(
-        top_hi,
-        0.5,
-        Color32::from_white_alpha(if pad_active { 24 } else { 14 }),
-    );
+    fx::paint_top_hairline(p, rect, 10.0, if pad_active { 24 } else { 14 });
     p.rect_stroke(
         rect,
         CornerRadius::same(13),
