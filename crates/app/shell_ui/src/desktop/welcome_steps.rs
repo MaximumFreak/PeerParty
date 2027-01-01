@@ -179,7 +179,7 @@ impl App {
     pub(super) fn welcome_hello(&mut self, ui: &mut egui::Ui, w: &mut Welcome) {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(54.0, 54.0), Sense::hover());
-            super::brand_mark(ui.painter(), r);
+            peerparty_ui_kit::shared::brand_mark(ui.painter(), r);
             ui.add_space(8.0);
             ui.vertical(|ui| {
                 ui.set_max_width(ui.available_width().max(0.0));

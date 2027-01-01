@@ -227,12 +227,8 @@ impl ShellUi {
                                             self.switch_tab(ShellTab::Performance, false);
                                         }
                                         if room_fits
-                                            && let (Some(code), Some(txt), Some(rw)) = (
-                                                &view.session.room_code,
-                                                room_text.as_deref(),
-                                                room_w,
-                                            )
-                                            && ui.available_width() >= rw
+                                            && let (Some(code), Some(txt)) =
+                                                (&view.session.room_code, room_text.as_deref())
                                             && shell_chrome::status_pill(
                                                 ui,
                                                 txt,

@@ -2,12 +2,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use eframe::egui::{self, Rect};
+use eframe::egui;
 
 use super::*;
 use crate::backend::{AppBackend, GameSource, ScanEvent as Found};
 use peerparty_rt::t;
-use peerparty_ui_kit::shared;
 
 pub(super) fn bat_text(s: &str) -> String {
     s.replace('%', "%%")
@@ -167,11 +166,6 @@ pub(crate) fn source_name(s: GameSource) -> &'static str {
         GameSource::Folder => t!("source.folder"),
         GameSource::Added => t!("source.added"),
     }
-}
-
-/// PeerParty's mark: delegates to the shared 3-node brand mark (`ui/shared.rs`).
-pub(crate) fn brand_mark(p: &egui::Painter, r: Rect) {
-    shared::brand_mark(p, r);
 }
 
 /// egui's file loader wants `file:///C:/...` on Windows, `file://server/share/...` for

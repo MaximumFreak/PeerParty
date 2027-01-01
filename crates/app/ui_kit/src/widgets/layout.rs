@@ -6,7 +6,7 @@ use egui::{
 use super::super::fx;
 use super::super::icons::Icon;
 use super::super::theme::{self, ACCENT, ACCENT_HI, CARD, CARD_HI, TEXT, TEXT2, TEXT3};
-use super::{focused, ring};
+use super::ring;
 
 /// A card: a raised surface holding a group of settings or a section.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -244,7 +244,7 @@ pub fn chip(ui: &mut Ui, label: &str, count: Option<usize>, selected: bool) -> R
     let hot = theme::anim(
         ui.ctx(),
         resp.id.with("hot"),
-        enabled && (resp.hovered() || focused(&resp)),
+        enabled && (resp.hovered() || super::is_focused(&resp)),
     );
     let press = theme::anim(
         ui.ctx(),
