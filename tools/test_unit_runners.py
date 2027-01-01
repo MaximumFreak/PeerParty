@@ -244,10 +244,66 @@ class UnitRunnersTests(unittest.TestCase):
         )
 
     def test_unit_sh_missing_package_or_exclude_value_fails_fast(self) -> None:
-        for flag in ("-p", "--package", "--exclude"):
+        for flag in ("-p", "--package", "--exclude", "--test-threads"):
             rc, calls = self._run_unit_sh([flag])
             self.assertEqual(rc, 2, f"expected exit 2 for dangling {flag}")
             self.assertEqual(calls, [], f"cargo should not run for dangling {flag}")
+
+    def test_unit_sh_cargo_test_fallback_caps_core_threads(self) -> None:
+        # Single peerparty_core package fallback caps at --test-threads 6.
+        rc, calls = self._run_unit_sh(["--no-nextest", "-p", "peerparty_core"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            calls,
+            ["test --locked -p peerparty_core -- --test-threads 6"],
+        )
+
+        # Multiple packages split peerparty_core with 6 threads and run others normally.
+        rc_split, calls_split = self._run_unit_sh(
+            ["--no-nextest", "-p", "peerparty_core", "-p", "peerparty_base"]
+        )
+        self.assertEqual(rc_split, 0)
+        self.assertEqual(
+            calls_split,
+            [
+                "test --locked -p peerparty_core -- --test-threads 6",
+                "test --locked -p peerparty_base",
+            ],
+        )
+
+        # Workspace splits peerparty_core with 6 threads and excludes it from the second pass.
+        rc_ws, calls_ws = self._run_unit_sh(["--no-nextest", "--workspace"], with_nextest=False)
+        self.assertEqual(rc_ws, 0)
+        self.assertEqual(
+            calls_ws,
+            [
+                "test --locked -p peerparty_core -- --test-threads 6",
+                "test --locked --workspace --exclude peerparty_core",
+            ],
+        )
+
+        # Explicit --test-threads overrides the default cap and avoids splitting.
+        rc_ovr, calls_ovr = self._run_unit_sh(
+            ["--no-nextest", "-p", "peerparty_core", "-p", "peerparty_base", "--test-threads", "3"]
+        )
+        self.assertEqual(rc_ovr, 0)
+        self.assertEqual(
+            calls_ovr,
+            ["test --locked -p peerparty_core -p peerparty_base -- --test-threads 3"],
+        )
+
+    @unittest.skipUnless(shutil.which("pwsh"), "pwsh not installed")
+    def test_unit_ps1_pwsh_dangling_test_threads_exits_two(self) -> None:
+        pwsh = shutil.which("pwsh")
+        assert pwsh is not None
+        proc = subprocess.run(
+            [pwsh, "-NoProfile", "-File", str(UNIT_PS1), "--test-threads"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("requires a thread count", proc.stderr)
 
     def test_unit_sh_test_threads_nextest_passes_directly(self) -> None:
         rc, calls = self._run_unit_sh(["-p", "peerparty_core", "--test-threads", "4"])
@@ -355,8 +411,8 @@ class UnitRunnersTests(unittest.TestCase):
         self.assertNotIn("$restArgs.Add", tt_eq_branch)
         self.assertNotIn("$cargoPassthroughArgs.Add", tt_eq_branch)
         self.assertIn("@coreThreadArgs @testThreadsArgs --locked -p peerparty_core @restArgs", text)
-        self.assertIn("if ($testThreadsArgs.Count -gt 0)", text)
-        self.assertIn("$cargoTestArgs.Add('--')", text)
+        self.assertIn("if ($effectiveThreadArgs.Count -gt 0)", text)
+        self.assertIn("$out.Add('--')", text)
 
 
 if __name__ == "__main__":

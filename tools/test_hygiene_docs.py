@@ -732,6 +732,56 @@ class HygieneDocsTests(unittest.TestCase):
             self.assertTrue(any("--public-flag" in e for e in errs), errs)
             self.assertFalse(any("--hidden-flag" in e for e in errs), errs)
 
+    def test_check_cli_doc_parity_checks_apply_set_keys_and_mode_values(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "docs" / "usage").mkdir(parents=True)
+            child_env_rs = root / "crates" / "app" / "app" / "src" / "launch" / "child_env.rs"
+            child_env_rs.parent.mkdir(parents=True)
+            child_env_rs.write_text(
+                "pub fn apply_set(p: &mut Prefs, k: &str, v: &str) -> Result<(), String> {\n"
+                "    match k {\n"
+                '        "name" => p.name = v.to_string(),\n'
+                '        "auto_accept" | "invites" => p.auto_accept = true,\n'
+                "        _ => {\n"
+                '            if let Some(sdk) = k.strip_prefix("mode.") {\n'
+                '                let _ = (sdk, "lan, official, online, or auto");\n'
+                "            }\n"
+                "        }\n"
+                "    }\n"
+                "    Ok(())\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            cli_md = root / "docs" / "usage" / "cli.md"
+            cli_md.write_text(
+                "| `--set` key | Values & effect |\n"
+                "|---|---|\n"
+                "| `name` | Player name |\n"
+                "| `auto_accept`, `invites` | `on\\|off` |\n"
+                "| `mode.<service>` | `lan\\|official\\|online\\|auto` |\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_cli_doc_parity(root), [])
+
+            cli_md.write_text(
+                "| `--set` key | Values & effect |\n"
+                "|---|---|\n"
+                "| `name` | Player name |\n"
+                "| `mode.<service>` | `lan\\|official\\|auto` |\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_cli_doc_parity(root)
+            self.assertEqual(len(errs), 2, errs)
+            self.assertTrue(
+                any("auto_accept" in e and "invites" in e for e in errs),
+                errs,
+            )
+            self.assertTrue(
+                any("mode.<service>" in e and "online" in e for e in errs),
+                errs,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

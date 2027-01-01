@@ -2,7 +2,12 @@
 
 ## Automated
 
-`tests\run_all.ps1` runs everything that doesn't need a person at the keyboard:
+`tests\run_all.ps1` (Windows-only) runs everything that doesn't need a person at the keyboard.
+On Linux, the equivalent automated sequence is:
+`tests/unit.sh`,
+`PEERPARTY_HOOKS=none cargo test --doc --locked $(python3 tools/workspace_graph.py linux-doc-crates --cargo-args)` (or `python3 tools/verify.py --linux`),
+`PEERPARTY_HOOKS=none cargo build --release --locked -p peerparty && cargo build --release --locked -p peerparty_vk_layer`,
+and `python3 tests/linux_runtime_probe.py --peerparty target/release/peerparty --vk-layer target/release/libpeerparty_vk_layer.so`:
 
 - `cargo test --workspace`: unit and loopback tests (hook, core, app), through
   `cargo nextest run --profile ci` when cargo-nextest is installed (see below). Some use the PC's own

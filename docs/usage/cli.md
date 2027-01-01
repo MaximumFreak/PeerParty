@@ -41,7 +41,7 @@ in the environment wins over both.
 | `voice` | `on\|off` — enable voice chat microphone/speakers (`PEERPARTY_VOICE`). |
 | `steam_saves` | `on\|off` — seed SteamID-keyed saves from existing saves (`PEERPARTY_STEAM_SAVES`). |
 | `draw` | `window\|ingame` — where to draw the overlay. |
-| `mode.<service>` | `lan\|official\|auto` — per-service mode (`PEERPARTY_MODE_<SERVICE>`). |
+| `mode.<service>` | `lan\|official\|online\|auto` (`online` is an alias for `official`) — per-service mode (`PEERPARTY_MODE_<SERVICE>`). |
 | `network` | `peerparty\|official` — use PeerParty Network or Official Servers (`PEERPARTY_NETWORK`). |
 | `room` | `CODE` (empty: off) — room code for internet play. |
 | `relay` | `HOST:PORT` — zero-knowledge UDP relay server address. |
@@ -52,6 +52,11 @@ in the environment wins over both.
 | `language` | Locale code such as `de` (empty: system default). |
 | `solo_compositor` | `on\|off` — [borderless window](splitscreen.md#borderless-window-for-a-game-played-alone) for solo play. |
 | `screen.<method>` | `on\|off` — toggle a split-screen fitting method (see `PEERPARTY_SCREEN_OFF` below). |
+
+Boolean `--set` keys accept `1`/`0`, `on`/`off`, `true`/`false`, and `yes`/`no` (case-insensitive).
+Keys handled by `apply_set` (`auto_accept`, `invites`, `overlay`, `voice`, `steam_saves`, `toasts`,
+`public`, `public_voice`, `internet`, and `effects`) also accept `auto` (treated as `on`);
+`solo_compositor` and `screen.<method>` accept only `on`/`off` forms (no `auto`).
 
 - Every game started through PeerParty plays on PeerParty's own multiplayer layers
   (EOS; Steam lobbies, P2P, friends and invites; PlayFab Party, Lobby & Matchmaking, and

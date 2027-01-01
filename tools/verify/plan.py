@@ -311,44 +311,52 @@ def _append_test_steps(
 ) -> None:
     if not pkgs:
         return
-    if has_nextest and "peerparty_core" in pkgs:
-        # Cap nextest concurrency for peerparty_core only to avoid port/timing contention
+    if "peerparty_core" in pkgs:
+        # Cap concurrency for peerparty_core only to avoid port/timing contention
         # in loopback and socket tests while letting other packages run at full parallelism.
         other_pkgs = [p for p in pkgs if p != "peerparty_core"]
-        steps.append(
-            Step(
-                "tests-core",
-                (
-                    "cargo",
-                    "nextest",
-                    "run",
-                    "--profile",
-                    "ci",
-                    "--test-threads",
-                    "6",
-                    "--locked",
-                    "-p",
-                    "peerparty_core",
-                ),
-                env,
+        if has_nextest:
+            core_cmd: tuple[str, ...] = (
+                "cargo",
+                "nextest",
+                "run",
+                "--profile",
+                "ci",
+                "--test-threads",
+                "6",
+                "--locked",
+                "-p",
+                "peerparty_core",
             )
-        )
+            other_cmd: tuple[str, ...] = (
+                "cargo",
+                "nextest",
+                "run",
+                "--profile",
+                "ci",
+                "--locked",
+                *_pkg_args(other_pkgs),
+            )
+        else:
+            core_cmd = (
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "peerparty_core",
+                "--",
+                "--test-threads",
+                "6",
+            )
+            other_cmd = (
+                "cargo",
+                "test",
+                "--locked",
+                *_pkg_args(other_pkgs),
+            )
+        steps.append(Step("tests-core", core_cmd, env))
         if other_pkgs:
-            steps.append(
-                Step(
-                    "tests",
-                    (
-                        "cargo",
-                        "nextest",
-                        "run",
-                        "--profile",
-                        "ci",
-                        "--locked",
-                        *_pkg_args(other_pkgs),
-                    ),
-                    env,
-                )
-            )
+            steps.append(Step("tests", other_cmd, env))
         return
     runner = (
         ("cargo", "nextest", "run", "--profile", "ci", "--locked")

@@ -280,24 +280,32 @@ def _has_error_diagnostic(stdout: str) -> bool:
     )
 
 
-def _format_test_rerun_suggestion(tool: str, test_name: str, binary: str = "") -> str:
+def _format_test_rerun_suggestion(
+    tool: str,
+    test_name: str,
+    binary: str = "",
+    *,
+    is_windows: bool | None = None,
+) -> str:
     """Format a copy-pasteable rerun command matching CI/wrapper defaults."""
     pkg = binary.split("::", 1)[0].strip() if binary else ""
+    win = (os.name == "nt") if is_windows is None else is_windows
+    env_prefix = ["$env:PEERPARTY_HOOKS='none';"] if win else ["PEERPARTY_HOOKS=none"]
     if tool == "nextest":
-        parts = ["PEERPARTY_HOOKS=none", "cargo", "nextest", "run", "--profile", "ci", "--locked"]
+        parts = [*env_prefix, "cargo", "nextest", "run", "--profile", "ci", "--locked"]
         if pkg:
             parts.extend(["-p", pkg])
         if pkg == "peerparty_core":
             parts.extend(["--test-threads", "6"])
-        parts.append(test_name)
+        parts.extend(["-E", f"'test(={test_name})'"])
         return f"Re-run: {' '.join(parts)}"
-    parts = ["PEERPARTY_HOOKS=none", "cargo", "test", "--locked"]
+    parts = [*env_prefix, "cargo", "test", "--locked"]
     if pkg:
         parts.extend(["-p", pkg])
     parts.append("--")
     if pkg == "peerparty_core":
         parts.extend(["--test-threads", "6"])
-    parts.append(test_name)
+    parts.extend(["--exact", test_name])
     return f"Re-run: {' '.join(parts)}"
 
 

@@ -865,28 +865,53 @@ _KNOWN_FLAGS_BLOCK_RE = re.compile(
     re.S | re.M,
 )
 _KNOWN_FLAG_ENTRY_RE = re.compile(r'\(\s*"(-+[^"]+)"\s*,\s*(true|false)\s*\)')
+_APPLY_SET_FN_RE = re.compile(
+    r"pub\s+fn\s+apply_set\s*\([^)]*\)\s*->\s*Result<\(\),\s*String>\s*\{(.*?)^\}",
+    re.S | re.M,
+)
+_APPLY_SET_ARM_RE = re.compile(r'^ {8}((?:"[a-z0-9_]+"(?:\s*\|\s*"[a-z0-9_]+")*))\s*=>', re.M)
+_APPLY_SET_KEY_RE = re.compile(r'"([a-z0-9_]+)"')
+_SET_TABLE_KEY_RE = re.compile(r"`([a-z0-9_]+(?:\.<[^>]+>)?)`")
+
+
+def _extract_set_table_keys(doc_text: str) -> tuple[set[str], dict[str, str]]:
+    """Extract documented `--set` table keys and row texts from `docs/usage/cli.md`."""
+    lines = doc_text.splitlines()
+    hdr = "| `--set` key |"
+    start = next((i + 1 for i, ln in enumerate(lines) if ln.strip().startswith(hdr)), None)
+    if start is None:
+        return set(), {}
+    keys: set[str] = set()
+    rows: dict[str, str] = {}
+    for line in lines[start:]:
+        s = line.strip()
+        if not s.startswith("|"):
+            break
+        if s.startswith(("|---", "| ---")):
+            continue
+        cells = [c.strip() for c in re.split(r"(?<!\\)\|", s.strip("|"))]
+        for key in _SET_TABLE_KEY_RE.findall(cells[0]):
+            keys.add(key)
+            rows[key] = cells[1] if len(cells) > 1 else ""
+    return keys, rows
 
 
 def _extract_bullet_section(doc_text: str, prefix: str) -> str:
     """Return the full text of the Markdown bullet item starting with `prefix`."""
     lines = doc_text.splitlines()
-    start: int | None = None
-    for idx, line in enumerate(lines):
-        if line.startswith(prefix):
-            start = idx
-            break
+    start = next((i for i, ln in enumerate(lines) if ln.startswith(prefix)), None)
     if start is None:
         return ""
     collected = [lines[start]]
     for line in lines[start + 1 :]:
-        if line.startswith("- ") or line.startswith("#") or line.startswith("```"):
+        if line.startswith(("- ", "#", "```")):
             break
         collected.append(line)
     return "\n".join(collected)
 
 
 def check_cli_doc_parity(root: pathlib.Path) -> list[str]:
-    """Verify `docs/usage/cli.md` covers `env.rs` `PEERPARTY_MODE_*`, `catalog.rs::LAYERS`, and `cli.rs::KNOWN_FLAGS`."""
+    """Verify `docs/usage/cli.md` covers `env.rs` `PEERPARTY_MODE_*`, `catalog.rs::LAYERS`, `cli.rs::KNOWN_FLAGS`, and `child_env.rs::apply_set`."""
     cli_doc = root / "docs" / "usage" / "cli.md"
     if not cli_doc.is_file():
         return []
@@ -936,5 +961,36 @@ def check_cli_doc_parity(root: pathlib.Path) -> list[str]:
                     "docs/usage/cli.md: missing CLI flags vs cli.rs::KNOWN_FLAGS: "
                     + ", ".join(sorted(missing_flags))
                 )
+
+    child_env_rs = root / "crates" / "app" / "app" / "src" / "launch" / "child_env.rs"
+    if child_env_rs.is_file():
+        child_text = child_env_rs.read_text(encoding="utf-8")
+        am = _APPLY_SET_FN_RE.search(child_text)
+        if am:
+            body = am.group(1)
+            code_set_keys: set[str] = set()
+            for arm in _APPLY_SET_ARM_RE.findall(body):
+                code_set_keys.update(_APPLY_SET_KEY_RE.findall(arm))
+            doc_set_keys, doc_set_rows = _extract_set_table_keys(doc_text)
+            missing_set_keys = sorted(k for k in code_set_keys if k not in doc_set_keys)
+            if missing_set_keys:
+                errors.append(
+                    "docs/usage/cli.md: missing --set keys vs child_env.rs::apply_set: "
+                    + ", ".join(missing_set_keys)
+                )
+            if 'strip_prefix("mode.")' in body:
+                mode_row = doc_set_rows.get("mode.<service>", "")
+                if not mode_row:
+                    errors.append(
+                        "docs/usage/cli.md: missing --set `mode.<service>` row vs child_env.rs::apply_set"
+                    )
+                else:
+                    expected_modes = [m for m in ("lan", "official", "online", "auto") if m in body]
+                    missing_mode_vals = [m for m in expected_modes if m not in mode_row]
+                    if missing_mode_vals:
+                        errors.append(
+                            "docs/usage/cli.md: --set `mode.<service>` row missing values vs "
+                            "child_env.rs::apply_set: " + ", ".join(missing_mode_vals)
+                        )
 
     return errors
