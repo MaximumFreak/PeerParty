@@ -272,8 +272,97 @@ class CheckNoticesTests(unittest.TestCase):
             res = cn._cargo_metadata_runtime_deps(pathlib.Path(tmp), timeout_s=5)
         self.assertIsNone(res)
         self.assertEqual(mock_run.call_args.kwargs.get("timeout"), 5)
+        self.assertIn("--offline", mock_run.call_args.args[0])
         self.assertIn("timed out", err_buf.getvalue())
         self.assertIn("Cargo.lock BFS", err_buf.getvalue())
+
+    def test_strict_metadata_fails_closed_on_missing_or_bad_cargo_metadata(self) -> None:
+        import contextlib
+        import io
+        import json
+        import subprocess
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write_repo(
+                root,
+                lock_toml='[[package]]\nname = "alpha"\nversion = "1.0.0"\n',
+                notices_md=(
+                    "## Rust crates linked into the program\n\n"
+                    "1 crates: linked builds\n\n"
+                    "- alpha 1.0.0 (MIT), https://example.com/alpha\n"
+                ),
+                root_toml='[workspace]\nmembers = ["crates/app"]\n',
+                member_toml=(
+                    '[package]\nname = "my_app"\nversion = "0.1.0"\n\n'
+                    '[dependencies]\nalpha = "1.0"\n'
+                ),
+            )
+            # Missing cargo binary fails closed in strict mode with JSON payload.
+            buf = io.StringIO()
+            with (
+                mock.patch.object(cn.shutil, "which", return_value=None),
+                contextlib.redirect_stdout(buf),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                rc = cn.main(["--root", str(root), "--json", "--strict-metadata"])
+            self.assertEqual(rc, 1)
+            payload = json.loads(buf.getvalue())
+            self.assertFalse(payload["ok"])
+            self.assertEqual(payload["resolution_mode"], "cargo-metadata-failed")
+            self.assertIn("cargo not found", payload["errors"][0])
+
+            # Non-zero exit / invalid JSON / timeout all fail closed.
+            for side_eff, expected in (
+                (subprocess.CompletedProcess(["cargo"], 101, "", "boom"), "exited 101"),
+                (subprocess.CompletedProcess(["cargo"], 0, "{not-json", ""), "invalid JSON"),
+                (subprocess.TimeoutExpired(["cargo"], 10), "timed out"),
+            ):
+                buf = io.StringIO()
+                with (
+                    mock.patch.object(cn.shutil, "which", return_value="/usr/bin/cargo"),
+                    mock.patch.object(cn.subprocess, "run", side_effect=side_eff)
+                    if isinstance(side_eff, Exception)
+                    else mock.patch.object(cn.subprocess, "run", return_value=side_eff),
+                    contextlib.redirect_stdout(buf),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    rc = cn.main(
+                        ["--root", str(root), "--json", "--strict-metadata", "--allow-network"]
+                    )
+                self.assertEqual(rc, 1)
+                payload = json.loads(buf.getvalue())
+                self.assertFalse(payload["ok"])
+                self.assertEqual(payload["resolution_mode"], "cargo-metadata-failed")
+                self.assertIn(expected, payload["errors"][0])
+
+            # --allow-network omits --offline and succeeds when cargo metadata is valid.
+            good_md = json.dumps(
+                {
+                    "packages": [{"id": "app-id", "name": "my_app"}],
+                    "resolve": {"nodes": [{"id": "app-id", "deps": []}]},
+                    "workspace_members": ["app-id"],
+                }
+            )
+            buf = io.StringIO()
+            with (
+                mock.patch.object(cn.shutil, "which", return_value="/usr/bin/cargo"),
+                mock.patch.object(
+                    cn.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess(["cargo"], 0, good_md, ""),
+                ) as mock_run,
+                contextlib.redirect_stdout(buf),
+            ):
+                rc = cn.main(
+                    ["--root", str(root), "--json", "--strict-metadata", "--allow-network"]
+                )
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["resolution_mode"], "cargo-metadata")
+            self.assertNotIn("--offline", mock_run.call_args.args[0])
 
     def test_detects_missing_dep_under_negated_macos_cfg(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

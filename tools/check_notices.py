@@ -396,18 +396,26 @@ def _cargo_metadata_runtime_deps(
     root: pathlib.Path,
     *,
     timeout_s: float = _CARGO_METADATA_TIMEOUT_SECONDS,
+    allow_network: bool = False,
+    error_out: list[str] | None = None,
 ) -> dict[str, list[str]] | None:
     """Resolve shipped transitive normal/runtime dependencies via `cargo metadata`.
 
     Returns `{crate_name: chain}` using the exact target triples and normal-dep-only
     filter used when generating `THIRD-PARTY-NOTICES.md`, or `None` if `cargo` is
-    unavailable or the workspace cannot be resolved offline (e.g., synthetic fixtures).
+    unavailable or the workspace cannot be resolved (e.g., synthetic fixtures).
     """
+
+    def _fail(msg: str) -> None:
+        if error_out is not None:
+            error_out.append(msg)
+        else:
+            print(
+                f"warning: check_notices.py: {msg}; falling back to Cargo.lock BFS", file=sys.stderr
+            )
+
     if shutil.which("cargo") is None:
-        print(
-            "warning: check_notices.py: cargo not found; falling back to Cargo.lock BFS",
-            file=sys.stderr,
-        )
+        _fail("cargo not found")
         return None
 
     reachable: dict[str, list[str]] = {}
@@ -418,10 +426,10 @@ def _cargo_metadata_runtime_deps(
             "--format-version",
             "1",
             "--locked",
-            "--offline",
-            "--filter-platform",
-            target,
         ]
+        if not allow_network:
+            cmd.append("--offline")
+        cmd.extend(["--filter-platform", target])
         try:
             proc = subprocess.run(
                 cmd,
@@ -432,45 +440,25 @@ def _cargo_metadata_runtime_deps(
                 timeout=timeout_s,
             )
         except subprocess.TimeoutExpired:
-            print(
-                f"warning: check_notices.py: cargo metadata timed out after {timeout_s:g}s "
-                f"for {target}; falling back to Cargo.lock BFS",
-                file=sys.stderr,
-            )
+            _fail(f"cargo metadata timed out after {timeout_s:g}s for {target}")
             return None
         except OSError as exc:
-            print(
-                f"warning: check_notices.py: cargo metadata failed to execute for {target} "
-                f"({exc}); falling back to Cargo.lock BFS",
-                file=sys.stderr,
-            )
+            _fail(f"cargo metadata failed to execute for {target} ({exc})")
             return None
         if proc.returncode != 0:
-            print(
-                f"warning: check_notices.py: cargo metadata exited {proc.returncode} "
-                f"for {target}; falling back to Cargo.lock BFS",
-                file=sys.stderr,
-            )
+            _fail(f"cargo metadata exited {proc.returncode} for {target}")
             return None
         try:
             md = json.loads(proc.stdout)
         except json.JSONDecodeError:
-            print(
-                f"warning: check_notices.py: cargo metadata returned invalid JSON "
-                f"for {target}; falling back to Cargo.lock BFS",
-                file=sys.stderr,
-            )
+            _fail(f"cargo metadata returned invalid JSON for {target}")
             return None
 
         pkgs = {p["id"]: p["name"] for p in md.get("packages", []) if "id" in p and "name" in p}
         nodes = {n["id"]: n for n in md.get("resolve", {}).get("nodes", []) if "id" in n}
         members = set(md.get("workspace_members", []))
         if not members:
-            print(
-                f"warning: check_notices.py: cargo metadata returned no workspace members "
-                f"for {target}; falling back to Cargo.lock BFS",
-                file=sys.stderr,
-            )
+            _fail(f"cargo metadata returned no workspace members for {target}")
             return None
 
         queue: list[tuple[str, list[str]]] = [
@@ -504,6 +492,9 @@ def _cargo_metadata_runtime_deps(
 
 def _check_notices_details(
     root: pathlib.Path = ROOT_DEFAULT,
+    *,
+    strict_metadata: bool = False,
+    allow_network: bool = False,
 ) -> tuple[int, list[str], str]:
     """Return `(entry_count, errors, resolution_mode)` while reading notices once."""
     lock_path = root / "Cargo.lock"
@@ -555,11 +546,24 @@ def _check_notices_details(
                 )
         # Prefer exact target- and dep-kind-filtered resolution via `cargo metadata`
         # (matching how THIRD-PARTY-NOTICES.md is generated) so build-only and
-        # non-shipped-target crates do not produce false positives. Fall back to
-        # Cargo.lock BFS for synthetic fixtures where `cargo` cannot resolve offline.
-        reachable = _cargo_metadata_runtime_deps(root)
+        # non-shipped-target crates do not produce false positives. When
+        # `strict_metadata` is set, fail closed instead of falling back to Cargo.lock BFS.
+        md_errors: list[str] | None = [] if strict_metadata else None
+        if strict_metadata or allow_network:
+            reachable = _cargo_metadata_runtime_deps(
+                root,
+                allow_network=allow_network,
+                error_out=md_errors,
+            )
+        else:
+            reachable = _cargo_metadata_runtime_deps(root)
         if reachable is not None:
             resolution_mode = "cargo-metadata"
+        elif strict_metadata:
+            resolution_mode = "cargo-metadata-failed"
+            detail = "; ".join(md_errors) if md_errors else "unknown cargo metadata error"
+            errors.append(f"check_notices.py: --strict-metadata failed: {detail}")
+            return len(entries), errors, resolution_mode
         else:
             root_cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
             ws_names: set[str] = set()
@@ -594,9 +598,18 @@ def _check_notices_with_count(root: pathlib.Path = ROOT_DEFAULT) -> tuple[int, l
     return count, errors
 
 
-def check_notices(root: pathlib.Path = ROOT_DEFAULT) -> list[str]:
+def check_notices(
+    root: pathlib.Path = ROOT_DEFAULT,
+    *,
+    strict_metadata: bool = False,
+    allow_network: bool = False,
+) -> list[str]:
     """Return a list of violation strings (empty when THIRD-PARTY-NOTICES.md is fresh)."""
-    return _check_notices_details(root)[1]
+    return _check_notices_details(
+        root,
+        strict_metadata=strict_metadata,
+        allow_network=allow_network,
+    )[1]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -613,8 +626,22 @@ def main(argv: list[str] | None = None) -> int:
         dest="as_json",
         help="Emit structured {ok, count, resolution_mode, errors} JSON output to stdout",
     )
+    parser.add_argument(
+        "--strict-metadata",
+        action="store_true",
+        help="Fail closed if `cargo metadata` cannot resolve runtime dependencies instead of falling back to Cargo.lock BFS",
+    )
+    parser.add_argument(
+        "--allow-network",
+        action="store_true",
+        help="Allow `cargo metadata` to fetch sparse-index metadata instead of passing --offline",
+    )
     args = parser.parse_args(argv)
-    count, errors, resolution_mode = _check_notices_details(args.root.resolve())
+    count, errors, resolution_mode = _check_notices_details(
+        args.root.resolve(),
+        strict_metadata=args.strict_metadata,
+        allow_network=args.allow_network,
+    )
     if args.as_json:
         print(
             json.dumps(

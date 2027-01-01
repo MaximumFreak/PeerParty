@@ -55,6 +55,8 @@ runs:
           echo "::error::Missing 32-bit multilib toolchain (gcc-multilib). Bake gcc-multilib into the pinned CI image (.github/ci/Dockerfile.linux) instead of installing it at runtime." >&2
           exit 1
         fi
+        # Full RELRO is also configured in .cargo/config.toml for local builds;
+        # repeat it here because setting RUSTFLAGS overrides target.*.rustflags.
         export RUSTFLAGS="-C link-arg=-fuse-ld=lld -C link-arg=-Wl,-z,relro,-z,now"
         if [ "$STRICT_WARNINGS" = "true" ]; then
           cargo rustc --profile "$APP_PROFILE" --locked -p peerparty --bin peerparty -- -D warnings
