@@ -61,6 +61,7 @@ impl Opus {
     }
 
     /// A frame as an OPUS message, when Opus takes it.
+    #[cfg(test)]
     pub(super) fn encode(&mut self, f: &Frame) -> Option<Vec<u8>> {
         self.encode_slice(f).map(<[u8]>::to_vec)
     }
