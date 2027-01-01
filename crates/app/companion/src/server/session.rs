@@ -81,8 +81,10 @@ struct SessionLoopState {
     cur_h: u32,
     cur_hz: u32,
     last_preset: QualityPreset,
+    last_shared_rev: u64,
     last_source_rev: u64,
     cached_source: Option<CompanionSource>,
+    tap_misses: u32,
     seq: u32,
     start_epoch: Instant,
     last_status_push: Instant,
@@ -212,6 +214,7 @@ pub(super) fn run_ws_session(
     let SessionCtx {
         stop,
         shared,
+        shared_rev,
         input,
         active_session,
         source_ack,
@@ -232,6 +235,7 @@ pub(super) fn run_ws_session(
     let (my_gen, old_sock) = {
         let mut g = shared.lock();
         g.disconnect_gen = g.disconnect_gen.wrapping_add(1);
+        shared_rev.fetch_add(1, Ordering::Release);
         (g.disconnect_gen, g.active_sock.take())
     };
     if let Some(s) = old_sock {
@@ -320,8 +324,10 @@ pub(super) fn run_ws_session(
         cur_h,
         cur_hz,
         last_preset: preset,
+        last_shared_rev: u64::MAX,
         last_source_rev: u64::MAX,
         cached_source: None,
+        tap_misses: 0,
         seq: 1,
         start_epoch,
         last_status_push: Instant::now(),
@@ -339,12 +345,14 @@ pub(super) fn run_ws_session(
 
     let rx_closed = Arc::new(AtomicBool::new(false));
     let mailbox = Arc::new(Mutex::new(ReaderMailbox::default()));
+    let mailbox_dirty = Arc::new(AtomicBool::new(false));
     let Some(rx_thread) = spawn_reader_thread(
         io::BufReader::new(io::Cursor::new(leftover).chain(reader)),
         Arc::clone(&stop),
         Arc::clone(&rx_closed),
         Arc::clone(&input),
         Arc::clone(&mailbox),
+        Arc::clone(&mailbox_dirty),
         Arc::clone(&session_wake),
         start_epoch,
     ) else {
@@ -356,10 +364,17 @@ pub(super) fn run_ws_session(
 
     while !stop.load(Ordering::Acquire) && !rx_closed.load(Ordering::Acquire) {
         let wake_seq = session_wake.snapshot();
-        if !sync_host_changes(&mut writer, &shared, &source_ack, &source_ack_cv, &mut st) {
+        if !sync_host_changes(
+            &mut writer,
+            &shared,
+            &shared_rev,
+            &source_ack,
+            &source_ack_cv,
+            &mut st,
+        ) {
             break;
         }
-        if !drain_mailbox(&mut writer, &shared, &mailbox, &mut st) {
+        if !drain_mailbox(&mut writer, &shared, &mailbox, &mailbox_dirty, &mut st) {
             break;
         }
         if let Some(rumble) = input.take_rumble() {
@@ -390,7 +405,14 @@ pub(super) fn run_ws_session(
         let wait_dur = if st.cached_source.is_some() {
             let frame_wait = st.abr.next_frame_wait(now);
             let target = if frame_wait.is_zero() {
-                active_source_poll_interval(st.cur_hz)
+                let base = active_source_poll_interval(st.cur_hz);
+                if st.tap_misses >= 8 {
+                    base.max(Duration::from_millis(12))
+                } else if st.tap_misses >= 4 {
+                    base.max(Duration::from_millis(8))
+                } else {
+                    base
+                }
             } else {
                 frame_wait
             };
@@ -399,6 +421,9 @@ pub(super) fn run_ws_session(
             status_rem
         };
         session_wake.wait_since(wake_seq, wait_dur);
+        if st.tap_misses > 0 && session_wake.snapshot() != wake_seq {
+            st.tap_misses = 0;
+        }
     }
 
     // Release active ring flags, join the reader, and unconditionally clear stale remote
@@ -426,41 +451,58 @@ fn send_server_state(writer: &mut MaybeTlsWriter, st: &SessionLoopState) -> bool
     ws::write_frame(writer, ws::OP_BINARY, &msg).is_ok()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_reader_thread<R: Read + Send + 'static>(
     mut reader: R,
     stop: Arc<AtomicBool>,
     rx_closed: Arc<AtomicBool>,
     input: Arc<CompanionInputState>,
     mailbox: Arc<Mutex<ReaderMailbox>>,
+    mailbox_dirty: Arc<AtomicBool>,
     session_wake: Arc<SessionWake>,
     start_epoch: Instant,
 ) -> Option<thread::JoinHandle<()>> {
     thread::Builder::new()
         .name("peerparty-companion-rx".into())
         .spawn(move || {
+            let mut rx_buf = Vec::with_capacity(MAX_CLIENT_MSG_BYTES.min(256));
             while !stop.load(Ordering::Acquire) {
-                let res = ws::read_frame_with_ping(&mut reader, MAX_CLIENT_MSG_BYTES, |ping| {
-                    let mut mb = mailbox.lock();
-                    if mb.ws_pongs.len() < 8 {
-                        mb.ws_pongs.push(ping.to_vec());
-                        drop(mb);
-                        session_wake.notify();
-                    }
-                });
+                let res = ws::read_frame_with_ping_into(
+                    &mut reader,
+                    MAX_CLIENT_MSG_BYTES,
+                    &mut rx_buf,
+                    |ping| {
+                        let mut mb = mailbox.lock();
+                        if mb.ws_pongs.len() < 8 {
+                            mb.ws_pongs.push(ping.to_vec());
+                            mailbox_dirty.store(true, Ordering::Release);
+                            drop(mb);
+                            session_wake.notify();
+                        }
+                    },
+                );
                 match res {
-                    Ok(Some(frame)) => match frame.opcode {
+                    Ok(Some(opcode)) => match opcode {
                         ws::OP_CLOSE => break,
                         ws::OP_PING => {
                             let mut mb = mailbox.lock();
                             if mb.ws_pongs.len() < 8 {
-                                mb.ws_pongs.push(frame.payload);
+                                mb.ws_pongs.push(rx_buf.clone());
+                                mailbox_dirty.store(true, Ordering::Release);
                                 drop(mb);
                                 session_wake.notify();
                             }
                         }
                         ws::OP_BINARY => {
-                            if let Some(msg) = decode_client_msg(&frame.payload) {
-                                dispatch_rx_msg(msg, &input, &mailbox, &session_wake, start_epoch);
+                            if let Some(msg) = decode_client_msg(&rx_buf) {
+                                dispatch_rx_msg(
+                                    msg,
+                                    &input,
+                                    &mailbox,
+                                    &mailbox_dirty,
+                                    &session_wake,
+                                    start_epoch,
+                                );
                             }
                         }
                         _ => {}
@@ -479,6 +521,7 @@ fn dispatch_rx_msg(
     msg: ClientMsg,
     input: &Arc<CompanionInputState>,
     mailbox: &Arc<Mutex<ReaderMailbox>>,
+    mailbox_dirty: &AtomicBool,
     session_wake: &SessionWake,
     start_epoch: Instant,
 ) {
@@ -529,6 +572,7 @@ fn dispatch_rx_msg(
             let mut mb = mailbox.lock();
             if mb.pongs.len() < 8 {
                 mb.pongs.push((client_send_us, recv_us));
+                mailbox_dirty.store(true, Ordering::Release);
                 drop(mb);
                 session_wake.notify();
             }
@@ -555,18 +599,23 @@ fn dispatch_rx_msg(
                     decode_queue,
                     rx_kbps,
                 });
+                mailbox_dirty.store(true, Ordering::Release);
                 drop(mb);
                 session_wake.notify();
             }
         }
         ClientMsg::Pli { .. } => {
-            mailbox.lock().pli_requested = true;
+            let mut mb = mailbox.lock();
+            mb.pli_requested = true;
+            mailbox_dirty.store(true, Ordering::Release);
+            drop(mb);
             session_wake.notify();
         }
         ClientMsg::Resize(r) => {
             let mut mb = mailbox.lock();
             if mb.resizes.len() < 8 {
                 mb.resizes.push(r);
+                mailbox_dirty.store(true, Ordering::Release);
                 drop(mb);
                 session_wake.notify();
             }
@@ -578,10 +627,16 @@ fn dispatch_rx_msg(
 fn sync_host_changes(
     writer: &mut MaybeTlsWriter,
     shared: &Arc<Mutex<SharedState>>,
+    shared_rev: &AtomicU64,
     source_ack: &AtomicU64,
     source_ack_cv: &Condvar,
     st: &mut SessionLoopState,
 ) -> bool {
+    let rev_now = shared_rev.load(Ordering::Acquire);
+    if rev_now == st.last_shared_rev {
+        return true;
+    }
+    st.last_shared_rev = rev_now;
     let state_changed = {
         let g = shared.lock();
         if g.disconnect_gen != st.my_gen {
@@ -591,6 +646,7 @@ fn sync_host_changes(
             st.last_source_rev = g.source_rev;
             st.tap.release_active_ring();
             st.cached_source = g.source.clone();
+            st.tap_misses = 0;
             st.tap.reset();
             st.abr.request_keyframe();
             source_ack.store(st.last_source_rev, Ordering::Release);
@@ -615,10 +671,15 @@ fn drain_mailbox(
     writer: &mut MaybeTlsWriter,
     shared: &Arc<Mutex<SharedState>>,
     mailbox: &Arc<Mutex<ReaderMailbox>>,
+    mailbox_dirty: &AtomicBool,
     st: &mut SessionLoopState,
 ) -> bool {
+    if !mailbox_dirty.load(Ordering::Acquire) {
+        return true;
+    }
     let drained = {
         let mut mb = mailbox.lock();
+        mailbox_dirty.store(false, Ordering::Release);
         std::mem::take(&mut *mb)
     };
     for payload in drained.ws_pongs {
@@ -711,8 +772,10 @@ fn pump_video_frame(writer: &mut MaybeTlsWriter, st: &mut SessionLoopState) -> b
         return true;
     };
     let Some(frame) = st.tap.grab_ref(src) else {
+        st.tap_misses = st.tap_misses.saturating_add(1);
         return true;
     };
+    st.tap_misses = 0;
     let (Ok(frame_w), Ok(frame_h)) = (u16::try_from(frame.width), u16::try_from(frame.height))
     else {
         return true;

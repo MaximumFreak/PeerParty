@@ -311,7 +311,7 @@ impl Pads {
                 self.wgi_snap
                     .iter()
                     .find(|w| w.id == *id)
-                    .map(|w| w.product.clone())
+                    .map(|w| w.product.to_string())
                     .unwrap_or_default(),
                 DeviceKind::Gamepad,
             ),

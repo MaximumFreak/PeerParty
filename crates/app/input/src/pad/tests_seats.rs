@@ -394,7 +394,7 @@ fn more_than_four_xbox_controllers_route_via_wgi() {
         id,
         vid: 0x045E,
         pid: 0x0B12,
-        product: format!("Xbox Pad {id}"),
+        product: Arc::from(format!("Xbox Pad {id}")),
         state: State {
             buttons,
             ..Default::default()

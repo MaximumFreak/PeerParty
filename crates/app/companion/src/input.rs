@@ -97,6 +97,7 @@ struct Inner {
 /// and sampled atomically by `InputHub`.
 pub struct CompanionInputState {
     enabled: AtomicBool,
+    has_rumble: AtomicBool,
     pad_packet: AtomicU32,
     inner: Mutex<Inner>,
 }
@@ -112,6 +113,7 @@ impl CompanionInputState {
     pub fn new(enabled: bool) -> Self {
         Self {
             enabled: AtomicBool::new(enabled),
+            has_rumble: AtomicBool::new(false),
             pad_packet: AtomicU32::new(1),
             inner: Mutex::new(Inner::default()),
         }
@@ -127,13 +129,6 @@ impl CompanionInputState {
     /// so the active companion writer thread transmits it immediately without polling.
     pub fn set_rumble_wake(&self, wake: Option<WakeFn>) {
         self.inner.lock().rumble_wake = wake;
-    }
-
-    fn fire_wake(&self) {
-        let cb = self.inner.lock().wake.clone();
-        if let Some(f) = cb {
-            f();
-        }
     }
 
     /// Returns whether remote input forwarding is enabled.
@@ -157,7 +152,7 @@ impl CompanionInputState {
 
     /// Immediately clears all held buttons, sticks, keys, and mouse buttons (called on disconnect or blur).
     pub fn clear_all(&self) {
-        {
+        let cb = {
             let mut g = self.inner.lock();
             let had_pad = g.pad.connected;
             g.pad = VirtualPad::default();
@@ -171,8 +166,11 @@ impl CompanionInputState {
                 let next = self.pad_packet.load(Ordering::Relaxed).wrapping_add(1);
                 self.pad_packet.store(next, Ordering::Release);
             }
+            g.wake.clone()
+        };
+        if let Some(f) = cb {
+            f();
         }
-        self.fire_wake();
     }
 
     /// Applies a remote gamepad packet (XInput button bitmask + triggers + signed 16-bit sticks).
@@ -180,7 +178,7 @@ impl CompanionInputState {
         if !self.is_enabled() {
             return;
         }
-        {
+        let cb = {
             let mut g = self.inner.lock();
             let pkt = self.pad_packet.load(Ordering::Relaxed).wrapping_add(1);
             g.pad = VirtualPad {
@@ -201,8 +199,11 @@ impl CompanionInputState {
             // Publish `pad_packet` after writing `g.pad` under lock so `SessionHost::step()`
             // can never observe the new sequence number ahead of the new pad state.
             self.pad_packet.store(pkt, Ordering::Release);
+            g.wake.clone()
+        };
+        if let Some(f) = cb {
+            f();
         }
-        self.fire_wake();
     }
 
     /// Applies a remote mouse packet (either absolute pane pixel coords or relative deltas + buttons + wheel).
@@ -226,7 +227,7 @@ impl CompanionInputState {
         if (mouse.buttons_mask & 0x10) != 0 {
             buttons |= MOUSE_X2;
         }
-        {
+        let cb = {
             let mut g = self.inner.lock();
             g.mouse.active = true;
             g.mouse.virtual_cursor = true;
@@ -238,8 +239,11 @@ impl CompanionInputState {
             g.mouse.delta_y = g.mouse.delta_y.wrapping_add(i32::from(mouse.dy));
             g.mouse.wheel_delta = g.mouse.wheel_delta.wrapping_add(i32::from(mouse.wheel));
             g.mouse.buttons = buttons;
+            g.wake.clone()
+        };
+        if let Some(f) = cb {
+            f();
         }
-        self.fire_wake();
     }
 
     /// Applies a remote keyboard key-down or key-up event using a Win32 VK code (`0..=255`).
@@ -251,7 +255,7 @@ impl CompanionInputState {
         if vk / 32 >= KEY_WORDS {
             return;
         }
-        {
+        let cb = {
             let mut g = self.inner.lock();
             g.keyboard.active = true;
             set_key_bit(&mut g.keyboard.keys, vk, down);
@@ -274,8 +278,11 @@ impl CompanionInputState {
                     set_key_bit(&mut g.keyboard.keys, left + 1, false);
                 }
             }
+            g.wake.clone()
+        };
+        if let Some(f) = cb {
+            f();
         }
-        self.fire_wake();
     }
 
     /// Queues a controller rumble command to send to the connected companion client.
@@ -283,6 +290,7 @@ impl CompanionInputState {
         let cb = {
             let mut g = self.inner.lock();
             g.pending_rumble = Some(cmd);
+            self.has_rumble.store(true, Ordering::Release);
             g.rumble_wake.clone()
         };
         if let Some(f) = cb {
@@ -292,7 +300,12 @@ impl CompanionInputState {
 
     /// Takes any pending rumble command to transmit over the WebSocket.
     pub fn take_rumble(&self) -> Option<RumbleCommand> {
-        self.inner.lock().pending_rumble.take()
+        if !self.has_rumble.load(Ordering::Relaxed) {
+            return None;
+        }
+        let mut g = self.inner.lock();
+        self.has_rumble.store(false, Ordering::Release);
+        g.pending_rumble.take()
     }
 
     /// Returns whether a remote gamepad is actively connected.
