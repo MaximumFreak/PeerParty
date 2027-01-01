@@ -142,18 +142,18 @@ pub(super) fn load_token_from(path: &Path) -> Option<String> {
 fn has_http_status(err: &str, code: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     for prefix in ["http ", "error: "] {
-        let needle = format!("{prefix}{code}");
-        let mut start = 0;
-        while let Some(pos) = lower[start..].find(&needle) {
-            let after = start + pos + needle.len();
-            if lower[after..]
-                .bytes()
-                .next()
-                .is_none_or(|b| !b.is_ascii_digit())
+        let mut rest = lower.as_str();
+        while let Some(pos) = rest.find(prefix) {
+            let after_prefix = rest.get(pos + prefix.len()..).unwrap_or("");
+            if let Some(after_code) = after_prefix.strip_prefix(code)
+                && after_code
+                    .bytes()
+                    .next()
+                    .is_none_or(|b| !b.is_ascii_digit())
             {
                 return true;
             }
-            start = after;
+            rest = after_prefix;
         }
     }
     false
