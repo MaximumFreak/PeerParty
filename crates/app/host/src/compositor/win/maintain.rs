@@ -279,8 +279,8 @@ impl HostWindow {
             self.push_panes();
         }
         self.label_panes(instances, waiting);
-        if !self.place_dialogs(bounds, instances, fg_hwnd) {
-            self.keep_session_next(instances, fg_hwnd);
+        if !self.place_dialogs(bounds, instances, fg_hwnd, peer_front) {
+            self.keep_session_next(instances, fg_hwnd, peer_front);
         }
     }
 
@@ -293,13 +293,13 @@ impl HostWindow {
     /// copy's window went, with no mouse button, Alt or Windows key down, the session's
     /// window takes it back. A program the player switches to doesn't follow a copy's
     /// window going, so it's never taken from; nor is a copy's window in front.
-    fn keep_session_next(&mut self, instances: &[InstanceConn], fg: HWND) {
+    fn keep_session_next(&mut self, instances: &[InstanceConn], fg: HWND, peer_front: bool) {
         // Secondary WS_EX_TOOLWINDOW outputs never own taskbar focus; let Monitor 0
         // manage session foreground transitions cleanly.
         if self.is_secondary {
             return;
         }
-        if is_peer_compositor(fg as usize) {
+        if peer_front {
             self.copy_front = None;
             return;
         }
@@ -404,6 +404,7 @@ impl HostWindow {
         bounds: MonitorBounds,
         instances: &[InstanceConn],
         fg: HWND,
+        peer_front: bool,
     ) -> bool {
         let interval = if self.dialogs.is_empty() {
             Duration::from_millis(250)
@@ -468,7 +469,7 @@ impl HostWindow {
                 // Windows doesn't let another program's window be raised over the
                 // active one (the session's, once a pane is clicked): the session's
                 // window goes just under the dialog instead, still active.
-                if !above && is_peer_compositor(fg as usize) {
+                if !above && peer_front {
                     // SAFETY: `self.hwnd` is a live compositor window handle and `d` is a dialog HWND.
                     unsafe {
                         SetWindowPos(

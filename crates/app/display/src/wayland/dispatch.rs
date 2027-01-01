@@ -208,18 +208,21 @@ impl WlState {
         swapchain_scale_120(self.swap_size, self.logical_size, self.scale_120)
     }
 
-    pub(super) fn sync_cursor_visibility(&mut self) {
+    pub(super) fn sync_cursor_visibility(&mut self) -> bool {
         if self.pointer.is_none()
             || self.pointer_enter_serial.is_none()
             || self.cursor_shape_dev.is_none()
         {
-            return;
+            return false;
         }
-        let want_hidden = should_hide_x11_cursor(
-            self.shared.hide_cursor.load(Ordering::Acquire),
-            self.shared.idle_hide_cursor.load(Ordering::Acquire),
-            self.last_mouse_at.elapsed(),
-        );
+        let hide_cursor = self.shared.hide_cursor.load(Ordering::Acquire);
+        let idle_hide_cursor = self.shared.idle_hide_cursor.load(Ordering::Acquire);
+        let idle_elapsed = if needs_idle_elapsed(hide_cursor, idle_hide_cursor) {
+            self.last_mouse_at.elapsed()
+        } else {
+            std::time::Duration::ZERO
+        };
+        let want_hidden = should_hide_x11_cursor(hide_cursor, idle_hide_cursor, idle_elapsed);
         let (next_hidden, action) =
             cursor_visibility_action(want_hidden, self.cur_cursor_hidden, true, true);
         self.cur_cursor_hidden = next_hidden;
@@ -228,11 +231,19 @@ impl WlState {
         {
             if hide {
                 ptr.set_cursor(serial, None, 0, 0);
+                return true;
             } else if let Some(dev) = &self.cursor_shape_dev {
                 dev.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
+                return true;
             }
         }
+        false
     }
+}
+
+/// Returns `true` only when cursor visibility depends on mouse idle elapsed time.
+pub(super) fn needs_idle_elapsed(hide_cursor: bool, idle_hide_cursor: bool) -> bool {
+    !hide_cursor && idle_hide_cursor
 }
 
 pub(super) fn cursor_visibility_action(

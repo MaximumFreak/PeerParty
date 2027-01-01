@@ -181,6 +181,15 @@ pub(super) fn contain_window(
     true
 }
 
+/// Returns `true` when `keep_behind` needs to inspect `src` via `IsWindow`/`IsHungAppWindow`.
+pub(super) fn should_check_keep_behind(
+    src_is_null: bool,
+    fg_matches_src: bool,
+    check_zorder: bool,
+) -> bool {
+    !src_is_null && (fg_matches_src || check_zorder)
+}
+
 /// Keeps `src` strictly behind `compositor` and inside `bounds` (without fighting a
 /// game that refuses to shrink below its minimum size). Walks the Win32 Z-order via
 /// `is_above` only when `check_zorder` is true (foreground change, startup grace, or
@@ -192,8 +201,11 @@ pub(super) fn keep_behind(
     fg: HWND,
     check_zorder: bool,
 ) {
+    if !should_check_keep_behind(src.is_null(), fg == src, check_zorder) {
+        return;
+    }
     // SAFETY: `src` is checked non-null before querying `IsWindow` and `IsHungAppWindow`.
-    if src.is_null() || unsafe { IsWindow(src) } == 0 || unsafe { IsHungAppWindow(src) } != 0 {
+    if unsafe { IsWindow(src) } == 0 || unsafe { IsHungAppWindow(src) } != 0 {
         return;
     }
     if fg == src {

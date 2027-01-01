@@ -489,6 +489,9 @@ pub struct HostWindow {
     pub(super) changed_updates_scratch: Vec<(usize, PaneRect, (u32, u32))>,
     /// Last applied `ClipCursor` screen rect and timestamp to skip redundant syscalls.
     pub(super) last_clip: Option<(windows_sys::Win32::Foundation::RECT, Instant)>,
+    /// Last `(shape, shape_gen)` and `CURSOR_KEY_EPOCH` observed by `update_pointer()`.
+    pub(super) last_cursor_key: (u64, u32),
+    pub(super) last_cursor_epoch: u64,
 }
 
 impl HostWindow {

@@ -335,6 +335,8 @@ impl HostWindow {
             alive_dialogs_scratch: Vec::new(),
             changed_updates_scratch: Vec::new(),
             last_clip: None,
+            last_cursor_key: (0, 0),
+            last_cursor_epoch: u64::MAX,
         }
     }
 

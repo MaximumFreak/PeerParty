@@ -319,14 +319,16 @@ fn apply_wayland_resize(
     cur_sync: u8,
     sync_mode_changed: bool,
     pl: &mut linux_present::PresentLoop,
-) {
+) -> bool {
     ws.state.size_changed = false;
     ws.state.scale_changed = false;
+    let mut queued = false;
     if let Some(vp) = &ws.viewport {
         vp.set_destination(
             ws.state.logical_size.0 as i32,
             ws.state.logical_size.1 as i32,
         );
+        queued = true;
     }
     let (next_swap, next_phys, raw_phys, snapped, capped) = ws.state.resolve_swapchain_extent();
     if vk.swap.as_ref().is_none_or(|s| s.size != next_swap) || sync_mode_changed {
@@ -376,6 +378,7 @@ fn apply_wayland_resize(
             pl.dirty = true;
         }
     }
+    queued
 }
 
 fn update_xwayland_demotion(
@@ -546,12 +549,16 @@ pub(crate) fn run(
         if let Some(w) = &shared.wake {
             w.drain();
         }
-        if let Err(e) = ws.queue.dispatch_pending(&mut ws.state) {
-            peerparty_rt::logging::shell_note(&format!(
-                "wayland: mon {monitor} dispatch_pending failed: {e}"
-            ));
-            shared.close.store(true, Ordering::Release);
-            break;
+        let mut need_flush = false;
+        match ws.queue.dispatch_pending(&mut ws.state) {
+            Ok(dispatched) => need_flush |= dispatched > 0,
+            Err(e) => {
+                peerparty_rt::logging::shell_note(&format!(
+                    "wayland: mon {monitor} dispatch_pending failed: {e}"
+                ));
+                shared.close.store(true, Ordering::Release);
+                break;
+            }
         }
         if let Some((wx, wy)) = lock(&shared.pending_warp).take() {
             ws.state.pointer_pos_phys = (wx, wy);
@@ -563,13 +570,14 @@ pub(crate) fn run(
             ) {
                 let (lx, ly) = physical_to_logical_pos(wx, wy, ws.state.effective_scale_120());
                 warp.warp_pointer(&ws.surface, ptr, lx, ly, serial);
+                need_flush = true;
             }
         }
         if let Some(nb) = lock(&shared.pending_bounds).take() {
             apply_pending_bounds_update(shared, nb, true);
             pl.dirty = true;
         }
-        ws.state.sync_cursor_visibility();
+        need_flush |= ws.state.sync_cursor_visibility();
         let want_sync = shared.sync_interval.load(Ordering::Acquire);
         let sync_mode_changed = wayland_sync_bucket(want_sync) != wayland_sync_bucket(cur_sync);
         cur_sync = want_sync;
@@ -579,7 +587,7 @@ pub(crate) fn run(
             pl.dirty = true;
         }
         if ws.state.size_changed || ws.state.scale_changed || sync_mode_changed {
-            apply_wayland_resize(
+            need_flush |= apply_wayland_resize(
                 &mut ws,
                 shared,
                 &mut vk,
@@ -588,7 +596,9 @@ pub(crate) fn run(
                 &mut pl,
             );
         }
-        let _ = ws.conn.flush();
+        if need_flush {
+            let _ = ws.conn.flush();
+        }
 
         pl.sync_overlays(shared);
         let (poll, live_change) = pl.sync_wants_and_poll(shared, &mut vk.b);
