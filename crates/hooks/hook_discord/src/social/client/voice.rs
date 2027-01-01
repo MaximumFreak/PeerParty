@@ -203,13 +203,12 @@ pub(super) fn deliver_default_device(
     ud: *mut c_void,
 ) {
     dispatch_cb(client, "discord.social.audio", cb, free, ud, |f, ud| {
-        let dev = ScopedHandle::new(
-            AudioDeviceData::default_device(),
-            |opaque| Discord_AudioDevice { opaque },
-            |h| &mut h.opaque,
-        );
+        let dev = Discord_AudioDevice {
+            opaque: box_opaque(AudioDeviceData::default_device()),
+        };
+        // Ownership of `dev.opaque` transfers to the callback (`cdiscord.h`).
         // SAFETY: `f` is the caller-supplied C callback expecting a valid `Discord_AudioDevice*`.
-        unsafe { f(&dev.handle, ud) };
+        unsafe { f(&dev, ud) };
     });
 }
 
@@ -220,15 +219,14 @@ pub(super) fn deliver_default_devices(
     ud: *mut c_void,
 ) {
     dispatch_cb(client, "discord.social.audio", cb, free, ud, |f, ud| {
-        let mut dev = ScopedHandle::new(
-            AudioDeviceData::default_device(),
-            |opaque| Discord_AudioDevice { opaque },
-            |h| &mut h.opaque,
-        );
+        let mut dev = [Discord_AudioDevice {
+            opaque: box_opaque(AudioDeviceData::default_device()),
+        }];
         let span = Discord_AudioDeviceSpan {
-            ptr: &mut dev.handle,
+            ptr: dev.as_mut_ptr(),
             size: 1,
         };
+        // Ownership of each element's `opaque` transfers to the callback (`cdiscord.h`).
         // SAFETY: `f` is the caller-supplied C callback; `dev` lives for the duration of the call.
         unsafe { f(span, ud) };
     });
@@ -389,14 +387,15 @@ ffi_fn! {
             .map(|s| lock_social(&s, "discord.social.audio").voice_settings.clone())
             .unwrap_or_default();
         dispatch_cb(client, "discord.social.audio", cb, free, ud, move |f, ud| {
-            let mut res = ScopedResult::new(ClientResultData::ok());
-            let mut vs = ScopedHandle::new(
-                settings,
-                |opaque| Discord_VoiceSettings { opaque },
-                |h| &mut h.opaque,
-            );
+            let mut res = Discord_ClientResult {
+                opaque: box_opaque(ClientResultData::ok()),
+            };
+            let mut vs = Discord_VoiceSettings {
+                opaque: box_opaque(settings),
+            };
+            // Ownership of `res.opaque` and `vs.opaque` transfers to the callback (`cdiscord.h`).
             // SAFETY: `f` is the caller-supplied C callback expecting valid result and settings pointers.
-            unsafe { f(&mut res.0, &mut vs.handle, ud) };
+            unsafe { f(&mut res, &mut vs, ud) };
         });
     }
 }
@@ -527,18 +526,19 @@ ffi_fn! {
         ud: *mut c_void,
     ) {
         dispatch_cb(client, "discord.social.gvoice", cb, free, ud, |f, ud| {
-            let mut res = ScopedResult::new(ClientResultData::err(
-                ERROR_TYPE_NETWORK_ERROR,
-                HTTP_STATUS_NOT_FOUND,
-                "offline",
-            ));
-            let mut snap = ScopedHandle::new(
-                GuildVoiceSnapshotData::default(),
-                |opaque| Discord_DiscordClientGuildVoiceSnapshot { opaque },
-                |h| &mut h.opaque,
-            );
+            let mut res = Discord_ClientResult {
+                opaque: box_opaque(ClientResultData::err(
+                    ERROR_TYPE_NETWORK_ERROR,
+                    HTTP_STATUS_NOT_FOUND,
+                    "offline",
+                )),
+            };
+            let mut snap = Discord_DiscordClientGuildVoiceSnapshot {
+                opaque: box_opaque(GuildVoiceSnapshotData::default()),
+            };
+            // Ownership of `res.opaque` and `snap.opaque` transfers to the callback (`cdiscord.h`).
             // SAFETY: `f` is the caller-supplied C callback expecting valid result and snapshot pointers.
-            unsafe { f(&mut res.0, &mut snap.handle, ud) };
+            unsafe { f(&mut res, &mut snap, ud) };
         });
     }
 }
@@ -552,9 +552,12 @@ ffi_fn! {
         ud: *mut c_void,
     ) {
         dispatch_cb(client, "discord.social.gvoice", cb, free, ud, |f, ud| {
-            let mut res = ScopedResult::new(ClientResultData::ok());
+            let mut res = Discord_ClientResult {
+                opaque: box_opaque(ClientResultData::ok()),
+            };
+            // Ownership of `res.opaque` transfers to the callback (`cdiscord.h`).
             // SAFETY: `f` is the caller-supplied C callback expecting a valid result pointer and span.
-            unsafe { f(&mut res.0, Discord_GuildChannelSpan::default(), ud) };
+            unsafe { f(&mut res, Discord_GuildChannelSpan::default(), ud) };
         });
     }
 }

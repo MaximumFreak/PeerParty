@@ -1,5 +1,4 @@
 use std::ffi::c_void;
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 use peerparty_core::sync::traced::Mutex;
@@ -34,38 +33,6 @@ impl Drop for ScopedResult {
         // SAFETY: `self.0.opaque` was allocated via `box_opaque::<ClientResultData>` and
         // borrowed only for the duration of the synchronous C callback.
         unsafe { drop_opaque::<ClientResultData>(&mut self.0.opaque) };
-    }
-}
-
-/// RAII guard for an opaque SDK handle borrowed by a synchronous C callback.
-///
-/// Drops through the handle's own `opaque` slot so the cleanup remains idempotent
-/// even if the C callback calls `Discord_*_Drop` on the borrowed handle.
-pub(super) struct ScopedHandle<H, T: 'static> {
-    pub(super) handle: H,
-    opaque_mut: fn(&mut H) -> &mut *mut c_void,
-    _marker: PhantomData<T>,
-}
-
-impl<H, T: 'static> ScopedHandle<H, T> {
-    pub(super) fn new(
-        val: T,
-        wrap: fn(*mut c_void) -> H,
-        opaque_mut: fn(&mut H) -> &mut *mut c_void,
-    ) -> Self {
-        Self {
-            handle: wrap(box_opaque(val)),
-            opaque_mut,
-            _marker: PhantomData,
-        }
-    }
-}
-
-impl<H, T: 'static> Drop for ScopedHandle<H, T> {
-    fn drop(&mut self) {
-        // SAFETY: The opaque slot was allocated via `box_opaque::<T>` and borrowed only
-        // for the duration of the synchronous C callback; `drop_opaque` is idempotent.
-        unsafe { drop_opaque::<T>((self.opaque_mut)(&mut self.handle)) };
     }
 }
 

@@ -225,9 +225,12 @@ ffi_fn! {
         ud: *mut c_void,
     ) {
         dispatch_cb(client, "discord.social.guilds", cb, free, ud, |f, ud| {
-            let mut res = ScopedResult::new(ClientResultData::ok());
+            let mut res = Discord_ClientResult {
+                opaque: box_opaque(ClientResultData::ok()),
+            };
+            // Ownership of `res.opaque` transfers to the callback (`cdiscord.h`).
             // SAFETY: `f` is the caller-supplied C callback expecting a valid result pointer and span.
-            unsafe { f(&mut res.0, Discord_GuildMinimalSpan::default(), ud) };
+            unsafe { f(&mut res, Discord_GuildMinimalSpan::default(), ud) };
         });
     }
 }
@@ -241,9 +244,12 @@ ffi_fn! {
         ud: *mut c_void,
     ) {
         dispatch_cb(client, "discord.social.guilds", cb, free, ud, |f, ud| {
-            let mut res = ScopedResult::new(ClientResultData::ok());
+            let mut res = Discord_ClientResult {
+                opaque: box_opaque(ClientResultData::ok()),
+            };
+            // Ownership of `res.opaque` transfers to the callback (`cdiscord.h`).
             // SAFETY: `f` is the caller-supplied C callback expecting a valid result pointer and span.
-            unsafe { f(&mut res.0, Discord_GuildChannelSpan::default(), ud) };
+            unsafe { f(&mut res, Discord_GuildChannelSpan::default(), ud) };
         });
     }
 }
@@ -261,9 +267,12 @@ ffi_fn! {
     ) {
         let _merge = CallbackBox::new(_merge_cb, merge_free, merge_ud);
         dispatch_cb(client, "discord.social.guilds", cb, free, ud, |f, ud| {
-            let mut res = ScopedResult::new(ClientResultData::ok());
+            let mut res = Discord_ClientResult {
+                opaque: box_opaque(ClientResultData::ok()),
+            };
+            // Ownership of `res.opaque` transfers to the callback (`cdiscord.h`).
             // SAFETY: `f` is the caller-supplied C callback expecting a valid result pointer and string.
-            unsafe { f(&mut res.0, Discord_String::default(), ud) };
+            unsafe { f(&mut res, Discord_String::default(), ud) };
         });
     }
 }
