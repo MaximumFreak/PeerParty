@@ -246,31 +246,36 @@ fn heroic_games_folder(root: &Path, seen: &mut heroic::Seen, send: &dyn Fn(Game)
     };
     let mut dirs: Vec<PathBuf> = entries
         .flatten()
+        .filter(|e| {
+            e.file_type()
+                .map(|ft| ft.is_dir() || (ft.is_symlink() && e.path().is_dir()))
+                .unwrap_or(false)
+        })
         .map(|e| e.path())
-        .filter(|p| p.is_dir())
+        .filter(|p| {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            !crate::scan::is_not_game_folder(&name)
+        })
         .collect();
     dirs.sort();
-    for dir in dirs {
+    let candidates = crate::scan::par_filter_map(&dirs, |dir| {
+        if seen.has_dir_or_child(dir) {
+            return None;
+        }
+        let exe = crate::mainexe::find(dir)?;
         let name = dir.file_name().unwrap_or_default().to_string_lossy();
-        if crate::scan::is_not_game_folder(&name) {
+        Some(Installed {
+            app_name: None,
+            title: clean_name(&name),
+            dir: dir.clone(),
+            exe: exe.to_string_lossy().into_owned(),
+        })
+    });
+    for inst in candidates {
+        if seen.has_dir_or_child(&inst.dir) {
             continue;
         }
-        if seen.has_dir_or_child(&dir) {
-            continue;
-        }
-        heroic::emit_installed(
-            Installed {
-                app_name: None,
-                title: clean_name(&name),
-                dir,
-                exe: String::new(),
-            },
-            Source::Folder,
-            None,
-            None,
-            seen,
-            send,
-        );
+        heroic::emit_installed(inst, Source::Folder, None, None, seen, send);
     }
 }
 
@@ -305,13 +310,9 @@ fn lutris(send: &dyn Fn(Game)) {
             .filter(|p| p.extension().is_some_and(|x| x == "yml"))
             .collect();
         files.sort();
-        for file in files {
-            let Ok(text) = crate::read_to_string_bounded(&file, crate::MAX_SCAN_FILE_BYTES) else {
-                continue;
-            };
-            let Some(raw_exe) = lutris_exe(&text) else {
-                continue;
-            };
+        let found = crate::scan::par_filter_map(&files, |file| {
+            let text = crate::read_to_string_bounded(file, crate::MAX_SCAN_FILE_BYTES).ok()?;
+            let raw_exe = lutris_exe(&text)?;
             let mut exe = expand_lutris_path(&raw_exe, home_dir.as_deref());
             if exe.is_relative()
                 && let Some(wd) = lutris_working_dir(&text)
@@ -319,27 +320,23 @@ fn lutris(send: &dyn Fn(Game)) {
                 exe = expand_lutris_path(&wd, home_dir.as_deref()).join(exe);
             }
             if !exe.is_file() {
-                continue;
+                return None;
             }
             let stem = file
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let dir = exe.parent().unwrap_or(Path::new("/")).to_path_buf();
+            Some(Installed {
+                app_name: None,
+                title: lutris_name(&stem),
+                dir,
+                exe: exe.to_string_lossy().into_owned(),
+            })
+        });
+        for inst in found {
             // Lutris keeps no store of its own here: its games show among the folders'.
-            heroic::emit_installed(
-                Installed {
-                    app_name: None,
-                    title: lutris_name(&stem),
-                    dir,
-                    exe: exe.to_string_lossy().into_owned(),
-                },
-                Source::Folder,
-                None,
-                None,
-                &mut seen,
-                send,
-            );
+            heroic::emit_installed(inst, Source::Folder, None, None, &mut seen, send);
         }
     }
 }
