@@ -24,7 +24,7 @@
 
 use peerparty_core::sync::traced::Mutex;
 use std::io::{BufReader, Read, Write};
-use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
@@ -483,7 +483,6 @@ fn writer(mut up: Up, rx: Receiver<String>) {
 }
 
 const MAX_INVITE_WORKERS: usize = 4;
-const MAX_INTERNET_WORKERS: usize = 2;
 
 struct WorkerSlot(&'static AtomicUsize);
 
@@ -676,11 +675,37 @@ fn command(cmd: HostMsg) {
 /// The overlay's internet switch: the room and public sessions on or off, live. Off
 /// keeps LAN players; it takes a moment (sessions say goodbye), so not on the pipe's thread.
 fn set_internet(value: &str) {
-    static INTERNET_SEQ: AtomicU64 = AtomicU64::new(0);
-    static INTERNET_LOCK: Mutex<()> = Mutex::new("ipc.internet", ());
-    static ACTIVE_INTERNET_WORKERS: AtomicUsize = AtomicUsize::new(0);
+    struct InternetQueue {
+        running: bool,
+        pending: Option<bool>,
+    }
+
+    struct InternetWorkerGuard {
+        armed: bool,
+    }
+
+    impl InternetWorkerGuard {
+        fn disarm(&mut self) {
+            self.armed = false;
+        }
+    }
+
+    impl Drop for InternetWorkerGuard {
+        fn drop(&mut self) {
+            if self.armed {
+                crate::sys::lock(&INTERNET_QUEUE).running = false;
+            }
+        }
+    }
+
+    static INTERNET_QUEUE: Mutex<InternetQueue> = Mutex::new(
+        "ipc.internet_queue",
+        InternetQueue {
+            running: false,
+            pending: None,
+        },
+    );
     let on = env::parse_bool(value) != Some(false);
-    let seq = INTERNET_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
     let Some(lan) = crate::net::lan_if_started() else {
         // Not started yet: it starts that way.
         peerparty_core::choose_internet(on);
@@ -691,26 +716,40 @@ fn set_internet(value: &str) {
         return;
     };
     peerparty_core::choose_internet(on);
-    let Some(slot) = WorkerSlot::try_acquire(&ACTIVE_INTERNET_WORKERS, MAX_INTERNET_WORKERS) else {
-        log!(
-            "ipc: internet worker cap reached ({MAX_INTERNET_WORKERS}); queued latest state ({})",
-            if on { "on" } else { "off" }
-        );
-        return;
-    };
+    {
+        let mut q = crate::sys::lock(&INTERNET_QUEUE);
+        q.pending = Some(on);
+        if q.running {
+            log!(
+                "ipc: internet worker already running; queued latest state ({})",
+                if on { "on" } else { "off" }
+            );
+            return;
+        }
+        q.running = true;
+    }
+    let mut guard = InternetWorkerGuard { armed: true };
     if let Err(err) = std::thread::Builder::new()
         .name("peerparty-internet".into())
         .spawn(move || {
-            let _slot = slot;
-            let _guard = crate::sys::lock(&INTERNET_LOCK);
-            if INTERNET_SEQ.load(Ordering::Acquire) != seq {
-                return;
-            }
-            if lan.set_internet(on) {
-                log!(
-                    "ipc: internet play switched {}",
-                    if on { "on" } else { "off" }
-                );
+            loop {
+                let on = {
+                    let mut q = crate::sys::lock(&INTERNET_QUEUE);
+                    match q.pending.take() {
+                        Some(on) => on,
+                        None => {
+                            q.running = false;
+                            guard.disarm();
+                            return;
+                        }
+                    }
+                };
+                if lan.set_internet(on) {
+                    log!(
+                        "ipc: internet play switched {}",
+                        if on { "on" } else { "off" }
+                    );
+                }
             }
         })
     {
