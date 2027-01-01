@@ -9,7 +9,6 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 
 use crate::mainexe;
@@ -127,14 +126,17 @@ pub fn scan_with(folders: Vec<PathBuf>, emit: impl Fn(Found)) {
             }
             send(g);
         };
-        crate::scan_installed_games(&record_and_send);
-        let store_exes = store_exes.into_inner();
-        let store_dirs = store_dirs.into_inner();
-        let shortcuts = if folders.is_empty() {
-            HashSet::new()
+        let shortcuts = if cfg!(windows) && !folders.is_empty() {
+            std::thread::scope(|s| {
+                let lnk = s.spawn(|| crate::lnk::collect_shortcut_targets(&folders));
+                crate::scan_installed_games(&record_and_send);
+                lnk.join().unwrap_or_default()
+            })
         } else {
-            crate::lnk::collect_shortcut_targets(&folders)
+            crate::scan_installed_games(&record_and_send);
+            HashSet::new()
         };
+        let (store_exes, store_dirs) = (store_exes.into_inner(), store_dirs.into_inner());
         for root in folders {
             folder_inner(&root, &shortcuts, &store_exes, &store_dirs, false, &send);
         }
@@ -321,7 +323,13 @@ fn steam_art(steam: &Path, id: &str) -> (Option<PathBuf>, Option<PathBuf>) {
         && let Ok(entries) = fs::read_dir(&dir)
     {
         for e in entries.flatten() {
+            let Ok(ft) = e.file_type() else {
+                continue;
+            };
             let sub = e.path();
+            if !ft.is_dir() && !(ft.is_symlink() && sub.is_dir()) {
+                continue;
+            }
             if cover.is_none() {
                 let p = sub.join(COVER_NAME);
                 if p.is_file() {
@@ -342,49 +350,9 @@ fn steam_art(steam: &Path, id: &str) -> (Option<PathBuf>, Option<PathBuf>) {
     (cover, header)
 }
 
-fn scan_workers(len: usize) -> usize {
-    if len <= 1 {
-        return len;
-    }
-    std::thread::available_parallelism()
-        .map_or(2, |n| n.get().clamp(2, 4))
-        .min(len)
-}
-
-fn par_filter_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> Option<R> + Sync) -> Vec<R> {
-    let workers = scan_workers(items.len());
-    if workers <= 1 {
-        return items.iter().filter_map(f).collect();
-    }
-    let next = AtomicUsize::new(0);
-    let mut results = std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(workers);
-        for _ in 0..workers {
-            handles.push(scope.spawn(|| {
-                let mut local = Vec::new();
-                loop {
-                    let idx = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(item) = items.get(idx) else {
-                        break;
-                    };
-                    if let Some(val) = f(item) {
-                        local.push((idx, val));
-                    }
-                }
-                local
-            }));
-        }
-        let mut all = Vec::new();
-        for handle in handles {
-            if let Ok(mut batch) = handle.join() {
-                all.append(&mut batch);
-            }
-        }
-        all
-    });
-    results.sort_by_key(|(idx, _)| *idx);
-    results.into_iter().map(|(_, val)| val).collect()
-}
+#[path = "scan_par.rs"]
+mod scan_par;
+pub(crate) use scan_par::par_filter_map;
 
 pub(crate) fn is_appmanifest_acf(name: &OsStr) -> bool {
     const PREFIX: &[u8] = b"appmanifest_";
