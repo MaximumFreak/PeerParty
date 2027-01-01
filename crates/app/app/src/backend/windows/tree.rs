@@ -398,19 +398,6 @@ impl Closer {
         ask_windows_to_close(&pids, self.first, known)
     }
 
-    /// Whether any program of the game still runs.
-    pub fn runs(&self) -> bool {
-        let left = if self.job.is_null() {
-            0
-        } else {
-            members(self.job).len()
-        };
-        left > 0
-            || (!self.first.is_null()
-                // SAFETY: `self.first` is a non-null owned process handle alive for `&self`.
-                && unsafe { WaitForSingleObject(self.first, 0) } != WAIT_OBJECT_0)
-    }
-
     /// Ends every program of the game now, with exit code 1 (ended, not finished).
     pub fn force(&self) {
         // SAFETY: Any non-null `self.job` / `self.first` handle is owned by `Closer`.
