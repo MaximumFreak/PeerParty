@@ -177,11 +177,7 @@ pub(super) fn classify_kind(product: &str, keys: &[u8; 96]) -> DeviceKind {
         keys.get(usize::from(code / 8))
             .is_some_and(|b| b & (1 << (code % 8)) != 0)
     };
-    let contains_ascii_ci = |hay: &str, needle: &[u8]| {
-        hay.as_bytes()
-            .windows(needle.len())
-            .any(|w| w.eq_ignore_ascii_case(needle))
-    };
+    use crate::pad_common::contains_ascii_ci;
     // BTN_GEAR_DOWN (0x150) / BTN_GEAR_UP (0x151) or steering-wheel product names.
     if has(0x150)
         || has(0x151)

@@ -328,12 +328,7 @@ pub(in crate::pad) fn parse_known(vid: u16, pid: u16, report: &[u8]) -> Option<S
 }
 
 #[cfg(any(windows, test))]
-fn contains_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
-    haystack
-        .as_bytes()
-        .windows(needle.len())
-        .any(|w| w.eq_ignore_ascii_case(needle))
-}
+use crate::pad_common::contains_ascii_ci;
 
 /// Classifies a HID controller by its top-level usage, simulation axes, and product name.
 #[cfg(any(windows, test))]
