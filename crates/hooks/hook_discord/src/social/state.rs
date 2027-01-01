@@ -232,6 +232,8 @@ pub struct SocialState {
     pub early_search_results: HashMap<u64, Vec<Lobby>>,
     pub pending_lobby_joins: HashMap<String, Vec<PendingLobbyOp>>,
     pub pending_lobby_joins_order: VecDeque<String>,
+    /// Local lobbies queued for LAN creation/update after releasing `lock_social`.
+    pub pending_lobby_creates: Vec<(SocialLobbyData, BTreeMap<String, String>)>,
     pub messages: VecDeque<MessageData>,
     pub message_seq: u64,
     /// `message_id -> join_secret` and `sender_id -> join_secret` for incoming invites.
@@ -316,6 +318,7 @@ impl SocialState {
             early_search_results: HashMap::new(),
             pending_lobby_joins: HashMap::new(),
             pending_lobby_joins_order: VecDeque::new(),
+            pending_lobby_creates: Vec::new(),
             messages: VecDeque::new(),
             message_seq: 1,
             invite_secrets_by_msg: HashMap::new(),
@@ -568,52 +571,89 @@ impl SocialState {
             metadata: member_metadata.clone(),
             user: Some(me),
         };
-        let mut local = SocialLobbyData {
+        let local = SocialLobbyData {
             id: lobby_id,
             lan_id: format!("dsoc-{lobby_id:016x}"),
             secret,
             metadata: lobby_metadata,
             members: vec![member],
         };
-        if let Some(lan_ref) = lan() {
-            let attrs = local.build_lan_attrs();
-            let lan_lobby = Lobby {
-                id: local.lan_id.clone(),
-                namespace: NS.into(),
-                owner: lan_ref.me(),
-                bucket: String::new(),
-                max_members: 64,
-                permission: Permission::Public,
-                allow_invites: true,
-                host_migration: true,
-                join_by_id: true,
-                attrs,
-                members: Vec::new(),
-                claim: Default::default(),
-            };
-            if let Ok(created) = lan_ref.create_lobby(lan_lobby) {
-                local.lan_id = created.id.clone();
-                if !member_metadata.is_empty() {
-                    let mattrs: Vec<Attr> = member_metadata
-                        .iter()
-                        .map(|(k, v)| Attr {
-                            key: k.clone(),
-                            value: Value::Str(v.clone()),
-                            public: true,
-                        })
-                        .collect();
-                    let _ = lan_ref.update(&created.id, None, &mattrs, &[]);
-                }
-                if let Some(ev) = self.insert_lobby_map(created.id, lobby_id) {
-                    pending_evicted_lan.push(ev);
-                }
-            }
-        }
         if let Some(ev) = self.insert_lobby(lobby_id, local.clone()) {
             pending_evicted_lan.push(ev);
         }
+        self.pending_lobby_creates
+            .push((local.clone(), member_metadata));
         local
     }
+}
+
+/// Publishes a locally created social lobby to the LAN without holding `lock_social`.
+pub(super) fn publish_local_lobby(
+    lan_ref: &peerparty_core::Lan,
+    local: &SocialLobbyData,
+    member_metadata: &BTreeMap<String, String>,
+) -> Option<String> {
+    let attrs = local.build_lan_attrs();
+    let lan_lobby = Lobby {
+        id: local.lan_id.clone(),
+        namespace: NS.into(),
+        owner: lan_ref.me(),
+        bucket: String::new(),
+        max_members: 64,
+        permission: Permission::Public,
+        allow_invites: true,
+        host_migration: true,
+        join_by_id: true,
+        attrs,
+        members: Vec::new(),
+        claim: Default::default(),
+    };
+    let created = lan_ref.create_lobby(lan_lobby).ok()?;
+    if !member_metadata.is_empty() {
+        let mattrs: Vec<Attr> = member_metadata
+            .iter()
+            .map(|(k, v)| Attr {
+                key: k.clone(),
+                value: Value::Str(v.clone()),
+                public: true,
+            })
+            .collect();
+        let _ = lan_ref.update(&created.id, None, &mattrs, &[]);
+    }
+    Some(created.id)
+}
+
+/// Publishes queued local lobbies outside `lock_social`, then updates LAN id mappings.
+pub(super) fn drain_pending_lobby_creates(
+    state: &Arc<Mutex<SocialState>>,
+    creates: Vec<(SocialLobbyData, BTreeMap<String, String>)>,
+    pending_evicted_lan: &mut Vec<String>,
+) {
+    if creates.is_empty() {
+        return;
+    }
+    let Some(lan_ref) = lan() else {
+        return;
+    };
+    let mut created_maps = Vec::new();
+    for (local, member_metadata) in creates {
+        if let Some(created_id) = publish_local_lobby(lan_ref, &local, &member_metadata) {
+            created_maps.push((local.id, created_id));
+        }
+    }
+    if created_maps.is_empty() {
+        return;
+    }
+    let mut st = lock_social(state, "discord.social.lobby");
+    for (lid, created_id) in created_maps {
+        if let Some(lobby) = st.lobbies.get_mut(&lid) {
+            lobby.lan_id = created_id.clone();
+        }
+        if let Some(ev) = st.insert_lobby_map(created_id, lid) {
+            pending_evicted_lan.push(ev);
+        }
+    }
+    pending_evicted_lan.retain(|id| !st.lan_to_social_lobby.contains_key(id));
 }
 
 /// Wire encoding for Social SDK lobby/DM messages over LAN sockets.

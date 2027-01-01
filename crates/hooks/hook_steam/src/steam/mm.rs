@@ -6,7 +6,7 @@
 //! (`"steam:<SteamID>"`), so every copy names a lobby the same way and a SteamID from an
 //! invite or rich presence is enough to join it. Lobby data is all public, as on
 //! Steam; member data only travels inside the lobby. PeerParty's own keys
-//! ("PeerParty:...", the game server and lobby type) never show up in the game's
+//! ("peerparty:...", the game server and lobby type) never show up in the game's
 //! lobby data.
 //!
 //! Search filters run here on every lobby the LAN returns, with Steam's comparisons

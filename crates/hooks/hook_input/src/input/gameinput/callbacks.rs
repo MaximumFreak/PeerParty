@@ -22,6 +22,113 @@ use super::rumble::{call_current, hook_rumble};
 use super::state::{DETOURS, DeviceRelay, InFlight, Relay, STATE, held_kind, relay_for};
 use crate::log;
 
+enum RelayEventKind {
+    Connected,
+    Disconnected,
+    Other,
+}
+
+struct DeviceEvent {
+    token: u64,
+    relay_ptr: usize,
+    device: usize,
+    timestamp: u64,
+    status_for_record: u32,
+    kind: RelayEventKind,
+    v4_tag: &'static str,
+}
+
+fn dispatch_device_event(ev: DeviceEvent, forward: impl FnOnce(usize, usize)) {
+    let DeviceEvent {
+        token,
+        relay_ptr,
+        device,
+        timestamp,
+        status_for_record,
+        kind: event_kind,
+        v4_tag,
+    } = ev;
+    if relay_ptr == 0 {
+        return;
+    }
+    // SAFETY: `relay_ptr` is non-null and is the live `Arc<DeviceRelay>` raw pointer passed to `RegisterDeviceCallback`.
+    let r = unsafe { &*(relay_ptr as *const DeviceRelay) };
+    let _guard = InFlight::enter(r);
+    let _ = r
+        .token
+        .compare_exchange(0, token, Ordering::AcqRel, Ordering::Acquire);
+    if r.stopped.load(Ordering::Acquire) {
+        return;
+    }
+    let Policy::Virtual(snap) = super::super::topology() else {
+        forward(r.callback, r.context);
+        return;
+    };
+    // Wildcard or KBM callbacks also see keyboards and mice: pass through only when
+    // shared KBM (`device_key == 0`) or matching this seat's pinned physical KBM.
+    if (r.kind == 0 || r.kind & (KEYBOARD | MOUSE) != 0)
+        && device != 0
+        && !device_is_controller(device)
+    {
+        if own_kbm_device(device, r.kind, &snap) {
+            forward(r.callback, r.context);
+        }
+        return;
+    }
+    if device == 0 {
+        return;
+    }
+    super::super::first_use(
+        &super::super::GLOBALS.api_usage.gameinput,
+        "GameInput controllers (its own device's callbacks and readings only)",
+    );
+    hook_rumble(device);
+    let Some(dev_id) = identity(device) else {
+        return;
+    };
+    note_seen_device(dev_id, device, timestamp, status_for_record);
+    match event_kind {
+        RelayEventKind::Connected => {
+            if is_own_device(dev_id) {
+                r.record_announced(dev_id, device, status_for_record);
+                forward(r.callback, r.context);
+            } else {
+                let known = all_own_known(&snap);
+                let why = if known {
+                    "isn't this copy's controller"
+                } else {
+                    "waiting to learn this copy's controller"
+                };
+                log!(
+                    "input: GameInput{v4_tag} controller {dev_id:#x} held back from device callback ({why})"
+                );
+                if !known {
+                    wake_probe();
+                }
+            }
+        }
+        RelayEventKind::Disconnected => {
+            if is_own_device(dev_id) {
+                let removed = r.take_announced(dev_id);
+                forward(r.callback, r.context);
+                if let Some((dev_ref, _)) = removed {
+                    // SAFETY: `dev_ref` is a live AddRef'd `IGameInputDevice` removed from `r.announced`.
+                    unsafe { release(dev_ref) };
+                }
+            } else if let Some((dev_ref, _)) = r.take_announced(dev_id) {
+                forward(r.callback, r.context);
+                // SAFETY: `dev_ref` is a live AddRef'd `IGameInputDevice` removed from `r.announced`.
+                unsafe { release(dev_ref) };
+            }
+        }
+        RelayEventKind::Other => {
+            if is_own_device(dev_id) {
+                forward(r.callback, r.context);
+            }
+        }
+    }
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn device_relay(
         token: u64,
@@ -31,75 +138,26 @@ crate::sys::ffi::ffi_fn! {
         current_status: u32,
         previous_status: u32,
     ) {
-        if relay_ptr == 0 {
-            return;
-        }
-        // SAFETY: `relay_ptr` is non-null and is the live `Arc<DeviceRelay>` raw pointer passed to `RegisterDeviceCallback`.
-        let r = unsafe { &*(relay_ptr as *const DeviceRelay) };
-        let _guard = InFlight::enter(r);
-        let _ = r.token.compare_exchange(0, token, Ordering::AcqRel, Ordering::Acquire);
-        if r.stopped.load(Ordering::Acquire) {
-            return;
-        }
-        // SAFETY: `r.callback` is the game's original non-null `DeviceCallback` pointer.
-        let f: DeviceCallback = unsafe { std::mem::transmute(r.callback) };
-        let Policy::Virtual(snap) = super::super::topology() else {
-            // SAFETY: Forwards the device callback arguments to the game's original callback.
-            unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
-            return;
+        let kind = if current_status & DEVICE_CONNECTED != 0 {
+            RelayEventKind::Connected
+        } else {
+            RelayEventKind::Disconnected
         };
-        // Wildcard or KBM callbacks also see keyboards and mice: pass through only when
-        // shared KBM (`device_key == 0`) or matching this seat's pinned physical KBM.
-        if (r.kind == 0 || r.kind & (KEYBOARD | MOUSE) != 0) && device != 0 && !device_is_controller(device) {
-            if own_kbm_device(device, r.kind, &snap) {
-                // SAFETY: Forwards allowed KBM device callback to the game's original callback.
-                unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
-            }
-            return;
-        }
-        if device == 0 {
-            return;
-        }
-        super::super::first_use(
-            &super::super::GLOBALS.api_usage.gameinput,
-            "GameInput controllers (its own device's callbacks and readings only)",
-        );
-        hook_rumble(device);
-        let Some(dev_id) = identity(device) else { return };
-        note_seen_device(dev_id, device, timestamp, current_status);
-
-        let connected = current_status & DEVICE_CONNECTED != 0;
-        if is_own_device(dev_id) {
-            if connected {
-                r.record_announced(dev_id, device, current_status);
-                // SAFETY: Forwards connected event for this copy's own controller.
-                unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
-            } else {
-                let removed = r.take_announced(dev_id);
-                // SAFETY: Forwards disconnected event for this copy's own controller.
-                unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
-                if let Some((dev_ref, _)) = removed {
-                    // SAFETY: `dev_ref` is a live AddRef'd `IGameInputDevice` removed from `r.announced`.
-                    unsafe { release(dev_ref) };
-                }
-            }
-        } else if connected {
-            let known = all_own_known(&snap);
-            let why = if known {
-                "isn't this copy's controller"
-            } else {
-                "waiting to learn this copy's controller"
-            };
-            log!("input: GameInput controller {dev_id:#x} held back from device callback ({why})");
-            if !known {
-                wake_probe();
-            }
-        } else if let Some((dev_ref, _)) = r.take_announced(dev_id) {
-            // SAFETY: Forwards disconnect for a previously announced controller.
-            unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
-            // SAFETY: `dev_ref` is a live AddRef'd `IGameInputDevice` removed from `r.announced`.
-            unsafe { release(dev_ref) };
-        }
+        let ev = DeviceEvent {
+            token,
+            relay_ptr,
+            device,
+            timestamp,
+            status_for_record: current_status,
+            kind,
+            v4_tag: "",
+        };
+        dispatch_device_event(ev, |cb, ctx| {
+            // SAFETY: `cb` is the game's original non-null `DeviceCallback` pointer.
+            let f: DeviceCallback = unsafe { std::mem::transmute(cb) };
+            // SAFETY: Forwards the device callback arguments to the game's original callback.
+            unsafe { f(token, ctx, device, timestamp, current_status, previous_status) };
+        });
     }
 }
 
@@ -110,87 +168,26 @@ crate::sys::ffi::ffi_fn! {
         device_event: u32,
         device: usize,
     ) {
-        if relay_ptr == 0 {
-            return;
-        }
-        // SAFETY: `relay_ptr` is non-null and is the live `Arc<DeviceRelay>` raw pointer passed to `RegisterDeviceCallback` (v4).
-        let r = unsafe { &*(relay_ptr as *const DeviceRelay) };
-        let _guard = InFlight::enter(r);
-        let _ = r.token.compare_exchange(0, token, Ordering::AcqRel, Ordering::Acquire);
-        if r.stopped.load(Ordering::Acquire) {
-            return;
-        }
-        // SAFETY: `r.callback` is the game's original non-null `DeviceCallbackV4` pointer.
-        let f: DeviceCallbackV4 = unsafe { std::mem::transmute(r.callback) };
-        let Policy::Virtual(snap) = super::super::topology() else {
-            // SAFETY: Forwards the v4 device callback arguments to the game's original callback.
-            unsafe { f(token, r.context, device_event, device) };
-            return;
+        let (status, kind) = match device_event {
+            DEVICE_EVENT_CONNECTED => (DEVICE_CONNECTED, RelayEventKind::Connected),
+            DEVICE_EVENT_DISCONNECTED => (0, RelayEventKind::Disconnected),
+            _ => (0, RelayEventKind::Other),
         };
-        if (r.kind == 0 || r.kind & (KEYBOARD | MOUSE) != 0) && device != 0 && !device_is_controller(device) {
-            if own_kbm_device(device, r.kind, &snap) {
-                // SAFETY: Forwards allowed v4 KBM device callback to the game's original callback.
-                unsafe { f(token, r.context, device_event, device) };
-            }
-            return;
-        }
-        if device == 0 {
-            return;
-        }
-        super::super::first_use(
-            &super::super::GLOBALS.api_usage.gameinput,
-            "GameInput controllers (its own device's callbacks and readings only)",
-        );
-        hook_rumble(device);
-        let Some(dev_id) = identity(device) else { return };
-        match device_event {
-            DEVICE_EVENT_CONNECTED => {
-                note_seen_device(dev_id, device, 0, DEVICE_CONNECTED);
-                if is_own_device(dev_id) {
-                    r.record_announced(dev_id, device, DEVICE_CONNECTED);
-                    // SAFETY: Forwards v4 connected event for this copy's own controller.
-                    unsafe { f(token, r.context, device_event, device) };
-                } else {
-                    let known = all_own_known(&snap);
-                    let why = if known {
-                        "isn't this copy's controller"
-                    } else {
-                        "waiting to learn this copy's controller"
-                    };
-                    log!(
-                        "input: GameInput v4 controller {dev_id:#x} held back from device callback ({why})"
-                    );
-                    if !known {
-                        wake_probe();
-                    }
-                }
-            }
-            DEVICE_EVENT_DISCONNECTED => {
-                note_seen_device(dev_id, device, 0, 0);
-                if is_own_device(dev_id) {
-                    let removed = r.take_announced(dev_id);
-                    // SAFETY: Forwards v4 disconnected event for this copy's own controller.
-                    unsafe { f(token, r.context, device_event, device) };
-                    if let Some((dev_ref, _)) = removed {
-                        // SAFETY: `dev_ref` is a live AddRef'd `IGameInputDevice` removed from `r.announced`.
-                        unsafe { release(dev_ref) };
-                    }
-                } else if let Some((dev_ref, _)) = r.take_announced(dev_id) {
-                    // SAFETY: Forwards v4 disconnect for a previously announced controller.
-                    unsafe { f(token, r.context, device_event, device) };
-                    // SAFETY: `dev_ref` is a live AddRef'd `IGameInputDevice` removed from `r.announced`.
-                    unsafe { release(dev_ref) };
-                }
-            }
-            _ => {
-                // Property update events (keyboard layout, haptic info, XInput index):
-                // forward only for this copy's own controller.
-                if is_own_device(dev_id) {
-                    // SAFETY: Forwards v4 property update event for this copy's own controller.
-                    unsafe { f(token, r.context, device_event, device) };
-                }
-            }
-        }
+        let ev = DeviceEvent {
+            token,
+            relay_ptr,
+            device,
+            timestamp: 0,
+            status_for_record: status,
+            kind,
+            v4_tag: " v4",
+        };
+        dispatch_device_event(ev, |cb, ctx| {
+            // SAFETY: `cb` is the game's original non-null `DeviceCallbackV4` pointer.
+            let f: DeviceCallbackV4 = unsafe { std::mem::transmute(cb) };
+            // SAFETY: Forwards the v4 device callback arguments to the game's original callback.
+            unsafe { f(token, ctx, device_event, device) };
+        });
     }
 }
 

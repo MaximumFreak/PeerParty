@@ -7,7 +7,7 @@
 //! updated as the game sets them. Logging on succeeds at once (`SteamServersConnected_t`,
 //! an insecure `GSPolicyResponse_t`) with a LAN game server SteamID, and players on the
 //! LAN pass its auth checks. The server's SteamID is in its host's presence
-//! ("PeerParty:gs"), so P2P packets and networking-sockets connections to it reach that
+//! ("peerparty:gs"), so P2P packets and networking-sockets connections to it reach that
 //! host.
 //!
 //! ISteamMatchmakingServers lists those lobbies: the Internet, LAN and Friends lists
