@@ -85,7 +85,7 @@ pub(super) fn sweep(lan: &Lan) {
     }
 }
 
-fn flush_deferred_audio(state: &mut State, deferred: &mut Vec<(String, PeerId, Frame)>) {
+fn flush_deferred_audio(state: &mut State, deferred: &mut Vec<(std::sync::Arc<str>, PeerId, Frame)>) {
     for (sock, peer, f) in deferred.drain(..) {
         if let Some(room) = sock.strip_prefix(SOCKET_PREFIX)
             && let Some(r) = state.rooms.get_mut(room)
@@ -104,7 +104,7 @@ pub fn pump(lan: &Lan) {
     // Whether each sender is someone a room takes anything from, asked once a pass.
     let mut known: Vec<(PeerId, bool)> = Vec::new();
     // Played frames wait for the next `S` lock (next packet or end-of-pass) so FIFO order holds.
-    let mut deferred_audio: Vec<(String, PeerId, Frame)> = Vec::new();
+    let mut deferred_audio: Vec<(std::sync::Arc<str>, PeerId, Frame)> = Vec::new();
     while let Some(p) = lan.receive_where(None, |s| s.starts_with(SOCKET_PREFIX)) {
         let Some(room) = p.socket.strip_prefix(SOCKET_PREFIX) else {
             continue;
