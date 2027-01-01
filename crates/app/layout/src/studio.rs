@@ -63,6 +63,10 @@ pub struct LayoutStudio {
     pub last_frame: Instant,
     /// Whether Studio needs a redraw on the next tick.
     pub dirty: bool,
+    pub(crate) scratch_dividers: Vec<crate::SharedDivider>,
+    pub(crate) scratch_pictures: Vec<Option<peerparty_protocol::session::NormRect>>,
+    pub(crate) scratch_shown: Vec<peerparty_protocol::session::NormRect>,
+    pub(crate) scratch_ui_blocked: Vec<egui::Rect>,
 }
 
 /// `(pane_index, actual_picture, target_size)` for a pane whose live picture differs
@@ -156,6 +160,10 @@ impl LayoutStudio {
             overlay_dirty: false,
             last_frame: now,
             dirty: true,
+            scratch_dividers: Vec::new(),
+            scratch_pictures: Vec::new(),
+            scratch_shown: Vec::new(),
+            scratch_ui_blocked: Vec::new(),
         }
     }
 
