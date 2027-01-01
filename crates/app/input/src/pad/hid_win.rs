@@ -24,6 +24,21 @@ pub(in crate::pad) fn value_range(pre: isize, page: u16, usage: u16) -> Option<R
         .then(|| Range::new(caps[0].LogicalMin, caps[0].LogicalMax, caps[0].BitSize))
 }
 
+/// Whether button usage `page`:`usage` exists in a pad's input reports.
+pub(in crate::pad) fn has_button_usage(pre: isize, page: u16, usage: u16) -> bool {
+    use windows_sys::Win32::Devices::HumanInterfaceDevice::{
+        HIDP_BUTTON_CAPS, HIDP_STATUS_BUFFER_TOO_SMALL, HidP_GetSpecificButtonCaps, HidP_Input,
+    };
+    // SAFETY: `HIDP_BUTTON_CAPS` is a plain C struct where zero-initialization is valid.
+    let mut caps: [HIDP_BUTTON_CAPS; 4] = unsafe { std::mem::zeroed() };
+    let mut n = caps.len() as u16;
+    // SAFETY: `pre` is a live preparsed data handle and `caps` has length matching `&mut n`.
+    let rc = unsafe {
+        HidP_GetSpecificButtonCaps(HidP_Input, page, 0, usage, caps.as_mut_ptr(), &mut n, pre)
+    };
+    (rc == 0x0011_0000 && n >= 1) || rc == HIDP_STATUS_BUFFER_TOO_SMALL
+}
+
 /// Opens an XInput controller's `&IG_` HID interface purely for slot-to-HID correlation
 /// (`correlate_xinput_hid`), never as a standalone `Seat::Device`.
 pub(in crate::pad) fn open_ig_hid(
@@ -162,6 +177,10 @@ pub(in crate::pad) fn open_ig_hid(
         accel: None,
         clutch: None,
     };
+    let home_usages = (
+        has_button_usage(pre, 0x01, 0x85),
+        has_button_usage(pre, 0x0C, 0x223),
+    );
     let len = caps.InputReportByteLength as usize;
     let (h_raw, stop, reader_alive, reader_state) =
         (h as usize, threads.clone(), alive.clone(), state.clone());
@@ -204,7 +223,7 @@ pub(in crate::pad) fn open_ig_hid(
                 }
                 prev_report.clear();
                 prev_report.extend_from_slice(report);
-                if let Some(s) = parse_generic(pre, ranges, report) {
+                if let Some(s) = parse_generic(pre, ranges, home_usages, report) {
                     *reader_state.lock() = s;
                 }
             }
@@ -436,7 +455,12 @@ pub(in crate::pad) fn serial_of(h: windows_sys::Win32::Foundation::HANDLE) -> St
 /// usages pads give it instead of a button number: Generic Desktop's System Main Menu
 /// (0x85) and Consumer's AC Home (0x223). Sticks and hat are read by their descriptor's
 /// `ranges`: a centred stick isn't always 128, and a released hat isn't always 8.
-pub(in crate::pad) fn parse_generic(pre: isize, ranges: Ranges, report: &[u8]) -> Option<State> {
+pub(in crate::pad) fn parse_generic(
+    pre: isize,
+    ranges: Ranges,
+    home_usages: (bool, bool),
+    report: &[u8],
+) -> Option<State> {
     use windows_sys::Win32::Devices::HumanInterfaceDevice::{
         HidP_GetUsageValue, HidP_GetUsages, HidP_Input,
     };
@@ -477,7 +501,13 @@ pub(in crate::pad) fn parse_generic(pre: isize, ranges: Ranges, report: &[u8]) -
             buttons |= b;
         }
     }
-    for (page, usage) in [(0x01u16, 0x85u16), (0x0C, 0x223)] {
+    for (present, page, usage) in [
+        (home_usages.0, 0x01u16, 0x85u16),
+        (home_usages.1, 0x0C, 0x223),
+    ] {
+        if !present {
+            continue;
+        }
         let mut other = [0u16; 16];
         let mut m = other.len() as u32;
         // SAFETY: `pre` is a live preparsed data handle, `other` matches `&mut m`, and `report` length is passed.
@@ -497,7 +527,8 @@ pub(in crate::pad) fn parse_generic(pre: isize, ranges: Ranges, report: &[u8]) -
             buttons |= HOME;
         }
     }
-    let value = |usage: u16| -> Option<u32> {
+    let value_if = |usage: u16, range: Option<Range>| -> Option<u32> {
+        range?;
         let mut v = 0u32;
         // SAFETY: `pre` is a live preparsed data handle and `report` slice bounds match `report.len()`.
         let rc = unsafe {
@@ -514,14 +545,18 @@ pub(in crate::pad) fn parse_generic(pre: isize, ranges: Ranges, report: &[u8]) -
         };
         (rc == 0x0011_0000).then_some(v)
     };
-    if let Some(h) = value(0x39) {
+    if let Some(h) = value_if(0x39, ranges.hat) {
         buttons |= hat_in(h, ranges.hat);
     }
-    let pair = |x: u16, rx: Option<Range>, y: u16, ry: Option<Range>| match (value(x), value(y)) {
+    let pair = |x: u16, rx: Option<Range>, y: u16, ry: Option<Range>| match (
+        value_if(x, rx),
+        value_if(y, ry),
+    ) {
         (Some(vx), Some(vy)) => Some((stick(vx, rx), -stick(vy, ry))),
         _ => None,
     };
-    let sim_raw = |usage: u16| -> Option<u32> {
+    let sim_raw_if = |usage: u16, range: Option<Range>| -> Option<u32> {
+        range?;
         let mut v = 0u32;
         // SAFETY: `pre` is a live preparsed data handle and `report` slice bounds match `report.len()`.
         let rc = unsafe {
@@ -538,13 +573,14 @@ pub(in crate::pad) fn parse_generic(pre: isize, ranges: Ranges, report: &[u8]) -
         };
         (rc == 0x0011_0000).then_some(v)
     };
-    let (mut lx, ly) = pair(0x30, ranges.x, 0x31, ranges.y).unwrap_or_else(|| {
-        let x = value(0x30).map(|v| stick(v, ranges.x)).unwrap_or(0.0);
-        let y = value(0x31).map(|v| -stick(v, ranges.y)).unwrap_or(0.0);
-        (x, y)
-    });
+    let mut lx = value_if(0x30, ranges.x)
+        .map(|v| stick(v, ranges.x))
+        .unwrap_or(0.0);
+    let ly = value_if(0x31, ranges.y)
+        .map(|v| -stick(v, ranges.y))
+        .unwrap_or(0.0);
     if ranges.x.is_none()
-        && let Some(sv) = sim_raw(0xC8)
+        && let Some(sv) = sim_raw_if(0xC8, ranges.steering)
     {
         lx = stick(sv, ranges.steering);
     }
@@ -555,8 +591,9 @@ pub(in crate::pad) fn parse_generic(pre: isize, ranges: Ranges, report: &[u8]) -
         pair(0x33, ranges.rx, 0x34, ranges.ry)
     };
     let (rx, ry) = right.unwrap_or_default();
-    let sim =
-        |usage: u16, r: Option<Range>| -> Option<f32> { sim_raw(usage).map(|v| pulled_by(v, r)) };
+    let sim = |usage: u16, r: Option<Range>| -> Option<f32> {
+        sim_raw_if(usage, r).map(|v| pulled_by(v, r))
+    };
     let (lt, rt) = if ranges.brake.is_some() || ranges.accel.is_some() {
         (
             sim(0xC5, ranges.brake).unwrap_or(0.0),
@@ -569,11 +606,11 @@ pub(in crate::pad) fn parse_generic(pre: isize, ranges: Ranges, report: &[u8]) -
         )
     } else if rxry && ranges.z.is_some() && ranges.rz.is_some() {
         (
-            value(0x32).map_or(0.0, |v| pulled_by(v, ranges.z)),
-            value(0x35).map_or(0.0, |v| pulled_by(v, ranges.rz)),
+            value_if(0x32, ranges.z).map_or(0.0, |v| pulled_by(v, ranges.z)),
+            value_if(0x35, ranges.rz).map_or(0.0, |v| pulled_by(v, ranges.rz)),
         )
     } else if rxry && ranges.z.is_some() {
-        value(0x32).map_or((0.0, 0.0), |v| shared_triggers(stick(v, ranges.z)))
+        value_if(0x32, ranges.z).map_or((0.0, 0.0), |v| shared_triggers(stick(v, ranges.z)))
     } else {
         (0.0, 0.0)
     };

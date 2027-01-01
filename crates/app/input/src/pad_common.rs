@@ -332,7 +332,7 @@ pub fn home_seq() -> u64 {
 /// Quantizes `State` to wire precision (`buttons` exact, `u8` triggers, 12-bit sticks
 /// truncated toward zero) so sub-0.05% analog ADC jitter around center on continuous
 /// 250-1000 Hz Windows HID reports does not spuriously wake the session host loop.
-fn quantized_state(s: State) -> (u32, u8, u8, i16, i16, i16, i16) {
+pub(crate) fn quantized_state(s: State) -> (u32, u8, u8, i16, i16, i16, i16) {
     let trig = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let axis = |v: f32| ((v.clamp(-1.0, 1.0) * 32767.0).round() as i16) / 16;
     (

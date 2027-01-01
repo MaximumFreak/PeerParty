@@ -615,7 +615,7 @@ mod win {
                 let changed = if is_empty {
                     !last_was_empty
                 } else {
-                    last_was_empty || out != prev_out
+                    last_was_empty || super::pads_changed_quantized(&prev_out, &out)
                 };
                 if changed {
                     *list.lock() = Arc::new(out.clone());
@@ -651,9 +651,103 @@ mod win {
     }
 }
 
+#[cfg(any(windows, test))]
+fn pads_changed_quantized(prev: &[WgiPad], next: &[WgiPad]) -> bool {
+    if prev.len() != next.len() {
+        return true;
+    }
+    prev.iter().zip(next.iter()).any(|(a, b)| {
+        a.id != b.id
+            || a.vid != b.vid
+            || a.pid != b.pid
+            || a.product != b.product
+            || crate::pad_common::quantized_state(a.state)
+                != crate::pad_common::quantized_state(b.state)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mk_pad(id: u64, product: &str, state: State) -> WgiPad {
+        WgiPad {
+            id,
+            vid: 0x045E,
+            pid: 0x0B12,
+            product: Arc::from(product),
+            state,
+        }
+    }
+
+    #[test]
+    fn pads_changed_quantized_ignores_sub_lsb_stick_jitter() {
+        let base = State {
+            lx: 0.0,
+            ly: 0.0,
+            rx: 0.25,
+            ry: -0.25,
+            ..Default::default()
+        };
+        // ~0.01% stick jitter is smaller than 1/2048 step (12-bit quantized).
+        let jitter = State {
+            lx: 0.0001,
+            ly: -0.0001,
+            rx: 0.25005,
+            ry: -0.25005,
+            ..Default::default()
+        };
+        let prev = vec![mk_pad(1, "Pad A", base)];
+        let next = vec![mk_pad(1, "Pad A", jitter)];
+        assert!(!pads_changed_quantized(&prev, &next));
+    }
+
+    #[test]
+    fn pads_changed_quantized_detects_real_state_and_metadata_changes() {
+        let base = mk_pad(1, "Pad A", State::default());
+        assert!(pads_changed_quantized(
+            std::slice::from_ref(&base),
+            &[mk_pad(
+                1,
+                "Pad A",
+                State {
+                    buttons: SOUTH,
+                    ..Default::default()
+                }
+            )]
+        ));
+        assert!(pads_changed_quantized(
+            std::slice::from_ref(&base),
+            &[mk_pad(
+                1,
+                "Pad A",
+                State {
+                    lx: 0.01,
+                    ..Default::default()
+                }
+            )]
+        ));
+        assert!(pads_changed_quantized(
+            std::slice::from_ref(&base),
+            &[mk_pad(
+                1,
+                "Pad A",
+                State {
+                    lt: 0.02,
+                    ..Default::default()
+                }
+            )]
+        ));
+        assert!(pads_changed_quantized(
+            std::slice::from_ref(&base),
+            &[mk_pad(1, "Pad B", State::default())]
+        ));
+        assert!(pads_changed_quantized(
+            std::slice::from_ref(&base),
+            &[base.clone(), mk_pad(2, "Pad B", State::default())]
+        ));
+        assert!(pads_changed_quantized(&[base], &[]));
+    }
 
     #[test]
     fn wgi_reading_decodes_buttons_triggers_and_sticks() {

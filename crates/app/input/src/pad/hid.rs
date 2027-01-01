@@ -26,8 +26,8 @@ pub(super) use hid_parse::{classify_kind, is_supported_hid_usage, parse_known, s
 mod hid_win;
 #[cfg(windows)]
 pub(super) use hid_win::{
-    hid_paths, open_ig_hid, parse_generic, product_of, serial_of, value_range, xinput_ids,
-    xinput_product,
+    has_button_usage, hid_paths, open_ig_hid, parse_generic, product_of, serial_of, value_range,
+    xinput_ids, xinput_product,
 };
 
 /// Windows HID interface paths already probed and confirmed not to be supported
@@ -282,6 +282,10 @@ pub(super) fn open_hid(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path
         accel: value_range(pre, 0x02, 0xC4),
         clutch: value_range(pre, 0x02, 0xC6),
     };
+    let home_usages = (
+        has_button_usage(pre, 0x01, 0x85),
+        has_button_usage(pre, 0x0C, 0x223),
+    );
     let kind = classify_kind(
         caps.UsagePage,
         caps.Usage,
@@ -348,7 +352,7 @@ pub(super) fn open_hid(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path
             prev_report.clear();
             prev_report.extend_from_slice(report);
             let parsed = parse_known(vid, pid, report).or_else(|| {
-                let mut s = parse_generic(pre, ranges, report)?;
+                let mut s = parse_generic(pre, ranges, home_usages, report)?;
                 let mode = *triggers_mode.get_or_insert_with(|| {
                     if s.lt < 0.25 && s.rt < 0.25 {
                         1

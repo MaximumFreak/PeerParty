@@ -111,7 +111,7 @@ pub fn release_steam_companion(vpad_path: &str) {
 /// Linux `HIDIOCSFEATURE(65)` ioctl request (`_IOWR('H', 0x06, [u8; 65])`).
 const HIDIOCSFEATURE_65: libc::c_ulong =
     (3 << 30) | (65 << 16) | ((b'H' as libc::c_ulong) << 8) | 0x06;
-const POLL_MS: libc::c_int = 120;
+const POLL_MS: libc::c_int = 500;
 
 static PROBE_LOGGED: AtomicBool = AtomicBool::new(false);
 
