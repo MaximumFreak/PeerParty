@@ -1,9 +1,9 @@
-//! The game libraries on Linux (`platform::scan_installed_games`):
+//! The game libraries on Linux (`crate::scan_installed_games`):
 //!
 //! - Steam: its folder (`~/.local/share/Steam`, `~/.steam/steam`, or Flatpak's), the
 //!   libraries its `libraryfolders.vdf` lists, and Steam libraries on SD cards and other
 //!   removable drives (`/run/media/...`, where SteamOS mounts them). Their app manifests
-//!   are read by ui/scan.rs, as on Windows.
+//!   are read by `crate::scan`, as on Windows.
 //! - Heroic: Epic games through its legendary configuration (`installed.json`), and
 //!   its GOG games (`gog_store/installed.json`).
 //! - Lutris: each game's configuration (`games/*.yml`), whose `exe` is the program.

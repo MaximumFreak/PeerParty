@@ -1,8 +1,8 @@
 //! Windows' side of starting and hosting a game: the injected start (launch.rs, with
 //! wow64.rs for 32-bit games and packaged.rs for Microsoft Store ones), the programs the
 //! game starts (tree.rs), .bat files that start a game (wrapper.rs), the invite events
-//! (invite.rs), the console PeerParty was started from (console.rs), WinHTTP for the
-//! update check (http.rs) and the game libraries in the registry (scan.rs).
+//! (invite.rs), and re-exports from `peerparty_sys` (console, cpu, http) and
+//! `peerparty_rt`.
 //!
 //! The Win32 helpers more than one of those needs are here, once: UTF-16 strings, a
 //! process's program, an owner-only security descriptor for pipes, and COM's GUIDs and

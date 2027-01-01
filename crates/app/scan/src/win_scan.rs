@@ -1,6 +1,6 @@
 //! The game libraries Windows keeps: Steam's folder (the registry says where), Epic's
 //! launcher manifests, GOG Galaxy's registry entries and the Xbox app's packages
-//! (`platform::scan_installed_games`; ui/scan.rs reads Steam's manifests and the
+//! (`crate::scan_installed_games`; `crate::scan` reads Steam's manifests and the
 //! player's own folders).
 
 use std::fs;

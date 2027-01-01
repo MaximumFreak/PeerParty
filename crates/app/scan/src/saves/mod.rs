@@ -238,10 +238,7 @@ impl GameSaves {
         data.push("_Data");
         let info = dir.join(data).join("app.info");
         // Two short lines, company then product; anything else isn't Unity's.
-        if std::fs::metadata(&info).map_or(true, |m| m.len() > 4096) {
-            return Vec::new();
-        }
-        let text = std::fs::read_to_string(&info).unwrap_or_default();
+        let text = crate::read_to_string_bounded(&info, 4096).unwrap_or_default();
         let mut lines = text.lines().map(str::trim);
         let ok = |s: &&str| {
             !s.is_empty()
