@@ -185,14 +185,26 @@ impl SessionTx {
                 cx.send_session(to, relay_tok, pkt);
             }
         } else {
-            let mut p = vec![0u8; ad + plain_len];
-            if fill(&mut p).is_none() {
+            std::thread_local! {
+                static OVERSIZE_DGRAM_BUF: std::cell::RefCell<Vec<u8>> =
+                    const { std::cell::RefCell::new(Vec::new()) };
+            }
+            let sent = OVERSIZE_DGRAM_BUF.with(|cell| {
+                let mut p = cell.borrow_mut();
+                p.clear();
+                p.resize(ad + plain_len, 0);
+                if fill(&mut p).is_none() {
+                    return false;
+                }
+                if keys.seal_in_place(c, &mut p, ad).is_none() {
+                    return false;
+                }
+                cx.send_session(to, relay_tok, &p);
+                true
+            });
+            if !sent {
                 return;
             }
-            if keys.seal_in_place(c, &mut p, ad).is_none() {
-                return;
-            }
-            cx.send_session(to, relay_tok, &p);
         }
         self.note_tx(now);
     }
@@ -537,15 +549,19 @@ impl Session {
             Some(k) => public::advert(k, &cx.room_id, &self.eph.blob, peer, &cx.me.encode()),
             None => cx.me.encode(),
         };
-        let mut p = Vec::with_capacity(
-            hdr.len() + cx.room_id.len() + self.eph.blob.len() + peer.len() + body.len() + 16,
-        );
+        let ad_len = hdr.len() + cx.room_id.len() + self.eph.blob.len() + peer.len();
+        let mut p = Vec::with_capacity(ad_len + body.len() + 16);
         p.extend_from_slice(&hdr);
         p.extend_from_slice(&cx.room_id);
         p.extend_from_slice(&self.eph.blob);
         p.extend_from_slice(peer);
-        let sealed = keys.seal(crypto::CONFIRM_COUNTER, &p, &body);
-        p.extend_from_slice(&sealed);
+        p.extend_from_slice(&body);
+        if keys
+            .seal_in_place(crypto::CONFIRM_COUNTER, &mut p, ad_len)
+            .is_none()
+        {
+            return;
+        }
         cx.send_session(self.addr, self.relay_token, &p);
         self.last_confirm = Some(now);
     }
