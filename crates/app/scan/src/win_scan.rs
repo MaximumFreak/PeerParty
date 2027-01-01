@@ -20,16 +20,45 @@ pub fn steam_dir() -> Option<PathBuf> {
         })
 }
 
-/// Every store's installed games, sent as they're found: Steam's, Epic's, GOG
-/// Galaxy's, the Xbox app's and Heroic's.
+fn collect_games(f: impl FnOnce(&dyn Fn(Game))) -> Vec<Game> {
+    let out = std::cell::RefCell::new(Vec::new());
+    f(&|g| out.borrow_mut().push(g));
+    out.into_inner()
+}
+
+/// Every store's installed games, scanned concurrently across stores and emitted
+/// in deterministic store order: Steam's, Epic's, GOG Galaxy's, the Xbox app's
+/// and Heroic's.
 pub fn scan_installed_games(send: &dyn Fn(Game)) {
-    if let Some(steam) = steam_dir() {
-        steam_games(&steam, &steam_libraries(&steam), send);
+    let (steam, epic_games, gog_games, xbox_games, heroic_games) = std::thread::scope(|s| {
+        let steam = s.spawn(|| {
+            collect_games(|emit| {
+                if let Some(steam) = steam_dir() {
+                    steam_games(&steam, &steam_libraries(&steam), emit);
+                }
+            })
+        });
+        let epic_h = s.spawn(|| collect_games(epic));
+        let gog_h = s.spawn(|| collect_games(gog));
+        let xbox_h = s.spawn(|| collect_games(xbox));
+        let heroic_h = s.spawn(|| collect_games(heroic));
+        (
+            steam.join().unwrap_or_default(),
+            epic_h.join().unwrap_or_default(),
+            gog_h.join().unwrap_or_default(),
+            xbox_h.join().unwrap_or_default(),
+            heroic_h.join().unwrap_or_default(),
+        )
+    });
+    for g in steam
+        .into_iter()
+        .chain(epic_games)
+        .chain(gog_games)
+        .chain(xbox_games)
+        .chain(heroic_games)
+    {
+        send(g);
     }
-    epic(send);
-    gog(send);
-    xbox(send);
-    heroic(send);
 }
 
 // ---- Heroic Games Launcher ----
@@ -142,9 +171,12 @@ fn gog(send: &dyn Fn(Game)) {
 /// is listed: packaged::main_program). They start through packaged.rs.
 fn xbox(send: &dyn Fn(Game)) {
     use crate::xml_config::{attr, main_program, read_config, tag};
+    let mut root = String::with_capacity(16);
     for drive in b'C'..=b'Z' {
-        let root = PathBuf::from(format!(r"{}:\XboxGames", drive as char));
-        let Ok(entries) = fs::read_dir(&root) else {
+        root.clear();
+        root.push(drive as char);
+        root.push_str(r":\XboxGames");
+        let Ok(entries) = fs::read_dir(root.as_str()) else {
             continue;
         };
         for e in entries.flatten() {
