@@ -5,7 +5,7 @@
 //! kinds carry the peer's `PeerId`, whose hex is also the string form. The real SDK
 //! never sees them: every function that takes one is PeerParty's or fails fast.
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_core::sync::RwLock;
 use std::collections::HashMap;
 use std::ffi::{CString, c_char};
 use std::sync::LazyLock;
@@ -35,8 +35,7 @@ struct Registry {
     strings: HashMap<String, usize>,
 }
 
-static REG: LazyLock<Mutex<Registry>> =
-    LazyLock::new(|| Mutex::new("eos.ids.reg", Default::default()));
+static REG: LazyLock<RwLock<Registry>> = LazyLock::new(RwLock::default);
 
 /// Maximum number of permanently leaked `IdObj` handles kept in [`Registry::by_peer`].
 const MAX_ID_HANDLES: usize = 16_384;
@@ -65,7 +64,10 @@ fn handle_in(r: &mut Registry, kind: Kind, peer: PeerId, cap: usize) -> usize {
 
 /// The handle for a peer's id of that kind (`0` when the handle table is full).
 pub fn handle(kind: Kind, peer: PeerId) -> usize {
-    let mut r = crate::sys::lock(&REG);
+    if let Some(&p) = REG.read().by_peer.get(&(kind, peer)) {
+        return p;
+    }
+    let mut r = REG.write();
     handle_in(&mut r, kind, peer, MAX_ID_HANDLES)
 }
 
@@ -84,7 +86,7 @@ pub fn epic(peer: PeerId) -> usize {
 
 /// The peer behind a handle we minted, if it is one and of that kind.
 pub fn peer(kind: Kind, handle: usize) -> Option<PeerId> {
-    let r = crate::sys::lock(&REG);
+    let r = REG.read();
     r.by_ptr
         .get(&handle)
         .filter(|(k, _)| *k == kind)
@@ -101,7 +103,7 @@ pub fn peer_of_epic(handle: usize) -> Option<PeerId> {
 
 /// Resolves two handles of the given kind under a single registry lock.
 pub fn peer_pair(kind: Kind, a: usize, b: usize) -> (Option<PeerId>, Option<PeerId>) {
-    let r = crate::sys::lock(&REG);
+    let r = REG.read();
     let get = |h: usize| {
         r.by_ptr
             .get(&h)
@@ -117,9 +119,12 @@ const MAX_INTERNED_STRINGS: usize = 16_384;
 /// A NUL-terminated copy that lives for the rest of the process. For strings handed to
 /// callbacks (lobby ids), which a game may keep.
 pub fn intern(s: &str) -> *const c_char {
-    let mut r = crate::sys::lock(&REG);
-    if let Some(p) = r.strings.get(s) {
-        return *p as *const c_char;
+    if let Some(&p) = REG.read().strings.get(s) {
+        return p as *const c_char;
+    }
+    let mut r = REG.write();
+    if let Some(&p) = r.strings.get(s) {
+        return p as *const c_char;
     }
     if r.strings.len() >= MAX_INTERNED_STRINGS {
         crate::log::throttled("eos.ids.intern_full", 1, |n| {

@@ -123,8 +123,8 @@ impl ShellUi {
                                         bool,
                                     ) = match tab {
                                         ShellTab::Players if !view.session.invites.is_empty() => (
-                                            Some(std::borrow::Cow::Owned(
-                                                view.session.invites.len().to_string(),
+                                            Some(shell_chrome::format_small_count(
+                                                view.session.invites.len(),
                                             )),
                                             false,
                                         ),
@@ -132,13 +132,13 @@ impl ShellUi {
                                             (Some(std::borrow::Cow::Borrowed("!")), true)
                                         }
                                         ShellTab::Performance if !perf.issues.is_empty() => (
-                                            Some(std::borrow::Cow::Owned(
-                                                perf.issues.len().to_string(),
+                                            Some(shell_chrome::format_small_count(
+                                                perf.issues.len(),
                                             )),
                                             true,
                                         ),
                                         ShellTab::Library if lib_count > 0 => (
-                                            Some(std::borrow::Cow::Owned(lib_count.to_string())),
+                                            Some(shell_chrome::format_small_count(lib_count)),
                                             false,
                                         ),
                                         _ => (None, false),
