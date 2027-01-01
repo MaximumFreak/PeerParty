@@ -85,7 +85,10 @@ pub(super) fn sweep(lan: &Lan) {
     }
 }
 
-fn flush_deferred_audio(state: &mut State, deferred: &mut Vec<(std::sync::Arc<str>, PeerId, Frame)>) {
+fn flush_deferred_audio(
+    state: &mut State,
+    deferred: &mut Vec<(std::sync::Arc<str>, PeerId, Frame)>,
+) {
     for (sock, peer, f) in deferred.drain(..) {
         if let Some(room) = sock.strip_prefix(SOCKET_PREFIX)
             && let Some(r) = state.rooms.get_mut(room)
