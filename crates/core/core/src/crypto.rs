@@ -118,6 +118,24 @@ impl Keys {
         out
     }
 
+    /// Seals `plain` with a leading `prefix` byte in a single allocation.
+    pub(crate) fn seal_with_prefix(
+        &self,
+        prefix: u8,
+        counter: u64,
+        ad: &[u8],
+        plain: &[u8],
+    ) -> Vec<u8> {
+        let mut out = Vec::with_capacity(1 + plain.len() + 16);
+        out.push(prefix);
+        out.extend_from_slice(plain);
+        if let Some(payload) = out.get_mut(1..) {
+            let tag = self.seal_detached(counter, ad, payload);
+            out.extend_from_slice(&tag);
+        }
+        out
+    }
+
     /// `seal` with the packet built in one buffer: `out[ad_len..]` is sealed where it is,
     /// `out[..ad_len]` is the associated data, and the tag goes on the end. The same bytes
     /// as `seal`'s after the associated data. Returns `None` without mutating `out` if
@@ -370,6 +388,22 @@ mod tests {
         assert!(!mac16_ok(&k, &[b"abd"], &t));
         assert!(!mac16_ok(&random_array::<32>(), &[b"abc"], &t));
         assert!(!mac16_ok(&k, &[b"abc"], &t[..15]));
+    }
+
+    #[test]
+    fn seal_with_prefix_matches_prefix_plus_seal() {
+        let psk = random_array::<32>();
+        let (a, b) = (Ephemeral::new(), Ephemeral::new());
+        let Some(ka) = Keys::derive(&psk, &a, &b.blob) else {
+            panic!("key derivation failed");
+        };
+        let ad = b"stream-id";
+        let plain = b"relay payload bytes";
+        let prefix = 0x42u8;
+        let mut expected = Vec::with_capacity(1 + plain.len() + 16);
+        expected.push(prefix);
+        expected.extend_from_slice(&ka.seal(11, ad, plain));
+        assert_eq!(ka.seal_with_prefix(prefix, 11, ad, plain), expected);
     }
 
     #[test]
