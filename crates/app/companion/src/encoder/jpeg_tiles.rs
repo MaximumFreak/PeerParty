@@ -53,6 +53,17 @@ impl Default for DirtyTileEncoder {
     }
 }
 
+/// Input frame parameters for [`DirtyTileEncoder::encode_frame_into`].
+#[derive(Clone, Copy)]
+pub struct TileFrame<'a> {
+    pub pixels: &'a [u8],
+    pub stride: usize,
+    pub width: usize,
+    pub height: usize,
+    pub is_bgra: bool,
+    pub force_full: bool,
+}
+
 impl DirtyTileEncoder {
     /// Creates a new dirty-tile encoder initialized with JPEG `quality` (`25..=95`).
     pub fn new(quality: u8) -> Self {
@@ -130,6 +141,37 @@ impl DirtyTileEncoder {
         is_bgra: bool,
         force_full: bool,
     ) -> Option<(Vec<u8>, bool, usize)> {
+        let mut out = Vec::new();
+        let (is_full, count) = self.encode_frame_into(
+            TileFrame {
+                pixels,
+                stride,
+                width,
+                height,
+                is_bgra,
+                force_full,
+            },
+            &mut out,
+        )?;
+        Some((out, is_full, count))
+    }
+
+    /// Encodes an RGBA8 or BGRA8 frame into `out`, reusing its allocation across frames.
+    /// Returns `(is_full_keyframe, dirty_tile_count)`.
+    pub fn encode_frame_into(
+        &mut self,
+        frame: TileFrame<'_>,
+        out: &mut Vec<u8>,
+    ) -> Option<(bool, usize)> {
+        let TileFrame {
+            pixels,
+            stride,
+            width,
+            height,
+            is_bgra,
+            force_full,
+        } = frame;
+        out.clear();
         let min_stride = width.checked_mul(4)?;
         let min_len = stride.checked_mul(height)?;
         if width == 0
@@ -188,7 +230,7 @@ impl DirtyTileEncoder {
         }
 
         if self.dirty_tiles.is_empty() {
-            return Some((Vec::new(), false, 0));
+            return Some((false, 0));
         }
 
         let is_full_frame = should_send_full_frame(full, self.dirty_tiles.len(), total_tiles);
@@ -205,7 +247,7 @@ impl DirtyTileEncoder {
                 th: height,
                 is_bgra,
             })?;
-            let mut out = Vec::with_capacity(self.tile_buf.len() + 16);
+            out.reserve(self.tile_buf.len() + 16);
             out.extend_from_slice(&1u16.to_le_bytes());
             out.extend_from_slice(&0u16.to_le_bytes());
             out.extend_from_slice(&0u16.to_le_bytes());
@@ -213,12 +255,12 @@ impl DirtyTileEncoder {
             out.extend_from_slice(&u16::try_from(height).ok()?.to_le_bytes());
             out.extend_from_slice(&u32::try_from(self.tile_buf.len()).ok()?.to_le_bytes());
             out.extend_from_slice(&self.tile_buf);
-            return Some((out, true, 1));
+            return Some((true, 1));
         }
 
         // Payload layout: [tile_count:u16] followed by repeated [x:u16][y:u16][w:u16][h:u16][len:u32][jpeg...]
         let dirty_len = self.dirty_tiles.len();
-        let mut out = Vec::with_capacity(dirty_len * 1400 + 8);
+        out.reserve(dirty_len * 1400 + 8);
         out.extend_from_slice(&u16::try_from(dirty_len).ok()?.to_le_bytes());
         for i in 0..dirty_len {
             let Some(&(tx, ty)) = self.dirty_tiles.get(i) else {
@@ -244,7 +286,7 @@ impl DirtyTileEncoder {
             out.extend_from_slice(&u32::try_from(self.tile_buf.len()).ok()?.to_le_bytes());
             out.extend_from_slice(&self.tile_buf);
         }
-        Some((out, is_full_frame, dirty_len))
+        Some((is_full_frame, dirty_len))
     }
 
     /// Encodes a rectangular tile `(x0, y0, tw, th)` into a self-contained Baseline 4:2:0 JPEG.
