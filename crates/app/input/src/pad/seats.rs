@@ -29,6 +29,18 @@ impl Pads {
     /// the first time may take. A seat that turns `No` lets its controller go (it takes
     /// another seat at its next use, if one is open).
     pub fn set_open(&mut self, open: Vec<Open>) {
+        self.release_closed_seats(&open);
+        self.open = open;
+    }
+
+    /// Like [`Self::set_open`], reusing the internal `open` buffer from a borrowed slice.
+    pub fn set_open_slice(&mut self, open: &[Open]) {
+        self.release_closed_seats(open);
+        self.open.clear();
+        self.open.extend_from_slice(open);
+    }
+
+    fn release_closed_seats(&mut self, open: &[Open]) {
         if self.seats.len() < open.len() {
             self.seats.resize(open.len(), None);
         }
@@ -49,7 +61,6 @@ impl Pads {
                 ));
             }
         }
-        self.open = open;
     }
 
     /// Specific physical controllers pinned per seat (`--inputs xinput:0,wgi:...,hid:...`).

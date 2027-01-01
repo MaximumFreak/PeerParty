@@ -234,6 +234,8 @@ pub(crate) struct InputRoutingState {
     /// theirs was used (`watch_keyboard`): a controller goes to another player first.
     pub(crate) kbm_player: Vec<bool>,
     pub(crate) kbm_seen: KbmSeen,
+    /// Reusable seat-openness buffer passed to `Pads::set_open_slice` each tick.
+    pub(crate) open_buf: Vec<peerparty_input::pad::Open>,
 }
 
 impl InputRoutingState {
@@ -440,6 +442,7 @@ impl SessionLifecycle {
 #[derive(Default)]
 pub(crate) struct TickScratch {
     pub(crate) open: Vec<bool>,
+    pub(crate) blocked: Vec<bool>,
     pub(crate) pads_held: Vec<bool>,
     pub(crate) pane_hwnds: Vec<u64>,
     pub(crate) can_click: Vec<bool>,

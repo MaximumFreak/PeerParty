@@ -290,7 +290,7 @@ fn handle_state(i: usize, state: &peerparty_protocol::Json, ctx: IpcStateCtx<'_>
             }
         }
     }
-    let mut st = ui::GameState::from_json(&pipe::to_value(state));
+    let mut st = ui::GameState::from_protocol_json(state);
     if is_bridge {
         let mut merged = (*inst.state).clone();
         merge_bridge_net_state(&mut merged, &st);
