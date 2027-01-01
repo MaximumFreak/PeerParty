@@ -1,7 +1,7 @@
 use peerparty_base::sync::Mutex;
 use std::ffi::c_long;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use peerparty_protocol::input_shm::MOUSE_LEFT;
@@ -73,6 +73,9 @@ fn peer_xid_guard_registers_and_unregisters() {
     // Dropping the last X11 PeerXidGuard while a native Wayland window is still active
     // must not wipe SESSION_PIDS; clearing happens only once both backends have closed.
     let fake_pid = u32::MAX - 7;
+    assert!(!super::common::is_session_pid_in(0, 123, &[fake_pid]));
+    assert!(super::common::is_session_pid_in(123, 123, &[]));
+    assert!(super::common::is_session_pid_in(fake_pid, 123, &[fake_pid]));
     let wl = WaylandWindowGuard::register(0);
     let x11 = PeerXidGuard::register(0xCAFE_BABE);
     set_session_pids(&[fake_pid]);
@@ -276,6 +279,8 @@ fn test_shared(bounds: MonitorBounds, supports_gpu_egui: bool) -> Shared {
         supports_gpu_egui: AtomicBool::new(supports_gpu_egui),
         host_dmabuf_caps: Mutex::new(None),
         bounds: Mutex::new(bounds),
+        origin_x: AtomicI32::new(bounds.x),
+        origin_y: AtomicI32::new(bounds.y),
         pending_bounds: Mutex::new(None),
         pending_warp: Mutex::new(None),
         xid: AtomicU64::new(0),
@@ -337,17 +342,31 @@ fn update_bounds_origin_updates_position_and_flags_resize_only_on_change() {
     );
     assert!(!update_bounds_origin(&shared, 0, 0));
     assert!(!shared.resized.load(Ordering::Acquire));
+    assert_eq!(shared.cached_origin(), (0, 0));
     assert!(update_bounds_origin(&shared, 1280, 40));
     assert!(shared.resized.load(Ordering::Acquire));
+    assert_eq!(shared.cached_origin(), (1280, 40));
+    apply_pending_bounds_update(
+        &shared,
+        MonitorBounds {
+            x: 1920,
+            y: 100,
+            width: 1280,
+            height: 800,
+            dpi: 144,
+        },
+        true,
+    );
+    assert_eq!(shared.cached_origin(), (1920, 100));
     let bnd = *lock(&shared.bounds);
     assert_eq!(
         bnd,
         MonitorBounds {
-            x: 1280,
-            y: 40,
+            x: 1920,
+            y: 100,
             width: 1280,
             height: 800,
-            dpi: 96
+            dpi: 144
         }
     );
 }

@@ -6,10 +6,12 @@ use std::ffi::{c_int, c_uint};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+pub(super) use super::common::is_peer_xid;
+#[cfg(test)]
+pub(super) use super::common::is_session_pid;
 #[cfg(test)]
 pub(super) use super::common::pid_in_session_tree;
-use super::common::{PEER_XIDS, SESSION_PIDS, lock};
-pub(super) use super::common::{is_peer_xid, is_session_pid};
+use super::common::{PEER_XIDS, SESSION_PIDS, is_session_pid_in, lock, snapshot_session_pids};
 use super::ffi::{
     Atom, Display, NOTIFY_GRAB, NOTIFY_POINTER, NOTIFY_UNGRAB, Window, X, X11_HELPER_LOCK,
     ensure_nonfatal_x11_errors, read_cardinal_property_raw, window_net_wm_pid,
@@ -246,8 +248,12 @@ fn window_belongs_to_peer_or_session(
     dpy: *mut Display,
     win: Window,
     net_wm_pid: Atom,
+    self_pid: u32,
+    session_pids: &[u32],
 ) -> bool {
-    is_peer_xid(win) || window_net_wm_pid(x, dpy, win, net_wm_pid).is_some_and(is_session_pid)
+    is_peer_xid(win)
+        || window_net_wm_pid(x, dpy, win, net_wm_pid)
+            .is_some_and(|pid| is_session_pid_in(pid, self_pid, session_pids))
 }
 
 /// Resolves whether `focus_win` is a PeerParty compositor window, a child of one,
@@ -262,7 +268,9 @@ pub(super) fn focus_belongs_to_peer(
     if focus_win <= 1 {
         return false;
     }
-    if window_belongs_to_peer_or_session(x, dpy, focus_win, net_wm_pid) {
+    let self_pid = std::process::id();
+    let session_pids = snapshot_session_pids();
+    if window_belongs_to_peer_or_session(x, dpy, focus_win, net_wm_pid, self_pid, &session_pids) {
         return true;
     }
     let (Some(query_tree), Some(xfree)) = (x.query_tree, x.xfree) else {
@@ -291,10 +299,16 @@ pub(super) fn focus_belongs_to_peer(
                 // Check direct children in case `focus_win` is a WM frame reparenting a peer or game window.
                 // SAFETY: `XQueryTree` succeeded with non-null `children` of length `nchildren`.
                 let slice = unsafe { std::slice::from_raw_parts(children, nchildren as usize) };
-                if slice
-                    .iter()
-                    .any(|&c| window_belongs_to_peer_or_session(x, dpy, c, net_wm_pid))
-                {
+                if slice.iter().any(|&c| {
+                    window_belongs_to_peer_or_session(
+                        x,
+                        dpy,
+                        c,
+                        net_wm_pid,
+                        self_pid,
+                        &session_pids,
+                    )
+                }) {
                     // SAFETY: `children` was allocated by `XQueryTree` and is freed once.
                     unsafe { xfree(children.cast()) };
                     return true;

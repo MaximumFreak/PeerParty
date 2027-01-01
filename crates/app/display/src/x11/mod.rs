@@ -20,7 +20,7 @@ mod tests;
 
 use peerparty_base::sync::Mutex;
 use std::ffi::CString;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -72,6 +72,8 @@ fn update_bounds_origin(shared: &Shared, x: i32, y: i32) -> bool {
     if bnd.x != x || bnd.y != y {
         bnd.x = x;
         bnd.y = y;
+        shared.origin_x.store(x, Ordering::Release);
+        shared.origin_y.store(y, Ordering::Release);
         drop(bnd);
         shared.resized.store(true, Ordering::Release);
         return true;
@@ -151,6 +153,8 @@ pub(super) struct Shared {
     pub(super) supports_gpu_egui: AtomicBool,
     pub(super) host_dmabuf_caps: Mutex<Option<DmabufHostCaps>>,
     pub(super) bounds: Mutex<MonitorBounds>,
+    pub(super) origin_x: AtomicI32,
+    pub(super) origin_y: AtomicI32,
     pub(super) pending_bounds: Mutex<Option<MonitorBounds>>,
     pub(super) pending_warp: Mutex<Option<(i32, i32)>>,
     pub(super) xid: AtomicU64,
@@ -170,6 +174,13 @@ pub(super) struct Shared {
 }
 
 impl Shared {
+    pub(super) fn cached_origin(&self) -> (i32, i32) {
+        (
+            self.origin_x.load(Ordering::Acquire),
+            self.origin_y.load(Ordering::Acquire),
+        )
+    }
+
     fn wake(&self) {
         if let Some(w) = &self.wake {
             w.wake();
@@ -209,6 +220,8 @@ impl LinuxWindow {
                 supports_gpu_egui: AtomicBool::new(false),
                 host_dmabuf_caps: Mutex::new(None),
                 bounds: Mutex::new(bounds),
+                origin_x: AtomicI32::new(bounds.x),
+                origin_y: AtomicI32::new(bounds.y),
                 pending_bounds: Mutex::new(None),
                 pending_warp: Mutex::new(None),
                 xid: AtomicU64::new(0),
@@ -845,6 +858,8 @@ pub(super) fn apply_pending_bounds_update(
     if geom_changed {
         bnd.x = next.x;
         bnd.y = next.y;
+        shared.origin_x.store(next.x, Ordering::Release);
+        shared.origin_y.store(next.y, Ordering::Release);
     }
     bnd.dpi = next.dpi;
     drop(bnd);
