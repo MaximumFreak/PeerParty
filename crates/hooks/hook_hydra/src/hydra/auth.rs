@@ -2,7 +2,7 @@
 //! storage, SDK configuration, and strict commerce/store refusals (`LEGAL.md`).
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use peerparty_core::sync::traced::Mutex;
@@ -11,6 +11,7 @@ use crate::config::HookConfig;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::random_text;
 use crate::util::json::{Json, push_json_str};
+use crate::util::local_store::ValidatedJson;
 pub(super) use crate::util::time::unix_u64 as now_u64;
 
 use super::config::{
@@ -116,22 +117,9 @@ fn persist_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new("hydra.auth.persist", ()))
 }
 
-fn slot_file_path() -> PathBuf {
+fn slot_file_path() -> Option<PathBuf> {
     let slot = HookConfig::global().split.player_slot.unwrap_or(0);
-    storage_dir().join(format!("hydra_slot{slot}.json"))
-}
-
-fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if bytes.len() > MAX_PERSIST_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!(
-                "persist payload exceeds max size ({} > {MAX_PERSIST_BYTES})",
-                bytes.len()
-            ),
-        ));
-    }
-    crate::util::local_store::write_atomic(path, bytes)
+    Some(storage_dir()?.join(format!("hydra_slot{slot}.json")))
 }
 
 fn ensure_loaded(st: &mut StoreState) {
@@ -139,7 +127,9 @@ fn ensure_loaded(st: &mut StoreState) {
         return;
     }
     st.loaded = true;
-    let path = slot_file_path();
+    let Some(path) = slot_file_path() else {
+        return;
+    };
     let Ok(text) =
         crate::util::local_store::read_to_string_bounded(&path, MAX_PERSIST_BYTES as u64)
     else {
@@ -159,32 +149,6 @@ fn ensure_loaded(st: &mut StoreState) {
             break;
         }
         st.inventory.insert(k.clone(), ValidatedJson::from_json(v));
-    }
-}
-
-/// Guaranteed-valid JSON value string constructed only from `Json::to_string()`.
-/// Keeps `persist_locked` zero-parse while making malformed persisted JSON
-/// impossible by construction.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ValidatedJson(String);
-
-impl ValidatedJson {
-    fn from_json(v: &Json) -> Self {
-        Self(v.to_string())
-    }
-
-    fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    #[cfg(test)]
-    fn try_parse(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        Json::parse(trimmed).map(|_| Self(trimmed.to_string()))
     }
 }
 
@@ -219,7 +183,11 @@ fn serialize_store(st: &StoreState) -> String {
 /// serialization, persistence, and any rollback so a concurrent writer cannot commit
 /// a failed write or race the rollback.
 fn write_store_snapshot(bytes: &[u8]) -> std::io::Result<()> {
-    if let Err(e) = atomic_write(&slot_file_path(), bytes) {
+    let Some(path) = slot_file_path() else {
+        return Ok(());
+    };
+    if let Err(e) = crate::util::local_store::write_atomic_bounded(&path, bytes, MAX_PERSIST_BYTES)
+    {
         peerparty_hook_rt::log!("hydra auth: persist failed: {e}");
         return Err(e);
     }
@@ -788,7 +756,8 @@ mod tests {
 
     fn make_payload_2kb(idx: usize) -> ValidatedJson {
         let pad = "a".repeat(2000);
-        ValidatedJson(format!(r#"{{"i":{idx},"ok":true,"pad":"{pad}"}}"#))
+        ValidatedJson::try_parse(&format!(r#"{{"i":{idx},"ok":true,"pad":"{pad}"}}"#))
+            .expect("valid json")
     }
 
     #[test]

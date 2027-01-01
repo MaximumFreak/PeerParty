@@ -28,11 +28,10 @@ const HOST_RULES: HostRules<'static> = HostRules {
 };
 
 /// Root directory for per-game Pragma storage (`config.json`).
-pub fn storage_dir() -> PathBuf {
+pub fn storage_dir() -> Option<PathBuf> {
     HookConfig::global()
         .pragma_dir()
         .or_else(|| local_store::game_dir("pragma"))
-        .unwrap_or_else(|| std::env::temp_dir().join("peerparty-pragma"))
 }
 
 /// Cached list of custom host patterns from `PEERPARTY_PRAGMA_HOSTS` and `config.json`.
@@ -40,7 +39,7 @@ pub fn custom_hosts() -> &'static [String] {
     static HOSTS: OnceLock<Vec<String>> = OnceLock::new();
     HOSTS.get_or_init(|| {
         let dir = storage_dir();
-        baas::load_custom_hosts(&HookConfig::global().sdk.pragma_hosts, Some(dir.as_path()))
+        baas::load_custom_hosts(&HookConfig::global().sdk.pragma_hosts, dir.as_deref())
     })
 }
 
@@ -48,11 +47,7 @@ pub fn custom_hosts() -> &'static [String] {
 /// `pragmaplatform.com`, `*.pragmaplatform.com`, `pragmaengine.com`,
 /// `*.pragmaengine.com`) or a configured custom deployment.
 pub fn is_host(host: &str) -> bool {
-    let norm = normalize_host(host);
-    if norm.is_empty() {
-        return false;
-    }
-    HOST_RULES.matches(&norm, custom_hosts()) || crate::https::learn::is_learned("pragma", &norm)
+    HOST_RULES.matches(host, custom_hosts()) || crate::https::learn::is_learned("pragma", host)
 }
 
 /// Checks whether Pragma SDK assemblies exist beside the running game executable.

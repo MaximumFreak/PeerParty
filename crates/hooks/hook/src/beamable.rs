@@ -10,7 +10,7 @@ pub(crate) const LEARN_SPEC: crate::https::learn::BaasLearnSpec =
                 && config::sdk_detected()
         },
         is_known_host: config::is_host,
-        config_path: || Some(config::storage_dir().join("config.json")),
+        config_path: || config::storage_dir().map(|d| d.join("config.json")),
         on_offline_probe: None,
     };
 

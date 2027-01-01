@@ -58,12 +58,12 @@ fn saves_persist_lock() -> &'static Mutex<u64> {
     LOCK.get_or_init(|| Mutex::new("beamable.storage.saves.persist", 0))
 }
 
-fn stats_file_path() -> PathBuf {
-    config::storage_dir().join("stats.json")
+fn stats_file_path() -> Option<PathBuf> {
+    Some(config::storage_dir()?.join("stats.json"))
 }
 
-fn saves_dir() -> PathBuf {
-    config::storage_dir().join("cloudsave")
+fn saves_dir() -> Option<PathBuf> {
+    Some(config::storage_dir()?.join("cloudsave"))
 }
 
 fn trim_object_key(raw: &str) -> Option<&str> {
@@ -91,7 +91,7 @@ fn sanitize_object_key(raw: &str) -> Option<String> {
     if clean.is_empty() { None } else { Some(clean) }
 }
 
-fn blob_path_for(key: &str) -> Option<PathBuf> {
+fn blob_file_name(key: &str) -> Option<String> {
     let trimmed = trim_object_key(key)?;
     let slash_count = trimmed.bytes().filter(|&b| b == b'/').count();
     let mut flat = String::with_capacity(trimmed.len() + slash_count * 2 + 4);
@@ -105,17 +105,23 @@ fn blob_path_for(key: &str) -> Option<PathBuf> {
         }
     }
     flat.push_str(".bin");
-    Some(saves_dir().join(flat))
+    Some(flat)
+}
+
+fn blob_path_for(key: &str) -> Option<PathBuf> {
+    Some(saves_dir()?.join(blob_file_name(key)?))
 }
 
 use crate::util::local_store::write_atomic as atomic_write;
 
 fn load_stats_from_disk() -> BTreeMap<String, BTreeMap<String, String>> {
     let mut stats = BTreeMap::new();
-    let Ok(text) = crate::util::local_store::read_to_string_bounded(
-        &stats_file_path(),
-        MAX_SAVE_BLOB_BYTES as u64,
-    ) else {
+    let Some(path) = stats_file_path() else {
+        return stats;
+    };
+    let Ok(text) =
+        crate::util::local_store::read_to_string_bounded(&path, MAX_SAVE_BLOB_BYTES as u64)
+    else {
         return stats;
     };
     let Some(root) = Json::parse(&text) else {
@@ -142,18 +148,17 @@ fn load_stats_from_disk() -> BTreeMap<String, BTreeMap<String, String>> {
 fn lock_stats_loaded() -> crate::sys::lock_order::OrderedGuard<
     peerparty_core::sync::traced::MutexGuard<'static, StorageState>,
 > {
-    let needs_load = {
-        let st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
-        !st.loaded_stats
-    };
-    let loaded = needs_load.then(load_stats_from_disk);
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
-    if !st.loaded_stats {
-        st.loaded_stats = true;
-        st.stats = loaded.unwrap_or_default();
-        st.stats_rev = st.stats_rev.saturating_add(1);
-    }
-    st
+    crate::util::local_store::lock_loaded(
+        state(),
+        "beamable.storage",
+        |st| st.loaded_stats,
+        load_stats_from_disk,
+        |st, stats| {
+            st.loaded_stats = true;
+            st.stats = stats;
+            st.stats_rev = st.stats_rev.saturating_add(1);
+        },
+    )
 }
 
 fn snapshot_stats(st: &StorageState) -> String {
@@ -173,6 +178,9 @@ fn write_stats_snapshot(rev: u64, bytes: &str) -> std::io::Result<()> {
             "stats snapshot exceeds limit",
         ));
     }
+    let Some(path) = stats_file_path() else {
+        return Ok(());
+    };
     let mut last_rev = lock_ordered(
         stats_persist_lock(),
         LockLevel::SdkState,
@@ -181,14 +189,17 @@ fn write_stats_snapshot(rev: u64, bytes: &str) -> std::io::Result<()> {
     if rev <= *last_rev {
         return Ok(());
     }
-    atomic_write(&stats_file_path(), bytes.as_bytes())?;
+    atomic_write(&path, bytes.as_bytes())?;
     *last_rev = rev;
     Ok(())
 }
 
 fn load_saves_from_disk() -> BTreeMap<String, SaveEntry> {
     let mut saves = BTreeMap::new();
-    let manifest_path = saves_dir().join("manifest.json");
+    let Some(dir) = saves_dir() else {
+        return saves;
+    };
+    let manifest_path = dir.join("manifest.json");
     let Ok(text) = crate::util::local_store::read_to_string_bounded(
         &manifest_path,
         MAX_SAVE_BLOB_BYTES as u64,
@@ -225,18 +236,17 @@ fn load_saves_from_disk() -> BTreeMap<String, SaveEntry> {
 fn lock_saves_loaded() -> crate::sys::lock_order::OrderedGuard<
     peerparty_core::sync::traced::MutexGuard<'static, StorageState>,
 > {
-    let needs_load = {
-        let st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
-        !st.loaded_saves
-    };
-    let loaded = needs_load.then(load_saves_from_disk);
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
-    if !st.loaded_saves {
-        st.loaded_saves = true;
-        st.saves = loaded.unwrap_or_default();
-        st.saves_rev = st.saves_rev.saturating_add(1);
-    }
-    st
+    crate::util::local_store::lock_loaded(
+        state(),
+        "beamable.storage",
+        |st| st.loaded_saves,
+        load_saves_from_disk,
+        |st, saves| {
+            st.loaded_saves = true;
+            st.saves = saves;
+            st.saves_rev = st.saves_rev.saturating_add(1);
+        },
+    )
 }
 
 fn manifest_json(st: &StorageState, player_id: i64) -> Json {
@@ -262,6 +272,9 @@ fn manifest_json(st: &StorageState, player_id: i64) -> Json {
 }
 
 fn write_manifest_snapshot(rev: u64, bytes: &str) -> std::io::Result<()> {
+    let Some(dir) = saves_dir() else {
+        return Ok(());
+    };
     let mut last_rev = lock_ordered(
         saves_persist_lock(),
         LockLevel::SdkState,
@@ -270,7 +283,7 @@ fn write_manifest_snapshot(rev: u64, bytes: &str) -> std::io::Result<()> {
     if rev <= *last_rev {
         return Ok(());
     }
-    atomic_write(&saves_dir().join("manifest.json"), bytes.as_bytes())?;
+    atomic_write(&dir.join("manifest.json"), bytes.as_bytes())?;
     *last_rev = rev;
     Ok(())
 }
@@ -703,12 +716,7 @@ pub fn handle_cloudsave_blob(method: &str, key: &str, body: &[u8]) -> (u16, Vec<
             error_json(400, "ERR_INVALID_KEY", "invalid cloudsave key").into_bytes(),
         );
     };
-    let Some(path) = blob_path_for(&clean_key) else {
-        return (
-            400,
-            error_json(400, "ERR_INVALID_KEY", "invalid cloudsave path").into_bytes(),
-        );
-    };
+    let path = blob_path_for(&clean_key);
 
     match method {
         "PUT" | "POST" => {
@@ -730,13 +738,23 @@ pub fn handle_cloudsave_blob(method: &str, key: &str, body: &[u8]) -> (u16, Vec<
                         .into_bytes(),
                 );
             }
-            if let Err(e) = atomic_write(&path, body) {
-                return (
-                    500,
-                    error_json(500, "ERR_STORAGE_IO", &format!("blob write failed: {e}"))
-                        .into_bytes(),
-                );
-            }
+            let prev_bytes = if let Some(ref p) = path {
+                let backup = if !is_new && p.exists() {
+                    crate::util::local_store::read_bounded(p, MAX_SAVE_BLOB_BYTES as u64).ok()
+                } else {
+                    None
+                };
+                if let Err(e) = atomic_write(p, body) {
+                    return (
+                        500,
+                        error_json(500, "ERR_STORAGE_IO", &format!("blob write failed: {e}"))
+                            .into_bytes(),
+                    );
+                }
+                backup
+            } else {
+                None
+            };
             let pending = {
                 let mut st = lock_saves_loaded();
                 let now = unix_secs();
@@ -777,8 +795,12 @@ pub fn handle_cloudsave_blob(method: &str, key: &str, body: &[u8]) -> (u16, Vec<
                             }
                         }
                     }
-                    if is_new {
-                        let _ = std::fs::remove_file(&path);
+                    if let Some(ref p) = path {
+                        if let Some(old) = prev_bytes {
+                            let _ = atomic_write(p, &old);
+                        } else if is_new {
+                            let _ = std::fs::remove_file(p);
+                        }
                     }
                     return (
                         500,
@@ -791,8 +813,12 @@ pub fn handle_cloudsave_blob(method: &str, key: &str, body: &[u8]) -> (u16, Vec<
                     );
                 }
             } else {
-                if is_new {
-                    let _ = std::fs::remove_file(&path);
+                if let Some(ref p) = path {
+                    if let Some(old) = prev_bytes {
+                        let _ = atomic_write(p, &old);
+                    } else if is_new {
+                        let _ = std::fs::remove_file(p);
+                    }
                 }
                 return (
                     429,
@@ -802,9 +828,11 @@ pub fn handle_cloudsave_blob(method: &str, key: &str, body: &[u8]) -> (u16, Vec<
             }
             (200, Vec::new())
         }
-        "GET" => match crate::util::local_store::read_bounded(&path, MAX_SAVE_BLOB_BYTES as u64) {
-            Ok(bytes) => (200, bytes),
-            Err(_) => (
+        "GET" => match path.and_then(|p| {
+            crate::util::local_store::read_bounded(&p, MAX_SAVE_BLOB_BYTES as u64).ok()
+        }) {
+            Some(bytes) => (200, bytes),
+            None => (
                 404,
                 error_json(404, "ERR_NOT_FOUND", "cloudsave blob not found").into_bytes(),
             ),

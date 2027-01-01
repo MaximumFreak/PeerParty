@@ -40,6 +40,10 @@ fn commerce_and_payment_paths_are_refused() {
     assert!(is_commerce_or_payment_path("/api/stores"));
     assert!(!is_commerce_or_payment_path("/api/lobbies"));
     assert!(!is_commerce_or_payment_path("/basic/cloudsaving/"));
+    assert!(!is_commerce_or_payment_path("/ordered"));
+    assert!(!is_commerce_or_payment_path("/storefront"));
+    assert!(!is_commerce_or_payment_path("/administrator"));
+    assert!(!is_commerce_or_payment_path("/api/billing_info"));
 }
 
 #[test]

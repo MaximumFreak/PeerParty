@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use peerparty_core::sync::traced::Mutex;
 
-use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::json::Json;
 
 use super::auth::{
@@ -75,8 +74,8 @@ fn next_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-fn disk_path() -> PathBuf {
-    super::config::storage_dir().join("storage.json")
+fn disk_path() -> Option<PathBuf> {
+    Some(super::config::storage_dir()?.join("storage.json"))
 }
 
 fn load_from_disk() -> StorageState {
@@ -85,7 +84,9 @@ fn load_from_disk() -> StorageState {
         rev: 0,
         ..StorageState::default()
     };
-    let path = disk_path();
+    let Some(path) = disk_path() else {
+        return loaded;
+    };
     let Ok(text) = crate::util::local_store::read_to_string_bounded(&path, MAX_DISK_BYTES as u64)
     else {
         return loaded;
@@ -148,19 +149,15 @@ fn load_from_disk() -> StorageState {
 fn lock_loaded() -> crate::sys::lock_order::OrderedGuard<
     peerparty_core::sync::traced::MutexGuard<'static, StorageState>,
 > {
-    let needs_load = {
-        let st = lock_ordered(state(), LockLevel::SdkState, "braincloud.storage");
-        !st.loaded
-    };
-    let loaded = needs_load.then(load_from_disk);
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.storage");
-    if !st.loaded {
-        *st = loaded.unwrap_or_else(|| StorageState {
-            loaded: true,
-            ..StorageState::default()
-        });
-    }
-    st
+    crate::util::local_store::lock_loaded(
+        state(),
+        "braincloud.storage",
+        |st| st.loaded,
+        load_from_disk,
+        |st, loaded| {
+            *st = loaded;
+        },
+    )
 }
 
 fn persist_snapshot(rev: u64, snapshot: String) -> Result<(), StoragePersistError> {
@@ -169,7 +166,9 @@ fn persist_snapshot(rev: u64, snapshot: String) -> Result<(), StoragePersistErro
         peerparty_hook_rt::log!("braincloud storage: {err}");
         return Err(err);
     }
-    let path = disk_path();
+    let Some(path) = disk_path() else {
+        return Ok(());
+    };
     crate::util::local_store::write_json_rev_atomic(
         &path,
         disk_lock(),

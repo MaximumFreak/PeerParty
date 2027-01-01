@@ -70,6 +70,9 @@ fn stats_batch_post_reads_json_body_object_ids() {
 
 #[test]
 fn cloudsave_binary_blob_roundtrips_without_utf8_corruption() {
+    if config::storage_dir().is_none() {
+        return;
+    }
     let raw = vec![0x1f, 0x8b, 0x08, 0x00, 0xff, 0xfe, 0x00, 0x42];
     let (c1, _) = handle_cloudsave_blob("PUT", "slot_bin/save.bin", &raw);
     assert_eq!(c1, 200);
@@ -80,9 +83,9 @@ fn cloudsave_binary_blob_roundtrips_without_utf8_corruption() {
 
 #[test]
 fn blob_path_for_does_not_collide_slash_and_double_underscore() {
-    let p_slash = blob_path_for("a/b").expect("slash path");
-    let p_under = blob_path_for("a__b").expect("underscore path");
-    let p_pct = blob_path_for("a%2Fb").expect("percent path");
+    let p_slash = blob_file_name("a/b").expect("slash path");
+    let p_under = blob_file_name("a__b").expect("underscore path");
+    let p_pct = blob_file_name("a%2Fb").expect("percent path");
     assert_ne!(p_slash, p_under);
     assert_ne!(p_slash, p_pct);
     assert_ne!(p_under, p_pct);
@@ -90,9 +93,7 @@ fn blob_path_for_does_not_collide_slash_and_double_underscore() {
 
 #[test]
 fn blob_path_for_handles_flat_nested_percent_special_and_empty_keys() {
-    let name = |key: &str| {
-        blob_path_for(key).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-    };
+    let name = blob_file_name;
 
     // Flat keys and leading slashes / whitespace.
     assert_eq!(name("save1.dat").as_deref(), Some("save1.dat.bin"));
