@@ -420,8 +420,8 @@ fn peer_cache_fresh_hit_does_not_lock_forwarder_st() {
     let vlan = Forwarder::vlan_address_of(peer);
     {
         let mut cache = f.peer_cache.write();
-        cache.peers = vec![(stand, peer)];
-        cache.vlan_peers = vec![(vlan, peer)];
+        cache.peers = std::collections::HashMap::from([(stand, peer)]);
+        cache.vlan_peers = std::collections::HashMap::from([(vlan, peer)]);
         cache.peers_at = Some(Instant::now());
     }
     // Prime a UDP alias while `st` is unlocked.
@@ -458,7 +458,7 @@ fn inbound_lan_beacon_response_rewrites_embedded_host_ip_to_stand_in() {
     let stand = Forwarder::address_of(peer);
     {
         let mut cache = f.peer_cache.write();
-        cache.peers = vec![(stand, peer)];
+        cache.peers = std::collections::HashMap::from([(stand, peer)]);
         cache.peers_at = Some(Instant::now());
     }
     let client_sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind client");
@@ -541,7 +541,7 @@ fn peer_events_invalidate_peer_cache() {
     let stand = Forwarder::address_of(peer);
     {
         let mut cache = f.peer_cache.write();
-        cache.peers = vec![(stand, peer)];
+        cache.peers = std::collections::HashMap::from([(stand, peer)]);
         cache.peers_at = Some(Instant::now());
     }
     assert_eq!(f.peer_at(stand), Some(peer));
