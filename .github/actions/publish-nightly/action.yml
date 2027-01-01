@@ -98,6 +98,23 @@ runs:
       with:
         assets-dir: release-assets
 
+    - name: Archive SBOMs, notices, and Cosign signature bundles
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: nightly-compliance-and-signatures
+        path: |
+          release-assets/peerparty.exe.bundle
+          release-assets/PeerParty-Linux-SteamOS.AppImage.bundle
+          release-assets/peerparty-windows-sbom.cdx.json
+          release-assets/peerparty-windows-sbom.cdx.json.bundle
+          release-assets/peerparty-linux-sbom.cdx.json
+          release-assets/peerparty-linux-sbom.cdx.json.bundle
+          release-assets/THIRD-PARTY-NOTICES.md
+          release-assets/THIRD-PARTY-NOTICES.md.bundle
+          release-assets/SHA256SUMS.bundle
+        retention-days: 90
+        if-no-files-found: error
+
     - name: Update rolling nightly tag and pre-release
       shell: bash
       env:
@@ -147,17 +164,8 @@ runs:
 
         ASSETS=(
           release-assets/peerparty.exe
-          release-assets/peerparty.exe.bundle
           release-assets/PeerParty-Linux-SteamOS.AppImage
-          release-assets/PeerParty-Linux-SteamOS.AppImage.bundle
-          release-assets/peerparty-windows-sbom.cdx.json
-          release-assets/peerparty-windows-sbom.cdx.json.bundle
-          release-assets/peerparty-linux-sbom.cdx.json
-          release-assets/peerparty-linux-sbom.cdx.json.bundle
-          release-assets/THIRD-PARTY-NOTICES.md
-          release-assets/THIRD-PARTY-NOTICES.md.bundle
           release-assets/SHA256SUMS
-          release-assets/SHA256SUMS.bundle
         )
         if gh release view nightly >/dev/null 2>&1; then
           retry gh release edit nightly \
@@ -168,7 +176,16 @@ runs:
           retry gh release upload nightly "${ASSETS[@]}" --clobber
           for old_asset in \
             peerparty.exe.sha256 \
+            peerparty.exe.bundle \
             PeerParty-Linux-SteamOS.AppImage.sha256 \
+            PeerParty-Linux-SteamOS.AppImage.bundle \
+            peerparty-windows-sbom.cdx.json \
+            peerparty-windows-sbom.cdx.json.bundle \
+            peerparty-linux-sbom.cdx.json \
+            peerparty-linux-sbom.cdx.json.bundle \
+            THIRD-PARTY-NOTICES.md \
+            THIRD-PARTY-NOTICES.md.bundle \
+            SHA256SUMS.bundle \
             peerparty-verification.zip \
             peerparty-nightly-sbom.cdx.json \
             peerparty-linux-x86_64.tar.gz \
