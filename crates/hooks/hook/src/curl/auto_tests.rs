@@ -165,3 +165,39 @@ fn connect_guard_skips_unwritable_and_invalid_slots() {
     }
     assert_eq!(CONNECT_CTX.get(), (false, 0));
 }
+
+#[test]
+fn tracked_clears_peerparty_ssl_on_sni_reset_and_terminal_connect_only() {
+    let mut t = Tracked::default();
+    let ssl = 0x1000usize;
+    let slot = (0x2000usize, 0x3000usize);
+
+    // Non-blocking retry (rc < 0) keeps peerparty_ssls and ssl_app_verify.
+    t.insert_peerparty_ssl(ssl);
+    t.ssl_app_verify.insert(ssl, slot);
+    t.finish_ssl_connect(ssl, -1);
+    assert!(t.peerparty_ssls.contains(&ssl));
+    assert_eq!(t.ssl_app_verify.get(&ssl), Some(&slot));
+
+    // Terminal failure (rc == 0) clears both peerparty_ssls and ssl_app_verify.
+    t.finish_ssl_connect(ssl, 0);
+    assert!(!t.peerparty_ssls.contains(&ssl));
+    assert!(!t.peerparty_ssls_order.contains(&ssl));
+    assert!(!t.ssl_app_verify.contains_key(&ssl));
+
+    // Terminal success (rc == 1) also clears both.
+    t.insert_peerparty_ssl(ssl);
+    t.ssl_app_verify.insert(ssl, slot);
+    t.finish_ssl_connect(ssl, 1);
+    assert!(!t.peerparty_ssls.contains(&ssl));
+    assert!(!t.ssl_app_verify.contains_key(&ssl));
+
+    // Non-PeerParty SNI update clears peerparty_ssls and order while preserving ssl_app_verify
+    // so external SSL_connect calls still hold the shared callback slot.
+    t.insert_peerparty_ssl(ssl);
+    t.ssl_app_verify.insert(ssl, slot);
+    t.clear_peerparty_ssl(ssl);
+    assert!(!t.peerparty_ssls.contains(&ssl));
+    assert!(!t.peerparty_ssls_order.contains(&ssl));
+    assert_eq!(t.ssl_app_verify.get(&ssl), Some(&slot));
+}

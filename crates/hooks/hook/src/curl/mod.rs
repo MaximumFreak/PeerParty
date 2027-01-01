@@ -40,7 +40,7 @@ pub(crate) use trace::split_url;
 
 use peerparty_core::sync::traced;
 use std::ffi::CString;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, OnceLock};
 
 use crate::config::hooks::{Function, ModuleHooks};
@@ -96,6 +96,7 @@ enum Kind {
 
 /// One curl in the process: its hooks, each calling the original through its own slot.
 struct Copy {
+    occupied: AtomicBool,
     what: OnceLock<(Kind, String)>,
     setopt: DetourSlot<SetOpt>,
     cleanup: DetourSlot<Cleanup>,
@@ -105,6 +106,7 @@ struct Copy {
 impl Copy {
     const fn new() -> Copy {
         Copy {
+            occupied: AtomicBool::new(false),
             what: OnceLock::new(),
             setopt: DetourSlot::new(),
             cleanup: DetourSlot::new(),
@@ -139,7 +141,6 @@ fn new_tls() -> traced::Mutex<tls::Handles> {
 /// detours or nested calls.
 struct CurlState {
     copies: [Copy; COPIES_MAX],
-    used: AtomicUsize,
     /// Every function address hooked here: one found twice (exported and listed) is
     /// hooked once.
     hooked: traced::Mutex<Vec<usize>>,
@@ -151,11 +152,18 @@ impl CurlState {
     const fn new() -> Self {
         Self {
             copies: [const { Copy::new() }; COPIES_MAX],
-            used: AtomicUsize::new(0),
             hooked: traced::Mutex::new("curl.hooked", Vec::new()),
             calls: LazyLock::new(new_calls),
             tls: LazyLock::new(new_tls),
         }
+    }
+
+    fn try_claim_copy(&self) -> Option<usize> {
+        self.copies.iter().position(|c| {
+            c.occupied
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        })
     }
 }
 
@@ -174,10 +182,9 @@ pub fn enabled() -> bool {
 
 /// Whether XCurl's calls are traced here (xboxlive/winhttp.rs then leaves them to this module).
 pub fn xcurl_traced() -> bool {
-    STATE
-        .copies
-        .iter()
-        .any(|c| c.kind() == Some(Kind::XCurl) && c.setopt.is_armed())
+    STATE.copies.iter().any(|c| {
+        c.occupied.load(Ordering::Acquire) && c.kind() == Some(Kind::XCurl) && c.setopt.is_armed()
+    })
 }
 
 fn export(exports: &[Export], name: &str) -> usize {
@@ -350,12 +357,7 @@ fn install(
         }
         hooked.extend([setopt, cleanup, reset].into_iter().filter(|a| *a != 0));
     }
-    let Ok(i) = STATE
-        .used
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |u| {
-            (u < COPIES_MAX).then_some(u + 1)
-        })
-    else {
+    let Some(i) = STATE.try_claim_copy() else {
         crate::sys::lock(&STATE.hooked).retain(|a| *a != setopt && *a != cleanup && *a != reset);
         log!("curl {module}: more than {COPIES_MAX} copies of curl; not hooked");
         return 0;
@@ -372,6 +374,22 @@ fn install(
         release_hooked();
         return 0;
     };
+    // Probe `setopt` before populating write-once `OnceLock` slots on `cleanup`/`reset`
+    // so a prologue-incompatible `curl_easy_setopt` doesn't permanently poison this slot.
+    let setopt_probe = {
+        let _g = crate::sys::hook::hook_lock();
+        // SAFETY: `setopt` is a resolved `curl_easy_setopt` address matching `SetOpt`.
+        let target: SetOpt = unsafe { std::mem::transmute(setopt) };
+        // SAFETY: `hook_lock()` is held and `target`/`setopt_d` share the `SetOpt` signature.
+        unsafe { crate::sys::detour::create(target, setopt_d) }
+    };
+    if let Err(e) = setopt_probe {
+        release_hooked();
+        copy.occupied.store(false, Ordering::Release);
+        log!("curl {module}: curl_easy_setopt couldn't be hooked ({e}); slot reclaimed");
+        return 0;
+    }
+    drop(setopt_probe);
     let _ = copy.what.set((kind, module.to_string()));
     let arm = |slot: &DetourSlot<Cleanup>, at: usize, detour: Cleanup, label: &str| {
         // SAFETY: Caller supplies a resolved libcurl function address matching `Cleanup`.
@@ -380,14 +398,14 @@ fn install(
     // Cleanup and reset first: by the time setopt notes a handle, its end is seen too.
     if !arm(&copy.cleanup, cleanup, cleanup_d, "curl_easy_cleanup") {
         release_hooked();
-        let _ = STATE
-            .used
-            .compare_exchange(i + 1, i, Ordering::Relaxed, Ordering::Relaxed);
+        if !copy.cleanup.is_armed() {
+            copy.occupied.store(false, Ordering::Release);
+        }
         log!("curl {module}: curl_easy_cleanup couldn't be hooked; curl_easy_setopt left alone");
         return 0;
     }
     let reset_armed = arm(&copy.reset, reset, reset_d, "curl_easy_reset");
-    // SAFETY: `setopt` is a resolved `curl_easy_setopt` address matching `Setopt`.
+    // SAFETY: `setopt` is a resolved `curl_easy_setopt` address matching `SetOpt`.
     let setopt_armed = unsafe {
         copy.setopt
             .try_arm_at(setopt, setopt_d, "curl", "curl_easy_setopt", late)
@@ -405,11 +423,9 @@ fn install(
             }
         }
         release_hooked();
-        // Only reclaim the slot if `cleanup` never populated its write-once `OnceLock`.
-        if !copy.cleanup.is_armed() {
-            let _ = STATE
-                .used
-                .compare_exchange(i + 1, i, Ordering::Relaxed, Ordering::Relaxed);
+        // Only reclaim when no write-once `OnceLock` detour slot on this `Copy` was populated.
+        if !copy.cleanup.is_armed() && !copy.reset.is_armed() && !copy.setopt.is_armed() {
+            copy.occupied.store(false, Ordering::Release);
         }
         log!("curl {module}: curl_easy_setopt couldn't be hooked; rolled back cleanup/reset hooks");
         return 0;

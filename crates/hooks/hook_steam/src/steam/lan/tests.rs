@@ -209,6 +209,53 @@ fn friend_by_index_old_and_vmethod_handle_null_out_pointer() {
 }
 
 #[test]
+fn get_friend_by_index_rejects_negative_index_without_forwarding() {
+    static BY_INDEX_CALLED: AtomicBool = AtomicBool::new(false);
+    unsafe extern "C" fn fake_count(_this: usize, _flags: i32) -> i32 {
+        3
+    }
+    unsafe extern "C" fn fake_by_index(_this: usize, _index: i32, _flags: i32) -> u64 {
+        BY_INDEX_CALLED.store(true, Ordering::SeqCst);
+        0x0110_0001_0BED_6549
+    }
+    let prev_count = REAL.write().insert(
+        "SteamAPI_ISteamFriends_GetFriendCount".into(),
+        fake_count as *const () as usize,
+    );
+    let prev_by_index = REAL.write().insert(
+        "SteamAPI_ISteamFriends_GetFriendByIndex".into(),
+        fake_by_index as *const () as usize,
+    );
+    BY_INDEX_CALLED.store(false, Ordering::SeqCst);
+
+    // SAFETY: Fake exports ignore `this` and never dereference it.
+    let neg1 = unsafe { get_friend_by_index(0, -1, FRIEND_FLAG_IMMEDIATE) };
+    // SAFETY: Fake exports ignore `this` and never dereference it.
+    let min = unsafe { get_friend_by_index(0, i32::MIN, FRIEND_FLAG_IMMEDIATE) };
+
+    if let Some(p) = prev_count {
+        REAL.write()
+            .insert("SteamAPI_ISteamFriends_GetFriendCount".into(), p);
+    } else {
+        REAL.write().remove("SteamAPI_ISteamFriends_GetFriendCount");
+    }
+    if let Some(p) = prev_by_index {
+        REAL.write()
+            .insert("SteamAPI_ISteamFriends_GetFriendByIndex".into(), p);
+    } else {
+        REAL.write()
+            .remove("SteamAPI_ISteamFriends_GetFriendByIndex");
+    }
+
+    assert_eq!(neg1, 0);
+    assert_eq!(min, 0);
+    assert!(
+        !BY_INDEX_CALLED.load(Ordering::SeqCst),
+        "negative index must not be forwarded to real GetFriendByIndex"
+    );
+}
+
+#[test]
 fn steam_id_cached_is_safe_under_sdk_state_lock() {
     let _g = crate::steam::lock_sdk(&STATE.my_presence, "steam.lan.my_presence");
     let peer = PeerId([0x42; 16]);

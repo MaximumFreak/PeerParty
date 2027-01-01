@@ -124,6 +124,9 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn get_friend_by_index(this: usize, index: i32, flags: i32) -> u64 {
+        if index < 0 {
+            return 0;
+        }
         let n_real = real_call!(
             "SteamAPI_ISteamFriends_GetFriendCount",
             fn(usize, i32) -> i32,
