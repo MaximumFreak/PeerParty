@@ -500,18 +500,21 @@ fn resolve_shortcut_target(
 
 #[cfg(windows)]
 fn par_filter_map_lnk<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> Option<R> + Sync) -> Vec<R> {
-    let workers = scan_workers(items.len());
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(8)
+        .min(items.len());
     if workers <= 1 {
         return items.iter().filter_map(f).collect();
     }
-    let next = AtomicUsize::new(0);
+    let next = std::sync::atomic::AtomicUsize::new(0);
     let mut results = std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers);
         for _ in 0..workers {
             handles.push(scope.spawn(|| {
                 let mut local = Vec::new();
                 loop {
-                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(item) = items.get(idx) else {
                         break;
                     };
