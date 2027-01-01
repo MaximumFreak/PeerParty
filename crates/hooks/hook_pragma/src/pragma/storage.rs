@@ -39,19 +39,13 @@ fn persist_lock() -> &'static Mutex<i64> {
     LOCK.get_or_init(|| Mutex::new("pragma.storage.persist", i64::MIN))
 }
 
-fn slot_file_path() -> PathBuf {
+fn slot_file_path() -> Option<PathBuf> {
     let slot = HookConfig::global().split.player_slot.unwrap_or(0);
-    config::storage_dir().join(format!("player_data_slot{slot}.json"))
+    Some(config::storage_dir()?.join(format!("player_data_slot{slot}.json")))
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if bytes.len() > MAX_PERSIST_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "player data exceeds MAX_PERSIST_BYTES",
-        ));
-    }
-    crate::util::local_store::write_atomic(path, bytes)
+    crate::util::local_store::write_atomic_bounded(path, bytes, MAX_PERSIST_BYTES)
 }
 
 fn sanitize_key(raw: &str) -> Option<String> {
@@ -64,7 +58,9 @@ fn ensure_loaded(st: &mut PlayerDataState) {
         return;
     }
     st.loaded = true;
-    let path = slot_file_path();
+    let Some(path) = slot_file_path() else {
+        return;
+    };
     let Ok(text) =
         crate::util::local_store::read_to_string_bounded(&path, MAX_PERSIST_BYTES as u64)
     else {
@@ -132,6 +128,9 @@ fn summary_json(st: &PlayerDataState) -> Json {
 }
 
 fn persist(st: &PlayerDataState) -> std::io::Result<()> {
+    let Some(path) = slot_file_path() else {
+        return Ok(());
+    };
     let mut ent_pairs = Vec::with_capacity(st.entities.len());
     for (ename, comps) in &st.entities {
         let cpairs: Vec<(String, Json)> = comps
@@ -144,7 +143,7 @@ fn persist(st: &PlayerDataState) -> std::io::Result<()> {
         ("version", Json::int(st.version)),
         ("entities", Json::Obj(ent_pairs)),
     ]);
-    atomic_write(&slot_file_path(), root.to_string().as_bytes())
+    atomic_write(&path, root.to_string().as_bytes())
 }
 
 fn apply_operation(st: &mut PlayerDataState, payload: &Json) {
@@ -233,7 +232,11 @@ fn persist_merged_state(
     merged: &PlayerDataState,
     writer: impl FnOnce(&PlayerDataState) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    let mut last_ver = persist_lock().lock();
+    let mut last_ver = lock_ordered(
+        persist_lock(),
+        LockLevel::SdkPersist,
+        "pragma.storage.persist",
+    );
     persist_with_lock(&mut last_ver, merged, writer)
 }
 
@@ -250,7 +253,11 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
         // `pragma.storage.persist` -> `pragma.storage`) so concurrent writers cannot
         // persist conflicting same-version states or return 200 for an unpersisted state.
         // `state()` is dropped across disk I/O so readers never block on persistence.
-        let mut last_ver = persist_lock().lock();
+        let mut last_ver = lock_ordered(
+            persist_lock(),
+            LockLevel::SdkPersist,
+            "pragma.storage.persist",
+        );
         let next = {
             let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.storage");
             ensure_loaded(&mut st);
@@ -384,7 +391,7 @@ mod tests {
     fn persist_merged_state_leaves_last_ver_unchanged_on_error() {
         let prev = *lock_ordered(
             persist_lock(),
-            LockLevel::SdkState,
+            LockLevel::SdkPersist,
             "pragma.storage.persist",
         );
         let merged = PlayerDataState {
@@ -398,7 +405,7 @@ mod tests {
         assert!(res.is_err());
         let after = *lock_ordered(
             persist_lock(),
-            LockLevel::SdkState,
+            LockLevel::SdkPersist,
             "pragma.storage.persist",
         );
         assert_eq!(after, prev);

@@ -22,21 +22,30 @@ const MAX_LINKED: usize = 16;
 /// Maximum number of active one-time codes kept in memory.
 const MAX_CODES: usize = 32;
 
-/// Path prefixes that belong to billing, store, entitlement, or purchase flows
+/// Path segments that belong to billing, store, entitlement, or purchase flows
 /// and must be refused in local play (`LEGAL.md`).
 const REFUSED_SEGMENTS: &[&str] = &[
-    "/billing",
-    "/checkout",
-    "/credits",
-    "/entitlement",
-    "/iap",
-    "/order",
-    "/payment",
-    "/purchase",
-    "/receipt",
-    "/store",
-    "/subscription",
-    "/wallet",
+    "billing",
+    "checkout",
+    "credit",
+    "credits",
+    "entitlement",
+    "entitlements",
+    "iap",
+    "order",
+    "orders",
+    "payment",
+    "payments",
+    "purchase",
+    "purchases",
+    "receipt",
+    "receipts",
+    "store",
+    "stores",
+    "subscription",
+    "subscriptions",
+    "wallet",
+    "wallets",
 ];
 
 #[derive(Default)]
@@ -65,9 +74,6 @@ pub fn player_id_of(peer: PeerId) -> String {
 
 /// Reverses a 32-character hex coherence `PlayerAccountId` back into a `PeerId`.
 pub fn peer_from_player_id(id: &str) -> Option<PeerId> {
-    if id.len() != 32 {
-        return None;
-    }
     crate::util::encoding::peer_from_hex(id)
 }
 
@@ -102,6 +108,16 @@ pub fn local_identity() -> (String, String) {
     (pid, name)
 }
 
+fn has_refused_segment(clean: &str) -> bool {
+    clean
+        .split('/')
+        .filter(|seg| !seg.is_empty())
+        .any(|raw_seg| {
+            let seg = raw_seg.split(';').next().unwrap_or(raw_seg);
+            REFUSED_SEGMENTS.contains(&seg)
+        })
+}
+
 /// Whether `path` targets a billing, store, purchase, or entitlement endpoint that
 /// must be refused in local play.
 pub fn is_store_or_billing_path(path: &str) -> bool {
@@ -109,7 +125,7 @@ pub fn is_store_or_billing_path(path: &str) -> bool {
     if has_nul {
         return true;
     }
-    if REFUSED_SEGMENTS.iter().any(|seg| normalized.contains(seg)) {
+    if has_refused_segment(&normalized) {
         return true;
     }
     let mut raw_lower = path
@@ -118,7 +134,7 @@ pub fn is_store_or_billing_path(path: &str) -> bool {
         .unwrap_or(path)
         .replace('\\', "/");
     raw_lower.make_ascii_lowercase();
-    REFUSED_SEGMENTS.iter().any(|seg| raw_lower.contains(seg))
+    has_refused_segment(&raw_lower)
 }
 
 /// Builds a standard coherence Cloud error JSON body matching `RequestException`.
@@ -334,7 +350,7 @@ pub fn handle_account(method: &str, path: &str, body: &str) -> (u16, String) {
             (200, resp.to_string())
         }
         ("POST", p) if p.starts_with("/link/") => {
-            let provider = p.trim_start_matches("/link/").to_ascii_lowercase();
+            let provider = p.strip_prefix("/link/").unwrap_or("").to_ascii_lowercase();
             let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.auth");
             if !provider.is_empty() && st.linked.len() < MAX_LINKED {
                 st.linked.insert(provider);
@@ -342,7 +358,7 @@ pub fn handle_account(method: &str, path: &str, body: &str) -> (u16, String) {
             (200, "{}".to_string())
         }
         ("DELETE", p) if p.starts_with("/link/") => {
-            let provider = p.trim_start_matches("/link/").to_ascii_lowercase();
+            let provider = p.strip_prefix("/link/").unwrap_or("").to_ascii_lowercase();
             let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.auth");
             st.linked.remove(&provider);
             (200, "{}".to_string())
@@ -376,8 +392,12 @@ mod tests {
         assert!(is_store_or_billing_path("/v1/play/billing/status"));
         assert!(is_store_or_billing_path("/entitlements/check?foo=1"));
         assert!(is_store_or_billing_path("/store/purchases"));
+        assert!(is_store_or_billing_path("/orders/1"));
         assert!(!is_store_or_billing_path("/login/guest"));
         assert!(!is_store_or_billing_path("/lobbies/search"));
+        assert!(!is_store_or_billing_path("/ordered"));
+        assert!(!is_store_or_billing_path("/storefront"));
+        assert!(!is_store_or_billing_path("/administrator"));
     }
 
     #[test]

@@ -530,7 +530,11 @@ pub fn handle_player_storage(method: &str, raw_path: &str, body: &str) -> (u16, 
             // Hold `persist_lock` across mutation, disk write, and rollback (strict order:
             // `lootlocker.storage.persist` -> `lootlocker.storage`) while dropping `state()`
             // across disk I/O so readers never block on persistence.
-            let mut revs = persist_lock().lock();
+            let mut revs = lock_ordered(
+                persist_lock(),
+                LockLevel::SdkPersist,
+                "lootlocker.storage.persist",
+            );
             let (rev, doc, undo, resp) = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
                 ensure_loaded(&mut st, &me.player_ulid);
@@ -562,7 +566,11 @@ pub fn handle_player_storage(method: &str, raw_path: &str, body: &str) -> (u16, 
             else {
                 return (400, error_json("missing key query parameter"));
             };
-            let mut revs = persist_lock().lock();
+            let mut revs = lock_ordered(
+                persist_lock(),
+                LockLevel::SdkPersist,
+                "lootlocker.storage.persist",
+            );
             let (prev, rev, doc, resp) = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
                 ensure_loaded(&mut st, &me.player_ulid);
@@ -684,7 +692,11 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
             if body_bytes.len() > MAX_FILE_BYTES {
                 return (413, error_json("file exceeds maximum size"));
             }
-            let mut revs = persist_lock().lock();
+            let mut revs = lock_ordered(
+                persist_lock(),
+                LockLevel::SdkPersist,
+                "lootlocker.storage.persist",
+            );
             let (id, rev, doc, out) = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
                 ensure_loaded(&mut st, &me.player_ulid);
@@ -759,7 +771,11 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
             let Ok(id) = rest.trim_start_matches('/').parse::<u64>() else {
                 return (400, error_json("invalid file id"));
             };
-            let mut revs = persist_lock().lock();
+            let mut revs = lock_ordered(
+                persist_lock(),
+                LockLevel::SdkPersist,
+                "lootlocker.storage.persist",
+            );
             let (prev, rev, doc, out) = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
                 ensure_loaded(&mut st, &me.player_ulid);
@@ -812,7 +828,11 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
             let Ok(id) = rest.trim_start_matches('/').parse::<u64>() else {
                 return (400, error_json("invalid file id"));
             };
-            let mut revs = persist_lock().lock();
+            let mut revs = lock_ordered(
+                persist_lock(),
+                LockLevel::SdkPersist,
+                "lootlocker.storage.persist",
+            );
             let pending = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
                 ensure_loaded(&mut st, &me.player_ulid);

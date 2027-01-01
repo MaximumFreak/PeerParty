@@ -106,6 +106,126 @@ pub fn write_json_rev_atomic(
     Ok(true)
 }
 
+/// Writes `bytes` atomically to `path` after enforcing `bytes.len() <= max_bytes`.
+/// Returns `ErrorKind::InvalidData` if the payload exceeds `max_bytes`.
+pub fn write_atomic_bounded(path: &Path, bytes: &[u8], max_bytes: usize) -> std::io::Result<()> {
+    if bytes.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "persist payload exceeds max size ({} > {max_bytes})",
+                bytes.len()
+            ),
+        ));
+    }
+    write_atomic(path, bytes)
+}
+
+/// Acquires `mutex` at [`crate::sys::lock_order::LockLevel::SdkState`], performing a double-checked lazy disk
+/// load outside the lock when `is_loaded(&st)` returns `false`.
+pub fn lock_loaded<'a, T, L>(
+    mutex: &'a peerparty_core::sync::traced::Mutex<T>,
+    lock_name: &'static str,
+    is_loaded: impl Fn(&T) -> bool,
+    load: impl FnOnce() -> L,
+    apply: impl FnOnce(&mut T, L),
+) -> crate::sys::lock_order::OrderedGuard<peerparty_core::sync::traced::MutexGuard<'a, T>> {
+    let needs_load = {
+        let st = crate::sys::lock_order::lock_ordered(
+            mutex,
+            crate::sys::lock_order::LockLevel::SdkState,
+            lock_name,
+        );
+        !is_loaded(&st)
+    };
+    let loaded = needs_load.then(load);
+    let mut st = crate::sys::lock_order::lock_ordered(
+        mutex,
+        crate::sys::lock_order::LockLevel::SdkState,
+        lock_name,
+    );
+    if let Some(data) = loaded
+        && !is_loaded(&st)
+    {
+        apply(&mut st, data);
+    }
+    st
+}
+
+/// A JSON payload guaranteed to be valid JSON syntax by construction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidatedJson(String);
+
+impl ValidatedJson {
+    /// Serializes a validated [`Json`](crate::util::json::Json) value.
+    pub fn from_json(v: &crate::util::json::Json) -> Self {
+        Self(v.to_string())
+    }
+
+    /// Parses `raw` and returns `Some` only if it is valid JSON syntax.
+    pub fn try_parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        crate::util::json::Json::parse(trimmed).map(|_| Self(trimmed.to_string()))
+    }
+
+    /// Parses `raw`, falling back to `"{}"` when invalid.
+    pub fn parse_or_empty(raw: &str) -> Self {
+        Self::try_parse(raw).unwrap_or_else(|| Self("{}".to_string()))
+    }
+
+    /// Borrows the underlying JSON string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Byte length of the underlying JSON string.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether the underlying JSON string is empty.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// Error returned when persisting a bounded storage snapshot to disk fails.
+#[derive(Debug)]
+pub enum StoragePersistError {
+    /// Serialized storage document exceeded `max_bytes`.
+    TooLarge {
+        /// Actual serialized byte length.
+        len: usize,
+        /// Maximum allowed byte length.
+        max_bytes: usize,
+    },
+    /// Failed to create the parent directory for the store file.
+    CreateDir(std::io::Error),
+    /// Atomic file write failed.
+    Write(std::io::Error),
+}
+
+impl std::fmt::Display for StoragePersistError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLarge { len, max_bytes } => {
+                write!(f, "storage snapshot exceeds max size ({len} > {max_bytes})")
+            }
+            Self::CreateDir(err) => write!(f, "create_dir_all: {err}"),
+            Self::Write(err) => write!(f, "write_atomic: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for StoragePersistError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::TooLarge { .. } => None,
+            Self::CreateDir(err) | Self::Write(err) => Some(err),
+        }
+    }
+}
+
 /// `%LOCALAPPDATA%\peerparty`, PeerParty's folder for the player's data, or the folder
 /// `PEERPARTY_DATA_DIR` names (tests give each run one of its own).
 pub fn peerparty_dir() -> Option<PathBuf> {

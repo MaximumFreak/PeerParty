@@ -107,20 +107,18 @@ fn lock_loaded(
 ) -> crate::sys::lock_order::OrderedGuard<
     peerparty_core::sync::traced::MutexGuard<'static, StorageState>,
 > {
-    let needs_load = {
-        let st = lock_ordered(state(), LockLevel::SdkState, "coherence.storage");
-        st.loaded_for.as_deref() != Some(player_id)
-    };
-    let loaded = needs_load.then(|| load_from_disk(player_id));
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.storage");
-    if st.loaded_for.as_deref() != Some(player_id) {
-        let (objects, kv) = loaded.unwrap_or_default();
-        st.loaded_for = Some(player_id.to_string());
-        st.rev = st.rev.saturating_add(1);
-        st.objects = objects;
-        st.kv = kv;
-    }
-    st
+    crate::util::local_store::lock_loaded(
+        state(),
+        "coherence.storage",
+        |st| st.loaded_for.as_deref() == Some(player_id),
+        || load_from_disk(player_id),
+        |st, (objects, kv)| {
+            st.loaded_for = Some(player_id.to_string());
+            st.rev = st.rev.saturating_add(1);
+            st.objects = objects;
+            st.kv = kv;
+        },
+    )
 }
 
 fn snapshot_json(st: &StorageState) -> String {
@@ -147,39 +145,14 @@ fn snapshot_json(st: &StorageState) -> String {
     .to_string()
 }
 
-/// Error returned when persisting Coherence cloud storage to disk fails.
-#[derive(Debug)]
-enum StoragePersistError {
-    /// Serialized storage document exceeded `MAX_STORE_FILE_BYTES`.
-    TooLarge,
-    /// Failed to create the parent directory for the store file.
-    CreateDir(std::io::Error),
-    /// Atomic file write failed.
-    Write(std::io::Error),
-}
-
-impl std::fmt::Display for StoragePersistError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::TooLarge => write!(f, "storage document exceeds size limit"),
-            Self::CreateDir(err) => write!(f, "create_dir_all: {err}"),
-            Self::Write(err) => write!(f, "write_atomic: {err}"),
-        }
-    }
-}
-
-impl std::error::Error for StoragePersistError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::TooLarge => None,
-            Self::CreateDir(err) | Self::Write(err) => Some(err),
-        }
-    }
-}
+use crate::util::local_store::StoragePersistError;
 
 fn persist_snapshot(player_id: &str, rev: u64, doc: &str) -> Result<(), StoragePersistError> {
     if doc.len() > MAX_STORE_FILE_BYTES {
-        return Err(StoragePersistError::TooLarge);
+        return Err(StoragePersistError::TooLarge {
+            len: doc.len(),
+            max_bytes: MAX_STORE_FILE_BYTES,
+        });
     }
     let Some(path) = store_path(player_id) else {
         return Ok(());

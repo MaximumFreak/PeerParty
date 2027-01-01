@@ -27,11 +27,10 @@ const HOST_RULES: HostRules<'static> = HostRules {
 };
 
 /// Root directory for per-game Beamable storage (`config.json`, stats, cloud saves).
-pub fn storage_dir() -> PathBuf {
+pub fn storage_dir() -> Option<PathBuf> {
     HookConfig::global()
         .beamable_dir()
         .or_else(|| local_store::game_dir("beamable"))
-        .unwrap_or_else(|| std::env::temp_dir().join("peerparty-beamable"))
 }
 
 /// Cached list of custom host patterns from `PEERPARTY_BEAMABLE_HOSTS` and `config.json`.
@@ -39,7 +38,7 @@ pub fn custom_hosts() -> &'static [String] {
     static HOSTS: OnceLock<Vec<String>> = OnceLock::new();
     HOSTS.get_or_init(|| {
         let dir = storage_dir();
-        baas::load_custom_hosts(&HookConfig::global().sdk.beamable_hosts, Some(&dir))
+        baas::load_custom_hosts(&HookConfig::global().sdk.beamable_hosts, dir.as_deref())
     })
 }
 

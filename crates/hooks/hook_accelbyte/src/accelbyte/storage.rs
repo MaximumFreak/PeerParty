@@ -10,6 +10,7 @@ use peerparty_core::sync::traced::Mutex;
 use crate::https::Request;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::json::{Json, push_json_str};
+use crate::util::local_store::ValidatedJson;
 use crate::util::time::now_iso;
 
 use super::auth::{local_identity, note_namespace};
@@ -22,34 +23,6 @@ const MAX_RECORD_BYTES: usize = 512 * 1024;
 const MAX_STORE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// Maximum key/namespace length.
 const MAX_KEY_LEN: usize = 256;
-
-/// A JSON payload guaranteed to be valid JSON syntax by construction.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ValidatedJson(String);
-
-impl ValidatedJson {
-    fn from_json(v: &Json) -> Self {
-        Self(v.to_string())
-    }
-
-    fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    #[cfg(test)]
-    fn parse_or_empty(raw: &str) -> Self {
-        let trimmed = raw.trim();
-        if Json::parse(trimmed).is_some() {
-            Self(trimmed.to_string())
-        } else {
-            Self("{}".to_string())
-        }
-    }
-}
 
 #[derive(Clone)]
 struct Record {
@@ -130,18 +103,17 @@ fn load_records_from_disk() -> HashMap<(String, String, String), Record> {
 
 fn lock_loaded()
 -> crate::sys::lock_order::OrderedGuard<peerparty_core::sync::traced::MutexGuard<'static, Store>> {
-    let needs_load = {
-        let st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
-        !st.loaded
-    };
-    let loaded = needs_load.then(load_records_from_disk);
-    let mut st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
-    if !st.loaded {
-        st.loaded = true;
-        st.records = loaded.unwrap_or_default();
-        st.rev = st.rev.saturating_add(1);
-    }
-    st
+    crate::util::local_store::lock_loaded(
+        store(),
+        "accelbyte.storage",
+        |st| st.loaded,
+        load_records_from_disk,
+        |st, records| {
+            st.loaded = true;
+            st.records = records;
+            st.rev = st.rev.saturating_add(1);
+        },
+    )
 }
 
 /// Serializes `snapshot` directly into a pre-sized buffer without re-parsing each

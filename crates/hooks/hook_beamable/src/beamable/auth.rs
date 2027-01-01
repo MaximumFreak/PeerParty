@@ -21,29 +21,6 @@ const TOKEN_EXPIRES_IN_SECS: i64 = 86_400;
 
 /// Path segments that target commerce, payments, IAP, or entitlements and must
 /// always be refused with `403` in local play (`LEGAL.md`).
-const REFUSED_PATH_PREFIXES: &[&str] = &[
-    "/basic/payments/",
-    "/basic/commerce/",
-    "/object/commerce/",
-    "/api/payments/",
-    "/api/commerce/",
-];
-
-const REFUSED_PATH_SEGMENTS: &[&str] = &[
-    "/purchase",
-    "/entitlement",
-    "/billing",
-    "/checkout",
-    "/receipt",
-    "/subscription",
-    "/skus",
-    "/sku",
-    "/store/",
-    "/stores/",
-    "/wallet",
-    "/coupons",
-];
-
 const REFUSED_EXACT_SEGMENTS: &[&str] = &[
     "payments",
     "payment",
@@ -111,16 +88,13 @@ pub fn error_json(status: u16, code: &str, detail: &str) -> String {
 }
 
 fn matches_commerce_path(clean: &str) -> bool {
-    if REFUSED_PATH_PREFIXES.iter().any(|p| clean.starts_with(p)) {
-        return true;
-    }
-    if clean
+    clean
         .split('/')
-        .any(|seg| REFUSED_EXACT_SEGMENTS.contains(&seg))
-    {
-        return true;
-    }
-    REFUSED_PATH_SEGMENTS.iter().any(|seg| clean.contains(seg))
+        .filter(|seg| !seg.is_empty())
+        .any(|raw_seg| {
+            let seg = raw_seg.split(';').next().unwrap_or(raw_seg);
+            REFUSED_EXACT_SEGMENTS.contains(&seg)
+        })
 }
 
 /// Whether `path` targets a payment, commerce, store, or entitlement endpoint that

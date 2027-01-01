@@ -44,16 +44,25 @@ const REFUSED_SEGMENTS: &[&str] = &[
     "currency",
     "currencies",
     "entitlement",
+    "entitlements",
     "iap",
     "invoice",
+    "invoices",
     "order",
+    "orders",
     "payment",
+    "payments",
     "purchase",
+    "purchases",
     "receipt",
+    "receipts",
     "redeem",
     "store",
+    "stores",
     "subscription",
+    "subscriptions",
     "wallet",
+    "wallets",
 ];
 
 pub use crate::util::http::percent_decode as percent_decode_path;
@@ -69,10 +78,9 @@ pub fn is_refused_path(raw_path: &str) -> bool {
     normalized
         .split('/')
         .filter(|seg| !seg.is_empty())
-        .any(|seg| {
-            REFUSED_SEGMENTS
-                .iter()
-                .any(|prefix| seg.starts_with(prefix))
+        .any(|raw_seg| {
+            let seg = raw_seg.split(';').next().unwrap_or(raw_seg);
+            REFUSED_SEGMENTS.contains(&seg)
         })
 }
 
@@ -306,6 +314,9 @@ mod tests {
         }
         assert!(!is_refused_path("/matchmake/joinOrCreate/battle"));
         assert!(!is_refused_path("/local/room123"));
+        assert!(!is_refused_path("/ordered"));
+        assert!(!is_refused_path("/storefront"));
+        assert!(!is_refused_path("/administrator"));
         assert_eq!(percent_decode_path("room+1%20test"), "room+1 test");
         assert_eq!(percent_decode("room+1%20test"), "room 1 test");
     }
