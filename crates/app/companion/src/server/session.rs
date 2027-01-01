@@ -451,7 +451,10 @@ fn send_server_state(writer: &mut MaybeTlsWriter, st: &SessionLoopState) -> bool
     ws::write_frame(writer, ws::OP_BINARY, &msg).is_ok()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "reader thread owns distinct Arc handles to shared session state"
+)]
 fn spawn_reader_thread<R: Read + Send + 'static>(
     mut reader: R,
     stop: Arc<AtomicBool>,
