@@ -153,7 +153,7 @@ impl<'a> R<'a> {
         R {
             b,
             p: 0,
-            budget: b.len().saturating_mul(DECODE_FACTOR) + 4096,
+            budget: b.len().saturating_mul(DECODE_FACTOR).saturating_add(4096),
         }
     }
     pub(super) fn take(&mut self, n: usize) -> Option<&'a [u8]> {

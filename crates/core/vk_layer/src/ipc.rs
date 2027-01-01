@@ -501,7 +501,10 @@ impl DmabufClient {
             }
 
             let mut consumed = 0usize;
-            while let Some(hdr) = self.recv_buf.get(consumed..consumed + 4) {
+            while let Some(hdr) = consumed
+                .checked_add(4)
+                .and_then(|end| self.recv_buf.get(consumed..end))
+            {
                 let Ok(hdr_arr) = <[u8; 4]>::try_from(hdr) else {
                     break;
                 };

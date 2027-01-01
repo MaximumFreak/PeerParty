@@ -202,7 +202,7 @@ pub(super) fn next_element<'a>(s: &'a str, name: &str) -> Option<(&'a str, usize
 /// The text inside each element whose local name (any namespace prefix) is `name`.
 pub(super) fn elements<'a>(s: &'a str, name: &str) -> Vec<&'a str> {
     let (mut out, mut i) = (Vec::new(), 0);
-    while let Some((text, next)) = next_element(&s[i..], name) {
+    while let Some((text, next)) = s.get(i..).and_then(|rest| next_element(rest, name)) {
         out.push(text);
         i += next;
     }
@@ -230,11 +230,15 @@ pub(super) fn push_escaped(out: &mut String, s: &str) {
             b'>' => "&gt;",
             _ => continue,
         };
-        out.push_str(&s[start..i]);
+        if let Some(chunk) = s.get(start..i) {
+            out.push_str(chunk);
+        }
         out.push_str(esc);
         start = i + 1;
     }
-    out.push_str(&s[start..]);
+    if let Some(tail) = s.get(start..) {
+        out.push_str(tail);
+    }
 }
 
 /// The router's port mapping services, from its description at `location`: WAN IP
@@ -270,7 +274,10 @@ pub(super) fn describe(location: &str) -> Result<Vec<Control>, PortMapError> {
         } else if url.starts_with('/') {
             clean(&url).then_some((base.0, url))
         } else {
-            let dir = &base.1[..base.1.rfind('/').map_or(0, |i| i + 1)];
+            let dir = base
+                .1
+                .get(..base.1.rfind('/').map_or(0, |i| i + 1))
+                .unwrap_or("");
             let p = format!("{}{url}", if dir.is_empty() { "/" } else { dir });
             clean(&p).then_some((base.0, p))
         };

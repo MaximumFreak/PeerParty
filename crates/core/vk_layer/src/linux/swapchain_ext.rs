@@ -409,24 +409,29 @@ ffi_fn! {
                     if is_virtual {
                         if !saw_virtual {
                             saw_virtual = true;
-                            if i > 0 && !p_metadata.is_null() {
+                            if i > 0 {
                                 let mut scs = Vec::with_capacity(count - 1);
-                                let mut meta = Vec::with_capacity(count - 1);
+                                let mut meta = (!p_metadata.is_null())
+                                    .then(|| Vec::with_capacity(count - 1));
                                 for j in 0..i {
                                     scs.push(*p_swapchains.add(j));
-                                    meta.push(*p_metadata.add(j));
+                                    if let Some(m) = meta.as_mut() {
+                                        m.push(*p_metadata.add(j));
+                                    }
                                 }
                                 real_scs = Some(scs);
-                                real_meta = Some(meta);
+                                real_meta = meta;
                             }
                         }
-                    } else if saw_virtual && !p_metadata.is_null() {
+                    } else if saw_virtual {
                         real_scs
                             .get_or_insert_with(|| Vec::with_capacity(count - i))
                             .push(sc);
-                        real_meta
-                            .get_or_insert_with(|| Vec::with_capacity(count - i))
-                            .push(*p_metadata.add(i));
+                        if !p_metadata.is_null() {
+                            real_meta
+                                .get_or_insert_with(|| Vec::with_capacity(count - i))
+                                .push(*p_metadata.add(i));
+                        }
                     }
                 }
             }
@@ -437,10 +442,11 @@ ffi_fn! {
                 f(device, swapchain_count, p_swapchains, p_metadata);
                 return;
             }
-            if let (Some(scs), Some(meta)) = (real_scs, real_meta)
+            if let Some(scs) = real_scs
                 && !scs.is_empty()
             {
-                f(device, scs.len() as u32, scs.as_ptr(), meta.as_ptr());
+                let meta_ptr = real_meta.as_ref().map_or(ptr::null(), Vec::as_ptr);
+                f(device, scs.len() as u32, scs.as_ptr(), meta_ptr);
             }
         }
     }

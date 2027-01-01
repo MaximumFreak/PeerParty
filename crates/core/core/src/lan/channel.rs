@@ -130,7 +130,8 @@ impl Chan {
         max_n: usize,
         max_bytes: usize,
     ) -> bool {
-        if self.delayed.len() >= max_n || self.delayed_bytes + data.len() > max_bytes {
+        if self.delayed.len() >= max_n || self.delayed_bytes.saturating_add(data.len()) > max_bytes
+        {
             return false;
         }
         self.delayed_bytes += data.len();

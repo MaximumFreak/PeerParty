@@ -50,7 +50,7 @@ pub(super) fn deliver_bytes(
         } else {
             MAX_EARLY
         };
-        if early.len() + data.len() > max {
+        if early.len().saturating_add(data.len()) > max {
             return Err(FrameError::EarlyOverflow);
         }
         early.extend_from_slice(data);
