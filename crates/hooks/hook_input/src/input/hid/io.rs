@@ -275,21 +275,34 @@ pub(super) fn ex_track(ol: *mut Overlapped, h: usize, buf: *mut u8, f: Completio
         return false;
     }
     p.push_back((ol as usize, h, buf as usize, f as usize));
+    STATE.ex_pending_any.store(true, Ordering::Release);
     true
 }
 
 pub(super) fn ex_forget(ol: *mut Overlapped) {
+    if !STATE.ex_pending_any.load(Ordering::Acquire) {
+        return;
+    }
     let mut p = lock_state(&STATE.ex_pending, "input.hid.ex_pending");
     if !p.is_empty() {
         p.retain(|(o, _, _, _)| *o != ol as usize);
+        STATE.ex_pending_any.store(!p.is_empty(), Ordering::Release);
     }
 }
 
 pub(super) fn ex_take(ol: *mut Overlapped) -> Option<(usize, usize, usize, usize)> {
+    if !STATE.ex_pending_any.load(Ordering::Acquire) {
+        return None;
+    }
     let mut p = lock_state(&STATE.ex_pending, "input.hid.ex_pending");
-    p.iter()
+    let entry = p
+        .iter()
         .position(|(o, _, _, _)| *o == ol as usize)
-        .and_then(|i| p.remove(i))
+        .and_then(|i| p.remove(i));
+    if entry.is_some() {
+        STATE.ex_pending_any.store(!p.is_empty(), Ordering::Release);
+    }
+    entry
 }
 
 crate::sys::ffi::ffi_fn! {

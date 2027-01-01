@@ -112,6 +112,8 @@ type SpeakerQueues = Mutex<HashMap<String, HashMap<PeerId, VecDeque<[i16; 2]>>>>
 /// Per (room, speaker) queues of 16 kHz stereo samples waiting to be played.
 static QUEUES: LazyLock<SpeakerQueues> =
     LazyLock::new(|| Mutex::new("voice.queues", Default::default()));
+/// Fast-path flag indicating whether any queue in `QUEUES` holds buffered audio.
+static QUEUES_ANY: AtomicBool = AtomicBool::new(false);
 /// At most this much audio waits per speaker (the rest is late and dropped).
 const MAX_QUEUE: usize = DEVICE_RATE as usize * 3 / 10;
 
@@ -141,11 +143,6 @@ pub(super) fn update() {
     }
 }
 
-thread_local! {
-    static PLAY_SCRATCH: std::cell::Cell<Vec<[i16; 2]>> =
-        const { std::cell::Cell::new(Vec::new()) };
-}
-
 /// Queues a frame for the speakers at `gain` [left, right].
 pub(super) fn play(room: &str, peer: PeerId, f: &Frame, gain: [f32; 2]) {
     if !WANT_OUT.load(Ordering::Relaxed) {
@@ -159,31 +156,36 @@ pub(super) fn play(room: &str, peer: PeerId, f: &Frame, gain: [f32; 2]) {
     let [g0, g1] = gain;
     let (gl, gr) = (sanitize(g0), sanitize(g1));
     let scale = |s: i16, g: f32| (s as f32 * g).clamp(-32768.0, 32767.0) as i16;
-    let mut scratch = PLAY_SCRATCH.with(std::cell::Cell::take);
-    scratch.clear();
-    scratch.reserve(n);
+    let mut q = crate::sys::lock(&QUEUES);
+    let peers = match q.get_mut(room) {
+        Some(peers) => peers,
+        None => q.entry(room.to_string()).or_default(),
+    };
+    let queue = peers.entry(peer).or_default();
+    queue.reserve(n);
     to_stereo_with(f, |[l, r]| {
-        scratch.push([scale(l, gl), scale(r, gr)]);
+        queue.push_back([scale(l, gl), scale(r, gr)]);
     });
-    {
-        let mut q = crate::sys::lock(&QUEUES);
-        let peers = match q.get_mut(room) {
-            Some(peers) => peers,
-            None => q.entry(room.to_string()).or_default(),
-        };
-        let queue = peers.entry(peer).or_default();
-        queue.extend(scratch.iter().copied());
-        if queue.len() > MAX_QUEUE {
-            let excess = queue.len() - MAX_QUEUE;
-            queue.drain(..excess);
-        }
+    if queue.len() > MAX_QUEUE {
+        let excess = queue.len() - MAX_QUEUE;
+        queue.drain(..excess);
     }
-    scratch.clear();
-    PLAY_SCRATCH.with(|c| c.set(scratch));
+    if !queue.is_empty() {
+        QUEUES_ANY.store(true, Ordering::Release);
+    }
+}
+
+fn sync_queues_any(q: &HashMap<String, HashMap<PeerId, VecDeque<[i16; 2]>>>) {
+    let any = q
+        .values()
+        .any(|peers| peers.values().any(|queue| !queue.is_empty()));
+    QUEUES_ANY.store(any, Ordering::Release);
 }
 
 pub(super) fn drop_room(room: &str) {
-    crate::sys::lock(&QUEUES).remove(room);
+    let mut q = crate::sys::lock(&QUEUES);
+    q.remove(room);
+    sync_queues_any(&q);
 }
 
 pub(super) fn drop_peer(peer: PeerId) {
@@ -192,6 +194,7 @@ pub(super) fn drop_peer(peer: PeerId) {
         peers.remove(&peer);
     }
     q.retain(|_, peers| !peers.is_empty());
+    sync_queues_any(&q);
 }
 
 pub(super) fn drop_room_peer(room: &str, peer: PeerId) {
@@ -202,6 +205,7 @@ pub(super) fn drop_room_peer(room: &str, peer: PeerId) {
             q.remove(room);
         }
     }
+    sync_queues_any(&q);
 }
 
 #[cfg(test)]
@@ -212,6 +216,7 @@ pub(super) fn seed_queue_for_test(room: &str, peer: PeerId) {
         .entry(peer)
         .or_default()
         .push_back([100, 100]);
+    QUEUES_ANY.store(true, Ordering::Release);
 }
 
 #[cfg(test)]
@@ -232,13 +237,19 @@ const MAX_IDLE_ROOMS: usize = 16;
 /// One frame of everyone's voices, added together (interleaved stereo) into `dst`.
 #[cfg(any(windows, test))]
 pub(super) fn mix_into(dst: &mut [i16; FRAME * 2]) {
+    if !QUEUES_ANY.load(Ordering::Acquire) {
+        dst.fill(0);
+        return;
+    }
     let mut q = crate::sys::lock(&QUEUES);
     if q.is_empty() {
+        QUEUES_ANY.store(false, Ordering::Release);
         dst.fill(0);
         return;
     }
     let mut acc = [0i32; FRAME * 2];
     let mut any = false;
+    let mut remaining = false;
     for peers in q.values_mut() {
         for queue in peers.values_mut() {
             let take = queue.len().min(FRAME);
@@ -258,6 +269,9 @@ pub(super) fn mix_into(dst: &mut [i16; FRAME * 2]) {
                 *or += r as i32;
             }
             queue.drain(..take);
+            if !queue.is_empty() {
+                remaining = true;
+            }
         }
         if peers.len() > MAX_IDLE_QUEUES {
             peers.retain(|_, v| !v.is_empty());
@@ -266,6 +280,7 @@ pub(super) fn mix_into(dst: &mut [i16; FRAME * 2]) {
     if q.len() > MAX_IDLE_ROOMS {
         q.retain(|_, peers| !peers.is_empty());
     }
+    QUEUES_ANY.store(remaining, Ordering::Release);
     if !any {
         dst.fill(0);
         return;

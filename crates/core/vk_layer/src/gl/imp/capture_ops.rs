@@ -43,6 +43,7 @@ unsafe fn ensure_client_and_context(
                 last_drawable: None,
                 last_real_swap_size: None,
                 skipped_since_real: 0,
+                last_upgrade_caps: None,
             },
         );
     }
@@ -166,8 +167,18 @@ unsafe fn ensure_surface_capture<'a>(
         if !can_check_tiled_upgrade(c.is_egl, c.negotiated_with_caps, entry.force_linear) {
             return false;
         }
+        let Some(host_caps) = client.host_caps() else {
+            return false;
+        };
+        if entry
+            .last_upgrade_caps
+            .as_deref()
+            .is_some_and(|prev| std::ptr::eq(prev, host_caps))
+        {
+            return false;
+        }
         let alloc_guard = vk_alloc.as_deref().map(Mutex::lock);
-        should_upgrade_on_host_caps(
+        let upgrade = should_upgrade_on_host_caps(
             c.negotiated_with_caps,
             alloc_guard
                 .as_deref()
@@ -176,9 +187,13 @@ unsafe fn ensure_surface_capture<'a>(
             alloc_guard
                 .as_deref()
                 .and_then(GlxVkAllocator::local_modifiers),
-            client.host_caps(),
+            Some(host_caps),
             37,
-        )
+        );
+        if !upgrade {
+            entry.last_upgrade_caps = client.host_caps_arc();
+        }
+        upgrade
     });
     let need_rebuild = entry.pending_linear_rebuild
         || upgrade_tiled
@@ -188,6 +203,7 @@ unsafe fn ensure_surface_capture<'a>(
             .is_none_or(|c| c.width != width || c.height != height);
     if need_rebuild {
         entry.pending_linear_rebuild = false;
+        entry.last_upgrade_caps = None;
         if let Some(mut old) = entry.capture.take() {
             let alloc_guard = vk_alloc.as_deref().map(Mutex::lock);
             // SAFETY: Caller guarantees the owning GL context is current.

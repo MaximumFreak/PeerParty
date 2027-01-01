@@ -83,6 +83,7 @@ fn ex_pending_keeps_all_inflight_and_forgets_on_failure() {
     }
 
     STATE.ex_pending.lock().clear();
+    STATE.ex_pending_any.store(false, Ordering::Release);
     CALLS.store(0, Ordering::Relaxed);
     // SAFETY: `Overlapped` is a plain-old-data Win32 struct valid when zeroed.
     let mut ols: Vec<Overlapped> = (0..80).map(|_| unsafe { std::mem::zeroed() }).collect();
@@ -132,6 +133,7 @@ fn ex_track_rejects_overflow_and_allows_retrack_when_full() {
     unsafe extern "system" fn noop(_err: u32, _bytes: u32, _ol: *mut Overlapped) {}
 
     STATE.ex_pending.lock().clear();
+    STATE.ex_pending_any.store(false, Ordering::Release);
     // SAFETY: `Overlapped` is a plain-old-data Win32 struct valid when zeroed.
     let mut ols: Vec<Overlapped> = (0..66).map(|_| unsafe { std::mem::zeroed() }).collect();
     for (i, ol) in ols[..64].iter_mut().enumerate() {
