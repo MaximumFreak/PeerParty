@@ -328,14 +328,10 @@ fn local_port_free(bind: Ipv4Addr, port: u16) -> bool {
 fn peer_host() -> Option<ChosenHost> {
     let lan = crate::net::lan()?;
     let hosts = lan
-        .peers()
+        .peer_ids()
         .into_iter()
-        .filter(|(id, _)| {
-            lan.presence(*id)
-                .iter()
-                .any(|(k, v)| k == PRESENCE && v == "host")
-        })
-        .map(|(id, name)| {
+        .filter(|id| lan.presence_value(*id, PRESENCE).as_deref() == Some("host"))
+        .map(|id| {
             let trust = lan.peer_trust(id);
             let direct = if trust == Some(peerparty_core::Trust::Lan) {
                 lan.peer_direct_ip(id)
@@ -348,7 +344,7 @@ fn peer_host() -> Option<ChosenHost> {
             );
             Candidate {
                 id,
-                name,
+                name: lan.peer_name(id).unwrap_or_default(),
                 direct,
                 shown: lan.peer_ip(id),
                 public,

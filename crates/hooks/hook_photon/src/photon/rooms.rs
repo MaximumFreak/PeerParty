@@ -106,9 +106,8 @@ pub(super) fn peer_at(lan: &peerparty_core::Lan, addr: SocketAddr) -> Option<Pee
     if addr.ip().is_loopback() {
         return Some(lan.me());
     }
-    lan.peers()
+    lan.peer_ids()
         .into_iter()
-        .map(|(p, _)| p)
         .find(|p| lan.peer_has_ip(*p, addr.ip()))
 }
 

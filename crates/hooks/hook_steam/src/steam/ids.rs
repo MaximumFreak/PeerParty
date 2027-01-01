@@ -556,9 +556,9 @@ impl Book {
     pub fn refresh(&mut self, lan: &Lan) -> Changes {
         self.alias = lan_steam_id(lan.me());
         let told: Vec<Told> = lan
-            .peers()
+            .peer_ids()
             .into_iter()
-            .map(|(peer, _)| {
+            .map(|peer| {
                 let kv = lan.presence(peer);
                 Told {
                     peer,
