@@ -52,13 +52,8 @@ impl Overlay {
         let mark =
             Rect::from_min_size(inner.left_top() + Vec2::new(0.0, 2.0), Vec2::splat(mark_sz));
         peerparty_ui_kit::shared::brand_mark(painter, mark);
-        painter.text(
-            mark.right_top() + Vec2::new(10.0, 0.0),
-            Align2::LEFT_TOP,
-            "PeerParty",
-            theme::strong(if narrow { 11.0 } else { 12.0 }),
-            ACCENT_HI,
-        );
+        let brand = super::cached_brand_galley(painter, narrow);
+        painter.galley(mark.right_top() + Vec2::new(10.0, 0.0), brand, ACCENT_HI);
 
         let tel_text = telemetry_text(self.fps, self.frame_ms);
         let mon_label = self.monitor_label.as_deref().filter(|m| !m.is_empty());
@@ -233,10 +228,14 @@ impl Overlay {
         for (slot, page) in tab_metas.iter_mut().zip(tabs.iter()) {
             let name = tab_name(page);
             let badge = match page {
-                Page::Players if !self.state.pending.is_empty() => Some((
-                    std::borrow::Cow::Owned(self.state.pending.len().to_string()),
-                    GOOD,
-                )),
+                Page::Players if !self.state.pending.is_empty() => {
+                    let n = self.state.pending.len();
+                    let label = super::PENDING_BADGES.get(n).copied().map_or_else(
+                        || std::borrow::Cow::Owned(n.to_string()),
+                        std::borrow::Cow::Borrowed,
+                    );
+                    Some((label, GOOD))
+                }
                 Page::Network if has_net_problems => {
                     Some((std::borrow::Cow::Borrowed("!"), theme::WARN))
                 }

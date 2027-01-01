@@ -162,21 +162,21 @@ impl DesktopState {
     }
 }
 
-fn cached_version_tag(backend: &dyn crate::backend::AppBackend) -> String {
+fn cached_version_tag(backend: &dyn crate::backend::AppBackend) -> &'static str {
     static VERSION_TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    VERSION_TAG.get_or_init(|| backend.version_tag()).clone()
+    VERSION_TAG.get_or_init(|| backend.version_tag()).as_str()
 }
 
 fn cached_room_summary(
     prefs: &peerparty_rt::store::Prefs,
     backend: &dyn crate::backend::AppBackend,
-) -> String {
+) -> std::sync::Arc<str> {
     struct Entry {
         room: String,
         public: bool,
         internet: bool,
         lang: &'static str,
-        summary: String,
+        summary: std::sync::Arc<str>,
     }
     std::thread_local! {
         static CACHE: std::cell::RefCell<Option<Entry>> = const { std::cell::RefCell::new(None) };
@@ -190,26 +190,30 @@ fn cached_room_summary(
             && entry.internet == prefs.internet
             && entry.lang == lang
         {
-            return entry.summary.clone();
+            return std::sync::Arc::clone(&entry.summary);
         }
-        let summary = together::summary(prefs, backend);
+        let summary: std::sync::Arc<str> = std::sync::Arc::from(together::summary(prefs, backend));
         *guard = Some(Entry {
             room: prefs.room.clone(),
             public: prefs.public,
             internet: prefs.internet,
             lang,
-            summary: summary.clone(),
+            summary: std::sync::Arc::clone(&summary),
         });
         summary
     })
 }
 
-fn cached_pad_tooltip(pads: &peerparty_ui_kit::pads::PadThread, pad_count: usize) -> String {
+fn cached_pad_tooltip(
+    pads: &peerparty_ui_kit::pads::PadThread,
+    pad_count: usize,
+) -> std::sync::Arc<str> {
     if pad_count == 0 {
-        return String::new();
+        static EMPTY: std::sync::OnceLock<std::sync::Arc<str>> = std::sync::OnceLock::new();
+        return std::sync::Arc::clone(EMPTY.get_or_init(|| std::sync::Arc::from("")));
     }
     std::thread_local! {
-        static CACHE: std::cell::RefCell<Option<(u64, String)>> =
+        static CACHE: std::cell::RefCell<Option<(u64, std::sync::Arc<str>)>> =
             const { std::cell::RefCell::new(None) };
     }
     let devices_gen = pads.devices_gen();
@@ -218,7 +222,7 @@ fn cached_pad_tooltip(pads: &peerparty_ui_kit::pads::PadThread, pad_count: usize
         if let Some((cached_gen, text)) = guard.as_ref()
             && *cached_gen == devices_gen
         {
-            return text.clone();
+            return std::sync::Arc::clone(text);
         }
         let devs = pads.devices();
         let cap: usize = devs.iter().map(|dev| dev.label.len() + 1).sum();
@@ -229,8 +233,9 @@ fn cached_pad_tooltip(pads: &peerparty_ui_kit::pads::PadThread, pad_count: usize
             }
             out.push_str(&dev.label);
         }
-        *guard = Some((devices_gen, out.clone()));
-        out
+        let arc: std::sync::Arc<str> = std::sync::Arc::from(out);
+        *guard = Some((devices_gen, std::sync::Arc::clone(&arc)));
+        arc
     })
 }
 
