@@ -72,6 +72,16 @@ struct ReaderMailbox {
     resizes: Vec<ClientResize>,
 }
 
+impl ReaderMailbox {
+    fn clear(&mut self) {
+        self.pongs.clear();
+        self.ws_pongs.clear();
+        self.telemetry.clear();
+        self.pli_requested = false;
+        self.resizes.clear();
+    }
+}
+
 struct SessionLoopState {
     my_gen: u64,
     game_title: String,
@@ -91,6 +101,8 @@ struct SessionLoopState {
     abr: AbrController,
     tap: FrameTap,
     enc: SessionEncoder,
+    drained_mailbox: ReaderMailbox,
+    encode_packets: Vec<(u8, u8, Vec<u8>)>,
 }
 
 const MAX_AUTH_FAILURE_ENTRIES: usize = 256;
@@ -334,6 +346,8 @@ pub(super) fn run_ws_session(
         abr: AbrController::new(preset, cur_hz),
         tap: FrameTap::new(),
         enc,
+        drained_mailbox: ReaderMailbox::default(),
+        encode_packets: Vec::new(),
     };
 
     if !send_server_state(&mut writer, &st) {
@@ -397,7 +411,11 @@ pub(super) fn run_ws_session(
             if g.disconnect_gen == st.my_gen {
                 g.status.telemetry = tel;
                 g.status.codec = st.enc.active_codec();
-                g.status.encoder_name = st.enc.backend_name().to_string();
+                let name = st.enc.backend_name();
+                if g.status.encoder_name != name {
+                    g.status.encoder_name.clear();
+                    g.status.encoder_name.push_str(name);
+                }
             }
         }
         let status_rem =
@@ -680,24 +698,25 @@ fn drain_mailbox(
     if !mailbox_dirty.load(Ordering::Acquire) {
         return true;
     }
-    let drained = {
+    st.drained_mailbox.clear();
+    {
         let mut mb = mailbox.lock();
         mailbox_dirty.store(false, Ordering::Release);
-        std::mem::take(&mut *mb)
-    };
-    for payload in drained.ws_pongs {
+        std::mem::swap(&mut *mb, &mut st.drained_mailbox);
+    }
+    for payload in st.drained_mailbox.ws_pongs.drain(..) {
         if ws::write_frame(writer, ws::OP_PONG, &payload).is_err() {
             return false;
         }
     }
-    for (client_send_us, recv_us) in drained.pongs {
+    for (client_send_us, recv_us) in st.drained_mailbox.pongs.drain(..) {
         let send_us = st.start_epoch.elapsed().as_micros() as u64;
         let pong = encode_pong(client_send_us, recv_us, send_us);
         if ws::write_frame(writer, ws::OP_BINARY, &pong).is_err() {
             return false;
         }
     }
-    for t in drained.telemetry {
+    for t in st.drained_mailbox.telemetry.drain(..) {
         st.abr.on_telemetry(TelemetryInput {
             rtt_us: t.rtt_us,
             jitter_us: t.jitter_us,
@@ -709,18 +728,18 @@ fn drain_mailbox(
             rx_kbps: t.rx_kbps,
         });
     }
-    if drained.pli_requested {
+    if std::mem::take(&mut st.drained_mailbox.pli_requested) {
         st.abr.request_keyframe();
     }
-    for r in drained.resizes {
+    let mut need_send_state = false;
+    for r in st.drained_mailbox.resizes.drain(..) {
         let mut g = shared.lock();
         if g.disconnect_gen != st.my_gen {
             return false;
         }
-        let mut send_state = false;
         if let Some(p) = QualityPreset::parse(&r.quality) {
             if p != st.last_preset {
-                send_state = true;
+                need_send_state = true;
             }
             g.config.preset = p;
             g.status.preset = p;
@@ -728,10 +747,6 @@ fn drain_mailbox(
             st.abr.set_preset(p);
         }
         if r.width == 0 || r.height == 0 {
-            drop(g);
-            if send_state && !send_server_state(writer, st) {
-                return false;
-            }
             continue;
         }
         let (nw, nh) = clamp_companion_viewport(r.width, r.height, g.config.preset);
@@ -758,10 +773,10 @@ fn drain_mailbox(
             st.abr.set_target_fps(st.cur_hz);
             st.abr.request_keyframe();
         }
-        drop(g);
-        if send_state && !send_server_state(writer, st) {
-            return false;
-        }
+    }
+    st.drained_mailbox.clear();
+    if need_send_state && !send_server_state(writer, st) {
+        return false;
     }
     true
 }
@@ -786,15 +801,16 @@ fn pump_video_frame(writer: &mut MaybeTlsWriter, st: &mut SessionLoopState) -> b
     let cap_us = st.start_epoch.elapsed().as_micros() as u64;
     let dec = st.abr.next_decision();
     let enc_t0 = Instant::now();
-    let packets = st.enc.encode(
+    st.enc.encode(
         &frame,
         dec.bitrate_kbps,
         dec.tile_quality,
         dec.force_keyframe,
+        &mut st.encode_packets,
     );
     let enc_us = enc_t0.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
     let mut total_bytes = 0usize;
-    for (msg_type, flags, payload) in packets {
+    for (msg_type, flags, payload) in st.encode_packets.drain(..) {
         if payload.is_empty() {
             continue;
         }

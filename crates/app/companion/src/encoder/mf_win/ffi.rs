@@ -754,6 +754,7 @@ pub(super) fn mft_process_output(
     procs: &MfProcs,
     mft: &RawCom,
     codec: HwCodec,
+    out_sample_cache: &mut Option<(RawCom, RawCom, u32)>,
     out_bytes: &mut Vec<u8>,
 ) -> ProcessOutResult {
     #[repr(C)]
@@ -777,7 +778,6 @@ pub(super) fn mft_process_output(
     };
     // MFT_OUTPUT_STREAM_PROVIDES_SAMPLES (0x100) | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES (0x200)
     let mft_provides = (info.flags & 0x300) != 0;
-    let mut owned_sample: Option<RawCom> = None;
     let mut out_buf = MftOutputDataBuffer {
         stream_id: 0,
         sample: ptr::null_mut(),
@@ -786,35 +786,53 @@ pub(super) fn mft_process_output(
     };
     if !mft_provides {
         let alloc_len = info.size.max(512 * 1024);
-        let mut mem_raw: *mut c_void = ptr::null_mut();
-        let mut samp_raw: *mut c_void = ptr::null_mut();
-        // SAFETY: Allocates an output memory buffer for the MFT to fill.
-        let mem_hr = unsafe { (procs.create_memory_buffer)(alloc_len, &mut mem_raw) };
-        // SAFETY: Allocates an output sample container for the MFT.
-        let samp_hr = unsafe { (procs.create_sample)(&mut samp_raw) };
-        if mem_hr < 0 || mem_raw.is_null() || samp_hr < 0 || samp_raw.is_null() {
-            if !mem_raw.is_null() {
-                drop(RawCom(mem_raw));
+        let can_reuse = matches!(out_sample_cache.as_ref(), Some((_, _, cap)) if *cap >= alloc_len);
+        if !can_reuse {
+            // Release any smaller cached COM sample/buffer before allocating the replacement.
+            *out_sample_cache = None;
+            let mut mem_raw: *mut c_void = ptr::null_mut();
+            let mut samp_raw: *mut c_void = ptr::null_mut();
+            // SAFETY: Allocates an output memory buffer for the MFT to fill.
+            let mem_hr = unsafe { (procs.create_memory_buffer)(alloc_len, &mut mem_raw) };
+            // SAFETY: Allocates an output sample container for the MFT.
+            let samp_hr = unsafe { (procs.create_sample)(&mut samp_raw) };
+            if mem_hr < 0 || mem_raw.is_null() || samp_hr < 0 || samp_raw.is_null() {
+                if !mem_raw.is_null() {
+                    drop(RawCom(mem_raw));
+                }
+                if !samp_raw.is_null() {
+                    drop(RawCom(samp_raw));
+                }
+                return ProcessOutResult::Fault;
             }
-            if !samp_raw.is_null() {
-                drop(RawCom(samp_raw));
+            let mem = RawCom(mem_raw);
+            let samp = RawCom(samp_raw);
+            type AddBufFn = unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32;
+            // SAFETY: Slot 42 of `IMFSample` is `AddBuffer`.
+            let add_hr = unsafe {
+                let f: AddBufFn = std::mem::transmute::<usize, AddBufFn>(
+                    samp.vtable_slot(SLOT_IMFSAMPLE_ADD_BUFFER),
+                );
+                f(samp.as_ptr(), mem.as_ptr())
+            };
+            if add_hr < 0 {
+                return ProcessOutResult::Fault;
             }
-            return ProcessOutResult::Fault;
+            *out_sample_cache = Some((samp, mem, alloc_len));
         }
-        let mem = RawCom(mem_raw);
-        let samp = RawCom(samp_raw);
-        type AddBufFn = unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32;
-        // SAFETY: Slot 42 of `IMFSample` is `AddBuffer`.
-        let add_hr = unsafe {
-            let f: AddBufFn =
-                std::mem::transmute::<usize, AddBufFn>(samp.vtable_slot(SLOT_IMFSAMPLE_ADD_BUFFER));
-            f(samp.as_ptr(), mem.as_ptr())
-        };
-        if add_hr < 0 {
+        let Some((samp, mem, _)) = out_sample_cache.as_ref() else {
             return ProcessOutResult::Fault;
+        };
+        type SetLenFn = unsafe extern "system" fn(*mut c_void, u32) -> i32;
+        // SAFETY: Slot 6 of `IMFMediaBuffer` is `SetCurrentLength`; resetting to 0 before
+        // `ProcessOutput` ensures no stale bytes from the previous frame are exposed.
+        unsafe {
+            let set_len: SetLenFn = std::mem::transmute::<usize, SetLenFn>(
+                mem.vtable_slot(SLOT_IMFMEDIABUFFER_SET_CURRENT_LENGTH),
+            );
+            let _ = set_len(mem.as_ptr(), 0);
         }
         out_buf.sample = samp.as_ptr();
-        owned_sample = Some(samp);
     }
 
     type ProcessOutFn =
@@ -841,9 +859,9 @@ pub(super) fn mft_process_output(
         return ProcessOutResult::Fault;
     }
     let sample = if mft_provides {
-        mft_sample
+        mft_sample.as_ref()
     } else {
-        owned_sample
+        out_sample_cache.as_ref().map(|(s, _, _)| s)
     };
     let Some(sample) = sample else {
         return ProcessOutResult::NeedMoreInput;
