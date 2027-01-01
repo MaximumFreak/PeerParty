@@ -784,7 +784,7 @@ mod tests {
         ctx.set_pixels_per_point(1.0);
         let mut g_mon = None;
         let mut g_tel = None;
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter();
             let g1 = cached_header_pill_galley(
                 painter,
@@ -820,9 +820,11 @@ mod tests {
                 "60 FPS",
                 theme::font(11.5),
             ));
-        });
+        })
+        .textures_delta
+        .clear();
         ctx.set_pixels_per_point(2.0);
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter();
             let g_mon_2x = cached_header_pill_galley(
                 painter,
@@ -846,6 +848,8 @@ mod tests {
                     .as_ref()
                     .is_some_and(|t| !std::sync::Arc::ptr_eq(t, &g_tel_2x))
             );
-        });
+        })
+        .textures_delta
+        .clear();
     }
 }

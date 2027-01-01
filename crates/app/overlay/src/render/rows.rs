@@ -673,7 +673,7 @@ mod tests {
         let mut h_narrow = None;
         let mut p1 = None;
         let mut b1 = None;
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter();
             let h1 = cached_header_galley(painter, "Section", 240.0);
             let h2 = cached_header_galley(painter, "Section", 240.0);
@@ -692,9 +692,11 @@ mod tests {
             let bb = cached_btn_galley(painter, "Kick");
             assert!(Arc::ptr_eq(&ba, &bb));
             b1 = Some(ba);
-        });
+        })
+        .textures_delta
+        .clear();
         ctx.set_pixels_per_point(1.5);
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter();
             let h_dpi = cached_header_galley(painter, "Section", 120.0);
             let p_dpi = cached_pill_galley(painter, "Muted");
@@ -702,13 +704,15 @@ mod tests {
             assert!(h_narrow.as_ref().is_some_and(|h| !Arc::ptr_eq(h, &h_dpi)));
             assert!(p1.as_ref().is_some_and(|p| !Arc::ptr_eq(p, &p_dpi)));
             assert!(b1.as_ref().is_some_and(|b| !Arc::ptr_eq(b, &b_dpi)));
-        });
+        })
+        .textures_delta
+        .clear();
     }
 
     #[test]
     fn reset_if_stale_clears_all_maps_on_lang_or_ppp_change() {
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter();
             let mut cache = OverlayGalleyCache::new(1.0f32.to_bits(), "en");
             let g = painter.layout_no_wrap("x".to_owned(), theme::strong(12.0), Color32::WHITE);
@@ -725,6 +729,8 @@ mod tests {
             assert!(cache.headers.is_empty());
             assert!(cache.pills.is_empty());
             assert!(cache.btns.is_empty());
-        });
+        })
+        .textures_delta
+        .clear();
     }
 }
