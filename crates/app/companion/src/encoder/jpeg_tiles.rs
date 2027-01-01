@@ -316,25 +316,42 @@ impl DirtyTileEncoder {
     }
 }
 
-/// Fast non-zero FNV-1a tile hash sampling 8-byte pixel pairs (plus trailing 4-byte pixel).
+/// Fast non-zero 4-way FNV-1a tile hash sampling 32-byte blocks (plus trailing 8-byte pairs
+/// and 4-byte odd pixel) to break the scalar dependency chain across 64-pixel tile rows.
 fn hash_tile(pixels: &[u8], stride: usize, x0: usize, y0: usize, tw: usize, th: usize) -> u64 {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut h0 = FNV_OFFSET;
+    let mut h1 = FNV_OFFSET ^ 0x9e37_79b9_7f4a_7c15;
+    let mut h2 = FNV_OFFSET ^ 0xbf58_476d_1ce4_e5b9;
+    let mut h3 = FNV_OFFSET ^ 0x94d0_49bb_1331_11eb;
     for dy in 0..th {
         let row_start = (y0 + dy) * stride + x0 * 4;
         let Some(row) = pixels.get(row_start..row_start + tw * 4) else {
             break;
         };
-        let (pairs, rem) = row.as_chunks::<8>();
-        for chunk in pairs {
-            h ^= u64::from_ne_bytes(*chunk);
-            h = h.wrapping_mul(FNV_PRIME);
+        let (blocks, rem) = row.as_chunks::<32>();
+        for blk in blocks {
+            let (lanes, _) = blk.as_chunks::<8>();
+            if let [l0, l1, l2, l3] = lanes {
+                h0 = (h0 ^ u64::from_ne_bytes(*l0)).wrapping_mul(FNV_PRIME);
+                h1 = (h1 ^ u64::from_ne_bytes(*l1)).wrapping_mul(FNV_PRIME);
+                h2 = (h2 ^ u64::from_ne_bytes(*l2)).wrapping_mul(FNV_PRIME);
+                h3 = (h3 ^ u64::from_ne_bytes(*l3)).wrapping_mul(FNV_PRIME);
+            }
         }
-        if let Ok(tail) = <[u8; 4]>::try_from(rem) {
-            h ^= u64::from(u32::from_ne_bytes(tail));
-            h = h.wrapping_mul(FNV_PRIME);
+        let (pairs, tail_bytes) = rem.as_chunks::<8>();
+        for chunk in pairs {
+            h0 = (h0 ^ u64::from_ne_bytes(*chunk)).wrapping_mul(FNV_PRIME);
+        }
+        if let Ok(tail) = <[u8; 4]>::try_from(tail_bytes) {
+            h1 = (h1 ^ u64::from(u32::from_ne_bytes(tail))).wrapping_mul(FNV_PRIME);
         }
     }
+    let mut h = h0;
+    h = (h ^ h1).wrapping_mul(FNV_PRIME);
+    h = (h ^ h2).wrapping_mul(FNV_PRIME);
+    h = (h ^ h3).wrapping_mul(FNV_PRIME);
     if h == 0 { 1 } else { h }
 }
 
