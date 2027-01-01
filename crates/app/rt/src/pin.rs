@@ -14,22 +14,18 @@ pub enum DevicePin {
 impl DevicePin {
     /// Parses a pin token: `xinput:0..3`, `wgi:<hex>`, or `hid:<hex>`.
     pub fn parse(raw: &str) -> Option<DevicePin> {
-        let s = raw.trim().to_ascii_lowercase();
-        let (kind, val) = s.split_once(':')?;
-        match kind {
-            "xinput" | "xi" => {
-                let slot: u32 = val.parse().ok()?;
-                (slot < 4).then_some(DevicePin::XInput(slot))
-            }
-            "wgi" => {
-                let id = u64::from_str_radix(val, 16).ok()?;
-                (id != 0).then_some(DevicePin::Wgi(id))
-            }
-            "hid" => {
-                let key = u64::from_str_radix(val, 16).ok()?;
-                (key != 0).then_some(DevicePin::Hid(key))
-            }
-            _ => None,
+        let (kind, val) = raw.trim().split_once(':')?;
+        if kind.eq_ignore_ascii_case("xinput") || kind.eq_ignore_ascii_case("xi") {
+            let slot: u32 = val.parse().ok()?;
+            (slot < 4).then_some(DevicePin::XInput(slot))
+        } else if kind.eq_ignore_ascii_case("wgi") {
+            let id = u64::from_str_radix(val, 16).ok()?;
+            (id != 0).then_some(DevicePin::Wgi(id))
+        } else if kind.eq_ignore_ascii_case("hid") {
+            let key = u64::from_str_radix(val, 16).ok()?;
+            (key != 0).then_some(DevicePin::Hid(key))
+        } else {
+            None
         }
     }
 
