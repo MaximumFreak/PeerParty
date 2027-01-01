@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use peerparty_vk_proto::dmabuf::{MAX_PLANES, RAW_VK_FORMATS};
 
@@ -497,6 +497,7 @@ unsafe fn build_device_state(init: DeviceStateInit) -> Arc<DeviceState> {
             }),
             pacer: Mutex::new(FramePacer::default()),
             pace_ring: OnceLock::new(),
+            pace_active: AtomicBool::new(false),
         })
     }
 }
