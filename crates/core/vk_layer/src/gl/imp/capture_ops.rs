@@ -90,45 +90,46 @@ unsafe fn drain_host_messages(
     vk_alloc: Option<&Mutex<GlxVkAllocator>>,
 ) -> bool {
     let mut rejected_current = false;
-    let ctx_cell = std::cell::RefCell::new(&mut *contexts);
-    let recv_res = client.try_recv_messages(
-        |rel| {
-            if let Ok(mut ctxs) = ctx_cell.try_borrow_mut() {
-                for ctx_entry in ctxs.values_mut() {
-                    if let Some(cap) = ctx_entry.capture.as_mut()
-                        && rel.generation == cap.generation
-                        && let Some(slot) = cap.slots.get_mut(usize::from(rel.slot))
-                    {
-                        slot.host_busy = false;
-                    }
-                }
-            }
-        },
-        |rej| {
-            if let Ok(mut ctxs) = ctx_cell.try_borrow_mut() {
-                for (&key, ctx_entry) in ctxs.iter_mut() {
-                    let matched_dims = ctx_entry
-                        .capture
-                        .as_ref()
-                        .filter(|c| c.generation == rej.generation)
-                        .map(|c| (c.width, c.height));
-                    if let Some(cap_dims) = matched_dims {
-                        apply_surface_reject(
-                            cap_dims,
-                            rej.force_linear,
-                            &mut ctx_entry.force_linear,
-                            &mut ctx_entry.failed_dims,
-                            &mut ctx_entry.pending_linear_rebuild,
-                        );
-                        if key == current_ctx {
-                            rejected_current = true;
+    let recv_res = {
+        let ctx_cell = std::cell::RefCell::new(&mut *contexts);
+        client.try_recv_messages(
+            |rel| {
+                if let Ok(mut ctxs) = ctx_cell.try_borrow_mut() {
+                    for ctx_entry in ctxs.values_mut() {
+                        if let Some(cap) = ctx_entry.capture.as_mut()
+                            && rel.generation == cap.generation
+                            && let Some(slot) = cap.slots.get_mut(usize::from(rel.slot))
+                        {
+                            slot.host_busy = false;
                         }
                     }
                 }
-            }
-        },
-    );
-    drop(ctx_cell);
+            },
+            |rej| {
+                if let Ok(mut ctxs) = ctx_cell.try_borrow_mut() {
+                    for (&key, ctx_entry) in ctxs.iter_mut() {
+                        let matched_dims = ctx_entry
+                            .capture
+                            .as_ref()
+                            .filter(|c| c.generation == rej.generation)
+                            .map(|c| (c.width, c.height));
+                        if let Some(cap_dims) = matched_dims {
+                            apply_surface_reject(
+                                cap_dims,
+                                rej.force_linear,
+                                &mut ctx_entry.force_linear,
+                                &mut ctx_entry.failed_dims,
+                                &mut ctx_entry.pending_linear_rebuild,
+                            );
+                            if key == current_ctx {
+                                rejected_current = true;
+                            }
+                        }
+                    }
+                }
+            },
+        )
+    };
     if recv_res.is_err() {
         return false;
     }
