@@ -49,7 +49,7 @@ _NEXTEST_FAIL_RE = re.compile(
 )
 _CARGO_TEST_FAIL_RE = re.compile(r"^test\s+(\S+)\s+\.\.\.\s+FAILED\s*$")
 _CARGO_TEST_RUNNING_RE = re.compile(
-    r"^\s*Running\s+(?:unittests|tests|benches)\b.*?\([^)]*[\\/]([^\\/()]+?)-[0-9a-fA-F]{8,}(?:\.exe)?\)\s*$"
+    r"^\s*Running\s+(unittests|tests|benches)\b.*?\([^)]*[\\/]([^\\/()]+?)-[0-9a-fA-F]{8,}(?:\.exe)?\)\s*$"
 )
 _CARGO_TEST_STDOUT_HDR_RE = re.compile(r"^----\s+(\S+)\s+stdout\s+----\s*$")
 _NEXTEST_SECTION_HDR_RE = re.compile(r"^---\s+(?:STDOUT|STDERR):\s+(\S+)\s+(\S+)\s+---\s*$")
@@ -319,7 +319,7 @@ def parse_test_diagnostics(
         raw = lines[i]
         rm = _CARGO_TEST_RUNNING_RE.match(raw)
         if rm:
-            current_pkg = rm.group(1)
+            current_pkg = rm.group(2) if rm.group(1) == "unittests" else ""
             i += 1
             continue
         key_name: str | None = None
@@ -387,7 +387,7 @@ def parse_test_diagnostics(
     for raw in lines:
         rm = _CARGO_TEST_RUNNING_RE.match(raw)
         if rm:
-            current_pkg = rm.group(1)
+            current_pkg = rm.group(2) if rm.group(1) == "unittests" else ""
             continue
         nm = _NEXTEST_FAIL_RE.match(raw)
         if nm:

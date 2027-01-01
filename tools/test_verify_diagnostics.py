@@ -632,8 +632,11 @@ class LinterDiagnosticsTests(unittest.TestCase):
         self.assertEqual(diags[1]["file"], "crates/core/base/src/base.rs")
         self.assertEqual(diags[1]["line"], 22)
 
-    def test_parse_test_diagnostics_cargo_test_tracks_tests_header_without_stdout(self) -> None:
+    def test_parse_test_diagnostics_cargo_test_does_not_pass_integ_target_as_pkg(self) -> None:
         cargo_out = (
+            "     Running unittests src/lib.rs (target/debug/deps/peerparty_base-0123456789abcdef)\n"
+            "running 1 test\n"
+            "test base::ok ... ok\n"
             "     Running tests/my_integ.rs (target/debug/deps/my_integ-abcdef0123456789)\n"
             "running 1 test\n"
             "test integ::crash ... FAILED\n"
@@ -642,7 +645,7 @@ class LinterDiagnosticsTests(unittest.TestCase):
         self.assertEqual(len(diags), 1)
         self.assertEqual(
             diags[0]["suggestion"],
-            "Re-run: PEERPARTY_HOOKS=none cargo test --locked -p my_integ -- integ::crash",
+            "Re-run: PEERPARTY_HOOKS=none cargo test --locked -- integ::crash",
         )
 
     def test_run_steps_dispatches_test_diagnostics(self) -> None:
