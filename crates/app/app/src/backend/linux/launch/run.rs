@@ -437,7 +437,7 @@ impl ExitSignal {
     pub(super) fn wait(&self) {
         let (lock, cvar) = &*self.0;
         let done = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = cvar
+        let _guard = cvar
             .wait_while(done, |signaled| !*signaled)
             .unwrap_or_else(PoisonError::into_inner);
     }
