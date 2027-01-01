@@ -4,7 +4,25 @@ use crate::{alloc, arch, util};
 use std::cell::UnsafeCell;
 use std::fmt;
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+static WX_RESTORE_FAILURES: AtomicU64 = AtomicU64::new(0);
+static DETOUR_DISABLE_FAILURES: AtomicU64 = AtomicU64::new(0);
+
+/// Returns the number of failed W^X page-protection restores recorded by
+/// `protect::Guard::drop` (lock-free, safe to inspect after patching).
+#[allow(dead_code)]
+pub fn wx_restore_failures() -> u64 {
+  WX_RESTORE_FAILURES.load(Ordering::Relaxed)
+}
+
+/// Returns the number of failed `Detour::disable()` calls recorded during
+/// `Detour::drop` (lock-free; affected allocations are intentionally leaked).
+#[allow(dead_code)]
+pub fn disable_failures() -> u64 {
+  DETOUR_DISABLE_FAILURES.load(Ordering::Relaxed)
+}
 
 /// An architecture-independent implementation of a base detour.
 ///
@@ -14,6 +32,7 @@ pub struct Detour {
   #[allow(dead_code)]
   relay: ManuallyDrop<Option<alloc::ExecutableMemory>>,
   trampoline: ManuallyDrop<alloc::ExecutableMemory>,
+  trampoline_ptr: NonNull<()>,
   patcher: UnsafeCell<arch::Patcher>,
   enabled: AtomicBool,
 }
@@ -48,17 +67,17 @@ impl Detour {
       .map(|code| code.as_ptr() as *const ())
       .unwrap_or(detour);
 
+    let trampoline_mem = memory::allocate_pic(&mut pool, trampoline.emitter(), target)?;
+    let trampoline_ptr = NonNull::new(trampoline_mem.as_ptr() as *mut ()).ok_or(Error::OutOfMemory)?;
+
     Ok(Detour {
       patcher: UnsafeCell::new(arch::Patcher::new(
         target,
         detour,
         trampoline.prolog_size(),
       )?),
-      trampoline: ManuallyDrop::new(memory::allocate_pic(
-        &mut pool,
-        trampoline.emitter(),
-        target,
-      )?),
+      trampoline: ManuallyDrop::new(trampoline_mem),
+      trampoline_ptr,
       enabled: AtomicBool::default(),
       relay: ManuallyDrop::new(relay),
     })
@@ -81,11 +100,7 @@ impl Detour {
 
   /// Returns a reference to the generated trampoline.
   pub fn trampoline(&self) -> &() {
-    unsafe {
-      (self.trampoline.as_ptr() as *const ())
-        .as_ref()
-        .expect("trampoline should not be null")
-    }
+    unsafe { self.trampoline_ptr.as_ref() }
   }
 
   /// Enables or disables the detour.
@@ -196,6 +211,9 @@ mod protect {
         let mut dummy = 0u32;
         unsafe {
           let ok = VirtualProtect(addr as *const c_void, len, old, &mut dummy);
+          if ok == 0 {
+            super::WX_RESTORE_FAILURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+          }
           debug_assert!(ok != 0);
         }
       }
@@ -235,6 +253,9 @@ impl Drop for Detour {
     // The disable runs in every build: inside `debug_assert!` it was compiled out of
     // release builds, leaving the patch pointing at a freed trampoline.
     let disabled = unsafe { self.disable() };
+    if disabled.is_err() {
+      DETOUR_DISABLE_FAILURES.fetch_add(1, Ordering::Relaxed);
+    }
     debug_assert!(disabled.is_ok());
     if disabled.is_ok() {
       // SAFETY: `disable()` succeeded, so live callers can no longer jump into the
@@ -263,3 +284,39 @@ impl fmt::Debug for Detour {
 
 unsafe impl Send for Detour {}
 unsafe impl Sync for Detour {}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn failure_counters_and_non_null_trampoline_work() -> Result<()> {
+    #[inline(never)]
+    extern "C" fn target_fn(x: i32) -> i32 {
+      unsafe { std::ptr::read_volatile(&x) + 1 }
+    }
+
+    #[inline(never)]
+    extern "C" fn detour_fn(x: i32) -> i32 {
+      unsafe { std::ptr::read_volatile(&x) + 2 }
+    }
+
+    let wx_before = wx_restore_failures();
+    let disable_before = disable_failures();
+
+    let detour = unsafe { Detour::new(target_fn as *const (), detour_fn as *const ())? };
+    let tramp = detour.trampoline() as *const ();
+    assert!(!tramp.is_null());
+    assert_eq!(tramp, detour.trampoline_ptr.as_ptr() as *const ());
+
+    unsafe { detour.enable()? };
+    assert!(detour.is_enabled());
+    unsafe { detour.disable()? };
+    assert!(!detour.is_enabled());
+    drop(detour);
+
+    assert_eq!(wx_restore_failures(), wx_before);
+    assert_eq!(disable_failures(), disable_before);
+    Ok(())
+  }
+}

@@ -3,7 +3,7 @@
 This directory vendors `retour` 0.3.1 (BSD-2-Clause, see [LICENSE](LICENSE)) via
 `[patch.crates-io]` in the workspace `Cargo.toml`.
 
-PeerParty carries nine local fixes over upstream `retour` 0.3.1:
+PeerParty carries ten local fixes over upstream `retour` 0.3.1:
 
 1. **Locate the real RIP-relative displacement offset**
    - Files: `src/arch/x86/trampoline/disasm.rs`, `src/arch/x86/trampoline/mod.rs`
@@ -87,6 +87,19 @@ PeerParty carries nine local fixes over upstream `retour` 0.3.1:
      `Instruction::new` copies directly from the bytes `udis` actually decoded
      without issuing a second read of live executable memory (and handles any
      `udis` lookahead/peek caching across consecutive instructions).
+
+10. **Surface W^X/disable drop failures lock-free and eliminate `.expect()` in `Detour::trampoline()`**
+    - File: `src/arch/detour.rs`
+    - Added lock-free `AtomicU64` counters (`WX_RESTORE_FAILURES` exposed via
+      `wx_restore_failures()` and `DETOUR_DISABLE_FAILURES` exposed via
+      `disable_failures()`) incremented when `protect::Guard::drop()` sees
+      `VirtualProtect` return `0` or when `Detour::drop()` sees `self.disable()`
+      fail, so release builds never silently swallow either failure without
+      allocating while peer threads are suspended. The intentional trampoline/relay
+      leak on disable failure is preserved to prevent UAF.
+    - Stored `trampoline_ptr: NonNull<()>` validated once in `Detour::new` (returning
+      `Err(Error::OutOfMemory)` if null) so `Detour::trampoline()` returns
+      `self.trampoline_ptr.as_ref()` without `.expect(...)`.
 
 ## Toolchain Compatibility Note
 

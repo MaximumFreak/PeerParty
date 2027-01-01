@@ -380,6 +380,12 @@ pub fn stub_for(base: usize, name: &str) -> Option<usize> {
 
 /// Drops cached swap-logged export stubs for a module that just unloaded, so a later
 /// DLL mapped at the same base address never resolves a stale stub into the old image.
+///
+/// Lifetime invariant: only the `(base, name) -> stub` lookup entry is removed here.
+/// The underlying RX stub bytes in `STATE.arena` and leaked export-name `CString` are
+/// intentionally retained (bounded by the number of distinct modules/exports loaded in
+/// the process) so any caller that already resolved a stub address before unload cannot
+/// hit a use-after-free while executing it.
 pub fn evict_swapped(base: usize) {
     if base == 0 {
         return;
@@ -502,8 +508,11 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
             note_fail(&mut summary, format!("{label}: enable {e}"));
             continue;
         }
-        // Leak so Drop doesn't unhook while the game is still inside a call.
-        // The trampoline has to outlive this function, not just skip its destructor.
+        // Intentional bounded leak: do not drop or unhook `detour` because live threads
+        // may still be executing inside (or about to enter) its stub or trampoline. The
+        // retained allocations (detour, trampoline, optional relay, arena stub, and name
+        // `CString`) are bounded by the number of distinct hooked exports loaded in the
+        // process lifetime and are reclaimed by the OS on process exit.
         Box::leak(Box::new(detour));
         summary.hooked += 1;
     }
