@@ -92,21 +92,13 @@ use peerparty_protocol::session::{InputAssignment, InstanceId, InstanceSpec, Pan
 pub use compositor::{CompositorWindow, MonitorBounds, MonitorInfo};
 pub use peerparty_display::desktop::Ended;
 use peerparty_display::desktop::Rect;
-#[cfg(unix)]
-pub(crate) use peerparty_display::unix::{gamebar, input, window};
-#[cfg(windows)]
-use peerparty_display::window;
-#[cfg(unix)]
-pub(crate) use peerparty_display::x11;
-#[cfg(windows)]
-use peerparty_gfx::gpu;
 pub use peerparty_gfx::ring::pixel_frames;
-#[cfg(unix)]
-pub(crate) use peerparty_gfx::{dmabuf, vkblit};
-#[cfg(windows)]
-use peerparty_input::input;
 pub use peerparty_input::input_hub::InputBlock;
 pub use peerparty_protocol::session::LayoutPreset;
+#[cfg(unix)]
+pub(crate) use platform::{dmabuf, gamebar, input, vkblit, window, x11};
+#[cfg(windows)]
+use platform::{gpu, input, window};
 
 use firewall_watch::FirewallEvent;
 use instance::{FocusHistory, InstanceConn, Surface, Viewport};

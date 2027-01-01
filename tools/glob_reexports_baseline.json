@@ -1,7 +1,4 @@
 {
-  "crates/app/app/src/backend/linux/handoff.rs": 1,
-  "crates/app/app/src/ui/shell_chrome.rs": 1,
-  "crates/app/gfx/src/dmabuf.rs": 1,
   "crates/app/input/src/input_hub/raw.rs": 1,
   "crates/core/vk_layer/src/vk.rs": 1,
   "crates/core/vk_proto/src/swapchain_lifecycle/mod.rs": 1,
@@ -9,7 +6,6 @@
   "crates/core/vk_proto/src/vk_ffi.rs": 4,
   "crates/core/vk_proto/src/vk_ffi_raw.rs": 2,
   "crates/core/vk_proto/src/vk_swapchain/mod.rs": 1,
-  "crates/hooks/hook/src/sys/mod.rs": 1,
   "crates/hooks/hook_discord/src/discord/abi.rs": 1,
   "crates/hooks/hook_galaxy/src/galaxy/matchmaking.rs": 1,
   "crates/hooks/hook_input/src/input/xinput.rs": 1,

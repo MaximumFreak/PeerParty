@@ -2,7 +2,11 @@
 //! plus the Windows launching-session shell preview that coordinates with `ShellUi`.
 
 #[cfg(windows)]
-pub use peerparty_ui_kit::shell_chrome::*;
+pub use peerparty_ui_kit::shell_chrome::{
+    BOTTOM_BAR_H, TOP_BAR_H, TabStrip, WindowChromeAction, bottom_hint_bar, brand_header,
+    danger_button, fit_session_status, resume_button, section_card, status_pill, tab_pill_in_strip,
+    top_bar_backdrop, top_bar_divider, window_controls,
+};
 
 #[cfg(windows)]
 use eframe::egui::{

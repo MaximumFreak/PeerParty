@@ -61,7 +61,7 @@
       "platform::unix::toast_hud",
       "platform::win",
       "platform::win::ipc",
-      "platform::win::overlay",
+      "platform::win::toast_hud",
       "session_input",
       "session_input::direct",
       "session_launch"
