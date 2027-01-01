@@ -503,7 +503,7 @@ impl Overlay {
             [None, None, None, None];
         for (slot, (g, lbl)) in laid_hints.iter_mut().zip(hints) {
             let gw = icons::glyph_width(g);
-            let galley = cached_footer_galley(painter, lbl.as_ref(), 13.0);
+            let galley = cached_footer_galley(painter, lbl, 13.0);
             hints_w += gw + 7.0 + galley.size().x + 18.0;
             *slot = Some((g, gw, galley));
         }
