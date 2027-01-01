@@ -404,24 +404,59 @@ pub(super) unsafe fn serve_held(h: usize, buf: *mut u8, len: u32) -> Option<u32>
     Some(r.len() as u32)
 }
 
-/// Returns (and caches) a neutral resting HID input report for standby handle `h`.
-fn standby_rest_for(h: usize) -> Option<Vec<u8>> {
-    if let Some((_, r)) = lock_state(&STATE.standby_rest, "input.hid.standby_rest")
-        .iter()
-        .find(|(k, _)| *k == h)
+/// Copies `h`'s cached neutral resting HID input report directly into `buf` (room for
+/// `len`) without cloning a `Vec<u8>` on every read. Builds and caches the report
+/// outside the lock on first miss.
+///
+/// When `zero_tail` is `false`, returns `None` if the report is empty or exceeds `len`.
+/// When `zero_tail` is `true`, copies `min(report.len(), len)` bytes and zeroes any
+/// trailing bytes up to `len`.
+///
+/// # Safety
+/// `buf` must be writable for `len` bytes.
+unsafe fn copy_standby_rest(h: usize, buf: *mut u8, len: u32, zero_tail: bool) -> Option<u32> {
+    if buf.is_null() || len == 0 {
+        return None;
+    }
+    let write_from = |r: &[u8]| -> Option<u32> {
+        let cap = len as usize;
+        if !zero_tail {
+            if r.is_empty() || r.len() > cap {
+                return None;
+            }
+            // SAFETY: Caller guarantees `buf` holds `len` writable bytes and `r.len() <= cap`.
+            unsafe { std::ptr::copy_nonoverlapping(r.as_ptr(), buf, r.len()) };
+            Some(r.len() as u32)
+        } else {
+            let copy_len = r.len().min(cap);
+            // SAFETY: Caller guarantees `buf` holds `len` writable bytes.
+            unsafe {
+                if copy_len > 0 {
+                    std::ptr::copy_nonoverlapping(r.as_ptr(), buf, copy_len);
+                }
+                if copy_len < cap {
+                    std::ptr::write_bytes(buf.add(copy_len), 0, cap - copy_len);
+                }
+            }
+            Some(copy_len as u32)
+        }
+    };
     {
-        return Some(r.clone());
+        let cache = lock_state(&STATE.standby_rest, "input.hid.standby_rest");
+        if let Some((_, r)) = cache.iter().find(|(k, _)| *k == h) {
+            return write_from(r);
+        }
     }
     let built = device::build_rest_report(h)?;
     let mut cache = lock_state(&STATE.standby_rest, "input.hid.standby_rest");
     if let Some((_, r)) = cache.iter().find(|(k, _)| *k == h) {
-        return Some(r.clone());
+        return write_from(r);
     }
     if cache.len() >= 64 {
         cache.pop_front();
     }
-    cache.push_back((h, built.clone()));
-    Some(built)
+    cache.push_back((h, built));
+    cache.back().and_then(|(_, r)| write_from(r))
 }
 
 /// Copies `h`'s neutral resting standby report into `buf` (room for `len`).
@@ -429,16 +464,8 @@ fn standby_rest_for(h: usize) -> Option<Vec<u8>> {
 /// # Safety
 /// `buf` holds `len` bytes.
 pub(super) unsafe fn serve_standby_rest(h: usize, buf: *mut u8, len: u32) -> Option<u32> {
-    if buf.is_null() {
-        return None;
-    }
-    let rest = standby_rest_for(h)?;
-    if rest.is_empty() || rest.len() > len as usize {
-        return None;
-    }
-    // SAFETY: Caller guarantees `buf` holds `len` writable bytes and `rest.len() <= len`.
-    unsafe { std::ptr::copy_nonoverlapping(rest.as_ptr(), buf, rest.len()) };
-    Some(rest.len() as u32)
+    // SAFETY: Caller guarantees `buf` holds `len` writable bytes.
+    unsafe { copy_standby_rest(h, buf, len, false) }
 }
 
 /// Overwrites a completed read buffer `buf[..n]` on standby handle `h` with its neutral
@@ -447,16 +474,8 @@ pub(super) fn overwrite_standby_rest(h: usize, buf: *mut u8, n: u32) {
     if buf.is_null() || n == 0 {
         return;
     }
-    if let Some(rest) = standby_rest_for(h) {
-        let copy_len = rest.len().min(n as usize);
-        // SAFETY: `buf` is a completed read buffer writable for `n` bytes.
-        unsafe {
-            std::ptr::copy_nonoverlapping(rest.as_ptr(), buf, copy_len);
-            if copy_len < n as usize {
-                std::ptr::write_bytes(buf.add(copy_len), 0, n as usize - copy_len);
-            }
-        }
-    } else {
+    // SAFETY: `buf` is a completed read buffer writable for `n` bytes.
+    if unsafe { copy_standby_rest(h, buf, n, true) }.is_none() {
         // SAFETY: `buf` is a completed read buffer writable for `n` bytes.
         unsafe { std::ptr::write_bytes(buf, 0, n as usize) };
     }
