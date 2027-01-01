@@ -55,13 +55,14 @@ impl AcquireDriver for WinAcquireDriver {
         };
         vsc.reclaim_gpu_slots(fx);
 
-        let live = capture::compositor_live();
         let generation = vsc.ring.generation;
         let released = vsc.ring.released();
+        let snap = capture::ring_slot_snapshot(generation, released);
+        let live = snap.compositor_live;
         let allow_busy_fallback = should_allow_busy_fallback(timeout_ns, start.elapsed());
         if let Some(idx) = vsc.core.try_acquire(
             live && !allow_busy_fallback,
-            |s| capture::is_slot_busy_for(generation, s, released),
+            |s| snap.is_slot_busy(s),
             |_| false,
         ) {
             let queue = vsc.core.present_queue().or_else(|| {

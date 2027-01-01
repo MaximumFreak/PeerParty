@@ -107,13 +107,18 @@ pub(super) fn open_link(ring: &str, event: Option<&str>, pace: Option<&str>) -> 
     ok.then_some(link)
 }
 
-/// Runs `f` on the ring block, if the session gave one.
-pub(super) fn with_ring<T>(f: impl FnOnce(&RingHeader) -> T) -> Option<T> {
+/// Runs `f` on the active `Link` and its mapped `RingHeader` under a single `STATE.link` lock.
+pub(super) fn with_link_and_ring<T>(f: impl FnOnce(&Link, &RingHeader) -> T) -> Option<T> {
     let guard = crate::sys::lock(&STATE.link);
     let link = guard.link.as_ref()?;
     // SAFETY: `link.view` stays mapped for the duration of `guard`.
     let h = unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }?;
-    Some(f(h))
+    Some(f(link, h))
+}
+
+/// Runs `f` on the ring block, if the session gave one.
+pub(super) fn with_ring<T>(f: impl FnOnce(&RingHeader) -> T) -> Option<T> {
+    with_link_and_ring(|_, h| f(h))
 }
 
 /// Where pixel files go: the ring file's directory, as the session names it (None when
