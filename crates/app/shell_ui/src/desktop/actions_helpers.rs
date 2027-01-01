@@ -232,39 +232,6 @@ pub(crate) fn start_scan(
     backend.scan_library(folders, Box::new(move || ctx.request_repaint()))
 }
 
-pub(crate) fn icon_worker(
-    ctx: egui::Context,
-    backend: Arc<dyn AppBackend>,
-) -> (Sender<IconJob>, Receiver<IconDone>) {
-    let (req_tx, req_rx) = channel::<IconJob>();
-    let (res_tx, res_rx) = channel();
-    std::thread::spawn(move || {
-        for job in req_rx {
-            let icon = backend.load_icon_rgba(&job.exe, job.png.as_deref(), 128);
-            let glow = match job
-                .picture
-                .as_deref()
-                .and_then(|p| backend.load_image_thumbnail(p, 24))
-            {
-                Some(img) => theme::glow_of(&img.rgba),
-                None => icon.as_ref().and_then(|img| theme::glow_of(&img.rgba)),
-            };
-            if res_tx
-                .send(IconDone {
-                    key: job.key,
-                    icon,
-                    glow,
-                })
-                .is_err()
-            {
-                return;
-            }
-            ctx.request_repaint();
-        }
-    });
-    (req_tx, res_rx)
-}
-
 pub(crate) fn compat_worker(
     ctx: egui::Context,
     backend: Arc<dyn AppBackend>,

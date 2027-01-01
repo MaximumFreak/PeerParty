@@ -21,10 +21,8 @@ use windows_sys::Win32::System::Pipes::{
 };
 
 use crate::compositor::CompositorWindow;
-use crate::instance::Viewport;
 use crate::pipe::{Pipe, PipeWriter, reader};
-use crate::pipe_platform::PipeWakeup;
-use crate::session_launch::SessionLaunch;
+use crate::platform::pipe::PipeWakeup;
 
 struct PipePair {
     up: usize,
@@ -179,8 +177,6 @@ impl InstancePlatform {
         false
     }
 
-    pub(crate) fn take_from_launch(&mut self, _launch: &mut SessionLaunch) {}
-
     pub(crate) fn attach_dmabuf(
         &self,
         _comp: Option<&mut CompositorWindow>,
@@ -191,7 +187,7 @@ impl InstancePlatform {
     }
 }
 
-pub(crate) fn prefer_viewport_game_rect(_viewport: Option<&Viewport>) -> Option<Rect> {
+pub(crate) fn prefer_viewport_game_rect(_viewport: Option<(u32, u32)>) -> Option<Rect> {
     None
 }
 

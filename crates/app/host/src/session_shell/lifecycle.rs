@@ -245,7 +245,13 @@ pub(crate) fn close_shell(host: &mut SessionHost, why: &str) {
     peerparty_rt::logging::shell_note(&format!("session: unified shell begin_close ({why})"));
     let info = build_studio_info(host);
     let acts = host.shell.ui.begin_close(&info);
-    session_actions::apply_shell_actions(host, acts);
+    let fx = session_actions::apply_shell_actions(host, acts);
+    if let Some(reason) = fx.close_shell {
+        finish_shell_close(host, reason);
+    }
+    if fx.close_studio {
+        crate::session_shell_frame::close_layout_studio(host);
+    }
     if !host.shell.ui.is_visible() {
         finish_shell_close(host, why);
     }

@@ -353,9 +353,15 @@ impl InstanceConn {
         self.platform.has_dmabuf_surface()
     }
 
-    pub(super) fn from_launch(mut launch: super::SessionLaunch) -> InstanceConn {
+    pub(super) fn from_launch(launch: super::SessionLaunch) -> InstanceConn {
+        #[cfg(unix)]
+        let mut launch = launch;
+        #[cfg(unix)]
         let mut plat = platform::InstancePlatform::new(launch.pid);
-        plat.take_from_launch(&mut launch);
+        #[cfg(not(unix))]
+        let plat = platform::InstancePlatform::new(launch.pid);
+        #[cfg(unix)]
+        plat.set_dmabuf(launch.dmabuf.take());
         let mut conn = InstanceConn::new(launch.spec, launch.process, launch.pid, launch.pipe);
         conn.platform = plat;
         conn.input = launch.input_block;
@@ -517,7 +523,9 @@ impl InstanceConn {
     /// Windows the game has the screen: its frames' size, once its hook has said it, is
     /// better than guessing the display's.
     pub fn game_rect(&mut self) -> Option<Rect> {
-        if let Some(rect) = platform::prefer_viewport_game_rect(self.viewport.as_ref()) {
+        if let Some(rect) =
+            platform::prefer_viewport_game_rect(self.viewport.as_ref().map(|v| (v.width, v.height)))
+        {
             return Some(rect);
         }
         let stale = self

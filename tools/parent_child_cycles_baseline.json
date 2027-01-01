@@ -57,18 +57,11 @@
       "perf",
       "platform",
       "platform::unix",
-      "platform::unix::ipc",
       "platform::unix::toast_hud",
       "platform::win",
-      "platform::win::ipc",
-      "platform::win::toast_hud",
-      "session_input",
-      "session_input::direct",
-      "session_launch"
+      "platform::win::toast_hud"
     ],
     [
-      "session_actions",
-      "session_actions::studio",
       "session_shell",
       "session_shell::lifecycle",
       "session_shell_frame",
@@ -119,7 +112,6 @@
       "desktop::actions::ops",
       "desktop::actions_helpers",
       "desktop::chrome",
-      "desktop::icon_loader",
       "desktop::library::state",
       "desktop::library::state::cache",
       "desktop::saves",

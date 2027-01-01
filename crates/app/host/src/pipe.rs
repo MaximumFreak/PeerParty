@@ -35,7 +35,7 @@ use peerparty_protocol::transport::{
     IpcEndpoint, IpcStream, IpcStreams, TcpIpcServer, token_from_bytes,
 };
 
-use super::pipe_platform::{PipePlatformState, PipeWakeup};
+use crate::platform::pipe::{PipePlatformState, PipeWakeup};
 
 /// Bounded write timeout for loopback TCP IPC sockets so a stalled or suspended
 /// starter/game process cannot pin the writer thread forever.

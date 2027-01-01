@@ -5,6 +5,8 @@
 //! compositor toast/HUD/overlay presentation) so session orchestration modules remain
 //! platform-neutral.
 
+pub(crate) mod pipe;
+
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]

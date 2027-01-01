@@ -12,9 +12,7 @@ use peerparty_protocol::ipc::HostMsg;
 use peerparty_protocol::transport::IpcEndpoint;
 
 use crate::compositor::CompositorWindow;
-use crate::instance::Viewport;
 use crate::pipe::{Pipe, WriterCmd};
-use crate::session_launch::SessionLaunch;
 
 /// Commands to the hook from another thread than the one reading `rx` (Linux's
 /// `--invite`, backend/linux/control.rs).
@@ -80,8 +78,8 @@ impl InstancePlatform {
         self.dmabuf.as_ref().is_some_and(|d| d.surface().is_some())
     }
 
-    pub(crate) fn take_from_launch(&mut self, launch: &mut SessionLaunch) {
-        self.dmabuf = launch.dmabuf.take();
+    pub(crate) fn set_dmabuf(&mut self, dmabuf: Option<Arc<dmabuf::DmabufReceiver>>) {
+        self.dmabuf = dmabuf;
     }
 
     pub(crate) fn attach_dmabuf(
@@ -100,11 +98,11 @@ impl InstancePlatform {
     }
 }
 
-pub(crate) fn prefer_viewport_game_rect(viewport: Option<&Viewport>) -> Option<Rect> {
-    let v = viewport.filter(|v| v.width > 100 && v.height > 100)?;
+pub(crate) fn prefer_viewport_game_rect(viewport: Option<(u32, u32)>) -> Option<Rect> {
+    let (vw, vh) = viewport.filter(|&(w, h)| w > 100 && h > 100)?;
     let (w, h) = (
-        i32::try_from(v.width).unwrap_or(i32::MAX),
-        i32::try_from(v.height).unwrap_or(i32::MAX),
+        i32::try_from(vw).unwrap_or(i32::MAX),
+        i32::try_from(vh).unwrap_or(i32::MAX),
     );
     Some(Rect {
         left: 0,

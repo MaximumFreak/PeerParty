@@ -1,6 +1,6 @@
 use peerparty_protocol::ipc::HostMsg;
 
-use crate::{LayoutPreset, PaneSlot, SessionHost, StudioAction, StudioSync, session_shell};
+use crate::{LayoutPreset, PaneSlot, SessionHost, StudioAction, StudioSync};
 
 /// When a Layout Studio `Commit` or `Save` moves a pane onto the single-stream Companion
 /// Screen (`cm`) while another pane was already there, swaps the previous Companion pane(s)
@@ -98,7 +98,88 @@ fn apply_studio_slots(
     (old_slots, mon_count)
 }
 
-pub(crate) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) {
+/// Matches `slots` against built-in layout presets (accounting for single-pane Companion
+/// enforcement so 4P+ `Across screens` still recognizes `"monitors"` instead of `"custom"`).
+pub(crate) fn match_named_layout_preset(
+    slots: &[PaneSlot],
+    monitors: usize,
+    companion_mon: Option<usize>,
+) -> Option<&'static str> {
+    let count = slots.len();
+    [
+        (
+            "monitors",
+            LayoutPreset::MultiMonitor,
+            monitors >= 2 && count >= 2,
+        ),
+        ("horizontal", LayoutPreset::Horizontal, true),
+        ("vertical", LayoutPreset::Vertical, true),
+        ("grid", LayoutPreset::Grid2x2, count >= 3),
+        ("top2", LayoutPreset::TopTwo, count == 3),
+        ("bottom2", LayoutPreset::BottomTwo, count == 3),
+    ]
+    .into_iter()
+    .find(|(_, p, ok)| {
+        if !*ok {
+            return false;
+        }
+        let mut expected = p.to_slots_for(count, monitors);
+        if let Some(cm) = companion_mon {
+            crate::CompositorWindow::enforce_single_companion_pane(&mut expected, cm, monitors);
+        }
+        expected == slots
+    })
+    .map(|(name, _, _)| name)
+}
+
+/// Saves the chosen split-screen layout for this game in `ui.json` (using a clean
+/// preset name when it matches a built-in preset, else `"custom"` + `slots:...`).
+fn save_custom_layout(
+    slots: &[PaneSlot],
+    prefs_key: &str,
+    compositor: Option<&crate::CompositorWindow>,
+    cur: &crate::InstanceConn,
+) {
+    let monitors = compositor.map_or(1, |c| c.monitors().len());
+    let companion_mon = compositor.and_then(crate::CompositorWindow::companion_monitor);
+    let named = match_named_layout_preset(slots, monitors, companion_mon).map(str::to_string);
+    let encoded = LayoutPreset::format_slots(slots);
+    let key = prefs_key.to_string();
+    let uses_companion =
+        companion_mon.is_some_and(|cm| slots.iter().any(|s| usize::from(s.monitor) == cm));
+    let mut skipped_transient = false;
+    peerparty_rt::store::Settings::update(|s| {
+        let o = s.games.entry(key).or_default();
+        // When Companion Screen was enabled only transiently mid-session (`split_companion == false`
+        // in `ui.json`), avoid overwriting the game's saved desktop layout with virtual Companion
+        // monitor assignments.
+        if uses_companion && !o.split_companion {
+            skipped_transient = true;
+            return;
+        }
+        match named.clone() {
+            Some(preset) => o.split_layout = preset,
+            None => {
+                o.split_custom_layout = encoded;
+                o.split_layout = "custom".into();
+            }
+        }
+    });
+    if skipped_transient {
+        cur.send(&HostMsg::Note {
+            text: "session: skipped saving transient Companion Screen layout to game options"
+                .into(),
+        });
+    } else {
+        let what = named.unwrap_or_else(|| "custom".into());
+        cur.send(&HostMsg::Note {
+            text: format!("session: saved {what} split-screen layout for this game"),
+        });
+    }
+}
+
+pub(crate) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) -> bool {
+    let mut close_studio = false;
     match action {
         StudioAction::Preview(slots) => {
             if let Some(c) = host.compositor.as_mut() {
@@ -167,7 +248,7 @@ pub(crate) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
                     c.set_zoomed(!same);
                 }
                 host.lifecycle.panes_stale = true;
-                session_shell::close_layout_studio(host);
+                close_studio = true;
             }
         }
         StudioAction::SetSync(mode) => apply_studio_sync(host, mode),
@@ -182,18 +263,14 @@ pub(crate) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
             host.reconcile_pane_overlay_monitors();
             host.update_capture();
             if let Some(cur) = host.cur() {
-                session_shell::save_custom_layout(
-                    &saved_slots,
-                    &host.prefs.key,
-                    host.compositor.as_ref(),
-                    cur,
-                );
+                save_custom_layout(&saved_slots, &host.prefs.key, host.compositor.as_ref(), cur);
             }
             host.sync_audio_monitors();
             host.lifecycle.panes_stale = true;
         }
-        StudioAction::Close => session_shell::close_layout_studio(host),
+        StudioAction::Close => close_studio = true,
     }
+    close_studio
 }
 
 fn apply_studio_toggle_mute(host: &mut SessionHost, i: usize) {
