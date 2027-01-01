@@ -341,3 +341,101 @@ fn encode_frame_into_matches_encode_frame_and_reuses_capacity() {
     assert_eq!(out.capacity(), initial_cap);
     assert_eq!(out.as_ptr(), initial_ptr);
 }
+
+#[test]
+fn fixed_point_fdct_matches_reference_2d_dct() {
+    use core::f64::consts::{FRAC_1_SQRT_2, PI};
+
+    fn ref_dct_2d(input: &[i32; 64]) -> [f64; 64] {
+        let mut out = [0.0f64; 64];
+        for (v, out_row) in out.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+            let cv = if v == 0 { FRAC_1_SQRT_2 } else { 1.0 };
+            for (u, dst) in out_row.iter_mut().enumerate() {
+                let cu = if u == 0 { FRAC_1_SQRT_2 } else { 1.0 };
+                let mut acc = 0.0f64;
+                for (y, in_row) in input.as_chunks::<8>().0.iter().enumerate() {
+                    let cos_y = (((2 * y + 1) * v) as f64 * PI / 16.0).cos();
+                    for (x, &sample) in in_row.iter().enumerate() {
+                        let cos_x = (((2 * x + 1) * u) as f64 * PI / 16.0).cos();
+                        acc += f64::from(sample) * cos_x * cos_y;
+                    }
+                }
+                *dst = 0.25 * cu * cv * acc;
+            }
+        }
+        out
+    }
+
+    fn assert_block_close(label: &str, input: [i32; 64]) {
+        let reference = ref_dct_2d(&input);
+        let mut got = input;
+        fdct_8x8(&mut got);
+        for (idx, (&actual, &expected)) in got.iter().zip(reference.iter()).enumerate() {
+            let rounded = expected.round() as i32;
+            let abs_err = actual.abs_diff(rounded);
+            assert!(
+                abs_err <= 1,
+                "{label}: coeff {idx} mismatch: got={actual}, ref={expected:.4} (rounded={rounded}, err={abs_err})"
+            );
+            assert!(
+                (f64::from(actual) - expected).abs() <= 1.0,
+                "{label}: coeff {idx} float error > 1.0: got={actual}, ref={expected:.4}"
+            );
+        }
+    }
+
+    assert_block_close("dc_zero", [0; 64]);
+    assert_block_close("dc_pos", [127; 64]);
+    assert_block_close("dc_neg", [-128; 64]);
+
+    let mut checker = [0i32; 64];
+    let mut ramp = [0i32; 64];
+    let mut quad = [0i32; 64];
+    for (r, ((c_row, r_row), q_row)) in checker
+        .as_chunks_mut::<8>()
+        .0
+        .iter_mut()
+        .zip(ramp.as_chunks_mut::<8>().0.iter_mut())
+        .zip(quad.as_chunks_mut::<8>().0.iter_mut())
+        .enumerate()
+    {
+        for (c, ((cv, rv), qv)) in c_row
+            .iter_mut()
+            .zip(r_row.iter_mut())
+            .zip(q_row.iter_mut())
+            .enumerate()
+        {
+            *cv = if (r + c) & 1 == 0 { 127 } else { -128 };
+            *rv = (r as i32) * 16 + (c as i32) * 16 - 128;
+            *qv = if (r < 4) ^ (c < 4) { 127 } else { -128 };
+        }
+    }
+    assert_block_close("checkerboard", checker);
+    assert_block_close("ramp", ramp);
+    assert_block_close("quadrant", quad);
+
+    let mut impulse_dc = [0i32; 64];
+    if let Some(slot) = impulse_dc.get_mut(0) {
+        *slot = 127;
+    }
+    assert_block_close("impulse_0", impulse_dc);
+
+    let mut impulse_mid = [0i32; 64];
+    if let Some(slot) = impulse_mid.get_mut(27) {
+        *slot = -128;
+    }
+    assert_block_close("impulse_27", impulse_mid);
+
+    // Deterministic LCG across 200 pseudo-random blocks in [-128, 127].
+    let mut state: u64 = 0x1234_5678_9ABC_DEF0;
+    for _ in 0..200usize {
+        let mut blk = [0i32; 64];
+        for slot in &mut blk {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            *slot = ((state >> 56) as i32) - 128;
+        }
+        assert_block_close("lcg", blk);
+    }
+}

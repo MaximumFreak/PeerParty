@@ -610,9 +610,88 @@ fn sample_mcu_420_clamped(
     }
 }
 
-/// Fast separable 8x8 integer Forward DCT (scaled AAN/Loeffler style, exact JPEG normalization).
+const FDCT_CONST_BITS: u32 = 13;
+const FDCT_PASS1_BITS: u32 = 2;
+const FDCT_PASS1_SHIFT: u32 = FDCT_CONST_BITS - FDCT_PASS1_BITS;
+const FDCT_PASS2_DC_SHIFT: u32 = FDCT_PASS1_BITS + 3;
+const FDCT_PASS2_AC_SHIFT: u32 = FDCT_CONST_BITS + FDCT_PASS1_BITS + 3;
+
+#[inline]
+const fn descale(x: i32, shift: u32) -> i32 {
+    (x + (1 << (shift - 1))) >> shift
+}
+
+/// 1D Loeffler 8-point Forward DCT using pure 13-bit fixed-point `i32` arithmetic.
+///
+/// With `PASS1 = true`, outputs are scaled by `2^(FDCT_PASS1_BITS) * 2 * sqrt(2)`.
+/// With `PASS1 = false`, outputs are descaled by `8 * 2^(FDCT_PASS1_BITS)` so the
+/// separable 2D transform yields exact JPEG-normalized orthonormal coefficients.
+#[inline]
+fn loeffler_1d<const PASS1: bool>(x: [i32; 8]) -> [i32; 8] {
+    // IJG/Loeffler 13-bit fixed-point cosine constants: round(c * 2^13).
+    const K_0_298: i32 = 2_446;
+    const K_0_390: i32 = 3_196;
+    let [x0, x1, x2, x3, x4, x5, x6, x7] = x;
+
+    let t0 = x0 + x7;
+    let t7 = x0 - x7;
+    let t1 = x1 + x6;
+    let t6 = x1 - x6;
+    let t2 = x2 + x5;
+    let t5 = x2 - x5;
+    let t3 = x3 + x4;
+    let t4 = x3 - x4;
+
+    // Even part (4 points).
+    let t10 = t0 + t3;
+    let t13 = t0 - t3;
+    let t11 = t1 + t2;
+    let t12 = t1 - t2;
+
+    let (y0, y4) = if PASS1 {
+        (
+            (t10 + t11) << FDCT_PASS1_BITS,
+            (t10 - t11) << FDCT_PASS1_BITS,
+        )
+    } else {
+        (
+            descale(t10 + t11, FDCT_PASS2_DC_SHIFT),
+            descale(t10 - t11, FDCT_PASS2_DC_SHIFT),
+        )
+    };
+    let ac_shift = if PASS1 {
+        FDCT_PASS1_SHIFT
+    } else {
+        FDCT_PASS2_AC_SHIFT
+    };
+
+    let z_even = (t12 + t13) * 4_433;
+    let y2 = descale(z_even + t13 * 6_270, ac_shift);
+    let y6 = descale(z_even - t12 * 15_137, ac_shift);
+
+    // Odd part (4 points).
+    let z1 = t4 + t7;
+    let z2 = t5 + t6;
+    let z3 = t4 + t6;
+    let z4 = t5 + t7;
+    let z5 = (z3 + z4) * 9_633;
+
+    let z1m = z1 * 7_373;
+    let z2m = z2 * 20_995;
+    let z3m = z5 - z3 * 16_069;
+    let z4m = z5 - z4 * K_0_390;
+
+    let y7 = descale(t4 * K_0_298 - z1m + z3m, ac_shift);
+    let y5 = descale(t5 * 16_819 - z2m + z4m, ac_shift);
+    let y3 = descale(t6 * 25_172 - z2m + z3m, ac_shift);
+    let y1 = descale(t7 * 12_299 - z1m + z4m, ac_shift);
+
+    [y0, y1, y2, y3, y4, y5, y6, y7]
+}
+
+/// Fast separable 8x8 fixed-point integer Forward DCT (Loeffler algorithm, exact JPEG normalization).
 fn fdct_8x8(block: &mut [i32; 64]) {
-    let mut tmp = [0.0f32; 64];
+    let mut tmp = [0i32; 64];
     // Horizontal 1D DCT
     for (row_in, row_out) in block
         .as_chunks::<8>()
@@ -620,31 +699,7 @@ fn fdct_8x8(block: &mut [i32; 64]) {
         .iter()
         .zip(tmp.as_chunks_mut::<8>().0.iter_mut())
     {
-        let [x0, x1, x2, x3, x4, x5, x6, x7] = row_in.map(|v| v as f32);
-
-        let s0 = x0 + x7;
-        let s1 = x1 + x6;
-        let s2 = x2 + x5;
-        let s3 = x3 + x4;
-        let d0 = x0 - x7;
-        let d1 = x1 - x6;
-        let d2 = x2 - x5;
-        let d3 = x3 - x4;
-
-        let e0 = s0 + s3;
-        let e1 = s1 + s2;
-        let e2 = s0 - s3;
-        let e3 = s1 - s2;
-
-        row_out[0] = (e0 + e1) * 0.353_553_38;
-        row_out[4] = (e0 - e1) * 0.353_553_38;
-        row_out[2] = e2 * 0.461_939_75 + e3 * 0.191_341_71;
-        row_out[6] = e2 * 0.191_341_71 - e3 * 0.461_939_75;
-
-        row_out[1] = d0 * 0.490_392_63 + d1 * 0.415_734_8 + d2 * 0.277_785_12 + d3 * 0.097_545_16;
-        row_out[3] = d0 * 0.415_734_8 - d1 * 0.097_545_16 - d2 * 0.490_392_63 - d3 * 0.277_785_12;
-        row_out[5] = d0 * 0.277_785_12 - d1 * 0.490_392_63 + d2 * 0.097_545_16 + d3 * 0.415_734_8;
-        row_out[7] = d0 * 0.097_545_16 - d1 * 0.277_785_12 + d2 * 0.415_734_8 - d3 * 0.490_392_63;
+        *row_out = loeffler_1d::<true>(*row_in);
     }
     // Vertical 1D DCT
     let [tr0, tr1, tr2, tr3, tr4, tr5, tr6, tr7] = tmp.as_chunks::<8>().0 else {
@@ -676,33 +731,16 @@ fn fdct_8x8(block: &mut [i32; 64]) {
         (((((((y0, y1), y2), y3), y4), y5), y6), y7),
     ) in in_cols.zip(out_cols)
     {
-        let s0 = x0 + x7;
-        let s1 = x1 + x6;
-        let s2 = x2 + x5;
-        let s3 = x3 + x4;
-        let d0 = x0 - x7;
-        let d1 = x1 - x6;
-        let d2 = x2 - x5;
-        let d3 = x3 - x4;
-
-        let e0 = s0 + s3;
-        let e1 = s1 + s2;
-        let e2 = s0 - s3;
-        let e3 = s1 - s2;
-
-        *y0 = ((e0 + e1) * 0.353_553_38).round() as i32;
-        *y4 = ((e0 - e1) * 0.353_553_38).round() as i32;
-        *y2 = (e2 * 0.461_939_75 + e3 * 0.191_341_71).round() as i32;
-        *y6 = (e2 * 0.191_341_71 - e3 * 0.461_939_75).round() as i32;
-
-        *y1 = (d0 * 0.490_392_63 + d1 * 0.415_734_8 + d2 * 0.277_785_12 + d3 * 0.097_545_16).round()
-            as i32;
-        *y3 = (d0 * 0.415_734_8 - d1 * 0.097_545_16 - d2 * 0.490_392_63 - d3 * 0.277_785_12).round()
-            as i32;
-        *y5 = (d0 * 0.277_785_12 - d1 * 0.490_392_63 + d2 * 0.097_545_16 + d3 * 0.415_734_8).round()
-            as i32;
-        *y7 = (d0 * 0.097_545_16 - d1 * 0.277_785_12 + d2 * 0.415_734_8 - d3 * 0.490_392_63).round()
-            as i32;
+        let [o0, o1, o2, o3, o4, o5, o6, o7] =
+            loeffler_1d::<false>([x0, x1, x2, x3, x4, x5, x6, x7]);
+        *y0 = o0;
+        *y1 = o1;
+        *y2 = o2;
+        *y3 = o3;
+        *y4 = o4;
+        *y5 = o5;
+        *y6 = o6;
+        *y7 = o7;
     }
 }
 
