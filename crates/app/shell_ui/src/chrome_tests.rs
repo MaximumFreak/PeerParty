@@ -58,6 +58,25 @@ fn pill_galley_cache_hits_and_invalidates_on_ppp_and_text() {
     } else {
         panic!("expected scaled pill galley to be produced");
     }
+
+    theme::install_fonts(&ctx);
+    let mut refonted = None;
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        refonted = Some(cached_pill_galley(
+            ui.ctx(),
+            ui.painter(),
+            id,
+            "M2",
+            font.clone(),
+        ));
+    })
+    .textures_delta
+    .clear();
+    if let (Some(s), Some(rf)) = (scaled.as_ref(), refonted.as_ref()) {
+        assert!(!std::sync::Arc::ptr_eq(s, rf));
+    } else {
+        panic!("expected refonted pill galley to be produced");
+    }
 }
 
 #[test]

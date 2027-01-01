@@ -1,62 +1,24 @@
 //! Small shared button helpers for the Input Stage modal.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use eframe::egui::{self, Color32, Sense, pos2, vec2};
 
+use peerparty_ui_kit::galley_cache;
 use peerparty_ui_kit::theme::{self, TEXT};
 use peerparty_ui_kit::widgets;
 
-#[derive(Clone, Default)]
-struct MiniBtnGalleyCache {
-    ppp_bits: u32,
-    entries: HashMap<String, Arc<egui::Galley>>,
-}
-
-const MINI_BTN_CACHE_CAP: usize = 64;
-
-fn cached_mini_btn_galley(
-    ctx: &egui::Context,
-    painter: &egui::Painter,
-    label: &str,
-) -> Arc<egui::Galley> {
-    let ppp_bits = ctx.pixels_per_point().to_bits();
+fn cached_mini_btn_galley(painter: &egui::Painter, label: &str) -> Arc<egui::Galley> {
     let id = egui::Id::unique("input-stage-mini-btn-galleys");
-    if let Some(hit) = ctx.data_mut(|d| {
-        let cache = d.get_temp_mut_or_insert_with(id, MiniBtnGalleyCache::default);
-        if cache.ppp_bits != ppp_bits {
-            cache.ppp_bits = ppp_bits;
-            cache.entries.clear();
-        }
-        cache.entries.get(label).cloned()
-    }) {
-        return hit;
-    }
-    let gal = painter.layout_no_wrap(label.to_owned(), theme::strong(11.0), Color32::PLACEHOLDER);
-    ctx.data_mut(|d| {
-        let cache = d.get_temp_mut_or_insert_with(id, MiniBtnGalleyCache::default);
-        if cache.ppp_bits != ppp_bits {
-            cache.ppp_bits = ppp_bits;
-            cache.entries.clear();
-        }
-        if cache.entries.len() >= MINI_BTN_CACHE_CAP {
-            cache.entries.clear();
-        }
-        cache.entries.insert(label.to_owned(), Arc::clone(&gal));
-    });
-    gal
+    galley_cache::cached_no_wrap_map(painter, id, label, theme::strong(11.0))
 }
 
 pub(super) fn mini_btn_width(ui: &egui::Ui, label: &str) -> f32 {
-    cached_mini_btn_galley(ui.ctx(), ui.painter(), label)
-        .size()
-        .x
-        + 12.0
+    cached_mini_btn_galley(ui.painter(), label).size().x + 12.0
 }
 
 pub(super) fn mini_btn(ui: &mut egui::Ui, label: &str, color: Color32) -> bool {
-    let gal = cached_mini_btn_galley(ui.ctx(), ui.painter(), label);
+    let gal = cached_mini_btn_galley(ui.painter(), label);
     let (r, resp) = ui.allocate_exact_size(vec2(gal.size().x + 12.0, 22.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hot = theme::anim(
@@ -89,9 +51,9 @@ mod tests {
         let mut second = None;
         let mut other = None;
         ctx.run_ui(egui::RawInput::default(), |ui| {
-            first = Some(cached_mini_btn_galley(ui.ctx(), ui.painter(), "Clear"));
-            second = Some(cached_mini_btn_galley(ui.ctx(), ui.painter(), "Clear"));
-            other = Some(cached_mini_btn_galley(ui.ctx(), ui.painter(), "Auto"));
+            first = Some(cached_mini_btn_galley(ui.painter(), "Clear"));
+            second = Some(cached_mini_btn_galley(ui.painter(), "Clear"));
+            other = Some(cached_mini_btn_galley(ui.painter(), "Auto"));
         })
         .textures_delta
         .clear();
@@ -105,7 +67,7 @@ mod tests {
         ctx.set_pixels_per_point(2.0);
         let mut scaled = None;
         ctx.run_ui(egui::RawInput::default(), |ui| {
-            scaled = Some(cached_mini_btn_galley(ui.ctx(), ui.painter(), "Clear"));
+            scaled = Some(cached_mini_btn_galley(ui.painter(), "Clear"));
         })
         .textures_delta
         .clear();
@@ -113,6 +75,19 @@ mod tests {
             assert!(!Arc::ptr_eq(a, s));
         } else {
             panic!("expected scaled mini_btn galley");
+        }
+
+        theme::install_fonts(&ctx);
+        let mut refonted = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            refonted = Some(cached_mini_btn_galley(ui.painter(), "Clear"));
+        })
+        .textures_delta
+        .clear();
+        if let (Some(s), Some(rf)) = (scaled.as_ref(), refonted.as_ref()) {
+            assert!(!Arc::ptr_eq(s, rf));
+        } else {
+            panic!("expected refonted mini_btn galley");
         }
     }
 }

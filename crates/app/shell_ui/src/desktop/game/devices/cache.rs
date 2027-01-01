@@ -5,20 +5,12 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Color32};
 use peerparty_rt::t;
+use peerparty_ui_kit::galley_cache;
 use peerparty_ui_kit::theme;
-
-struct CachedHwPillGalley {
-    ppp_bits: u32,
-    lang: &'static str,
-    max_pill_w_bits: u32,
-    pads: usize,
-    kb: usize,
-    mouse: usize,
-    galley: Arc<egui::Galley>,
-}
 
 pub(super) struct CachedPickerGalleys {
     ppp_bits: u32,
+    font_gen: u64,
     text_w_bits: u32,
     label: String,
     pub(super) badge: String,
@@ -43,58 +35,43 @@ pub(super) fn hw_pill_galley(
     kb: usize,
     mouse: usize,
 ) -> Arc<egui::Galley> {
-    let ppp_bits = ctx.pixels_per_point().to_bits();
-    let lang = peerparty_rt::i18n::code();
-    let max_pill_w_bits = max_pill_w.to_bits();
+    let key = (max_pill_w.to_bits(), pads, kb, mouse);
     let cache_id = egui::Id::unique("player-devices-hw-pill-galley");
-    if let Some(hit) = ctx.data(|d| d.get_temp::<Arc<CachedHwPillGalley>>(cache_id))
-        && hit.ppp_bits == ppp_bits
-        && hit.lang == lang
-        && hit.max_pill_w_bits == max_pill_w_bits
-        && (hit.pads, hit.kb, hit.mouse) == (pads, kb, mouse)
-    {
-        return Arc::clone(&hit.galley);
-    }
-    let mut parts: Vec<String> = Vec::new();
-    if pads > 0 {
-        parts.push(t!("game.input_count", n = pads));
-    }
-    if kb > 1 {
-        parts.push(t!("game.input_kb_count", n = kb));
-    }
-    if mouse > 1 {
-        parts.push(t!("game.input_mouse_count", n = mouse));
-    }
-    let pill_text = if parts.is_empty() {
-        t!("game.input_none_found").to_string()
-    } else {
-        parts.join(" · ")
-    };
-    let mut job = egui::text::LayoutJob::simple_singleline(
-        pill_text,
-        theme::font(11.0),
-        Color32::PLACEHOLDER,
-    );
-    job.wrap = egui::text::TextWrapping::truncate_at_width((max_pill_w - 22.0).max(40.0));
-    let galley = painter.layout_job(job);
-    let entry = Arc::new(CachedHwPillGalley {
-        ppp_bits,
-        lang,
-        max_pill_w_bits,
-        pads,
-        kb,
-        mouse,
-        galley: Arc::clone(&galley),
-    });
-    ctx.data_mut(|d| d.insert_temp(cache_id, entry));
-    galley
+    galley_cache::cached_single_galley(ctx, cache_id, key, "", || {
+        let mut parts: Vec<String> = Vec::new();
+        if pads > 0 {
+            parts.push(t!("game.input_count", n = pads));
+        }
+        if kb > 1 {
+            parts.push(t!("game.input_kb_count", n = kb));
+        }
+        if mouse > 1 {
+            parts.push(t!("game.input_mouse_count", n = mouse));
+        }
+        let pill_text = if parts.is_empty() {
+            t!("game.input_none_found").to_string()
+        } else {
+            parts.join(" · ")
+        };
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            pill_text,
+            theme::font(11.0),
+            Color32::PLACEHOLDER,
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width((max_pill_w - 22.0).max(40.0));
+        painter.layout_job(job)
+    })
 }
 
 pub(super) fn load_picker_cache(
     ctx: &egui::Context,
     cache_id: egui::Id,
 ) -> Option<Arc<CachedPickerGalleys>> {
-    ctx.data(|d| d.get_temp::<Arc<CachedPickerGalleys>>(cache_id))
+    let font_gen = theme::font_gen();
+    ctx.data(|d| {
+        d.get_temp::<Arc<CachedPickerGalleys>>(cache_id)
+            .filter(|c| c.font_gen == font_gen)
+    })
 }
 
 pub(super) fn badge_galley(
@@ -103,8 +80,10 @@ pub(super) fn badge_galley(
     ppp_bits: u32,
     badge: &str,
 ) -> (Arc<egui::Galley>, bool) {
+    let font_gen = theme::font_gen();
     if let Some(hit) = cached
         && hit.ppp_bits == ppp_bits
+        && hit.font_gen == font_gen
         && hit.badge == badge
         && let Some(bg) = hit.badge_gal.as_ref()
     {
@@ -123,9 +102,11 @@ pub(super) fn label_galley(
     text_w: f32,
     label: &str,
 ) -> (Arc<egui::Galley>, bool) {
+    let font_gen = theme::font_gen();
     let text_w_bits = text_w.to_bits();
     if let Some(hit) = cached
         && hit.ppp_bits == ppp_bits
+        && hit.font_gen == font_gen
         && hit.text_w_bits == text_w_bits
         && hit.label == label
     {
@@ -147,6 +128,7 @@ pub(super) fn store_picker_cache(
 ) {
     let cached = Arc::new(CachedPickerGalleys {
         ppp_bits: entry.ppp_bits,
+        font_gen: theme::font_gen(),
         text_w_bits: entry.text_w_bits,
         label: entry.label.to_owned(),
         badge: entry.badge.to_owned(),
@@ -156,93 +138,38 @@ pub(super) fn store_picker_cache(
     ctx.data_mut(|d| d.insert_temp(cache_id, cached));
 }
 
-struct CachedHeaderGalleys {
-    ppp_bits: u32,
-    lang: &'static str,
-    configure_gal: Arc<egui::Galley>,
-    title_nat_w: f32,
-}
-
 pub(super) fn header_galleys(
     ctx: &egui::Context,
     painter: &egui::Painter,
 ) -> (Arc<egui::Galley>, f32) {
-    let ppp_bits = ctx.pixels_per_point().to_bits();
-    let lang = peerparty_rt::i18n::code();
     let cache_id = egui::Id::unique("player-devices-header-galleys");
-    if let Some(hit) = ctx.data(|d| d.get_temp::<Arc<CachedHeaderGalleys>>(cache_id))
-        && hit.ppp_bits == ppp_bits
-        && hit.lang == lang
-    {
-        return (Arc::clone(&hit.configure_gal), hit.title_nat_w);
-    }
-    let configure_gal = painter.layout_no_wrap(
-        t!("game.input_configure").to_string(),
-        theme::strong(11.5),
-        Color32::PLACEHOLDER,
-    );
-    let title_nat_w = painter
-        .layout_no_wrap(
-            t!("game.player_inputs").to_string(),
-            theme::font(13.5),
+    galley_cache::cached_for_env(ctx, cache_id, |_| {
+        let configure_gal = painter.layout_no_wrap(
+            t!("game.input_configure").to_string(),
+            theme::strong(11.5),
             Color32::PLACEHOLDER,
-        )
-        .size()
-        .x
-        + 2.0;
-    ctx.data_mut(|d| {
-        d.insert_temp(
-            cache_id,
-            Arc::new(CachedHeaderGalleys {
-                ppp_bits,
-                lang,
-                configure_gal: Arc::clone(&configure_gal),
-                title_nat_w,
-            }),
         );
-    });
-    (configure_gal, title_nat_w)
+        let title_nat_w = painter
+            .layout_no_wrap(
+                t!("game.player_inputs").to_string(),
+                theme::font(13.5),
+                Color32::PLACEHOLDER,
+            )
+            .size()
+            .x
+            + 2.0;
+        (configure_gal, title_nat_w)
+    })
 }
 
-struct CachedCancelGalley {
-    ppp_bits: u32,
-    lang: &'static str,
-    galley: Arc<egui::Galley>,
-}
-
-pub(super) fn cancel_galley(ctx: &egui::Context, painter: &egui::Painter) -> Arc<egui::Galley> {
-    let ppp_bits = ctx.pixels_per_point().to_bits();
-    let lang = peerparty_rt::i18n::code();
+pub(super) fn cancel_galley(_ctx: &egui::Context, painter: &egui::Painter) -> Arc<egui::Galley> {
     let cache_id = egui::Id::unique("player-devices-cancel-galley");
-    if let Some(hit) = ctx.data(|d| d.get_temp::<Arc<CachedCancelGalley>>(cache_id))
-        && hit.ppp_bits == ppp_bits
-        && hit.lang == lang
-    {
-        return Arc::clone(&hit.galley);
-    }
-    let galley = painter.layout_no_wrap(
-        t!("game.input_cancel").to_string(),
+    galley_cache::cached_no_wrap(
+        painter,
+        cache_id,
+        t!("game.input_cancel"),
         theme::font(12.0),
-        Color32::PLACEHOLDER,
-    );
-    ctx.data_mut(|d| {
-        d.insert_temp(
-            cache_id,
-            Arc::new(CachedCancelGalley {
-                ppp_bits,
-                lang,
-                galley: Arc::clone(&galley),
-            }),
-        );
-    });
-    galley
-}
-
-struct CachedListeningGalley {
-    ppp_bits: u32,
-    lang: &'static str,
-    max_w_bits: u32,
-    galley: Arc<egui::Galley>,
+    )
 }
 
 pub(super) fn listening_galley(
@@ -250,41 +177,19 @@ pub(super) fn listening_galley(
     painter: &egui::Painter,
     max_w: f32,
 ) -> Arc<egui::Galley> {
-    let ppp_bits = ctx.pixels_per_point().to_bits();
-    let lang = peerparty_rt::i18n::code();
-    let max_w_bits = max_w.to_bits();
+    let _ = ctx;
     let cache_id = egui::Id::unique("player-devices-listening-galley");
-    if let Some(hit) = ctx.data(|d| d.get_temp::<Arc<CachedListeningGalley>>(cache_id))
-        && hit.ppp_bits == ppp_bits
-        && hit.lang == lang
-        && hit.max_w_bits == max_w_bits
-    {
-        return Arc::clone(&hit.galley);
-    }
-    let mut job = egui::text::LayoutJob::simple_singleline(
-        t!("game.input_listening").to_string(),
+    galley_cache::cached_truncated(
+        painter,
+        cache_id,
+        t!("game.input_listening"),
         theme::strong(12.5),
-        Color32::PLACEHOLDER,
-    );
-    job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
-    let galley = painter.layout_job(job);
-    ctx.data_mut(|d| {
-        d.insert_temp(
-            cache_id,
-            Arc::new(CachedListeningGalley {
-                ppp_bits,
-                lang,
-                max_w_bits,
-                galley: Arc::clone(&galley),
-            }),
-        );
-    });
-    galley
+        max_w,
+    )
 }
 
+#[derive(Clone)]
 struct CachedMenuRowPills {
-    ppp_bits: u32,
-    lang: &'static str,
     owner: Option<String>,
     badge: String,
     owner_gal: Option<Arc<egui::Galley>>,
@@ -298,19 +203,19 @@ pub(super) fn menu_row_pill_galleys(
     owner: Option<&str>,
     badge: &str,
 ) -> (Option<Arc<egui::Galley>>, Option<Arc<egui::Galley>>) {
-    let ppp_bits = ctx.pixels_per_point().to_bits();
-    let lang = peerparty_rt::i18n::code();
+    let env = galley_cache::GalleyEnv::current(ctx);
     let cache_id = row_id.with("menu-row-pills");
-    if let Some(hit) = ctx.data(|d| d.get_temp::<Arc<CachedMenuRowPills>>(cache_id))
-        && hit.ppp_bits == ppp_bits
-        && hit.lang == lang
-        && hit.owner.as_deref() == owner
-        && hit.badge == badge
-    {
-        return (
-            hit.owner_gal.as_ref().map(Arc::clone),
-            hit.badge_gal.as_ref().map(Arc::clone),
-        );
+    if let Some(hit) = ctx.data(|d| {
+        d.get_temp::<Arc<galley_cache::EnvCache<CachedMenuRowPills>>>(cache_id)
+            .filter(|c| c.env == env && c.value.owner.as_deref() == owner && c.value.badge == badge)
+            .map(|c| {
+                (
+                    c.value.owner_gal.as_ref().map(Arc::clone),
+                    c.value.badge_gal.as_ref().map(Arc::clone),
+                )
+            })
+    }) {
+        return hit;
     }
     let owner_gal = owner.map(|own| {
         painter.layout_no_wrap(own.to_owned(), theme::strong(10.5), Color32::PLACEHOLDER)
@@ -320,72 +225,35 @@ pub(super) fn menu_row_pill_galleys(
     ctx.data_mut(|d| {
         d.insert_temp(
             cache_id,
-            Arc::new(CachedMenuRowPills {
-                ppp_bits,
-                lang,
-                owner: owner.map(str::to_owned),
-                badge: badge.to_owned(),
-                owner_gal: owner_gal.as_ref().map(Arc::clone),
-                badge_gal: badge_gal.as_ref().map(Arc::clone),
+            Arc::new(galley_cache::EnvCache {
+                env,
+                value: CachedMenuRowPills {
+                    owner: owner.map(str::to_owned),
+                    badge: badge.to_owned(),
+                    owner_gal: owner_gal.as_ref().map(Arc::clone),
+                    badge_gal: badge_gal.as_ref().map(Arc::clone),
+                },
             }),
         );
     });
     (owner_gal, badge_gal)
 }
 
-struct CachedMenuRowLabel {
-    ppp_bits: u32,
-    lang: &'static str,
-    selected: bool,
-    text_w_bits: u32,
-    label: String,
-    galley: Arc<egui::Galley>,
-}
-
 pub(super) fn menu_row_label_galley(
-    ctx: &egui::Context,
+    _ctx: &egui::Context,
     painter: &egui::Painter,
     row_id: egui::Id,
     label: &str,
     selected: bool,
     text_w: f32,
 ) -> Arc<egui::Galley> {
-    let ppp_bits = ctx.pixels_per_point().to_bits();
-    let lang = peerparty_rt::i18n::code();
-    let text_w_bits = text_w.to_bits();
     let cache_id = row_id.with("menu-row-label");
-    if let Some(hit) = ctx.data(|d| d.get_temp::<Arc<CachedMenuRowLabel>>(cache_id))
-        && hit.ppp_bits == ppp_bits
-        && hit.lang == lang
-        && hit.selected == selected
-        && hit.text_w_bits == text_w_bits
-        && hit.label == label
-    {
-        return Arc::clone(&hit.galley);
-    }
     let font = if selected {
         theme::strong(13.0)
     } else {
         theme::font(13.0)
     };
-    let mut job =
-        egui::text::LayoutJob::simple_singleline(label.to_owned(), font, Color32::PLACEHOLDER);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
-    let galley = painter.layout_job(job);
-    ctx.data_mut(|d| {
-        d.insert_temp(
-            cache_id,
-            Arc::new(CachedMenuRowLabel {
-                ppp_bits,
-                lang,
-                selected,
-                text_w_bits,
-                label: label.to_owned(),
-                galley: Arc::clone(&galley),
-            }),
-        );
-    });
-    galley
+    galley_cache::cached_truncated(painter, cache_id, label, font, text_w)
 }
 
 #[cfg(test)]
@@ -480,6 +348,19 @@ mod tests {
             assert!(!Arc::ptr_eq(a, s));
         } else {
             panic!("expected scaled header galley");
+        }
+
+        theme::install_fonts(&ctx);
+        let mut h_refonted = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            h_refonted = Some(header_galleys(ui.ctx(), ui.painter()).0);
+        })
+        .textures_delta
+        .clear();
+        if let (Some(s), Some(rf)) = (h_scaled.as_ref(), h_refonted.as_ref()) {
+            assert!(!Arc::ptr_eq(s, rf));
+        } else {
+            panic!("expected refonted header galley");
         }
     }
 }

@@ -772,8 +772,6 @@ pub(super) fn ip_copy_pill(
     tint: Option<Color32>,
 ) -> bool {
     type CapCache = (
-        u32,
-        &'static str,
         f32,
         std::sync::Arc<egui::Galley>,
         std::sync::Arc<egui::Galley>,
@@ -781,30 +779,20 @@ pub(super) fn ip_copy_pill(
     let p = ui.painter();
     let lay = |s: &str, f| p.layout_no_wrap(s.into(), f, Color32::PLACEHOLDER);
     let (copy_lbl, copied_lbl) = (t!("overlay.copy_ip"), t!("overlay.copied"));
-    let ppp = ui.ctx().pixels_per_point().to_bits();
-    let lang = peerparty_rt::i18n::code();
+    let ip_gal = peerparty_ui_kit::galley_cache::cached_no_wrap_map(
+        p,
+        egui::Id::unique("ip-copy-pill-ip-galleys"),
+        ip,
+        egui::FontId::monospace(11.5),
+    );
     let cap_id = egui::Id::unique("ip-copy-cap-w");
-    let c = ui.ctx();
-    let ip_id = ui.next_auto_id().with("ip-gal");
-    let ip_gal = match c.data(|d| d.get_temp::<(u32, String, std::sync::Arc<egui::Galley>)>(ip_id))
-    {
-        Some((b, s, g)) if b == ppp && s == ip => g,
-        _ => {
-            let g = lay(ip, egui::FontId::monospace(11.5));
-            c.data_mut(|d| d.insert_temp(ip_id, (ppp, ip.to_owned(), g.clone())));
-            g
-        }
-    };
-    let (cap_text_w, copy_gal, copied_gal) = match c.data(|d| d.get_temp::<CapCache>(cap_id)) {
-        Some((b, l, w, g1, g2)) if b == ppp && l == lang => (w, g1, g2),
-        _ => {
+    let (cap_text_w, copy_gal, copied_gal) =
+        peerparty_ui_kit::galley_cache::cached_for_env(ui.ctx(), cap_id, |_| {
             let f = theme::strong(11.5);
             let (g1, g2) = (lay(copy_lbl, f.clone()), lay(copied_lbl, f));
             let w = g1.size().x.max(g2.size().x);
-            c.data_mut(|d| d.insert_temp(cap_id, (ppp, lang, w, g1.clone(), g2.clone())));
-            (w, g1, g2)
-        }
-    };
+            (w, g1, g2) as CapCache
+        });
 
     let icon_sz = 11.5;
     let left_w = 8.0 + icon_sz + 5.0 + ip_gal.size().x + 9.0;

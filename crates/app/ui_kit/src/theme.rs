@@ -69,6 +69,27 @@ pub const PLAYER_COLORS: [Color32; 16] = [
     Color32::from_rgb(34, 211, 238),  // P16: cyan
 ];
 
+/// Short slot label for player `index` (`"P1"`..=`"P16"`, falling back to `"P{n}"`).
+pub fn player_label(index: usize) -> std::borrow::Cow<'static, str> {
+    const LABELS: [&str; 16] = [
+        "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P12", "P13", "P14",
+        "P15", "P16",
+    ];
+    LABELS.get(index).copied().map_or_else(
+        || std::borrow::Cow::Owned(format!("P{}", index + 1)),
+        std::borrow::Cow::Borrowed,
+    )
+}
+
+/// Short label for monitor `index` (`"M1"`..=`"M8"`, falling back to `"M{n}"`).
+pub fn monitor_label(index: usize) -> std::borrow::Cow<'static, str> {
+    const LABELS: [&str; 8] = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8"];
+    LABELS.get(index).copied().map_or_else(
+        || std::borrow::Cow::Owned(format!("M{}", index + 1)),
+        std::borrow::Cow::Borrowed,
+    )
+}
+
 /// Hairlines: card borders and separators.
 pub fn line() -> Color32 {
     Color32::from_white_alpha(16)
