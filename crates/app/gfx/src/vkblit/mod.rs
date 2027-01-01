@@ -23,6 +23,7 @@
     expect(dead_code, reason = "used only on non-Windows targets")
 )]
 
+use std::collections::HashMap;
 use std::ffi::{CStr, c_char};
 use std::sync::Arc;
 
@@ -148,7 +149,7 @@ pub(super) fn store_target_history(
         key,
         render::TargetHistory {
             panes: panes.to_vec(),
-            had_overlay,
+            had_overlay: has_overlay,
             final_layout,
         },
     ));
