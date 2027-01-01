@@ -215,6 +215,9 @@ pub fn vk_to_text(vk: u32, shift: bool, ctrl: bool, alt: bool) -> Option<String>
             && let Some(units) = buf.get(..n as usize)
         {
             let s = String::from_utf16_lossy(units);
+            if !s.chars().any(char::is_control) {
+                return (!s.is_empty()).then_some(s);
+            }
             let clean: String = s.chars().filter(|c| !c.is_control()).collect();
             if !clean.is_empty() {
                 return Some(clean);

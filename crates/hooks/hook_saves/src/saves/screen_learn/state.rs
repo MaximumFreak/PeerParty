@@ -138,17 +138,27 @@ pub(super) static STATE: ScreenLearnState = ScreenLearnState::new();
 /// A file's id: its last three path parts, lowercase, the same for every player's copy
 /// of it (vfs.rs) and the real one.
 pub(crate) fn file_id(path: &str) -> String {
-    let parts: Vec<&str> = path
-        .rsplit(['\\', '/'])
-        .filter(|p| !p.is_empty())
-        .take(3)
-        .collect();
-    parts
-        .iter()
-        .rev()
-        .map(|p| p.to_ascii_lowercase())
-        .collect::<Vec<_>>()
-        .join("\\")
+    let mut parts = [""; 3];
+    let mut n = 0usize;
+    for (slot, p) in parts
+        .iter_mut()
+        .zip(path.rsplit(['\\', '/']).filter(|p| !p.is_empty()).take(3))
+    {
+        *slot = p;
+        n += 1;
+    }
+    let slice = parts.get(..n).unwrap_or(&[]);
+    let cap: usize = slice.iter().map(|p| p.len()).sum::<usize>() + n.saturating_sub(1);
+    let mut out = String::with_capacity(cap);
+    for (i, p) in slice.iter().rev().enumerate() {
+        if i > 0 {
+            out.push('\\');
+        }
+        for c in p.chars() {
+            out.push(c.to_ascii_lowercase());
+        }
+    }
+    out
 }
 
 fn cache_path() -> Option<PathBuf> {
