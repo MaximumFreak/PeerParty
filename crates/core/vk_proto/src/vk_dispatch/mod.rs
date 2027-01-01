@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::ffi::CStr;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering, fence};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering, fence};
 use std::sync::{
     Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
 };
@@ -478,6 +478,8 @@ pub struct FastQueueSlot {
     owner: AtomicUsize,
     /// Mirrors whether the owning device currently has an active virtual swapchain.
     active: AtomicBool,
+    /// Cached Vulkan queue family index (`u32::MAX` = unset).
+    queue_family: AtomicU32,
     /// Cached downstream `vkQueueSubmit` function pointer (`0` = `None`).
     fn_submit: AtomicUsize,
     /// Cached downstream `vkQueueSubmit2` function pointer (`0` = `None`).
@@ -494,6 +496,7 @@ impl FastQueueSlot {
             queue: AtomicUsize::new(0),
             owner: AtomicUsize::new(0),
             active: AtomicBool::new(false),
+            queue_family: AtomicU32::new(u32::MAX),
             fn_submit: AtomicUsize::new(0),
             fn_submit2: AtomicUsize::new(0),
             fn_submit2_khr: AtomicUsize::new(0),
@@ -505,6 +508,13 @@ impl FastQueueSlot {
     #[inline]
     pub fn is_active(&self) -> bool {
         self.active.load(Ordering::Acquire)
+    }
+
+    /// Returns the cached Vulkan queue family index (`None` when unset).
+    #[inline]
+    pub fn queue_family(&self) -> Option<u32> {
+        let family = self.queue_family.load(Ordering::Acquire);
+        (family != u32::MAX).then_some(family)
     }
 
     /// Cached downstream `vkQueueSubmit` function pointer (`null` when unset).
@@ -734,10 +744,19 @@ impl<const N: usize> FastQueueSubmitTable<N> {
         }
     }
 
+    /// Caches the Vulkan queue family index on `queue`'s inline fast slot if present.
+    #[inline]
+    pub fn set_queue_family(&self, queue: usize, family: u32) {
+        if let Some(slot) = self.fast_slot(queue) {
+            slot.queue_family.store(family, Ordering::Release);
+        }
+    }
+
     fn clear_fast_slot(slot: &FastQueueSlot) {
         slot.queue.store(0, Ordering::Release);
         slot.owner.store(0, Ordering::Relaxed);
         slot.active.store(false, Ordering::Relaxed);
+        slot.queue_family.store(u32::MAX, Ordering::Relaxed);
         slot.fn_submit.store(0, Ordering::Relaxed);
         slot.fn_submit2.store(0, Ordering::Relaxed);
         slot.fn_submit2_khr.store(0, Ordering::Relaxed);

@@ -163,12 +163,11 @@ pub(super) static FAST_DEVICE_TABLE: FastDeviceTable<FAST_DEVICE_SLOTS> = FastDe
 /// # Safety
 /// Caller supplies valid Vulkan arguments for `vkQueuePresentKHR`.
 #[inline]
-pub(super) unsafe fn try_fast_queue_present(
+pub(super) unsafe fn try_fast_queue_present_with_key(
+    key: usize,
     queue: vk::VkQueue,
     p_present_info: *const vk::VkPresentInfoKHR,
 ) -> Option<vk::VkResult> {
-    // SAFETY: Caller supplies a valid dispatchable Vulkan queue handle.
-    let key = unsafe { super::dispatch_key(queue) };
     let slot = FAST_DEVICE_TABLE.fast_slot(key)?;
     if slot.capture_enabled() || slot.has_virtual_swapchain() {
         return None;
