@@ -147,10 +147,10 @@ pub fn user_sid() -> Option<String> {
         }
         let user = &*(buf.as_ptr() as *const TOKEN_USER);
         let mut text = ptr::null_mut();
-        if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 {
+        if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 || text.is_null() {
             return None;
         }
-        let n = (0..).take_while(|&i| *text.add(i) != 0).count();
+        let n = (0..256).take_while(|&i| *text.add(i) != 0).count();
         let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
         LocalFree(text.cast());
         Some(sid)

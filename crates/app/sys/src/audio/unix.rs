@@ -97,6 +97,50 @@ impl Default for SharedState {
     }
 }
 
+pub(super) const PACTL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Runs `cmd` with null stdio and kills + reaps it if it does not exit within `timeout`.
+pub(super) fn run_cmd_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+) -> Option<std::process::ExitStatus> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(
+                    Duration::from_millis(10).min(deadline.saturating_duration_since(now)),
+                );
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// Reads `/proc/<pid>/stat` field 22 (`starttime`) to guard against PID/PGID reuse.
+fn proc_starttime(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, after_comm) = stat.rsplit_once(')')?;
+    after_comm.split_whitespace().nth(19)?.parse::<u64>().ok()
+}
+
 pub(in crate::audio) struct UnixAudioRouter {
     state: Arc<(Mutex<SharedState>, Condvar)>,
     subscribe_child: Arc<Mutex<Option<Child>>>,
@@ -340,8 +384,14 @@ impl UnixAudioRouter {
             return false;
         }
         // Guard both slot launch_pid and legacy_muted_pids against virtual PIDs reported
-        // by compatibility layers (a non-host PID outside `old`'s Linux process tree and PGID).
-        let same_linux_tree = process_tree_and_pgid(old).contains(&new);
+        // by compatibility layers (a non-host PID outside `old`'s Linux process tree and PGID)
+        // and against PID reuse via `/proc/<pid>/stat` starttime.
+        let old_start = proc_starttime(old);
+        let new_start = proc_starttime(new);
+        let same_linux_tree = process_tree_and_pgid(old).contains(&new)
+            && old_start.is_some()
+            && proc_starttime(old) == old_start
+            && new_start.is_some_and(|ns| old_start.is_some_and(|os| ns >= os));
         if !same_linux_tree {
             self.wake();
             return false;
@@ -494,12 +544,14 @@ impl UnixAudioRouter {
                     .process_id
                     .is_some_and(|p| pid_trees.iter().any(|t| t.contains(&p)));
                 if tag_match || pid_match {
-                    let _ = Command::new("pactl")
-                        .args(["set-sink-input-mute", &si.index.to_string(), "0"])
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status();
+                    let _ = run_cmd_with_timeout(
+                        Command::new("pactl").args([
+                            "set-sink-input-mute",
+                            &si.index.to_string(),
+                            "0",
+                        ]),
+                        PACTL_TIMEOUT,
+                    );
                 }
             }
         }
@@ -690,12 +742,21 @@ fn worker_loop(state: Arc<(Mutex<SharedState>, Condvar)>) {
             (ds, dr)
         };
 
-        // Brief debounce (~150 ms) to coalesce bursts of PipeWire events.
+        // Brief debounce (~150 ms) to coalesce bursts of PipeWire events while waking
+        // immediately on shutdown.
         if refresh_sinks || refresh_streams {
-            std::thread::sleep(Duration::from_millis(150));
+            let deadline = Instant::now() + Duration::from_millis(150);
             let mut g = lock.lock();
-            if g.stop {
-                return;
+            loop {
+                if g.stop {
+                    return;
+                }
+                let now = Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                let (ng, _) = cv.wait_timeout(g, deadline.saturating_duration_since(now));
+                g = ng;
             }
             let do_sinks = refresh_sinks || g.dirty_sinks;
             g.dirty_sinks = false;
@@ -763,6 +824,7 @@ fn format_poll_signature(snap: &LiveAudioSnapshot) -> String {
 /// Collects `root_pid`, every descendant in `/proc/<pid>/task/*/children`, and every
 /// process sharing process group `root_pid` (since `spawn_slot` sets `process_group(0)`).
 pub(super) fn process_tree_and_pgid(root_pid: u32) -> HashSet<u32> {
+    let root_start = proc_starttime(root_pid);
     let mut seen = HashSet::new();
     let mut stack = vec![root_pid];
     while let Some(pid) = stack.pop() {
@@ -785,6 +847,7 @@ pub(super) fn process_tree_and_pgid(root_pid: u32) -> HashSet<u32> {
         }
     }
     // Also scan `/proc/*/stat` for PGID == root_pid to catch reparented Wine/Proton helpers.
+    // Guard against PGID reuse by verifying the candidate did not start before `root_pid`.
     if let Ok(rd) = std::fs::read_dir("/proc") {
         for entry in rd.flatten() {
             let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
@@ -797,9 +860,15 @@ pub(super) fn process_tree_and_pgid(root_pid: u32) -> HashSet<u32> {
                 && let Some((_, after_comm)) = stat.rsplit_once(')')
             {
                 let mut fields = after_comm.split_whitespace();
-                // fields: 0=state, 1=ppid, 2=pgrp
+                // fields: 0=state, 1=ppid, 2=pgrp, ..., 19=starttime (field 22)
                 if let Some(pgrp) = fields.nth(2).and_then(|s| s.parse::<u32>().ok())
                     && pgrp == root_pid
+                    && root_start.is_none_or(|rs| {
+                        fields
+                            .nth(16)
+                            .and_then(|s| s.parse::<u64>().ok())
+                            .is_some_and(|st| st >= rs)
+                    })
                 {
                     seen.insert(pid);
                 }

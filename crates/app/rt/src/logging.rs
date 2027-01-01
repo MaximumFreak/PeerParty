@@ -594,12 +594,16 @@ fn note_recent_bounded(file: &Path, line: &str, keep: usize, max_bytes: u64) {
         use std::io::Write;
         let _ = f.write_all(format!("{line}\n").as_bytes());
     }
-    if let Ok((text, truncated)) = read_tail_lines(file, max_bytes) {
+    if lock_file.is_some()
+        && let Ok((text, truncated)) = read_tail_lines(file, max_bytes)
+    {
         let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
         if !lines.is_empty() && (truncated || lines.len() >= keep * 2) {
             static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let tmp = file.with_extension(format!("tsv.{}.{seq}.tmp", std::process::id()));
+            let mut tmp_name = file.file_name().unwrap_or_default().to_os_string();
+            tmp_name.push(format!(".{}.{seq}.tmp", std::process::id()));
+            let tmp = file.with_file_name(tmp_name);
             let tail = lines
                 .get(lines.len().saturating_sub(keep)..)
                 .unwrap_or(&lines);

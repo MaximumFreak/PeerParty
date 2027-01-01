@@ -79,10 +79,21 @@ fn curl_https_args(
     args
 }
 
-fn get_args(url: &str, accept: &str, max: usize) -> Result<Vec<String>, HttpError> {
+fn validate_https_url(url: &str) -> Result<(), HttpError> {
     if !url.starts_with("https://") {
         return Err(HttpError::OnlyHttps);
     }
+    if url
+        .chars()
+        .any(|c| c.is_ascii_control() || c.is_whitespace())
+    {
+        return Err(HttpError::InvalidUrl);
+    }
+    Ok(())
+}
+
+fn get_args(url: &str, accept: &str, max: usize) -> Result<Vec<String>, HttpError> {
+    validate_https_url(url)?;
     if accept.contains(['\0', '\r', '\n']) {
         return Err(HttpError::InvalidHeader);
     }
@@ -147,9 +158,7 @@ pub fn download_to_file(
     on_progress: &mut dyn FnMut(u64, Option<u64>),
     cancelled: &AtomicBool,
 ) -> Result<u64, HttpError> {
-    if !url.starts_with("https://") {
-        return Err(HttpError::OnlyHttps);
-    }
+    validate_https_url(url)?;
     let args = curl_https_args(url, "application/octet-stream", max, Some("15"), "600");
     let mut child = curl_cmd()
         .args(&args)
@@ -335,9 +344,7 @@ pub fn post(
 
     static SEQ: AtomicU64 = AtomicU64::new(0);
 
-    if !url.starts_with("https://") {
-        return Err(HttpError::OnlyHttps);
-    }
+    validate_https_url(url)?;
     let cfg_text = format_curl_headers(headers)?;
 
     // Put headers (including any Authorization bearer token) in a 0600 temp config file
