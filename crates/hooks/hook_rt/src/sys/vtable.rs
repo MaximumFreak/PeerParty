@@ -266,8 +266,10 @@ pub fn build(
 }
 
 /// What a noting stub calls the first time the game calls a slot PeerParty forwards:
-/// the stand-in and the slot. It runs before the real method, with the method's own
-/// arguments kept aside, and must not unwind.
+/// the stand-in and the slot. It runs through a trampoline guarded by
+/// [`LastErrorGuard`](crate::sys::win::LastErrorGuard) before the real method, with the
+/// method's own arguments kept aside and Win32 `GetLastError()` preserved across the call,
+/// and must not unwind.
 pub type Note = unsafe extern "C" fn(this: usize, slot: usize);
 
 /// Leaks an owned vtable returned by [`build_noted_owned`] as `*const AtomicUsize` so
@@ -368,11 +370,24 @@ fn note_stubs(note: Note) -> Option<usize> {
     Some(block)
 }
 
-/// A noting stub: keeps the argument registers, calls `note(this, i)`, puts them back and
-/// jumps to `forward` (slot `i`'s forwarding stub), so the real method sees the call as
-/// the game made it.
+crate::sys::ffi::ffi_fn! {
+    /// Invokes a vtable `Note` callback while preserving Win32 `GetLastError()` and
+    /// preventing any unwind from escaping back through the noting stub.
+    unsafe extern "C" fn note_trampoline(note: Note, this: usize, slot: usize) {
+        let _err = crate::sys::win::LastErrorGuard::new();
+        // SAFETY: `note_code` only emits calls with a valid `Note` pointer, stand-in
+        // `this`, and slot index.
+        unsafe { note(this, slot) };
+    }
+}
+
+/// A noting stub: keeps the argument registers, calls `note(this, i)` through
+/// [`note_trampoline`] (preserving Win32 `GetLastError()`), puts them back and jumps to
+/// `forward` (slot `i`'s forwarding stub), so the real method sees the call as the game
+/// made it.
 fn note_code(i: usize, note: usize, forward: usize) -> Vec<u8> {
     let slot = (i as u32).to_le_bytes();
+    let trampoline = note_trampoline as *const () as usize;
     #[cfg(target_arch = "x86_64")]
     {
         // On entry rsp is 8 past a 16-byte boundary; four pushes and 0x68 bring it to one
@@ -387,11 +402,14 @@ fn note_code(i: usize, note: usize, forward: usize) -> Vec<u8> {
             0xF3, 0x0F, 0x7F, 0x4C, 0x24, 0x30, // movdqu [rsp+0x30],xmm1
             0xF3, 0x0F, 0x7F, 0x54, 0x24, 0x40, // movdqu [rsp+0x40],xmm2
             0xF3, 0x0F, 0x7F, 0x5C, 0x24, 0x50, // movdqu [rsp+0x50],xmm3
-            0xBA, // mov edx,slot (rcx is still `this`)
+            0x48, 0x89, 0xCA, // mov rdx,rcx (`this` as 2nd arg)
+            0x41, 0xB8, // mov r8d,slot (3rd arg)
         ];
         c.extend_from_slice(&slot);
-        c.extend_from_slice(&[0x48, 0xB8]); // mov rax,note
+        c.extend_from_slice(&[0x48, 0xB9]); // mov rcx,note (1st arg)
         c.extend_from_slice(&(note as u64).to_le_bytes());
+        c.extend_from_slice(&[0x48, 0xB8]); // mov rax,note_trampoline
+        c.extend_from_slice(&(trampoline as u64).to_le_bytes());
         c.extend_from_slice(&[
             0xFF, 0xD0, // call rax
             0xF3, 0x0F, 0x6F, 0x44, 0x24, 0x20, // movdqu xmm0,[rsp+0x20]
@@ -415,15 +433,17 @@ fn note_code(i: usize, note: usize, forward: usize) -> Vec<u8> {
         let mut c: Vec<u8> = vec![
             0x51, // push ecx
             0x52, // push edx
-            0x68, // push slot
+            0x68, // push slot (3rd arg)
         ];
         c.extend_from_slice(&slot);
-        c.push(0x51); // push ecx
-        c.push(0xB8); // mov eax,note
+        c.push(0x51); // push ecx (`this` as 2nd arg)
+        c.push(0x68); // push note (1st arg)
         c.extend_from_slice(&(note as u32).to_le_bytes());
+        c.push(0xB8); // mov eax,note_trampoline
+        c.extend_from_slice(&(trampoline as u32).to_le_bytes());
         c.extend_from_slice(&[
             0xFF, 0xD0, // call eax
-            0x83, 0xC4, 0x08, // add esp,8
+            0x83, 0xC4, 0x0C, // add esp,12
             0x5A, // pop edx
             0x59, // pop ecx
             0xB8, // mov eax,forward
@@ -599,6 +619,62 @@ mod tests {
             assert_eq!(exec_block(0, 16, |_| vec![0x90]), 0);
             assert_eq!(exec_block(1, 0, |_| vec![]), 0);
             assert_eq!(exec_block(1, 4, |_| vec![0x90; 5]), 0);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn note_stub_preserves_last_error() {
+        use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
+
+        const ORIG: u32 = 0x1234_5678;
+        const CLOBBERED: u32 = 0xDEAD_BEEF;
+
+        unsafe extern "C" fn clobbering_note(this: usize, slot: usize) {
+            // SAFETY: Test-local mutation of this thread's last-error slot.
+            unsafe { SetLastError(CLOBBERED) };
+            // SAFETY: `this` is a valid `Proxy` whose vtable was built via `build_noted`.
+            let vt = unsafe { *(this as *const *const std::sync::atomic::AtomicUsize) };
+            // SAFETY: `vt` came from `build_noted` and `slot` is in bounds.
+            unsafe { forwarded_atomic(vt, slot) };
+        }
+
+        vmethod! {
+            fn read_last_error(_this: usize) -> u32 {
+                // SAFETY: `GetLastError` has no preconditions.
+                unsafe { GetLastError() }
+            }
+        }
+
+        let real_vt = [read_last_error as *const () as usize];
+        let real = Box::leak(Box::new(real_vt.as_ptr())) as *const *const usize as usize;
+        let (vt, count) = build_noted(1, |_| None, Some(clobbering_note)).unwrap();
+        assert_eq!(count, 0);
+        let proxy = Proxy {
+            vtable: vt.cast::<usize>(),
+            real,
+        };
+        let this = &proxy as *const Proxy as usize;
+        #[cfg(not(target_arch = "x86"))]
+        type Getter = unsafe extern "C" fn(usize) -> u32;
+        #[cfg(target_arch = "x86")]
+        type Getter = unsafe extern "thiscall" fn(usize) -> u32;
+
+        // SAFETY: `vt` was built by `build_noted` with 1 slot matching `Getter`.
+        unsafe {
+            let fn_ptr: Getter =
+                std::mem::transmute((*vt).load(std::sync::atomic::Ordering::Acquire));
+            SetLastError(ORIG);
+            let seen_by_real = fn_ptr(this);
+            let after_call = GetLastError();
+            assert_eq!(
+                seen_by_real, ORIG,
+                "real method must observe original GetLastError"
+            );
+            assert_eq!(
+                after_call, ORIG,
+                "caller must observe original GetLastError"
+            );
         }
     }
 }
