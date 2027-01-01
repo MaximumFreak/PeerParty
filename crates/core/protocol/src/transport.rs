@@ -222,8 +222,8 @@ fn refused(why: &str) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::PermissionDenied, why.to_string())
 }
 
-/// One handshake line, read a byte at a time so nothing after it is taken from the
-/// stream; None past `MAX_HANDSHAKE` bytes, at the end or past `HANDSHAKE_TIMEOUT`.
+/// One handshake line, peeked and read only through `\n` so nothing after it is taken
+/// from the stream; None past `MAX_HANDSHAKE` bytes, at the end or past `HANDSHAKE_TIMEOUT`.
 fn handshake_line(s: &mut TcpStream) -> Option<String> {
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
     let initial_rem = deadline.checked_duration_since(Instant::now())?;
@@ -233,7 +233,8 @@ fn handshake_line(s: &mut TcpStream) -> Option<String> {
     s.set_read_timeout(Some(initial_rem)).ok()?;
     let mut last_timeout_set = Instant::now();
     let mut line = Vec::with_capacity(MAX_HANDSHAKE + 1);
-    let mut b = [0u8];
+    let mut peek_buf = [0u8; MAX_HANDSHAKE + 1];
+    let mut drain_buf = [0u8; MAX_HANDSHAKE + 1];
     while line.len() <= MAX_HANDSHAKE {
         let now = Instant::now();
         let rem = deadline.checked_duration_since(now)?;
@@ -241,22 +242,42 @@ fn handshake_line(s: &mut TcpStream) -> Option<String> {
             return None;
         }
         // Only refresh the socket timeout when meaningful time has elapsed since the last
-        // setsockopt, avoiding a syscall per byte on loopback handshakes.
+        // setsockopt, avoiding a syscall per iteration on loopback handshakes.
         if now.saturating_duration_since(last_timeout_set) >= Duration::from_millis(50) {
             s.set_read_timeout(Some(rem)).ok()?;
             last_timeout_set = now;
         }
-        match s.read(&mut b) {
-            Ok(1) if b[0] == b'\n' => {
-                if line.last() == Some(&b'\r') {
-                    line.pop();
-                }
-                return String::from_utf8(line).ok();
-            }
-            Ok(1) => line.push(b[0]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            _ => return None,
+        let max_take = (MAX_HANDSHAKE + 1).checked_sub(line.len())?;
+        if max_take == 0 {
+            return None;
         }
+        let n = match s.peek(peek_buf.get_mut(..max_take)?) {
+            Ok(0) => return None,
+            Ok(n) => n.min(max_take),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        let chunk = peek_buf.get(..n)?;
+        let nl = chunk.iter().position(|&b| b == b'\n');
+        let take = nl.map_or(n, |pos| pos + 1);
+        let dst = drain_buf.get_mut(..take)?;
+        loop {
+            match s.read_exact(dst) {
+                Ok(()) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            }
+        }
+        if let Some(pos) = nl {
+            if let Some(before_nl) = dst.get(..pos) {
+                line.extend_from_slice(before_nl);
+            }
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            return String::from_utf8(line).ok();
+        }
+        line.extend_from_slice(dst);
     }
     None
 }
@@ -603,5 +624,26 @@ mod tests {
             token_from_bytes(&[0x00, 0x0f, 0x10, 0xab, 0xff]),
             "000f10abff"
         );
+    }
+
+    #[test]
+    fn handshake_line_leaves_trailing_bytes_unread() {
+        let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) else {
+            panic!("bind loopback listener");
+        };
+        let Ok(addr) = listener.local_addr() else {
+            panic!("listener local_addr");
+        };
+        let Ok(mut client) = TcpStream::connect(addr) else {
+            panic!("connect loopback");
+        };
+        let Ok((mut server, _)) = listener.accept() else {
+            panic!("accept loopback");
+        };
+        assert!(client.write_all(b"AUTH abcdef\r\nNEXT_FRAME\n").is_ok());
+        assert_eq!(handshake_line(&mut server).as_deref(), Some("AUTH abcdef"));
+        let mut rest = [0u8; 11];
+        assert!(server.read_exact(&mut rest).is_ok());
+        assert_eq!(&rest, b"NEXT_FRAME\n");
     }
 }
