@@ -106,26 +106,29 @@ pub fn harvest_wanted() -> bool {
 
 /// Whether `path` is a file directly inside `<game_dir>\LPC\`.
 fn lpc_file_in_game_dir(path: &str) -> Option<(PathBuf, String)> {
-    let norm = path.trim().trim_matches('"').replace('/', "\\");
+    let trimmed = path.trim().trim_matches('"');
+    if !trimmed
+        .as_bytes()
+        .windows(3)
+        .any(|w| w.eq_ignore_ascii_case(b"lpc"))
+    {
+        return None;
+    }
+    let norm = trimmed.replace('/', "\\");
     let lower = norm.to_ascii_lowercase();
     let idx = lower.rfind("\\lpc\\")?;
     let name = &norm[idx + 5..];
     if name.is_empty() || name.contains('\\') {
         return None;
     }
-    let parent = Path::new(&norm[..idx]);
     let g = game_dir()?;
     let g_norm = g
         .to_string_lossy()
         .replace('/', "\\")
         .trim_end_matches('\\')
         .to_ascii_lowercase();
-    let p_norm = parent
-        .to_string_lossy()
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_ascii_lowercase();
-    let p_norm = p_norm.strip_prefix(r"\\?\").unwrap_or(&p_norm);
+    let p_norm = lower.get(..idx)?.trim_end_matches('\\');
+    let p_norm = p_norm.strip_prefix(r"\\?\").unwrap_or(p_norm);
     let g_norm = g_norm.strip_prefix(r"\\?\").unwrap_or(&g_norm);
     if p_norm != g_norm {
         return None;

@@ -27,15 +27,19 @@ pub fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
 /// HMAC-SHA1(secret, previous || label || n) for n = 2, 3, ...
 pub fn expand(secret: &[u8], label: &[u8], len: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(len + 20);
-    let mut prev: Vec<u8> = Vec::new();
+    let mut msg = Vec::with_capacity(20 + label.len() + 1);
+    let mut prev: Option<[u8; 20]> = None;
     let mut n = 1u8;
     while out.len() < len {
-        let mut msg = prev.clone();
+        msg.clear();
+        if let Some(p) = prev {
+            msg.extend_from_slice(&p);
+        }
         msg.extend_from_slice(label);
         msg.push(n);
         let h = hmac_sha1(secret, &msg);
         out.extend_from_slice(&h);
-        prev = h.to_vec();
+        prev = Some(h);
         n = n.wrapping_add(1);
     }
     out.truncate(len);
