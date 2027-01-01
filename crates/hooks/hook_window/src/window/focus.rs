@@ -390,6 +390,31 @@ thread_local! {
     /// Inside `focus_proc`'s synthetic `WM_SETCURSOR` dispatch, so nested messages don't
     /// re-enter it.
     static IN_SYNTH_SETCURSOR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Last `(hwnd, lparam)` for which `focus_proc` synthesized `WM_SETCURSOR` on
+    /// `WM_MOUSEMOVE`, so duplicate move packets at unchanged coordinates skip redundant
+    /// synchronous WndProc re-entry.
+    static LAST_SETCURSOR_MOVE: std::cell::Cell<Option<(usize, isize)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Pure helper: whether `focus_proc` should synthesize `WM_SETCURSOR` for a forwarded
+/// mouse message. Skips `WM_MOUSEMOVE` while the cursor is suppressed (3D camera aim) or
+/// when `(hwnd, lparam)` matches the previous move packet on this thread.
+pub(super) fn should_synth_setcursor(
+    msg: u32,
+    hwnd: usize,
+    lparam: isize,
+    cursor_suppressed: bool,
+    last_move: Option<(usize, isize)>,
+) -> bool {
+    if msg == WM_MOUSEMOVE {
+        !cursor_suppressed && last_move != Some((hwnd, lparam))
+    } else {
+        matches!(
+            msg,
+            0x0201 | 0x0203 | 0x0204 | 0x0206 | 0x0207 | 0x0209 | 0x020B | 0x020D
+        )
+    }
 }
 
 pub(super) const WM_DESTROY: u32 = 0x0002;
@@ -595,30 +620,40 @@ crate::sys::ffi::ffi_fn! {
         // Synthesize it right before forwarded mouse moves and button presses (just as Windows
         // does), so engines that set their cursor in WM_SETCURSOR or via WNDCLASS.hCursor
         // update the session's hardware pointer immediately. Skip on WM_MOUSEMOVE while the
-        // game is already hiding or recentering its cursor (3D camera aim) to avoid redundant
-        // synchronous WndProc re-entry on every mouse packet.
+        // game is already hiding or recentering its cursor (3D camera aim) or when the move
+        // repeats the previous `(hwnd, lparam)` on this thread to avoid redundant synchronous
+        // WndProc re-entry on every mouse packet.
         if spoof
             && matches!(m, WM_MOUSEMOVE | 0x0201 | 0x0203 | 0x0204 | 0x0206 | 0x0207 | 0x0209 | 0x020B | 0x020D)
-            && !(m == WM_MOUSEMOVE && crate::input::cursor_suppressed())
-            && !IN_SYNTH_SETCURSOR.with(|f| f.replace(true))
         {
-            let mut guard = SynthCursorGuard(false);
-            crate::input::begin_synth_setcursor();
-            let sc_l = (HTCLIENT | ((m as usize & 0xffff) << 16)) as isize;
-            let _ = call(WM_SETCURSOR, h as usize, sc_l);
-            let called_set_cursor = crate::input::end_synth_setcursor();
-            guard.0 = true;
-            drop(guard);
-            if !called_set_cursor {
-                // SAFETY: `GetCursor` takes no arguments and returns the current thread's `HCURSOR`.
-                let cur = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursor() } as isize;
-                if cur != 0 {
-                    crate::input::observe_thread_cursor(cur);
-                } else {
-                    crate::log_throttled!(1, |_| {
-                        log!("window: the game's window 0x{:x} answered WM_SETCURSOR without setting a cursor, and its thread has none: the session's pointer is left as it is over its pane", h as usize);
-                    });
+            let suppressed = m == WM_MOUSEMOVE && crate::input::cursor_suppressed();
+            let last_sc = LAST_SETCURSOR_MOVE.with(|c| c.get());
+            if should_synth_setcursor(m, h as usize, l, suppressed, last_sc)
+                && !IN_SYNTH_SETCURSOR.with(|f| f.replace(true))
+            {
+                LAST_SETCURSOR_MOVE.with(|c| {
+                    c.set((m == WM_MOUSEMOVE).then_some((h as usize, l)));
+                });
+                let mut guard = SynthCursorGuard(false);
+                crate::input::begin_synth_setcursor();
+                let sc_l = (HTCLIENT | ((m as usize & 0xffff) << 16)) as isize;
+                let _ = call(WM_SETCURSOR, h as usize, sc_l);
+                let called_set_cursor = crate::input::end_synth_setcursor();
+                guard.0 = true;
+                drop(guard);
+                if !called_set_cursor {
+                    // SAFETY: `GetCursor` takes no arguments and returns the current thread's `HCURSOR`.
+                    let cur = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursor() } as isize;
+                    if cur != 0 {
+                        crate::input::observe_thread_cursor(cur);
+                    } else {
+                        crate::log_throttled!(1, |_| {
+                            log!("window: the game's window 0x{:x} answered WM_SETCURSOR without setting a cursor, and its thread has none: the session's pointer is left as it is over its pane", h as usize);
+                        });
+                    }
                 }
+            } else if suppressed {
+                LAST_SETCURSOR_MOVE.with(|c| c.set(None));
             }
         }
         // A game that took the mouse as pointer messages gets the forwarded mouse as those
@@ -648,6 +683,11 @@ crate::sys::ffi::ffi_fn! {
             tell_active_owed(h as usize);
         }
         if m == WM_NCDESTROY {
+            LAST_SETCURSOR_MOVE.with(|c| {
+                if matches!(c.get(), Some((prev_h, _)) if prev_h == h as usize) {
+                    c.set(None);
+                }
+            });
             // The window's last message: its entry goes (a later window may get its handle).
             let mut w = lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped");
             w.retain(|x| x.hwnd != h as usize);
