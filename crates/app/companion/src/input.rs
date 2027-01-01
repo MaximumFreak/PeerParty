@@ -97,6 +97,7 @@ struct Inner {
 /// and sampled atomically by `InputHub`.
 pub struct CompanionInputState {
     enabled: AtomicBool,
+    has_pad: AtomicBool,
     has_rumble: AtomicBool,
     pad_packet: AtomicU32,
     inner: Mutex<Inner>,
@@ -113,6 +114,7 @@ impl CompanionInputState {
     pub fn new(enabled: bool) -> Self {
         Self {
             enabled: AtomicBool::new(enabled),
+            has_pad: AtomicBool::new(false),
             has_rumble: AtomicBool::new(false),
             pad_packet: AtomicU32::new(1),
             inner: Mutex::new(Inner::default()),
@@ -156,6 +158,7 @@ impl CompanionInputState {
             let mut g = self.inner.lock();
             let had_pad = g.pad.connected;
             g.pad = VirtualPad::default();
+            self.has_pad.store(false, Ordering::Release);
             g.mouse.buttons = 0;
             g.mouse.delta_x = 0;
             g.mouse.delta_y = 0;
@@ -196,6 +199,7 @@ impl CompanionInputState {
                 hid_key: 0,
                 wgi_id: 0,
             };
+            self.has_pad.store(true, Ordering::Release);
             // Publish `pad_packet` after writing `g.pad` under lock so `SessionHost::step()`
             // can never observe the new sequence number ahead of the new pad state.
             self.pad_packet.store(pkt, Ordering::Release);
@@ -310,10 +314,7 @@ impl CompanionInputState {
 
     /// Returns whether a remote gamepad is actively connected.
     pub fn has_remote_gamepad(&self) -> bool {
-        if !self.is_enabled() {
-            return false;
-        }
-        self.inner.lock().pad.connected
+        self.is_enabled() && self.has_pad.load(Ordering::Acquire)
     }
 
     /// Samples the current remote input state for atomic merging into a player's `InputSnapshot`.
@@ -522,5 +523,42 @@ mod tests {
         assert!(!key_bit_down(&s5.keyboard.keys, 0x11));
         assert!(!key_bit_down(&s5.keyboard.keys, 0xA2));
         assert!(!key_bit_down(&s5.keyboard.keys, 0xA3));
+    }
+
+    #[test]
+    fn has_remote_gamepad_tracks_atomic_pad_transitions() {
+        let st = CompanionInputState::new(true);
+        assert!(!st.has_remote_gamepad());
+
+        st.apply_pad(PadInput {
+            buttons: 0x1000,
+            left_trigger: 0,
+            right_trigger: 0,
+            thumb_lx: 0,
+            thumb_ly: 0,
+            thumb_rx: 0,
+            thumb_ry: 0,
+        });
+        assert!(st.has_remote_gamepad());
+
+        // Disabling clears active pad state so re-enabling stays false until a new packet arrives.
+        st.set_enabled(false);
+        assert!(!st.has_remote_gamepad());
+        st.set_enabled(true);
+        assert!(!st.has_remote_gamepad());
+
+        st.apply_pad(PadInput {
+            buttons: 0x2000,
+            left_trigger: 0,
+            right_trigger: 0,
+            thumb_lx: 0,
+            thumb_ly: 0,
+            thumb_rx: 0,
+            thumb_ry: 0,
+        });
+        assert!(st.has_remote_gamepad());
+
+        st.clear_all();
+        assert!(!st.has_remote_gamepad());
     }
 }

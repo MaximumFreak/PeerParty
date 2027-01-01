@@ -274,6 +274,17 @@ impl CompanionServer {
         st
     }
 
+    /// Returns whether a companion device is currently connected without cloning the full
+    /// [`CompanionStatus`] payload (avoids `String` clones and the extra input lock on the
+    /// 2 Hz telemetry refresh tick).
+    ///
+    /// Note: `status.connected` is mutated exclusively inside `server/session.rs` (left
+    /// untouched here to avoid conflicting with open PR #2781); upgrading this to a
+    /// lock-free `AtomicBool` can follow once #2781 merges.
+    pub fn is_connected(&self) -> bool {
+        self.shared.lock().status.connected
+    }
+
     /// Returns a handle to the thread-safe remote input bridge for `SessionHost`.
     pub fn input_state(&self) -> Arc<CompanionInputState> {
         Arc::clone(&self.input)
@@ -718,10 +729,10 @@ mod tests {
         write_masked_client_ws(&mut ws_sock, &payload);
 
         let deadline = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < deadline && !srv.status().connected {
+        while Instant::now() < deadline && !srv.is_connected() {
             thread::sleep(Duration::from_millis(10));
         }
-        assert!(srv.status().connected);
+        assert!(srv.is_connected());
 
         let t0 = Instant::now();
         srv.set_source(None);
@@ -730,6 +741,21 @@ mod tests {
             "set_source(None) waited too long: {:?}",
             t0.elapsed()
         );
+    }
+
+    #[test]
+    fn is_connected_reflects_shared_status_without_cloning() {
+        let cfg = CompanionConfig {
+            port: 0,
+            game_title: "IsConnected Test".into(),
+            ..Default::default()
+        };
+        let srv = CompanionServer::start(cfg).expect("start server");
+        assert!(!srv.is_connected());
+        srv.shared.lock().status.connected = true;
+        assert!(srv.is_connected());
+        srv.shared.lock().status.connected = false;
+        assert!(!srv.is_connected());
     }
 
     #[test]

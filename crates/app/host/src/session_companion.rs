@@ -346,7 +346,7 @@ impl CompanionHostState {
             .is_none_or(|t| t.elapsed() >= Duration::from_millis(500))
         {
             self.last_view_bump = Some(Instant::now());
-            if srv.status().connected {
+            if srv.is_connected() {
                 self.status_rev = self.status_rev.wrapping_add(1);
             }
         }
