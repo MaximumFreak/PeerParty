@@ -398,7 +398,9 @@ impl HostWindow {
     /// A copy's dialog boxes (a start-up prompt, a message box) aren't the game: they
     /// stay their own size, centred over the copy's pane and above the session's
     /// window, so the player answers them with the real mouse and keyboard. Looked for
-    /// every quarter second. Returns `true` when foreground focus was restored.
+    /// every 100 ms while dialogs are open, 250 ms during startup or while a game
+    /// window is in front, and 1500 ms otherwise. Returns `true` when foreground focus
+    /// was restored.
     fn place_dialogs(
         &mut self,
         bounds: MonitorBounds,
@@ -406,10 +408,37 @@ impl HostWindow {
         fg: HWND,
         peer_front: bool,
     ) -> bool {
-        let interval = if self.dialogs.is_empty() {
-            Duration::from_millis(250)
-        } else {
+        let interval = if !self.dialogs.is_empty() {
             Duration::from_millis(100)
+        } else {
+            let mut fg_pid = 0u32;
+            if !fg.is_null() {
+                // SAFETY: `fg` was checked non-null and `&mut fg_pid` is a valid writable `u32`.
+                unsafe { GetWindowThreadProcessId(fg, &mut fg_pid) };
+            }
+            let startup_or_game_fg = instances.iter().enumerate().any(|(i, inst)| {
+                if inst.is_gone()
+                    || inst.pid == 0
+                    || self
+                        .display
+                        .get(i)
+                        .is_none_or(|d| d.0.width <= 0 || d.0.height <= 0)
+                {
+                    return false;
+                }
+                if fg_pid != 0 && inst.pid == fg_pid {
+                    return true;
+                }
+                self.shown
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .is_none_or(|s| s.adopted_at.elapsed() < Duration::from_secs(10))
+            });
+            if startup_or_game_fg {
+                Duration::from_millis(250)
+            } else {
+                Duration::from_millis(1500)
+            }
         };
         if self.dialogs_checked.is_some_and(|t| t.elapsed() < interval) {
             return false;

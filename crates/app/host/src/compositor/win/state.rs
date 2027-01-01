@@ -260,11 +260,18 @@ pub(super) fn pointer_over_focused(hwnd: HWND, wd: Option<&WindowData>) -> bool 
 /// off where the player pointed.
 pub(super) fn in_dpi_of<T>(h: HWND, f: impl FnOnce() -> T) -> T {
     use windows_sys::Win32::UI::HiDpi::{
-        GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext,
+        AreDpiAwarenessContextsEqual, GetThreadDpiAwarenessContext, GetWindowDpiAwarenessContext,
+        SetThreadDpiAwarenessContext,
     };
     // SAFETY: `h` is a valid HWND; `GetWindowDpiAwarenessContext` returns null on failure.
     let ctx = unsafe { GetWindowDpiAwarenessContext(h) };
     if ctx.is_null() {
+        return f();
+    }
+    // SAFETY: `GetThreadDpiAwarenessContext` takes no arguments and returns this thread's context.
+    let cur = unsafe { GetThreadDpiAwarenessContext() };
+    // SAFETY: Both `ctx` and `cur` are non-null DPI awareness contexts when `AreDpiAwarenessContextsEqual` runs.
+    if ctx == cur || (!cur.is_null() && unsafe { AreDpiAwarenessContextsEqual(ctx, cur) } != 0) {
         return f();
     }
     // SAFETY: `ctx` is a valid non-null DPI awareness context returned for `h`.
@@ -403,6 +410,10 @@ pub(super) struct Shown {
 pub(super) type PaneSurfaceEntry = (Option<Arc<RingBlock>>, Option<Arc<SharedSurface>>, bool);
 
 /// Win32 compositor output window owning pane containment, DWM thumbnails, and GPU presentation.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent compositor window mode flags and dirty bits"
+)]
 pub struct HostWindow {
     /// Native Win32 handle for this compositor output window.
     pub hwnd: HWND,
@@ -475,6 +486,10 @@ pub struct HostWindow {
     /// True when local pane geometry, surfaces, inputs, toasts, HUDs, or upscale changed
     /// since the last `push_panes()`.
     pub(super) panes_dirty: bool,
+    /// True when inputs affecting DirectComposition transparency (`labels`, `drawn`,
+    /// `dwm_allowed`, `thumbnail`, `surface_failed`, or surface presence) changed since
+    /// the last `sync_transparency()`.
+    pub(super) transparency_dirty: bool,
     /// Last `Gpu::state_rev()` observed by `push_panes()`.
     pub(super) last_gpu_state_rev: u64,
     /// Signature of the last inputs to `label_panes()`, to skip per-tick allocations when unchanged.
