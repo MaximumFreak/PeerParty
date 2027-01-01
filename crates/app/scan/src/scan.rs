@@ -318,44 +318,46 @@ fn steam_art(
         Some(false) => None,
         None => Some(cache.join(name)).filter(|p| p.is_file()),
     };
-    let mut cover = flat_file(&format!("{id}_{COVER_NAME}"));
-    let mut header = flat_file(&format!("{id}_{HEADER_NAME}"));
+    let mut name_buf = String::with_capacity(id.len() + 1 + COVER_NAME.len());
+    name_buf.push_str(id);
+    name_buf.push('_');
+    name_buf.push_str(COVER_NAME);
+    let mut cover = flat_file(&name_buf);
+    name_buf.truncate(id.len() + 1);
+    name_buf.push_str(HEADER_NAME);
+    let mut header = flat_file(&name_buf);
     if (cover.is_some() && header.is_some())
         || !matches!(cache_entries.get(OsStr::new(id)), Some(Some(false) | None))
     {
         return (cover, header);
     }
     let dir = cache.join(id);
-    if cover.is_none() {
-        cover = Some(dir.join(COVER_NAME)).filter(|p| p.is_file());
-    }
-    if header.is_none() {
-        header = Some(dir.join(HEADER_NAME)).filter(|p| p.is_file());
-    }
-    if (cover.is_none() || header.is_none())
+    let (mut cover_top, mut header_top) = (cover.is_some(), header.is_some());
+    if (!cover_top || !header_top)
         && let Ok(entries) = fs::read_dir(&dir)
     {
         for e in entries.flatten() {
-            let Ok(ft) = e.file_type() else {
-                continue;
-            };
-            let sub = e.path();
-            if !ft.is_dir() && !(ft.is_symlink() && sub.is_dir()) {
-                continue;
-            }
-            if cover.is_none() {
-                let p = sub.join(COVER_NAME);
-                if p.is_file() {
+            let Ok(ft) = e.file_type() else { continue };
+            let name = e.file_name();
+            let p = e.path();
+            let is_dir = ft.is_dir() || (ft.is_symlink() && p.is_dir());
+            if is_dir {
+                if cover.is_none() && p.join(COVER_NAME).is_file() {
+                    cover = Some(p.join(COVER_NAME));
+                }
+                if header.is_none() && p.join(HEADER_NAME).is_file() {
+                    header = Some(p.join(HEADER_NAME));
+                }
+            } else if ft.is_file() || (ft.is_symlink() && p.is_file()) {
+                if !cover_top && name == COVER_NAME {
                     cover = Some(p);
-                }
-            }
-            if header.is_none() {
-                let p = sub.join(HEADER_NAME);
-                if p.is_file() {
+                    cover_top = true;
+                } else if !header_top && name == HEADER_NAME {
                     header = Some(p);
+                    header_top = true;
                 }
             }
-            if cover.is_some() && header.is_some() {
+            if cover_top && header_top {
                 break;
             }
         }

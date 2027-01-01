@@ -102,11 +102,13 @@ pub fn inspect(exe: &Path, dir: &Path) -> CompatInfo {
                 }
             } else if ft.is_file() || ft.is_symlink() {
                 let name = entry.file_name();
-                let name_str = name.to_string_lossy();
-                if let Some(sdk) = classify_filename(&name_str)
-                    && (ft.is_file() || entry.path().is_file())
-                {
-                    found.insert(sdk);
+                if has_sdk_lib_ext(name.as_encoded_bytes()) {
+                    let name_str = name.to_string_lossy();
+                    if let Some(sdk) = classify_filename(&name_str)
+                        && (ft.is_file() || entry.path().is_file())
+                    {
+                        found.insert(sdk);
+                    }
                 }
             }
         }
@@ -116,6 +118,16 @@ pub fn inspect(exe: &Path, dir: &Path) -> CompatInfo {
         sdks: found.into_iter().collect(),
         anticheat,
     }
+}
+
+fn has_sdk_lib_ext(name: &[u8]) -> bool {
+    let ends_ci = |suffix: &[u8]| {
+        name.len()
+            .checked_sub(suffix.len())
+            .and_then(|start| name.get(start..))
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+    };
+    ends_ci(b".dll") || ends_ci(b".so")
 }
 
 #[cfg(test)]
