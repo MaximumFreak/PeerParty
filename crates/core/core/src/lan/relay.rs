@@ -29,7 +29,7 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -95,6 +95,8 @@ struct End {
     /// Plaintext bytes plus per-message overhead currently queued in `tx`, bounded at
     /// `HOP_QUEUE_MAX`.
     queued: Arc<AtomicUsize>,
+    /// Shared keys handed to `peerparty-relay-in` once keyed.
+    rx_keys: Arc<OnceLock<Arc<Keys>>>,
     crypt: Crypt,
 }
 
@@ -119,8 +121,8 @@ fn enqueue_end(tx: &Sender<Vec<u8>>, queued: &AtomicUsize, data: Vec<u8>) -> boo
 enum Crypt {
     /// We offered: the far end's answer keys it. Nothing goes out before.
     Offered(Ephemeral),
-    /// Each way's next message number.
-    Keyed { keys: Keys, sent: u64, got: u64 },
+    /// Shared keys for off-lock outbound encryption in `pump()`.
+    Keyed { keys: Arc<Keys> },
 }
 
 /// What both ends of one relayed connection feed the key exchange: the connection is
@@ -252,6 +254,7 @@ pub(super) struct Start {
     pub listener: TcpListener,
     pub rx: Receiver<Vec<u8>>,
     pub queued: Arc<AtomicUsize>,
+    pub rx_keys: Arc<OnceLock<Arc<Keys>>>,
 }
 
 fn hop_key(a: PeerId, b: PeerId, stream: u64) -> (PeerId, PeerId, u64) {
@@ -418,6 +421,7 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
         let key = (hop, far, stream);
         let (tx, rx) = mpsc::channel();
         let queued = Arc::new(AtomicUsize::new(0));
+        let rx_keys = Arc::new(OnceLock::new());
         // Our half of the key exchange, and the connection we lost (both handshake
         // numbers, ours first): the far end's answer keys the connection.
         let mine = Ephemeral::new();
@@ -449,6 +453,7 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
             End {
                 tx,
                 queued: queued.clone(),
+                rx_keys: Arc::clone(&rx_keys),
                 crypt: Crypt::Offered(mine),
             },
         );
@@ -465,6 +470,7 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
             listener,
             rx,
             queued,
+            rx_keys,
         });
     }
     starts
@@ -515,7 +521,7 @@ pub(super) fn start(this: Weak<Inner>, mesh: &crate::mesh::Mesh, st: Start) {
         .spawn(move || {
             let _own = own;
             match crate::accept_with_deadline(&st.listener, RELAY_TRY) {
-                Some(tcp) => pump(this_spawn, key, addr, tcp, st.rx, st.queued),
+                Some(tcp) => pump(this_spawn, key, addr, tcp, st.rx, st.queued, st.rx_keys),
                 None => closed(&this_spawn, key, addr),
             }
         })
@@ -529,6 +535,10 @@ pub(super) fn start(this: Weak<Inner>, mesh: &crate::mesh::Mesh, st: Start) {
 /// internet tunnel's. Returns `false` if the relay thread could not be spawned (the
 /// caller holds `inner.state` locked and must clean up under that lock instead of
 /// calling `closed`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "relay responder thread spawn passes channel handles and peer metadata directly"
+)]
 fn answer(
     this: Weak<Inner>,
     key: EndKey,
@@ -537,6 +547,7 @@ fn answer(
     name: String,
     rx: Receiver<Vec<u8>>,
     queued: Arc<AtomicUsize>,
+    rx_keys: Arc<OnceLock<Arc<Keys>>>,
 ) -> bool {
     thread::Builder::new()
         .name("peerparty-relay".into())
@@ -566,9 +577,37 @@ fn answer(
             };
             register(&inner, addr, key.1, name, trust, fp);
             drop(inner);
-            pump(this, key, addr, tcp, rx, queued);
+            pump(this, key, addr, tcp, rx, queued, rx_keys);
         })
         .is_ok()
+}
+
+/// Builds and seals a numbered `Msg::Relay` frame in a single allocation outside
+/// `inner.state.lock()`. Sequence number bytes `[1..9]` remain zero until
+/// `Peer::post_raw_numbered` stamps them under the lock.
+fn seal_numbered_relay_frame(
+    keys: &Keys,
+    sent: u64,
+    stream: u64,
+    from: PeerId,
+    to: PeerId,
+    plain: &[u8],
+) -> Option<Vec<u8>> {
+    let sealed_len = 1usize.checked_add(plain.len())?.checked_add(16)?;
+    let total = 54usize.checked_add(sealed_len)?;
+    let mut frame = Vec::with_capacity(total);
+    frame.push(25);
+    frame.extend_from_slice(&0u64.to_le_bytes());
+    frame.push(27);
+    frame.extend_from_slice(&stream.to_le_bytes());
+    frame.extend_from_slice(&from.0);
+    frame.extend_from_slice(&to.0);
+    frame.extend_from_slice(&u32::try_from(sealed_len).ok()?.to_le_bytes());
+    frame.push(DATA);
+    frame.extend_from_slice(plain);
+    let tag = keys.seal_detached(sent, &stream.to_le_bytes(), frame.get_mut(55..)?);
+    frame.extend_from_slice(&tag);
+    Some(frame)
 }
 
 /// Carries a relayed connection between our mesh's loopback socket and the player in
@@ -580,6 +619,7 @@ fn pump(
     tcp: TcpStream,
     rx: Receiver<Vec<u8>>,
     queued: Arc<AtomicUsize>,
+    rx_keys: Arc<OnceLock<Arc<Keys>>>,
 ) {
     let _ = tcp.set_nodelay(true);
     let Ok(mut writer) = tcp.try_clone() else {
@@ -587,17 +627,54 @@ fn pump(
         closed(&this, key, addr);
         return;
     };
+    let this_in = this.clone();
     if thread::Builder::new()
         .name("peerparty-relay-in".into())
         .spawn(move || {
             let mut first = HelloRewriter::default();
-            while let Ok(data) = rx.recv() {
+            let mut got: u64 = 0;
+            let mut auth_failed = false;
+            let ad = key.2.to_le_bytes();
+            while let Ok(mut data) = rx.recv() {
                 queued.fetch_sub(end_queue_charge(data.len()), Ordering::Relaxed);
-                let plain = data.get(1..).unwrap_or(&[]);
+                let Some(keys) = rx_keys.get() else {
+                    auth_failed = true;
+                    break;
+                };
+                let plain_len = match data.split_first_mut() {
+                    Some((&mut DATA, sealed)) => match keys.open_in_place_slice(got, &ad, sealed) {
+                        Some(plain) => plain.len(),
+                        None => {
+                            auth_failed = true;
+                            break;
+                        }
+                    },
+                    _ => {
+                        auth_failed = true;
+                        break;
+                    }
+                };
+                got += 1;
+                if plain_len == 0 {
+                    continue;
+                }
+                let Some(plain) = data.get(1..1 + plain_len) else {
+                    auth_failed = true;
+                    break;
+                };
                 let Ok(out) = first.no_udp(plain) else { break };
                 if writer.write_all(out.as_deref().unwrap_or(plain)).is_err() {
                     break;
                 }
+            }
+            if auth_failed {
+                if let Some(inner) = this_in.upgrade() {
+                    (inner.log)(&format!(
+                        "lan relay from {} through {}: a message that isn't the far end's: ended",
+                        key.1, key.0
+                    ));
+                }
+                closed(&this_in, key, addr);
             }
             // Ended (or refused) from the far side: our mesh sees the connection close.
             let _ = writer.shutdown(std::net::Shutdown::Both);
@@ -610,6 +687,12 @@ fn pump(
     }
     let mut reader = tcp;
     let mut buf = vec![0u8; CHUNK];
+    let mut tx_keys: Option<Arc<Keys>> = None;
+    let mut hop_queued: Option<Arc<AtomicUsize>> = None;
+    let mut sent: u64 = 0;
+    let mut pending: Option<Vec<u8>> = None;
+    let mut backoff_ms: u64 = 1;
+    let (hop, far, stream) = key;
     'read: loop {
         let n = match reader.read(&mut buf) {
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -620,14 +703,78 @@ fn pump(
             break;
         };
         let Some(inner) = this.upgrade() else { break };
-        let mut s = inner.state.lock();
         loop {
-            match out(&inner, &mut s, key, chunk) {
-                Out::Sent => break,
-                // Woken when the far end's answer keys the connection or the engine ticks
-                // (`Inner::wake`); the player in between's queue draining says nothing, so
-                // that is looked at again after WAIT_AT_MOST.
-                Out::Wait => s = s.wait_timeout(&inner.wake, WAIT_AT_MOST),
+            if let (Some(keys), Some(q)) = (&tx_keys, &hop_queued) {
+                while q.load(Ordering::Relaxed) > BACKLOG {
+                    thread::sleep(Duration::from_millis(backoff_ms).min(WAIT_AT_MOST));
+                    let at_max = backoff_ms >= WAIT_AT_MOST.as_millis() as u64;
+                    backoff_ms = match backoff_ms {
+                        1 => 2,
+                        2 => 5,
+                        _ => WAIT_AT_MOST.as_millis() as u64,
+                    };
+                    if at_max {
+                        let s = inner.state.lock();
+                        if !s.relay.ends.contains_key(&key) || !s.peers.contains_key(&hop) {
+                            break 'read;
+                        }
+                    }
+                }
+                let frame = match pending.take() {
+                    Some(f) => f,
+                    None => {
+                        match seal_numbered_relay_frame(keys, sent, stream, inner.me, far, chunk) {
+                            Some(f) => {
+                                sent += 1;
+                                f
+                            }
+                            None => break 'read,
+                        }
+                    }
+                };
+                let mut s = inner.state.lock();
+                if !s.relay.ends.contains_key(&key) {
+                    break 'read;
+                }
+                let Some(p) = s.peers.get_mut(&hop) else {
+                    break 'read;
+                };
+                if !p.phase.is_live() {
+                    pending = Some(frame);
+                    let _ = s.wait_timeout(&inner.wake, WAIT_AT_MOST);
+                    continue;
+                }
+                let next_q = p.conn.queued_counter();
+                if next_q.load(Ordering::Relaxed) > BACKLOG {
+                    pending = Some(frame);
+                    hop_queued = Some(next_q);
+                    drop(s);
+                    continue;
+                }
+                hop_queued = Some(next_q);
+                p.post_raw_numbered(frame);
+                backoff_ms = 1;
+                break;
+            }
+            let mut s = inner.state.lock();
+            match poll_key_and_hop(&mut s, key) {
+                Out::Ready(k, q) => {
+                    tx_keys = Some(k);
+                    hop_queued = Some(q);
+                }
+                Out::WaitKey => {
+                    let _ = s.wait_timeout(&inner.wake, WAIT_AT_MOST);
+                }
+                Out::WaitBacklog(q) => {
+                    hop_queued = Some(q);
+                    drop(s);
+                    thread::sleep(Duration::from_millis(backoff_ms).min(WAIT_AT_MOST));
+                    backoff_ms = match backoff_ms {
+                        1 => 2,
+                        2 => 5,
+                        _ => WAIT_AT_MOST.as_millis() as u64,
+                    };
+                }
                 Out::Closed => break 'read,
             }
         }
@@ -637,30 +784,33 @@ fn pump(
 }
 
 enum Out {
-    Sent,
-    Wait,
+    Ready(Arc<Keys>, Arc<AtomicUsize>),
+    WaitKey,
+    WaitBacklog(Arc<AtomicUsize>),
     Closed,
 }
 
-/// Sends bytes of our mesh's side, sealed, once the far end has answered.
-fn out(inner: &Inner, s: &mut State, key: EndKey, data: &[u8]) -> Out {
-    let Some(end) = s.relay.ends.get_mut(&key) else {
+/// Checks whether the relay end is keyed and its hop peer is live and ready to accept
+/// outbound bytes.
+fn poll_key_and_hop(s: &mut State, key: EndKey) -> Out {
+    let Some(end) = s.relay.ends.get(&key) else {
         return Out::Closed;
     };
-    let Crypt::Keyed { keys, sent, .. } = &mut end.crypt else {
-        return Out::Wait;
+    let Crypt::Keyed { keys } = &end.crypt else {
+        return Out::WaitKey;
     };
-    let (hop, far, stream) = key;
-    let Some(p) = s.peers.get_mut(&hop) else {
+    let (hop, _, _) = key;
+    let Some(p) = s.peers.get(&hop) else {
         return Out::Closed;
     };
-    if !p.phase.is_live() || p.conn.queued_bytes() > BACKLOG {
-        return Out::Wait;
+    if !p.phase.is_live() {
+        return Out::WaitKey;
     }
-    let sealed = keys.seal_with_prefix(DATA, *sent, &stream.to_le_bytes(), data);
-    *sent += 1;
-    p.post_relay(stream, inner.me, far, &sealed);
-    Out::Sent
+    let q = p.conn.queued_counter();
+    if q.load(Ordering::Relaxed) > BACKLOG {
+        return Out::WaitBacklog(q);
+    }
+    Out::Ready(Arc::clone(keys), q)
 }
 
 /// Our side of a relayed connection ended: the player in between hears it.

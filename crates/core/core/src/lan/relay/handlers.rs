@@ -42,7 +42,13 @@ pub(in crate::lan) fn drain(inner: &Inner, s: &mut State) {
 fn arrived(inner: &Inner, s: &mut State, key: EndKey, mut data: Vec<u8>) {
     let (hop, far, stream) = key;
     let me = inner.me;
-    let ok = if let Some(End { tx, queued, crypt }) = s.relay.ends.get_mut(&key) {
+    let ok = if let Some(End {
+        tx,
+        queued,
+        rx_keys,
+        crypt,
+    }) = s.relay.ends.get_mut(&key)
+    {
         match crypt {
             Crypt::Offered(mine) => {
                 let far_peer = s.peers.get(&far);
@@ -62,11 +68,9 @@ fn arrived(inner: &Inner, s: &mut State, key: EndKey, mut data: Vec<u8>) {
                     .and_then(|((blob, _), _)| Keys::derive(&psk(me, far, stream), mine, &blob));
                 match keys {
                     Some(keys) => {
-                        *crypt = Crypt::Keyed {
-                            keys,
-                            sent: 0,
-                            got: 0,
-                        };
+                        let keys = Arc::new(keys);
+                        let _ = rx_keys.set(Arc::clone(&keys));
+                        *crypt = Crypt::Keyed { keys };
                         // Our side's pump waits for this.
                         inner.wake.notify_all();
                         true
@@ -74,24 +78,13 @@ fn arrived(inner: &Inner, s: &mut State, key: EndKey, mut data: Vec<u8>) {
                     None => false,
                 }
             }
-            Crypt::Keyed { keys, got, .. } => match data.split_first_mut() {
-                Some((&mut DATA, sealed)) => {
-                    match keys.open_in_place_slice(*got, &stream.to_le_bytes(), sealed) {
-                        Some(plain) => {
-                            let plain_len = plain.len();
-                            *got += 1;
-                            if plain_len == 0 {
-                                true
-                            } else {
-                                data.truncate(1 + plain_len);
-                                enqueue_end(tx, queued, data)
-                            }
-                        }
-                        None => false,
-                    }
+            Crypt::Keyed { .. } => {
+                if data.first() == Some(&DATA) && data.len() >= 1 + 16 {
+                    enqueue_end(tx, queued, data)
+                } else {
+                    false
                 }
-                _ => false,
-            },
+            }
         }
     } else {
         offered(inner, s, key, data);
@@ -226,16 +219,16 @@ fn offered(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
     );
     let (tx, rx) = mpsc::channel();
     let queued = Arc::new(AtomicUsize::new(0));
+    let keys = Arc::new(keys);
+    let rx_keys = Arc::new(OnceLock::new());
+    let _ = rx_keys.set(Arc::clone(&keys));
     s.relay.ends.insert(
         key,
         End {
             tx,
             queued: queued.clone(),
-            crypt: Crypt::Keyed {
-                keys,
-                sent: 0,
-                got: 0,
-            },
+            rx_keys: Arc::clone(&rx_keys),
+            crypt: Crypt::Keyed { keys },
         },
     );
     // This one is our try now: no offer of ours while it comes up.
@@ -264,7 +257,7 @@ fn offered(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
         refuse(s);
         return;
     };
-    if !answer(this, key, trust, fp, far_name, rx, queued) {
+    if !answer(this, key, trust, fp, far_name, rx, queued, rx_keys) {
         s.relay.ends.remove(&key);
         refuse(s);
     }

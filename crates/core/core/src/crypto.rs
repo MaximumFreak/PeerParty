@@ -99,7 +99,7 @@ impl Keys {
         })
     }
 
-    fn seal_detached(&self, counter: u64, ad: &[u8], msg: &mut [u8]) -> Tag {
+    pub(crate) fn seal_detached(&self, counter: u64, ad: &[u8], msg: &mut [u8]) -> Tag {
         #[expect(
             clippy::expect_used,
             reason = "ChaCha20-Poly1305 sealing cannot fail for valid slice lengths"

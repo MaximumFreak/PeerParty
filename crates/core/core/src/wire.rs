@@ -293,6 +293,9 @@ impl Msg {
                 .saturating_add(socket.len())
                 .saturating_add(data.len()),
             Msg::Relay { data, .. } => 45usize.saturating_add(data.len()),
+            Msg::State { lobby, .. } => 128usize
+                .saturating_add(lobby.attrs.len().saturating_mul(48))
+                .saturating_add(lobby.members.len().saturating_mul(128)),
             _ => 64,
         }
     }
