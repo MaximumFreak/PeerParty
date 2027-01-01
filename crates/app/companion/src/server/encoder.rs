@@ -191,6 +191,15 @@ impl SessionEncoder {
         force_keyframe: bool,
         out: &mut Vec<(u8, u8, Vec<u8>)>,
     ) {
+        #[cfg(windows)]
+        if let Some(mf) = self.mf.as_mut() {
+            for (_, _, buf) in out.drain(..) {
+                mf.recycle_frame_buf(buf);
+            }
+        } else {
+            out.clear();
+        }
+        #[cfg(not(windows))]
         out.clear();
         let (pixels, stride, w, h, is_bgra) = (
             frame.pixels,
@@ -245,11 +254,13 @@ impl SessionEncoder {
                     self.last_bitrate_kbps = Some(bitrate_kbps);
                 }
                 match mf.encode_rgba(pixels, stride, is_bgra, force_keyframe) {
-                    crate::encoder::mf_win::MfEncodeOutcome::Frames(units) => {
-                        for (annex_b, is_key) in units {
+                    crate::encoder::mf_win::MfEncodeOutcome::Frames => {
+                        let mut units = mf.take_out_frames();
+                        for (annex_b, is_key) in units.drain(..) {
                             let flags = if is_key { VIDEO_FLAG_KEYFRAME } else { 0 };
                             if let Some(mux) = self.fmp4.as_mut() {
                                 let (init, frag) = mux.mux_access_unit(&annex_b);
+                                mf.recycle_frame_buf(annex_b);
                                 if let Some(init_bytes) = init {
                                     out.push((
                                         MSG_VIDEO_FMP4,
@@ -268,6 +279,7 @@ impl SessionEncoder {
                                 out.push((tag, flags, annex_b));
                             }
                         }
+                        mf.restore_out_frames(units);
                         return;
                     }
                     crate::encoder::mf_win::MfEncodeOutcome::NeedMoreInput => return,
