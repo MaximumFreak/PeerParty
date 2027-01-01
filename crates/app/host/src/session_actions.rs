@@ -206,7 +206,7 @@ pub(super) fn apply_shell_actions(host: &mut SessionHost, actions: Vec<shell_ui:
             | ShellAction::ApplyPerfPreset(_)
             | ShellAction::ApplyPerfFix(_)
             | ShellAction::SavePerfDefaults => apply_perf_shell_action(host, act),
-            ShellAction::CopyRoomCode(code) => host.send_cur(&HostMsg::Copy { text: code }),
+            ShellAction::CopyText(text) => host.send_cur(&HostMsg::Copy { text }),
             ShellAction::SwitchStageMonitor(m) => {
                 let host_mon = host.shell.monitor.unwrap_or(0);
                 if let Some(c) = host.compositor.as_mut() {

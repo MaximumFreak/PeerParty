@@ -26,10 +26,7 @@ use peerparty_ui_kit::theme;
 impl<S> Drop for ShellUi<S> {
     fn drop(&mut self) {
         if let DesktopSlot::Shared(slot) = &self.desktop
-            && let Some(d) = slot
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_deref_mut()
+            && let Some(d) = slot.lock().as_deref_mut()
         {
             d.detach_embedded();
         }
@@ -434,10 +431,9 @@ impl ShellUi {
                     .map(|(_, at)| *at + Duration::from_secs(5)),
             );
             fold(
-                self.players_tab
-                    .blocked_undo
-                    .as_ref()
-                    .map(|(_, _, _, at)| *at + Duration::from_secs(30)),
+                self.players_tab.blocked_undo.as_ref().map(|(_, _, _, at)| {
+                    *at + Duration::from_secs(crate::state::BLOCKED_UNDO_SECS)
+                }),
             );
         }
         due

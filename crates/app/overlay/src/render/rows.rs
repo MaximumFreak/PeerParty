@@ -135,6 +135,7 @@ impl Overlay {
             resp
         };
         if row.selectable
+            && !ctx.replay
             && resp.hovered()
             && resp.ctx.input(|inp| inp.pointer.delta() != Vec2::ZERO)
         {

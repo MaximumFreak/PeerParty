@@ -3,9 +3,10 @@
 //! [`SwitchGameRequest`].
 
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use peerparty_shell_ui::desktop::DesktopState;
+use peerparty_shell_ui::sync::Mutex;
 use peerparty_shell_ui::{DesktopSlot, SwitchGameRequest};
 
 struct ThreadHandoff {
@@ -48,7 +49,7 @@ impl SessionHandoff {
 
     /// Consumes the handoff guard and reclaims the `Box<DesktopState>`.
     pub fn into_desktop(self) -> Option<Box<DesktopState>> {
-        self.slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+        self.slot.lock().take()
     }
 }
 
@@ -71,7 +72,7 @@ pub(crate) fn take_handoff_slot() -> Option<DesktopSlot> {
     ACTIVE_HANDOFF.with(|cell| {
         let guard = cell.borrow();
         let h = guard.as_ref()?;
-        let has_desktop = h.slot.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        let has_desktop = h.slot.lock().is_some();
         has_desktop.then(|| DesktopSlot::Shared(Arc::clone(&h.slot)))
     })
 }

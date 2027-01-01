@@ -1,12 +1,13 @@
 //! Ownership slot for [`DesktopState`] extracted from `state.rs` so `state` does not
 //! depend on `desktop` (breaking the `app -> state -> desktop -> chrome -> idle -> app` cycle).
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use eframe::egui;
 
 use crate::backend::AppBackend;
 use crate::desktop::DesktopState;
+use crate::sync::Mutex;
 
 /// Ownership slot for [`DesktopState`] inside [`crate::ShellUi`].
 ///
@@ -29,11 +30,7 @@ impl DesktopSlot {
         match self {
             DesktopSlot::Empty => None,
             DesktopSlot::Owned(d) => Some(f(d)),
-            DesktopSlot::Shared(slot) => slot
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_deref()
-                .map(f),
+            DesktopSlot::Shared(slot) => slot.lock().as_deref().map(f),
         }
     }
 
@@ -41,11 +38,7 @@ impl DesktopSlot {
         match self {
             DesktopSlot::Empty => None,
             DesktopSlot::Owned(d) => Some(f(d)),
-            DesktopSlot::Shared(slot) => slot
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_deref_mut()
-                .map(f),
+            DesktopSlot::Shared(slot) => slot.lock().as_deref_mut().map(f),
         }
     }
 
@@ -64,7 +57,7 @@ impl DesktopSlot {
             }
             DesktopSlot::Owned(d) => f(d),
             DesktopSlot::Shared(slot) => {
-                let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+                let mut guard = slot.lock();
                 let d = guard.get_or_insert_with(|| {
                     Box::new(DesktopState::new_embedded(ctx.clone(), Arc::clone(backend)))
                 });

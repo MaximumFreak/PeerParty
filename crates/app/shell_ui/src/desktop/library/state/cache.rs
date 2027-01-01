@@ -68,10 +68,16 @@ pub(super) fn entries_sig(rev: u64, entries: &[Game]) -> EntriesSig {
     }
 }
 
+fn splitmix64(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
 fn recent_sig(recent: &HashMap<String, u64>) -> u64 {
     let mut acc = recent.len() as u64;
     for (k, v) in recent {
-        acc = acc.wrapping_add(hash_one(&(k.as_str(), *v)));
+        acc = acc.wrapping_add(splitmix64(hash_one(&(k.as_str(), *v))));
     }
     acc
 }

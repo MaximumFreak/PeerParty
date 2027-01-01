@@ -35,6 +35,24 @@ impl App {
         let now = std::time::Instant::now();
         let fresh = |at: std::time::Instant| at.elapsed() < Duration::from_secs(5);
         if !self.checks.steam_ids.contains_key(&exe) {
+            const MAX_STEAM_ID_CACHE: usize = 256;
+            if self.checks.steam_ids.len() >= MAX_STEAM_ID_CACHE {
+                self.checks.steam_ids.retain(|_, s| {
+                    matches!(
+                        s,
+                        SteamIdState::Checking(_)
+                            | SteamIdState::Ready {
+                                recheck: Some(_),
+                                ..
+                            }
+                    )
+                });
+                if self.checks.steam_ids.len() >= MAX_STEAM_ID_CACHE
+                    && let Some(evict) = self.checks.steam_ids.keys().next().cloned()
+                {
+                    self.checks.steam_ids.remove(&evict);
+                }
+            }
             let (tx, rx) = std::sync::mpsc::channel();
             let exe_bg = exe.clone();
             let dir_bg = g.dir.clone();

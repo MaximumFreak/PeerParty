@@ -203,6 +203,8 @@ impl Overlay {
         if !(p.public() || p.via == "room") {
             return None;
         }
+        // `NetInfo::peers` only carries `(name, rtt_ms, resent, address, ipv6)` on the wire
+        // with no unique peer ID, so lookup keys on display name to avoid breaking the wire format.
         self.state
             .internet
             .iter()

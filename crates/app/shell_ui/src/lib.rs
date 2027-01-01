@@ -81,7 +81,8 @@ mod players;
 mod players_rows;
 mod players_types;
 mod shell_impl;
-pub(crate) mod sync;
+/// Non-poisoning mutex wrapper.
+pub mod sync;
 #[cfg(test)]
 mod tests;
 mod tick;

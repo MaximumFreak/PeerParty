@@ -572,7 +572,9 @@ impl App {
             Kind::Secondary,
         )
         .on_hover_text(t!("game.program_tip"));
-        if resp.clicked() {
+        if resp.clicked()
+            && !matches!(&self.lib.programs, ProgramsState::Loading(k, _, _) if k == key)
+        {
             // Walk the game folder off the UI thread while seeding the popup immediately
             // with the known program(s) so opening the menu never stalls on deep folders.
             let mut seed: Vec<PathBuf> = Vec::new();
