@@ -2,6 +2,7 @@
 
 mod dispatch;
 pub(crate) mod drm_modifiers;
+mod fast_device;
 mod lifecycle;
 mod swapchain;
 
@@ -230,6 +231,7 @@ impl DeviceState {
     fn set_has_virtual_swapchain(&self, active: bool) {
         self.has_virtual_swapchain.store(active, Ordering::Release);
         FAST_QUEUE_TABLE.set_owner_active(self.dispatch_key, active);
+        fast_device::FAST_DEVICE_TABLE.set_has_virtual_swapchain(self.dispatch_key, active);
     }
 
     fn ensure_queue_lock(&self, queue: vk::VkQueue) {
