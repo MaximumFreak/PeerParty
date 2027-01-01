@@ -172,6 +172,14 @@ fn spawn_session_thread(
     std::thread::Builder::new()
         .name("peerparty-session".into())
         .spawn(move || {
+            struct WakeShellOnDrop(usize);
+            impl Drop for WakeShellOnDrop {
+                fn drop(&mut self) {
+                    // SAFETY: `PostMessageW` is thread-safe; wakes the shell loop on exit or panic.
+                    unsafe { PostMessageW(self.0 as HWND, WM_APP_REPAINT, 0, 0) };
+                }
+            }
+            let _wake_on_drop = WakeShellOnDrop(hwnd_raw);
             let handoff = peerparty_host::SessionHandoff::enter(handed_app.lock().take());
             let mut cur_started_wall = SystemTime::now();
             let mut cur_started = Instant::now();
@@ -230,8 +238,6 @@ fn spawn_session_thread(
                 pending_non_split_switch,
                 returned_app,
             ));
-            // SAFETY: `PostMessageW` is thread-safe; wakes the shell loop for session exit.
-            unsafe { PostMessageW(hwnd_raw as HWND, WM_APP_REPAINT, 0, 0) };
         })
 }
 
@@ -432,11 +438,12 @@ fn warmup_library_underlay(env: &SessionEnv<'_>, ctx: &egui::Context, shell: &mu
             // thumbnails before pass 1 settles Frame 0 layout; exit immediately
             // if no repaint is pending or once a background decode signals `repaint`.
             if !env.state.repaint.swap(false, Ordering::AcqRel) && ctx.has_requested_repaint() {
-                while warm_start.elapsed() < Duration::from_millis(45) {
-                    if env.state.repaint.swap(false, Ordering::AcqRel) {
+                let deadline = warm_start + Duration::from_millis(45);
+                while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+                    if env.state.repaint.swap(false, Ordering::AcqRel) || rem.is_zero() {
                         break;
                     }
-                    std::thread::sleep(Duration::from_millis(6));
+                    std::thread::sleep(rem.min(Duration::from_millis(6)));
                 }
             }
         }

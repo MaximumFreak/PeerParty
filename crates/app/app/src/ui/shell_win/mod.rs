@@ -453,20 +453,13 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), ShellError> {
             if in_session || session_restored || unsafe { IsIconic(hwnd) } != 0 {
                 // `HostWindow` owns `Gpu` and renders live gameplay on the compositor thread,
                 // the session is draining after `WM_APP_RESTORE_TO_SHELL` (do not flash
-                // `draw_launching_shell`), or the window is minimized. Session exit posts
-                // `WM_APP_REPAINT`, so idle/in-session waits can sleep much longer while
-                // keeping restore draining responsive at 16 ms.
-                let wait_ms = if in_session {
-                    500
-                } else if session_restored {
-                    16
-                } else {
-                    1000
-                };
+                // `draw_launching_shell`), or the window is minimized. Session exit and
+                // restore transitions post `WM_APP_REPAINT`, so we can wait indefinitely
+                // until a Win32 message arrives.
                 // SAFETY: `nCount` is 0 and `pHandles` is null, so `MsgWaitForMultipleObjects`
-                // simply sleeps for up to `wait_ms` or until input arrives.
+                // simply sleeps until input arrives.
                 unsafe {
-                    MsgWaitForMultipleObjects(0, std::ptr::null(), 0, wait_ms, QS_ALLINPUT);
+                    MsgWaitForMultipleObjects(0, std::ptr::null(), 0, u32::MAX, QS_ALLINPUT);
                 }
                 continue;
             }
