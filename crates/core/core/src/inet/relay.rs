@@ -417,6 +417,8 @@ impl RelayServer {
     pub fn bind(addr: SocketAddr) -> io::Result<RelayServer> {
         let sock = UdpSocket::bind(addr)?;
         sock.set_read_timeout(Some(Duration::from_millis(200)))?;
+        // Match the internet tunnel socket buffer so relay bursts don't drop on Windows' 64 KiB default.
+        crate::sys::udp_buffers(&sock, super::UDP_BUFFERS);
         let port = sock.local_addr()?.port();
         let now = Instant::now();
         Ok(RelayServer {
@@ -650,24 +652,48 @@ impl RelayServer {
                     return None;
                 }
                 let src_key = (room_tag, src);
-                let src_entry = self.regs.get(&src_key)?;
-                if now.duration_since(src_entry.last_seen) >= REG_TTL {
-                    self.remove_reg(src_key);
-                    return None;
-                }
-                if src_entry.addr != from {
-                    return None;
-                }
-                let dst_key = (room_tag, dst);
-                let dst_entry = self.regs.get(&dst_key)?;
-                if now.duration_since(dst_entry.last_seen) >= REG_TTL {
-                    self.remove_reg(dst_key);
-                    return None;
-                }
-                let dst_addr = dst_entry.addr;
-                if let Some(src_entry) = self.regs.get_mut(&src_key) {
+                let dst_addr = if src == dst {
+                    let src_entry = self.regs.get_mut(&src_key)?;
+                    if now.duration_since(src_entry.last_seen) >= REG_TTL {
+                        self.remove_reg(src_key);
+                        return None;
+                    }
+                    if src_entry.addr != from {
+                        return None;
+                    }
                     src_entry.last_seen = now;
-                }
+                    from
+                } else {
+                    let src_entry = self.regs.get_mut(&src_key)?;
+                    if now.duration_since(src_entry.last_seen) >= REG_TTL {
+                        self.remove_reg(src_key);
+                        return None;
+                    }
+                    if src_entry.addr != from {
+                        return None;
+                    }
+                    let prev_seen = src_entry.last_seen;
+                    src_entry.last_seen = now;
+                    let dst_key = (room_tag, dst);
+                    match self.regs.get(&dst_key) {
+                        Some(dst_entry) if now.duration_since(dst_entry.last_seen) < REG_TTL => {
+                            dst_entry.addr
+                        }
+                        Some(_) => {
+                            self.remove_reg(dst_key);
+                            if let Some(s) = self.regs.get_mut(&src_key) {
+                                s.last_seen = prev_seen;
+                            }
+                            return None;
+                        }
+                        None => {
+                            if let Some(s) = self.regs.get_mut(&src_key) {
+                                s.last_seen = prev_seen;
+                            }
+                            return None;
+                        }
+                    }
+                };
                 let len = encode_forward_into(&room_tag, &src, &dst, payload, out_buf)?;
                 Some((dst_addr, len))
             }

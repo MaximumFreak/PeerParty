@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use peerparty_core::fwd;
 
 use super::addr::{
@@ -20,24 +22,47 @@ pub(super) struct WsaBuf {
 /// the buffers back to the game's completion thread.
 ///
 /// # Safety
-/// If `bufs` is non-null and `1 <= count <= 64`, `bufs` must point to `count` readable `WsaBuf` entries whose non-null `buf` pointers are readable for `len` bytes.
-pub(super) unsafe fn gather_wsabufs(bufs: *const u8, count: u32, max: usize) -> Option<Vec<u8>> {
+/// If `bufs` is non-null and `1 <= count <= 64`, `bufs` must point to `count` readable `WsaBuf` entries whose non-null `buf` pointers are readable for `len` bytes for the returned lifetime `'a`.
+pub(super) unsafe fn gather_wsabufs<'a>(
+    bufs: *const u8,
+    count: u32,
+    max: usize,
+) -> Option<Cow<'a, [u8]>> {
     // SAFETY: Caller guarantees `bufs` and its referenced buffers satisfy `gather_wsabufs_any`'s contract.
     let out = unsafe { gather_wsabufs_any(bufs, count, max) }?;
     (!out.is_empty()).then_some(out)
 }
 
 /// Like `gather_wsabufs`, but also allows a 0-byte datagram.
+/// Returns `Cow::Borrowed` without allocating for a single contiguous buffer or empty payload.
 ///
 /// # Safety
-/// If `bufs` is non-null and `1 <= count <= 64`, `bufs` must point to `count` readable `WsaBuf` entries whose non-null `buf` pointers are readable for `len` bytes.
-pub(super) unsafe fn gather_wsabufs_any(
+/// If `bufs` is non-null and `1 <= count <= 64`, `bufs` must point to `count` readable `WsaBuf` entries whose non-null `buf` pointers are readable for `len` bytes for the returned lifetime `'a`.
+pub(super) unsafe fn gather_wsabufs_any<'a>(
     bufs: *const u8,
     count: u32,
     max: usize,
-) -> Option<Vec<u8>> {
+) -> Option<Cow<'a, [u8]>> {
     if bufs.is_null() || count == 0 || count > 64 {
         return None;
+    }
+    if count == 1 {
+        // SAFETY: Caller guarantees `bufs` points to 1 readable `WsaBuf` entry.
+        let b = unsafe { std::ptr::read_unaligned(bufs.cast::<WsaBuf>()) };
+        let len = b.len as usize;
+        if len > max {
+            return None;
+        }
+        if len == 0 {
+            return Some(Cow::Borrowed(&[]));
+        }
+        if b.buf.is_null() {
+            return None;
+        }
+        // SAFETY: Checked `b.buf` is non-null and caller guarantees it is readable for `len` bytes for `'a`.
+        return Some(Cow::Borrowed(unsafe {
+            std::slice::from_raw_parts(b.buf, len)
+        }));
     }
     let mut total = 0usize;
     for i in 0..count as usize {
@@ -47,6 +72,9 @@ pub(super) unsafe fn gather_wsabufs_any(
         if total > max {
             return None;
         }
+    }
+    if total == 0 {
+        return Some(Cow::Borrowed(&[]));
     }
     let mut out = Vec::with_capacity(total);
     for i in 0..count as usize {
@@ -61,7 +89,7 @@ pub(super) unsafe fn gather_wsabufs_any(
         // SAFETY: Checked `b.buf` is non-null and caller guarantees it is readable for `b.len` bytes.
         out.extend_from_slice(unsafe { std::slice::from_raw_parts(b.buf, b.len as usize) });
     }
-    Some(out)
+    Some(Cow::Owned(out))
 }
 
 /// Total byte length of a WSABUF array without copying its contents.
@@ -123,10 +151,10 @@ pub(super) struct UdpSend {
     pub(super) kind: UdpSendKind,
 }
 
-fn require_external_payload(
-    payload: Option<Vec<u8>>,
+fn require_external_payload<'a>(
+    payload: Option<Cow<'a, [u8]>>,
     set_err: impl FnOnce(i32),
-) -> Option<Vec<u8>> {
+) -> Option<Cow<'a, [u8]>> {
     match payload {
         Some(p) => Some(p),
         None => {
@@ -139,10 +167,10 @@ fn require_external_payload(
 /// Shared UDP VLAN/forwarder/broadcast dispatch for `WSASendMsg`, `sendto`, and `WSASendTo`.
 ///
 /// # Safety
-/// `send.socket` must be a valid Winsock socket handle; `send.to` (when non-null with `send.len >= 16`) must be readable for `send.len.min(28)` bytes; `UdpSendKind::Wsa` pointers must be valid for the duration of the call.
-pub(super) unsafe fn dispatch_udp_send(
+/// `send.socket` must be a valid Winsock socket handle; `send.to` (when non-null with `send.len >= 16`) must be readable for `send.len.min(28)` bytes; `UdpSendKind::Wsa` pointers must be valid for the duration of the call; any borrowed slice returned by `gather` must remain valid for `'a` during this synchronous call.
+pub(super) unsafe fn dispatch_udp_send<'a>(
     send: UdpSend,
-    gather: impl Fn(usize, bool) -> Option<Vec<u8>>,
+    gather: impl Fn(usize, bool) -> Option<Cow<'a, [u8]>>,
     send_to: impl Fn(*const u8, i32, *mut u32, *mut u8, *mut u8) -> i32,
     send_orig: impl FnOnce() -> i32,
 ) -> i32 {
@@ -350,7 +378,8 @@ pub(super) unsafe fn dispatch_udp_send(
         UdpSendKind::Wsa { .. } => {
             // SAFETY: Caller guarantees `s`, `to`, and `len` are valid.
             let bcast = unsafe { broadcast_target(s, to, len) }.and_then(|(f, local, dest)| {
-                gather(fwd::MAX_BROADCAST_PAYLOAD, false).map(|p| (f, local, dest, p))
+                // Copy before `send_orig` so an overlapped completion cannot reuse the buffer early.
+                gather(fwd::MAX_BROADCAST_PAYLOAD, false).map(|p| (f, local, dest, p.into_owned()))
             });
             let r = send_orig();
             if let Some((f, local, dest, payload)) = bcast {
@@ -747,14 +776,14 @@ crate::sys::ffi::ffi_fn! {
                     if allow_empty {
                         (n >= 0 && (n as usize) <= max && (!data.is_null() || n == 0)).then(|| {
                             if n == 0 {
-                                Vec::new()
+                                Cow::Borrowed(&[] as &[u8])
                             } else {
-                                std::slice::from_raw_parts(data, n as usize).to_vec()
+                                Cow::Borrowed(std::slice::from_raw_parts(data, n as usize))
                             }
                         })
                     } else {
                         (n > 0 && max > 0 && !data.is_null()).then(|| {
-                            std::slice::from_raw_parts(data, (n as usize).min(max)).to_vec()
+                            Cow::Borrowed(std::slice::from_raw_parts(data, (n as usize).min(max)))
                         })
                     }
                 },

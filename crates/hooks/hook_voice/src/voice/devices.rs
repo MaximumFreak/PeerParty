@@ -100,7 +100,7 @@ fn wait_until_exit(
 
 #[cfg(windows)]
 static STARTED: std::sync::Once = std::sync::Once::new();
-type SpeakerQueues = Mutex<HashMap<(String, PeerId), VecDeque<[i16; 2]>>>;
+type SpeakerQueues = Mutex<HashMap<String, HashMap<PeerId, VecDeque<[i16; 2]>>>>;
 
 /// Per (room, speaker) queues of 16 kHz stereo samples waiting to be played.
 static QUEUES: LazyLock<SpeakerQueues> =
@@ -148,39 +148,58 @@ pub(super) fn play(room: &str, peer: PeerId, f: &Frame, gain: [f32; 2]) {
     let (gl, gr) = (sanitize(g0), sanitize(g1));
     let scale = |s: i16, g: f32| (s as f32 * g).clamp(-32768.0, 32767.0) as i16;
     let mut q = crate::sys::lock(&QUEUES);
-    let queue = q.entry((room.to_string(), peer)).or_default();
+    let peers = match q.get_mut(room) {
+        Some(peers) => peers,
+        None => q.entry(room.to_string()).or_default(),
+    };
+    let queue = peers.entry(peer).or_default();
     queue.reserve(n);
     to_stereo_with(f, |[l, r]| {
         queue.push_back([scale(l, gl), scale(r, gr)]);
     });
-    while queue.len() > MAX_QUEUE {
-        queue.pop_front();
+    if queue.len() > MAX_QUEUE {
+        let excess = queue.len() - MAX_QUEUE;
+        queue.drain(..excess);
     }
 }
 
 pub(super) fn drop_room(room: &str) {
-    crate::sys::lock(&QUEUES).retain(|(r, _), _| r != room);
+    crate::sys::lock(&QUEUES).remove(room);
 }
 
 pub(super) fn drop_peer(peer: PeerId) {
-    crate::sys::lock(&QUEUES).retain(|(_, p), _| *p != peer);
+    let mut q = crate::sys::lock(&QUEUES);
+    for peers in q.values_mut() {
+        peers.remove(&peer);
+    }
+    q.retain(|_, peers| !peers.is_empty());
 }
 
 pub(super) fn drop_room_peer(room: &str, peer: PeerId) {
-    crate::sys::lock(&QUEUES).remove(&(room.to_string(), peer));
+    let mut q = crate::sys::lock(&QUEUES);
+    if let Some(peers) = q.get_mut(room) {
+        peers.remove(&peer);
+        if peers.is_empty() {
+            q.remove(room);
+        }
+    }
 }
 
 #[cfg(test)]
 pub(super) fn seed_queue_for_test(room: &str, peer: PeerId) {
     crate::sys::lock(&QUEUES)
-        .entry((room.to_string(), peer))
+        .entry(room.to_string())
+        .or_default()
+        .entry(peer)
         .or_default()
         .push_back([100, 100]);
 }
 
 #[cfg(test)]
 pub(super) fn has_queued_for_test(room: &str, peer: PeerId) -> bool {
-    crate::sys::lock(&QUEUES).contains_key(&(room.to_string(), peer))
+    crate::sys::lock(&QUEUES)
+        .get(room)
+        .is_some_and(|peers| peers.contains_key(&peer))
 }
 
 /// One frame of everyone's voices, added together (interleaved stereo) into `dst`.
@@ -192,18 +211,28 @@ pub(super) fn mix_into(dst: &mut [i16; FRAME * 2]) {
         return;
     }
     let mut acc = [0i32; FRAME * 2];
-    for queue in q.values_mut() {
-        for o in acc.as_chunks_mut::<2>().0 {
-            match queue.pop_front() {
-                Some([l, r]) => {
-                    o[0] += l as i32;
-                    o[1] += r as i32;
-                }
-                None => break,
+    for peers in q.values_mut() {
+        for queue in peers.values_mut() {
+            let take = queue.len().min(FRAME);
+            if take == 0 {
+                continue;
             }
+            let (first, second) = queue.as_slices();
+            let mut out_iter = acc.as_chunks_mut::<2>().0.iter_mut();
+            for (&[l, r], [ol, or]) in first
+                .iter()
+                .chain(second.iter())
+                .take(take)
+                .zip(&mut out_iter)
+            {
+                *ol += l as i32;
+                *or += r as i32;
+            }
+            queue.drain(..take);
         }
+        peers.retain(|_, v| !v.is_empty());
     }
-    q.retain(|_, v| !v.is_empty());
+    q.retain(|_, peers| !peers.is_empty());
     for (d, s) in dst.iter_mut().zip(acc.iter()) {
         *d = (*s).clamp(-32768, 32767) as i16;
     }
