@@ -310,10 +310,7 @@ impl Drop for DisplayProbe {
 }
 
 impl DisplayProbe {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by callers without a wake handle")
-    )]
+    #[expect(dead_code, reason = "used by callers without a wake handle")]
     pub(super) fn start(monitor: usize) -> Arc<DisplayProbe> {
         DisplayProbe::start_with_wake(monitor, Display::SDR, None)
     }
@@ -559,10 +556,7 @@ fn refresh_hz_of(device: &[u16; 32]) -> Option<u32> {
 }
 
 /// Windows' SDR white level on the display `device` (`\\.\DISPLAY1`), in scRGB.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "thin wrapper around sdr_white_level_into")
-)]
+#[expect(dead_code, reason = "thin wrapper around sdr_white_level_into")]
 pub(super) fn sdr_white_level(device: &[u16; 32]) -> Option<f32> {
     let mut scratch = DisplayProbeScratch::default();
     sdr_white_level_into(device, &mut scratch)
