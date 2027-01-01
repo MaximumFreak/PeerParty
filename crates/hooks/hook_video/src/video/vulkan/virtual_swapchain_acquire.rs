@@ -21,6 +21,9 @@ struct WinAcquireDriver {
     swapchain: u64,
     cap_deadline: Instant,
     reading_yields: u32,
+    /// Set once `swapchain` is confirmed virtual under `STATE.world`, avoiding a
+    /// separate pre-check mutex acquisition on every acquire call.
+    saw_virtual: bool,
 }
 
 impl AcquireDriver for WinAcquireDriver {
@@ -37,6 +40,7 @@ impl AcquireDriver for WinAcquireDriver {
         let Some(vsc) = world.virtual_swaps.get_mut(&self.swapchain) else {
             return AcquireAttempt::OutOfDate;
         };
+        self.saw_virtual = true;
         if vsc.core.is_retired() || capture::pixels() {
             return AcquireAttempt::OutOfDate;
         }
@@ -229,20 +233,16 @@ pub(in crate::video::vulkan) unsafe fn acquire(
     if !HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) {
         return None;
     }
-    {
-        let w = crate::sys::lock(&STATE.world);
-        if !w.virtual_swaps.contains_key(&swapchain) {
-            return None;
-        }
-    }
     let mut driver = WinAcquireDriver {
         dev,
         swapchain,
         cap_deadline: Instant::now() + Duration::from_millis(SLOT_WAIT_CAP_MS),
         reading_yields: 0,
+        saw_virtual: false,
     };
     // SAFETY: Caller guarantees `out_index` is valid writable storage for `drive_acquire`.
-    Some(unsafe { drive_acquire(&mut driver, timeout, semaphore, fence, out_index) })
+    let res = unsafe { drive_acquire(&mut driver, timeout, semaphore, fence, out_index) };
+    driver.saw_virtual.then_some(res)
 }
 
 /// Pre-checks whether `swapchain`/`slot_idx` is still active and eligible for virtual

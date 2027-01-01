@@ -2,6 +2,7 @@
 
 use std::ffi::c_void;
 use std::ptr;
+use std::sync::atomic::Ordering;
 
 use peerparty_vk_proto::vk_swapchain::calibrated_timestamp_swapchain;
 
@@ -75,6 +76,9 @@ ffi_fn! {
 }
 
 fn is_virtual_swapchain(state: &DeviceState, swapchain: vk::VkSwapchainKHR) -> bool {
+    if !state.has_virtual_swapchain.load(Ordering::Acquire) {
+        return false;
+    }
     let inner = state.inner.lock();
     matches!(
         inner.swapchains.get(&swapchain),
@@ -289,7 +293,10 @@ unsafe fn get_calibrated_timestamps_common(
         let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
             return vk::VK_ERROR_INITIALIZATION_FAILED;
         };
-        if !p_timestamp_infos.is_null() && timestamp_count > 0 {
+        if state.has_virtual_swapchain.load(Ordering::Acquire)
+            && !p_timestamp_infos.is_null()
+            && timestamp_count > 0
+        {
             let mut has_virtual = false;
             {
                 let mut inner = None;
@@ -400,7 +407,7 @@ ffi_fn! {
             let mut real_scs: Option<Vec<vk::VkSwapchainKHR>> = None;
             let mut real_meta: Option<Vec<vk::VkHdrMetadataEXT>> = None;
             let mut saw_virtual = false;
-            {
+            if state.has_virtual_swapchain.load(Ordering::Acquire) {
                 let inner = state.inner.lock();
                 for i in 0..count {
                     let sc = *p_swapchains.add(i);
