@@ -17,21 +17,6 @@ impl InputRoutingState {
         !(has_kbm && self.inputs.get(i).is_some_and(SlotInput::is_controller))
     }
 
-    /// Whether each flattened controller seat may take a controller now (`Pads::set_open`);
-    /// None for a copy alone with one port, where seating a pad at boot would lock out
-    /// another one used first. Includes planned seats waiting on staggered launch so
-    /// boot pre-seating works while copy 0 is starting up.
-    pub(super) fn seat_open(
-        &self,
-        stagger_total: usize,
-        instances: &[InstanceConn],
-        has_compositor: bool,
-    ) -> Option<Vec<pad::Open>> {
-        let mut open = Vec::new();
-        self.fill_seat_open_into(stagger_total, instances, has_compositor, &mut open)
-            .then_some(open)
-    }
-
     fn fill_seat_open_into(
         &self,
         stagger_total: usize,
