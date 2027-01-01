@@ -385,7 +385,9 @@ pub(super) fn disable_wine_x11_pointer_grab(prefix: &Path) {
             return;
         }
     };
-    let patched = super::patch_wine_user_reg_x11_grab(&orig);
+    let std::borrow::Cow::Owned(patched) = super::patch_wine_user_reg_x11_grab(&orig) else {
+        return;
+    };
     if patched == orig {
         return;
     }

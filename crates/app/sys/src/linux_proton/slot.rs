@@ -176,6 +176,33 @@ pub fn shared_shader_cache_env(
     ]
 }
 
+/// Copies `src` to `dst`, attempting a zero-byte Linux CoW reflink (`FICLONE`) first
+/// to avoid full-byte duplication of large `vkd3d-proton` shader caches on btrfs/XFS.
+fn clone_or_copy_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::io::AsRawFd;
+
+        // Linux `FICLONE` ioctl (`_IOW(0x94, 9, int)`): atomic CoW extent clone.
+        const FICLONE: libc::Ioctl = 0x4004_9409 as libc::Ioctl;
+        let mut src_file = fs::File::open(src)?;
+        let mut dst_file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dst)?;
+        // SAFETY: Both `dst_file` and `src_file` are live open file descriptors owned by
+        // this function, and `FICLONE` reads the source fd by value without retaining it.
+        if unsafe { libc::ioctl(dst_file.as_raw_fd(), FICLONE, src_file.as_raw_fd()) } == 0 {
+            return Ok(());
+        }
+        std::io::copy(&mut src_file, &mut dst_file).map(|_| ())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        fs::copy(src, dst).map(|_| ())
+    }
+}
+
 /// Seeds a secondary split-screen slot's isolated `vkd3d-proton` cache directory from
 /// slot 0's already-merged `*.cache` files (never copying in-flight `*.cache.write`
 /// files) when the slot directory does not already contain a `.cache` file.
@@ -212,7 +239,7 @@ pub fn seed_vkd3d_slot_cache(exe: &Path, data_dir: &Path, slot: u32) {
                 let mut tmp_name = file_name;
                 tmp_name.push(format!(".tmp.{}.{}", std::process::id(), seq));
                 let tmp = dst_dir.join(tmp_name);
-                if fs::copy(&path, &tmp).is_ok() {
+                if clone_or_copy_file(&path, &tmp).is_ok() {
                     if fs::rename(&tmp, &dst).is_err() {
                         let _ = fs::remove_file(&tmp);
                     }

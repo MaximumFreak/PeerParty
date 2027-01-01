@@ -84,54 +84,78 @@ pub fn match_steam_app(exe: &Path, libraries: &[PathBuf]) -> Option<(String, Pat
     match_steam_app_with_root(exe, libraries).map(|(id, lib, _)| (id, lib))
 }
 
+fn scan_steam_library_manifests(
+    exe_canon: &Path,
+    lib: &Path,
+    steamapps: &Path,
+    common: &Path,
+) -> Option<(String, PathBuf, PathBuf)> {
+    let rd = fs::read_dir(steamapps).ok()?;
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let s = name.to_string_lossy();
+        let bytes = s.as_bytes();
+        let is_manifest = bytes.len() >= 16
+            && bytes
+                .get(..12)
+                .is_some_and(|p| p.eq_ignore_ascii_case(b"appmanifest_"))
+            && bytes
+                .get(bytes.len() - 4..)
+                .is_some_and(|x| x.eq_ignore_ascii_case(b".acf"));
+        if !is_manifest {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let mut appid = None;
+        let mut installdir = None;
+        for line in text.lines() {
+            if let Some((k, v)) = parse_vdf_kv(line) {
+                if k.eq_ignore_ascii_case("appid") {
+                    appid = Some(v);
+                } else if k.eq_ignore_ascii_case("installdir") {
+                    installdir = Some(v);
+                }
+            }
+        }
+        if let (Some(id), Some(dir)) = (appid, installdir)
+            && is_ascii_digits_only(&id)
+            && is_single_normal_component(&dir)
+        {
+            let app_root = common.join(dir);
+            let app_canon = fs::canonicalize(&app_root).unwrap_or_else(|_| app_root.clone());
+            if exe_canon.starts_with(&app_canon) {
+                return Some((id, lib.to_path_buf(), app_root));
+            }
+        }
+    }
+    None
+}
+
 fn match_steam_app_with_root(
     exe: &Path,
     libraries: &[PathBuf],
 ) -> Option<(String, PathBuf, PathBuf)> {
     let exe_canon = fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    let mut deferred = Vec::new();
     for lib in libraries {
         let steamapps = lib.join("steamapps");
-        let Ok(rd) = fs::read_dir(&steamapps) else {
+        let common = steamapps.join("common");
+        if let Ok(common_canon) = fs::canonicalize(&common)
+            && !exe_canon.starts_with(&common_canon)
+        {
+            deferred.push((lib, steamapps, common));
             continue;
-        };
-        for entry in rd.flatten() {
-            let name = entry.file_name();
-            let s = name.to_string_lossy();
-            let bytes = s.as_bytes();
-            let is_manifest = bytes.len() >= 16
-                && bytes
-                    .get(..12)
-                    .is_some_and(|p| p.eq_ignore_ascii_case(b"appmanifest_"))
-                && bytes
-                    .get(bytes.len() - 4..)
-                    .is_some_and(|x| x.eq_ignore_ascii_case(b".acf"));
-            if !is_manifest {
-                continue;
-            }
-            let Ok(text) = fs::read_to_string(entry.path()) else {
-                continue;
-            };
-            let mut appid = None;
-            let mut installdir = None;
-            for line in text.lines() {
-                if let Some((k, v)) = parse_vdf_kv(line) {
-                    if k.eq_ignore_ascii_case("appid") {
-                        appid = Some(v);
-                    } else if k.eq_ignore_ascii_case("installdir") {
-                        installdir = Some(v);
-                    }
-                }
-            }
-            if let (Some(id), Some(dir)) = (appid, installdir)
-                && is_ascii_digits_only(&id)
-                && is_single_normal_component(&dir)
-            {
-                let app_root = steamapps.join("common").join(dir);
-                let app_canon = fs::canonicalize(&app_root).unwrap_or_else(|_| app_root.clone());
-                if exe_canon.starts_with(&app_canon) {
-                    return Some((id, lib.clone(), app_root));
-                }
-            }
+        }
+        if let Some(hit) = scan_steam_library_manifests(&exe_canon, lib, &steamapps, &common) {
+            return Some(hit);
+        }
+    }
+    // Fallback pass for symlinked `steamapps/common/<game>` dirs pointing outside `common`.
+    for (lib, steamapps, common) in deferred {
+        if let Some(hit) = scan_steam_library_manifests(&exe_canon, lib, &steamapps, &common) {
+            return Some(hit);
         }
     }
     None

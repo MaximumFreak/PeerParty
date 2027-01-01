@@ -7,7 +7,7 @@ use peerparty_protocol::saves::{self as layout, Discovered, Roots, Zone};
 
 use super::state::{State, VFS, full_path, state};
 use crate::log;
-use crate::saves::copy::{copy_fresh, size_of_tree, write_whole};
+use crate::saves::copy::{copy_fresh, copy_fresh_bounded, is_over_limit, write_whole};
 use crate::saves::state::{Busy, MAX_COPY, lock_copy, lock_sdk};
 
 /// The first time a game's folder (`seed_root`) is used this run: an older PeerParty's
@@ -73,20 +73,17 @@ pub(super) fn first_use(st: &State, zone: Zone, rel: &str, full: &str) {
         );
         return;
     }
-    if size_of_tree(&from, MAX_COPY) > MAX_COPY {
-        log!(
-            "saves: player {}: player 1's {real_root} is over {} MB; player {} starts without it",
-            st.slot + 1,
-            MAX_COPY >> 20,
-            st.slot + 1
-        );
-        return;
-    }
-    match copy_fresh(&from, &mine) {
+    match copy_fresh_bounded(&from, &mine, MAX_COPY) {
         Ok(n) => log!(
             "saves: player {}: {real_root} starts as a copy of player 1's ({n} files copied to {})",
             st.slot + 1,
             mine.display()
+        ),
+        Err(e) if is_over_limit(&e) => log!(
+            "saves: player {}: player 1's {real_root} is over {} MB; player {} starts without it",
+            st.slot + 1,
+            MAX_COPY >> 20,
+            st.slot + 1
         ),
         Err(e) => log!(
             "saves: player {}: copying player 1's {real_root} failed ({e}); it starts empty",

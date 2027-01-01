@@ -8,7 +8,9 @@ use std::sync::atomic::Ordering;
 use crate::log;
 use crate::sys::read;
 
-use super::copy::{copy_fresh, is_empty_dir, replace, size_of_tree, worth_copying};
+use super::copy::{
+    copy_fresh_bounded, is_empty_dir, is_over_limit, replace_bounded, worth_copying,
+};
 use super::guess::{guess_earlier, guess_gfwl};
 use super::state::{BUSY, Busy, MAX_COPY, Pair, STATE, lock_sdk};
 use super::vfs;
@@ -176,22 +178,19 @@ fn seen(path: &str) {
     };
     let source = source_p.display().to_string();
     // Either way the copy runs inside the game's file call.
-    if size_of_tree(&source_p, MAX_COPY) > MAX_COPY {
-        log!(
-            "saves: {source} is over {} MB; not copied to {root}",
-            MAX_COPY >> 20
-        );
-        return;
-    }
     if once {
         if root_p.is_dir() {
-            // Empty (above): copy_fresh puts the copy in its place.
+            // Empty (above): copy_fresh_bounded puts the copy in its place.
             let _ = std::fs::remove_dir(&root_p);
         }
-        match copy_fresh(&source_p, &root_p) {
+        match copy_fresh_bounded(&source_p, &root_p, MAX_COPY) {
             Ok(n) => log!(
                 "saves: {source} -> {} ({n} files copied, once)",
                 root_p.display()
+            ),
+            Err(e) if is_over_limit(&e) => log!(
+                "saves: {source} is over {} MB; not copied to {root}",
+                MAX_COPY >> 20
             ),
             Err(e) => log!(
                 "saves: copying {source} -> {} failed: {e}",
@@ -200,13 +199,17 @@ fn seen(path: &str) {
         }
         return;
     }
-    match replace(&source_p, &root_p) {
+    match replace_bounded(&source_p, &root_p, MAX_COPY) {
         Ok((n, Some(b))) => log!(
             "saves: {source} -> {} ({n} files copied; what was there is now {})",
             root_p.display(),
             b.display()
         ),
         Ok((n, None)) => log!("saves: {source} -> {} ({n} files copied)", root_p.display()),
+        Err(e) if is_over_limit(&e) => log!(
+            "saves: {source} is over {} MB; not copied to {root}",
+            MAX_COPY >> 20
+        ),
         Err(e) => log!(
             "saves: replacing {} with {source} failed ({e}); it is as it was",
             root_p.display()

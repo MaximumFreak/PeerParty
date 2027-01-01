@@ -7,11 +7,42 @@ use crate::log;
 
 use super::state::STATE;
 
+/// Marker error returned when a bounded save copy exceeds `max_bytes`.
+#[derive(Debug)]
+struct OverLimit;
+
+impl std::fmt::Display for OverLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("save exceeds copy size limit")
+    }
+}
+
+impl std::error::Error for OverLimit {}
+
+/// Returns `true` when `err` came from exceeding the byte budget in a bounded copy.
+pub(super) fn is_over_limit(err: &std::io::Error) -> bool {
+    err.get_ref().is_some_and(|r| r.is::<OverLimit>())
+}
+
 /// Copies what is newer under `from` to `to`. A link or junction (including `from`
 /// itself) is left out: following one would copy what `size_of_tree` didn't count, and
 /// one pointing back up would never end.
+#[cfg(test)]
 pub(super) fn copy_newer(from: &Path, to: &Path) -> std::io::Result<usize> {
-    let meta = std::fs::symlink_metadata(from)?;
+    copy_newer_inner(from, to, None, None, true)
+}
+
+fn copy_newer_inner(
+    from: &Path,
+    to: &Path,
+    mut remaining: Option<&mut u64>,
+    known_meta: Option<std::fs::Metadata>,
+    ensure_parent: bool,
+) -> std::io::Result<usize> {
+    let meta = match known_meta {
+        Some(m) => m,
+        None => std::fs::symlink_metadata(from)?,
+    };
     if meta.file_type().is_symlink() {
         log!("saves: {} is a link; not copied", from.display());
         return Ok(0);
@@ -21,17 +52,25 @@ pub(super) fn copy_newer(from: &Path, to: &Path) -> std::io::Result<usize> {
         let mut n = 0;
         for entry in std::fs::read_dir(from)? {
             let entry = entry?;
-            if entry.file_type()?.is_symlink() {
-                log!("saves: {} is a link; not copied", entry.path().display());
+            let entry_path = entry.path();
+            let entry_meta = std::fs::symlink_metadata(&entry_path)?;
+            if entry_meta.file_type().is_symlink() {
+                log!("saves: {} is a link; not copied", entry_path.display());
                 continue;
             }
-            n += copy_newer(&entry.path(), &to.join(entry.file_name()))?;
+            n += copy_newer_inner(
+                &entry_path,
+                &to.join(entry.file_name()),
+                remaining.as_deref_mut(),
+                Some(entry_meta),
+                false,
+            )?;
         }
         return Ok(n);
     }
     let newer = match std::fs::metadata(to) {
         Ok(dest) => match (meta.modified(), dest.modified()) {
-            (Ok(a), Ok(b)) => a > b,
+            (Ok(a), Ok(b)) => a > b || (a == b && meta.len() != dest.len()),
             (Ok(_), Err(_)) => true,
             (Err(_), _) => false,
         },
@@ -40,7 +79,14 @@ pub(super) fn copy_newer(from: &Path, to: &Path) -> std::io::Result<usize> {
     if !newer {
         return Ok(0);
     }
-    if let Some(parent) = to.parent() {
+    if let Some(rem) = remaining {
+        let len = meta.len();
+        if len > *rem {
+            return Err(std::io::Error::other(OverLimit));
+        }
+        *rem -= len;
+    }
+    if ensure_parent && let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::copy(from, to)?;
@@ -49,6 +95,7 @@ pub(super) fn copy_newer(from: &Path, to: &Path) -> std::io::Result<usize> {
 
 /// Bytes under `p`, stopping once past `cap`. Skips symlinks/junctions (including `p`
 /// itself), matching `copy_newer`.
+#[cfg(test)]
 pub(super) fn size_of_tree(p: &Path, cap: u64) -> u64 {
     fn walk(p: &Path, cap: u64) -> u64 {
         let Ok(meta) = std::fs::symlink_metadata(p) else {
@@ -75,7 +122,17 @@ pub(super) fn size_of_tree(p: &Path, cap: u64) -> u64 {
 /// Copies `from` to `to`, which doesn't exist: into a temporary name beside it first, so
 /// a copy cut short (the game closed mid-way) never passes for a finished one.
 pub(super) fn copy_fresh(from: &Path, to: &Path) -> std::io::Result<usize> {
-    let (tmp, n) = stage_copy(from, to)?;
+    copy_fresh_inner(from, to, None)
+}
+
+/// As [`copy_fresh`], aborting cleanly and removing the staged copy if the copied bytes
+/// exceed `max_bytes`.
+pub(super) fn copy_fresh_bounded(from: &Path, to: &Path, max_bytes: u64) -> std::io::Result<usize> {
+    copy_fresh_inner(from, to, Some(max_bytes))
+}
+
+fn copy_fresh_inner(from: &Path, to: &Path, max_bytes: Option<u64>) -> std::io::Result<usize> {
+    let (tmp, n) = stage_copy(from, to, max_bytes)?;
     if let Err(e) = std::fs::rename(&tmp, to) {
         drop_staged(&tmp);
         return Err(e);
@@ -85,12 +142,13 @@ pub(super) fn copy_fresh(from: &Path, to: &Path) -> std::io::Result<usize> {
 
 /// All of `from` copied to `<to>.peerparty-copy`, for a rename onto `to` once it's
 /// whole: (that path, the files copied).
-fn stage_copy(from: &Path, to: &Path) -> std::io::Result<(PathBuf, usize)> {
+fn stage_copy(from: &Path, to: &Path, max_bytes: Option<u64>) -> std::io::Result<(PathBuf, usize)> {
     let mut tmp = to.as_os_str().to_owned();
     tmp.push(".peerparty-copy");
     let tmp = PathBuf::from(tmp);
     remove_staged(&tmp)?;
-    match copy_newer(from, &tmp) {
+    let mut remaining = max_bytes;
+    match copy_newer_inner(from, &tmp, remaining.as_mut(), None, true) {
         Ok(n) => Ok((tmp, n)),
         Err(e) => {
             drop_staged(&tmp);
@@ -165,10 +223,29 @@ pub(super) fn remove_any(p: &Path) -> std::io::Result<()> {
 /// aside first (`backup_name`, the older backups shifted along and the oldest dropped);
 /// if it can't be, nothing is copied and `to` stays as it was. Returns the files copied
 /// and the backup made, if there was anything to back up.
+#[cfg(test)]
 pub(super) fn replace(from: &Path, to: &Path) -> std::io::Result<(usize, Option<PathBuf>)> {
+    replace_inner(from, to, None)
+}
+
+/// As `replace`, aborting cleanly and dropping the staged copy before touching `to` or
+/// its backups if the copied bytes exceed `max_bytes`.
+pub(super) fn replace_bounded(
+    from: &Path,
+    to: &Path,
+    max_bytes: u64,
+) -> std::io::Result<(usize, Option<PathBuf>)> {
+    replace_inner(from, to, Some(max_bytes))
+}
+
+fn replace_inner(
+    from: &Path,
+    to: &Path,
+    max_bytes: Option<u64>,
+) -> std::io::Result<(usize, Option<PathBuf>)> {
     // The copy is made whole first: one that fails (a full disk, a locked file) leaves
     // the save and its backups as they were, none shifted along or dropped.
-    let (tmp, n) = stage_copy(from, to)?;
+    let (tmp, n) = stage_copy(from, to, max_bytes)?;
     let mut backup = None;
     if std::fs::symlink_metadata(to).is_ok() {
         let rotate = || -> std::io::Result<PathBuf> {
