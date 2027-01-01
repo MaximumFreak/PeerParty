@@ -49,7 +49,11 @@ pub const INVITE_ACK_EVENT: &str = "Local\\peerparty.invite.ack";
 pub fn read_line_capped<R: BufRead>(r: &mut R, buf: &mut Vec<u8>, max: usize) -> bool {
     use std::io::Read;
     buf.clear();
-    match r.by_ref().take(max as u64 + 1).read_until(b'\n', buf) {
+    match r
+        .by_ref()
+        .take((max as u64).saturating_add(1))
+        .read_until(b'\n', buf)
+    {
         Ok(0) | Err(_) => false,
         Ok(_) if buf.last() == Some(&b'\n') => {
             buf.pop();

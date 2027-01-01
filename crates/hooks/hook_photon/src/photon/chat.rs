@@ -123,6 +123,9 @@ struct User {
     message: Option<Value>,
 }
 
+/// A PeerParty player's id (`PeerId`'s bytes).
+pub type Player = [u8; 16];
+
 /// Events for connections, in order.
 pub type Events = Vec<(u64, EventMsg)>;
 
@@ -138,7 +141,7 @@ pub struct Chat {
     /// (app id, user id) -> the PeerParty player who first signed in as it: a user id
     /// names one player (another can't sign in as them and read their private
     /// messages or speak for them).
-    owners: HashMap<(String, String), super::server::Player>,
+    owners: HashMap<(String, String), Player>,
 }
 
 fn event(code: u8, params: Params) -> EventMsg {
@@ -148,13 +151,7 @@ fn event(code: u8, params: Params) -> EventMsg {
 impl Chat {
     /// A chat client signed in on connection `conn`, as PeerParty player `player` when
     /// known. False when that user id is another player's.
-    pub fn signed_in(
-        &mut self,
-        conn: u64,
-        app: &str,
-        user: &str,
-        player: Option<super::server::Player>,
-    ) -> bool {
+    pub fn signed_in(&mut self, conn: u64, app: &str, user: &str, player: Option<Player>) -> bool {
         if let Some(p) = player {
             let key = (app.to_string(), user.to_string());
             match self.owners.get(&key) {
@@ -258,6 +255,38 @@ impl Chat {
             .collect()
     }
 
+    fn remove_and_notify(
+        ch: &mut Channel,
+        conn: u64,
+        users: &BTreeMap<u64, User>,
+        app: &str,
+        user_id: &str,
+        name: &str,
+        out: &mut Events,
+    ) {
+        if ch.subscribers.remove(&conn) && ch.publish_subscribers {
+            let still_in = ch.subscribers.iter().any(|s| {
+                users
+                    .get(s)
+                    .is_some_and(|x| x.app == app && x.id == user_id)
+            });
+            if !still_in {
+                for s in &ch.subscribers {
+                    out.push((
+                        *s,
+                        event(
+                            ev::USER_UNSUBSCRIBED,
+                            vec![
+                                (key::CHANNEL, Value::Str(name.to_string())),
+                                (key::USER_ID, Value::Str(user_id.to_string())),
+                            ],
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
     /// The connection went away: it leaves its channels and its friends see it offline.
     pub fn gone(&mut self, conn: u64) -> Events {
         let Some(u) = self.users.remove(&conn) else {
@@ -266,27 +295,7 @@ impl Chat {
         let mut out = Vec::new();
         if let Some(app_channels) = self.channels.get_mut(&u.app) {
             for (name, ch) in app_channels.iter_mut() {
-                if ch.subscribers.remove(&conn) && ch.publish_subscribers {
-                    let still_in = ch.subscribers.iter().any(|s| {
-                        self.users
-                            .get(s)
-                            .is_some_and(|x| x.app == u.app && x.id == u.id)
-                    });
-                    if !still_in {
-                        for s in &ch.subscribers {
-                            out.push((
-                                *s,
-                                event(
-                                    ev::USER_UNSUBSCRIBED,
-                                    vec![
-                                        (key::CHANNEL, Value::Str(name.clone())),
-                                        (key::USER_ID, Value::Str(u.id.clone())),
-                                    ],
-                                ),
-                            ));
-                        }
-                    }
-                }
+                Self::remove_and_notify(ch, conn, &self.users, &u.app, &u.id, name, &mut out);
             }
         }
         self.prune_empty_channels();

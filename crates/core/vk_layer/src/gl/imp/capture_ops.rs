@@ -10,7 +10,7 @@ unsafe fn ensure_client_and_context(
     prefer_egl: bool,
 ) -> Option<(
     &mut DmabufClient,
-    &mut Option<GlxVkAllocator>,
+    &mut Option<Arc<Mutex<GlxVkAllocator>>>,
     &mut bool,
     &mut HashMap<usize, GlContextEntry>,
 )> {
@@ -57,17 +57,39 @@ unsafe fn ensure_client_and_context(
     Some((client, vk_alloc, vk_alloc_attempted, contexts))
 }
 
+/// Applies a single `SurfaceReject` message to a context entry's capture state.
+/// Returns `true` when the entry's active capture matched `reject_generation` and
+/// should be torn down (immediately on `current_ctx`, or deferred on sibling contexts).
+fn apply_surface_reject(
+    cap_dims: (u32, u32),
+    force_linear_req: bool,
+    force_linear: &mut bool,
+    failed_dims: &mut Option<(u32, u32)>,
+    pending_linear_rebuild: &mut bool,
+) -> bool {
+    if force_linear_req {
+        *force_linear = true;
+        *failed_dims = None;
+        *pending_linear_rebuild = true;
+    } else {
+        *failed_dims = Some(cap_dims);
+        *pending_linear_rebuild = true;
+    }
+    true
+}
+
 /// Drains non-blocking host replies (`Release`, `SurfaceReject`, `PaceRing`) and
 /// dispatches them across every tracked GL context so replies for sibling contexts are
 /// never dropped. Only tears down `current_ctx`'s capture inline (since only its GL
 /// context is current on this thread); rejected sibling contexts are marked
-/// `pending_linear_rebuild` to tear down and rebuild safely on their own next frame.
+/// `pending_linear_rebuild` to tear down (and rebuild only when `force_linear` is set)
+/// safely on their own next frame.
 /// Returns `false` if the host socket failed.
 unsafe fn drain_host_messages(
     client: &mut DmabufClient,
     contexts: &mut HashMap<usize, GlContextEntry>,
     current_ctx: usize,
-    vk_alloc: Option<&GlxVkAllocator>,
+    vk_alloc: Option<&Mutex<GlxVkAllocator>>,
 ) -> bool {
     let mut releases = Vec::new();
     let mut rejects = Vec::new();
@@ -89,20 +111,23 @@ unsafe fn drain_host_messages(
     }
     let mut rejected_current = false;
     for rej in rejects {
-        if rej.force_linear {
-            for (&key, ctx_entry) in contexts.iter_mut() {
-                if ctx_entry
-                    .capture
-                    .as_ref()
-                    .is_some_and(|c| c.generation == rej.generation)
-                {
-                    ctx_entry.force_linear = true;
-                    ctx_entry.failed_dims = None;
-                    ctx_entry.pending_linear_rebuild = true;
-                    if key == current_ctx {
-                        rejected_current = true;
-                    }
-                }
+        for (&key, ctx_entry) in contexts.iter_mut() {
+            let matched_dims = ctx_entry
+                .capture
+                .as_ref()
+                .filter(|c| c.generation == rej.generation)
+                .map(|c| (c.width, c.height));
+            if let Some(cap_dims) = matched_dims
+                && apply_surface_reject(
+                    cap_dims,
+                    rej.force_linear,
+                    &mut ctx_entry.force_linear,
+                    &mut ctx_entry.failed_dims,
+                    &mut ctx_entry.pending_linear_rebuild,
+                )
+                && key == current_ctx
+            {
+                rejected_current = true;
             }
         }
     }
@@ -110,8 +135,9 @@ unsafe fn drain_host_messages(
         entry.pending_linear_rebuild = false;
         let gl = entry.gl;
         if let Some(mut old) = entry.capture.take() {
+            let alloc_guard = vk_alloc.map(Mutex::lock);
             // SAFETY: `current_ctx` is current on the calling thread.
-            unsafe { old.destroy(&gl, vk_alloc) };
+            unsafe { old.destroy(&gl, alloc_guard.as_deref()) };
         }
     }
     true
@@ -123,7 +149,7 @@ unsafe fn drain_host_messages(
 unsafe fn ensure_surface_capture<'a>(
     entry: &'a mut GlContextEntry,
     client: &mut DmabufClient,
-    vk_alloc: &mut Option<GlxVkAllocator>,
+    vk_alloc: &mut Option<Arc<Mutex<GlxVkAllocator>>>,
     vk_alloc_attempted: &mut bool,
     size: (u32, u32),
     egl_ctx_info: Option<(*mut c_void, *mut c_void)>,
@@ -131,17 +157,22 @@ unsafe fn ensure_surface_capture<'a>(
     let (width, height) = size;
     let gl = entry.gl;
     let upgrade_tiled = entry.capture.as_ref().is_some_and(|c| {
-        !c.is_egl
-            && should_upgrade_on_host_caps(
-                c.negotiated_with_caps,
-                vk_alloc
-                    .as_ref()
-                    .is_some_and(GlxVkAllocator::supports_drm_modifiers),
-                entry.force_linear,
-                vk_alloc.as_ref().and_then(GlxVkAllocator::local_modifiers),
-                client.host_caps(),
-                37,
-            )
+        if c.is_egl {
+            return false;
+        }
+        let alloc_guard = vk_alloc.as_deref().map(Mutex::lock);
+        should_upgrade_on_host_caps(
+            c.negotiated_with_caps,
+            alloc_guard
+                .as_deref()
+                .is_some_and(GlxVkAllocator::supports_drm_modifiers),
+            entry.force_linear,
+            alloc_guard
+                .as_deref()
+                .and_then(GlxVkAllocator::local_modifiers),
+            client.host_caps(),
+            37,
+        )
     });
     let need_rebuild = entry.pending_linear_rebuild
         || upgrade_tiled
@@ -152,6 +183,11 @@ unsafe fn ensure_surface_capture<'a>(
     if need_rebuild {
         entry.pending_linear_rebuild = false;
         if entry.failed_dims == Some(size) {
+            if let Some(mut old) = entry.capture.take() {
+                let alloc_guard = vk_alloc.as_deref().map(Mutex::lock);
+                // SAFETY: Caller guarantees the owning GL context is current.
+                unsafe { old.destroy(&gl, alloc_guard.as_deref()) };
+            }
             reset_swap_skip(entry, size);
             return Err(GlCaptureResult {
                 pace_ring: client.pace_ring(),
@@ -159,8 +195,9 @@ unsafe fn ensure_surface_capture<'a>(
             });
         }
         if let Some(mut old) = entry.capture.take() {
+            let alloc_guard = vk_alloc.as_deref().map(Mutex::lock);
             // SAFETY: Caller guarantees the owning GL context is current.
-            unsafe { old.destroy(&gl, vk_alloc.as_ref()) };
+            unsafe { old.destroy(&gl, alloc_guard.as_deref()) };
         }
         let created = if let (Some((egl_dpy, egl_ctx)), Some(egl)) = (egl_ctx_info, egl_funcs())
             && !entry.force_linear
@@ -335,7 +372,7 @@ unsafe fn export_slot_sync(
     gl: GlFuncs,
     cap: &mut GlSurfaceCapture,
     slot_idx: usize,
-    vk_alloc: Option<&GlxVkAllocator>,
+    vk_alloc: Option<&Mutex<GlxVkAllocator>>,
 ) -> (RawFd, GlSlotSync) {
     let Some(slot) = cap.slots.get_mut(slot_idx) else {
         return (-1, GlSlotSync::Ready);
@@ -376,8 +413,10 @@ unsafe fn export_slot_sync(
             signal_sem(relay.gl_sem, 0, ptr::null(), 1, &slot_tex, &dst_layout);
             (gl.flush)();
         }
+        let alloc_guard = alloc.lock();
         // SAFETY: Relaying the signaled semaphore through the headless Vulkan device.
-        let outcome = unsafe { alloc.relay_sync_fd(relay.vk_gl_to_vk_sem, relay.vk_export_sem) };
+        let outcome =
+            unsafe { alloc_guard.relay_sync_fd(relay.vk_gl_to_vk_sem, relay.vk_export_sem) };
         if outcome == SyncRelayOutcome::Fallback {
             *sync_relay = None;
             if let Some(del_sems) = gl.delete_semaphores_ext {
@@ -385,7 +424,7 @@ unsafe fn export_slot_sync(
                 unsafe { del_sems(1, &relay.gl_sem) };
             }
             // SAFETY: Retiring the headless Vulkan relay semaphores on fallback.
-            unsafe { alloc.free_sync_relay(relay.vk_gl_to_vk_sem, relay.vk_export_sem) };
+            unsafe { alloc_guard.free_sync_relay(relay.vk_gl_to_vk_sem, relay.vk_export_sem) };
         }
         outcome
     } else {
@@ -511,7 +550,7 @@ pub(in crate::gl::imp) unsafe fn capture_current_frame(
     };
 
     // SAFETY: `ctx_key` is current on the calling thread.
-    if !unsafe { drain_host_messages(client, contexts, ctx_key, vk_alloc.as_ref()) } {
+    if !unsafe { drain_host_messages(client, contexts, ctx_key, vk_alloc.as_deref()) } {
         if let Some(entry) = contexts.get_mut(&ctx_key) {
             reset_swap_skip(entry, size);
         }
@@ -521,13 +560,15 @@ pub(in crate::gl::imp) unsafe fn capture_current_frame(
     let Some(entry) = contexts.get_mut(&ctx_key) else {
         return GlCaptureResult::default();
     };
-    on_drawable_change(
+    if on_drawable_change(
         &mut entry.last_drawable,
         drawable_key,
         &mut entry.last_real_swap_size,
         &mut entry.skipped_since_real,
         entry.capture.as_mut().map(|c| &mut c.default_fb_props),
-    );
+    ) {
+        entry.failed_dims = None;
+    }
     let gl = entry.gl;
 
     // SAFETY: Active GL context.
@@ -571,10 +612,50 @@ pub(in crate::gl::imp) unsafe fn capture_current_frame(
     // SAFETY: Active GL context with valid `slot_fbo` and `rect`.
     unsafe { blit_backbuffer_to_slot(gl, cap, slot_fbo, rect) };
     // SAFETY: Active GL context with valid `slot_idx`.
-    let (sync_fd, slot_sync) = unsafe { export_slot_sync(gl, cap, slot_idx, vk_alloc.as_ref()) };
+    let (sync_fd, slot_sync) = unsafe { export_slot_sync(gl, cap, slot_idx, vk_alloc.as_deref()) };
     if let Some(slot) = cap.slots.get_mut(slot_idx) {
         slot.sync = slot_sync;
     }
 
     publish_frame_and_decide_swap_skip(client, entry, slot_idx, sync_fd, size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_surface_reject_handles_force_linear_and_permanent_reject() {
+        let mut force_linear = false;
+        let mut failed_dims = Some((640, 480));
+        let mut pending = false;
+
+        // `force_linear: true` clears `failed_dims`, sets `force_linear`, and triggers rebuild.
+        assert!(apply_surface_reject(
+            (1280, 720),
+            true,
+            &mut force_linear,
+            &mut failed_dims,
+            &mut pending,
+        ));
+        assert!(force_linear);
+        assert_eq!(failed_dims, None);
+        assert!(pending);
+
+        // `force_linear: false` records `failed_dims` for the rejected capture and schedules
+        // teardown without forcing linear mode.
+        let mut force_linear_2 = false;
+        let mut failed_dims_2 = None;
+        let mut pending_2 = false;
+        assert!(apply_surface_reject(
+            (1920, 1080),
+            false,
+            &mut force_linear_2,
+            &mut failed_dims_2,
+            &mut pending_2,
+        ));
+        assert!(!force_linear_2);
+        assert_eq!(failed_dims_2, Some((1920, 1080)));
+        assert!(pending_2);
+    }
 }

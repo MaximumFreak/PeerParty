@@ -15,6 +15,12 @@ fn bencode_round_trips_and_rejects_junk() {
         &b""[..],
         b"d",
         b"i12",
+        b"i+1e",
+        b"i-0e",
+        b"i01e",
+        b"i00e",
+        b"i-01e",
+        b"ie",
         b"5:abc",
         b"d1:ai1ee1",
         b"di1ei2ee",
@@ -53,15 +59,20 @@ fn compact_addresses() {
 fn one_nodes_word_isnt_taken_as_fact() {
     let nodes: [SocketAddr; 3] = [
         "203.0.113.1:6881".parse().unwrap(),
-        "203.0.113.2:6881".parse().unwrap(),
-        "203.0.113.3:6881".parse().unwrap(),
+        "203.0.114.1:6881".parse().unwrap(),
+        "203.0.115.1:6881".parse().unwrap(),
     ];
+    let same_slash24: SocketAddr = "203.0.113.2:6881".parse().unwrap();
     let me: SocketAddr = "198.51.100.7:5000".parse().unwrap();
     let friend: SocketAddr = "198.51.100.77:5555".parse().unwrap();
     let mut d = Dht::new(nodes.to_vec(), Vec::new());
     d.told_address(nodes[0].ip(), friend);
     d.told_address(nodes[0].ip(), friend);
-    assert_eq!(d.external, None, "one node, however often it says so");
+    d.told_address(same_slash24.ip(), friend);
+    assert_eq!(
+        d.external, None,
+        "one node or same /24, however often it says so"
+    );
     d.told_address(nodes[1].ip(), me);
     d.told_address(nodes[2].ip(), "192.168.1.1:80".parse().unwrap());
     assert_eq!(d.external, None);
@@ -454,9 +465,9 @@ fn reply_skip_sort_preserves_order_and_resorts_on_dist_change() {
         evicted: 0,
         seeded: false,
     });
-    d.lookups[0].add(a1, Some(id1));
-    d.lookups[0].add(a2, Some(id2));
-    d.lookups[0].add(a3, Some(id3));
+    d.lookups[0].add(a1, Some(id1), true);
+    d.lookups[0].add(a2, Some(id2), true);
+    d.lookups[0].add(a3, Some(id3), true);
     assert_eq!(
         d.lookups[0]
             .cands
@@ -567,4 +578,264 @@ fn lookup_seeds_closest_cached_nodes_in_sorted_order() {
     d.lookup(target, None, Instant::now());
     let actual_addrs: Vec<SocketAddr> = d.lookups[0].cands.iter().map(|c| c.addr).collect();
     assert_eq!(actual_addrs, expected_addrs);
+}
+
+#[test]
+fn forged_id_is_rejected_evicted_and_values_ignored() {
+    let target = [0xAA; 20];
+    let advertised_id = [0x44; 20];
+    let forged_id = [0x55; 20]; // Mismatches advertised_id even without being close.
+    let crawler = SocketAddr::from(([203, 0, 113, 10], 6881));
+    let fake_peer = SocketAddrV4::new([198, 51, 100, 55].into(), 4444);
+    let injected_node = SocketAddrV4::new([203, 0, 113, 99].into(), 6881);
+    let mut compact_node = [0u8; 26];
+    compact_node[..20].copy_from_slice(&[0x33; 20]);
+    compact_node[20..26].copy_from_slice(&to_compact(injected_node));
+
+    let mut d = Dht::new(Vec::new(), vec![(advertised_id, crawler)]);
+    let now = Instant::now();
+    d.lookup(target, Some(5000), now);
+    d.tick(now);
+    let out = d.drain_out();
+    assert_eq!(out.len(), 1);
+    let (to, q) = &out[0];
+    assert_eq!(*to, crawler);
+
+    let Some(reply) = reply_with_r(
+        q,
+        vec![
+            ("id", bytes(&forged_id)),
+            ("token", bytes(b"tok")),
+            ("nodes", bytes(&compact_node)),
+            ("values", B::List(vec![bytes(&to_compact(fake_peer))])),
+        ],
+    ) else {
+        panic!("failed to encode forged reply");
+    };
+    assert!(d.handle(*to, &reply));
+    assert!(d.good_nodes().is_empty(), "forged node must be evicted");
+    assert!(d.drain_found().is_empty(), "forged values must be ignored");
+    assert_eq!(d.lookups[0].evicted, 1);
+    assert_eq!(d.lookups[0].cands.len(), 1, "forged nodes must be ignored");
+    assert_eq!(d.lookups[0].cands[0].ask, Ask::Failed);
+
+    let done = d.tick(now);
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].replied, 0);
+    assert_eq!(done[0].announced, 0);
+    assert_eq!(done[0].evicted, 1);
+    assert!(d.drain_out().is_empty(), "must not announce to forged node");
+}
+
+#[test]
+fn impossibly_close_id_is_rejected_on_public_dht() {
+    let target = [0xAB; 20];
+    let mut close_id = [0x99; 20];
+    close_id[..4].copy_from_slice(&target[..4]); // dist[..4] == [0, 0, 0, 0]
+    let seed = SocketAddr::from(([203, 0, 113, 20], 6881));
+    let advertised_close = SocketAddr::from(([203, 0, 113, 21], 6881));
+    let fake_peer = SocketAddrV4::new([198, 51, 100, 66].into(), 5555);
+    let injected_node = SocketAddrV4::new([203, 0, 113, 22].into(), 6881);
+    let mut compact_node = [0u8; 26];
+    compact_node[..20].copy_from_slice(&[0x77; 20]);
+    compact_node[20..26].copy_from_slice(&to_compact(injected_node));
+
+    let mut d = Dht::new(vec![seed], Vec::new());
+    let now = Instant::now();
+    d.lookup(target, Some(5000), now);
+    // Lookup::add skips impossibly-close advertised IDs on public DHT.
+    d.lookups[0].add(advertised_close, Some(close_id), false);
+    assert_eq!(d.lookups[0].cands.len(), 1);
+    assert_eq!(d.lookups[0].cands[0].addr, seed);
+    // Private/local test mode still accepts them.
+    d.lookups[0].add(advertised_close, Some(close_id), true);
+    assert_eq!(d.lookups[0].cands.len(), 2);
+    d.lookups[0].cands.retain(|c| c.addr == seed);
+
+    d.tick(now);
+    let out = d.drain_out();
+    assert_eq!(out.len(), 1);
+    let (to, q) = &out[0];
+    let Some(reply) = reply_with_r(
+        q,
+        vec![
+            ("id", bytes(&close_id)),
+            ("token", bytes(b"tok")),
+            ("nodes", bytes(&compact_node)),
+            ("values", B::List(vec![bytes(&to_compact(fake_peer))])),
+        ],
+    ) else {
+        panic!("failed to encode impossibly-close reply");
+    };
+    assert!(d.handle(*to, &reply));
+    assert!(d.good_nodes().is_empty());
+    assert!(d.drain_found().is_empty());
+    assert_eq!(d.lookups[0].cands.len(), 1);
+    assert_eq!(d.lookups[0].cands[0].ask, Ask::Failed);
+
+    let done = d.tick(now);
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].announced, 0);
+    assert!(d.drain_out().is_empty());
+}
+
+#[test]
+fn sybil_ids_and_same_slash24_are_deduplicated_on_public_dht() {
+    let target = [0u8; 20];
+    let now = Instant::now();
+    let mut d = Dht::new(Vec::new(), Vec::new());
+    let id = d.lookup(target, Some(5000), now);
+
+    // Duplicate ID across different /24s (closest wins).
+    let dup_id = [0x01; 20];
+    let dup_id_a = SocketAddr::from(([203, 0, 10, 1], 6881));
+    let dup_id_b = SocketAddr::from(([203, 0, 11, 1], 6881));
+    // Three distinct IDs sharing the same /24 prefix (closest wins).
+    let pfx_a = SocketAddr::from(([203, 0, 20, 1], 6881));
+    let pfx_b = SocketAddr::from(([203, 0, 20, 2], 6881));
+    let pfx_c = SocketAddr::from(([203, 0, 20, 3], 6881));
+    d.lookups[0].add(dup_id_a, Some(dup_id), false);
+    d.lookups[0].add(dup_id_b, Some(dup_id), false);
+    d.lookups[0].add(pfx_a, Some([0x02; 20]), false);
+    d.lookups[0].add(pfx_b, Some([0x03; 20]), false);
+    d.lookups[0].add(pfx_c, Some([0x04; 20]), false);
+
+    // 18 unique-ID, unique-/24 nodes so announcing must cap at ANNOUNCE_K (16).
+    for i in 0u8..18 {
+        let addr = SocketAddr::from(([203, 0, 30 + i, 1], 6881));
+        d.lookups[0].add(addr, Some([0x10 + i; 20]), false);
+    }
+
+    // Mark all candidates as already replied with tokens to test dedup & ANNOUNCE_K cap.
+    for c in &mut d.lookups[0].cands {
+        c.ask = Ask::Replied;
+        c.replied_id = c.expected_id;
+        c.token = Some(b"tok".to_vec());
+    }
+
+    let done = d.tick(now);
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].id, id);
+    assert_eq!(done[0].announced, ANNOUNCE_K);
+    let announced_addrs: Vec<SocketAddr> = d.drain_out().into_iter().map(|(to, _)| to).collect();
+    assert_eq!(announced_addrs.len(), ANNOUNCE_K);
+    assert!(announced_addrs.contains(&dup_id_a));
+    assert!(!announced_addrs.contains(&dup_id_b));
+    assert!(announced_addrs.contains(&pfx_a));
+    assert!(!announced_addrs.contains(&pfx_b));
+    assert!(!announced_addrs.contains(&pfx_c));
+
+    // Loopback / local test mode (allow_private = true) keeps same-/24 nodes.
+    let mut local = Dht::new(Vec::new(), Vec::new());
+    local.allow_private = true;
+    local.lookup(target, Some(5000), now);
+    let l1 = SocketAddr::from(([127, 0, 0, 1], 16881));
+    let l2 = SocketAddr::from(([127, 0, 0, 1], 16882));
+    local.lookups[0].add(l1, Some([0x05; 20]), true);
+    local.lookups[0].add(l2, Some([0x06; 20]), true);
+    for c in &mut local.lookups[0].cands {
+        c.ask = Ask::Replied;
+        c.replied_id = c.expected_id;
+        c.token = Some(b"tok".to_vec());
+    }
+    let local_done = local.tick(now);
+    assert_eq!(local_done.len(), 1);
+    assert_eq!(local_done[0].announced, 2);
+}
+
+#[test]
+fn lookup_add_skips_impossibly_close_id_on_public_dht() {
+    let target = [0xCD; 20];
+    let mut close_id = [0x11; 20];
+    close_id[..4].copy_from_slice(&target[..4]); // dist[..4] == [0, 0, 0, 0]
+    let mut ok_id = close_id;
+    ok_id[3] ^= 1; // 31 leading zero bits, allowed.
+    let close_addr = SocketAddr::from(([203, 0, 113, 40], 6881));
+    let ok_addr = SocketAddr::from(([203, 0, 113, 41], 6881));
+
+    let mut d = Dht::new(Vec::new(), Vec::new());
+    d.lookup(target, None, Instant::now());
+
+    d.lookups[0].add(close_addr, Some(close_id), false);
+    assert!(d.lookups[0].cands.is_empty());
+
+    d.lookups[0].add(ok_addr, Some(ok_id), false);
+    assert_eq!(d.lookups[0].cands.len(), 1);
+    assert_eq!(d.lookups[0].cands[0].addr, ok_addr);
+
+    d.lookups[0].add(close_addr, Some(close_id), true);
+    assert_eq!(d.lookups[0].cands.len(), 2);
+    assert_eq!(d.lookups[0].cands[0].addr, close_addr);
+}
+
+#[test]
+fn missing_or_malformed_id_is_rejected_on_public_dht() {
+    let target = [0xEE; 20];
+    let advertised_id = [0x44; 20];
+    let cached_node = SocketAddr::from(([203, 0, 113, 50], 6881));
+    let seed_node = SocketAddr::from(([203, 0, 114, 51], 6881));
+    let fake_peer = SocketAddrV4::new([198, 51, 100, 77].into(), 4567);
+    let injected_node = SocketAddrV4::new([203, 0, 115, 52].into(), 6881);
+    let mut compact_node = [0u8; 26];
+    compact_node[..20].copy_from_slice(&[0x33; 20]);
+    compact_node[20..26].copy_from_slice(&to_compact(injected_node));
+
+    let mut d = Dht::new(vec![seed_node], vec![(advertised_id, cached_node)]);
+    let now = Instant::now();
+    d.lookup(target, Some(5000), now);
+    d.tick(now);
+    let out = d.drain_out();
+    assert_eq!(out.len(), 2);
+
+    // Cached node replies without `id`, attempting to bypass expected_id check.
+    let (to_cached, q_cached) = out.iter().find(|(a, _)| *a == cached_node).unwrap();
+    let Some(reply_missing) = reply_with_r(
+        q_cached,
+        vec![
+            ("token", bytes(b"tok")),
+            ("nodes", bytes(&compact_node)),
+            ("values", B::List(vec![bytes(&to_compact(fake_peer))])),
+        ],
+    ) else {
+        panic!("failed to encode reply without id");
+    };
+    assert!(d.handle(*to_cached, &reply_missing));
+    assert!(
+        d.good_nodes().is_empty(),
+        "node omitting id must be evicted"
+    );
+    assert!(
+        d.drain_found().is_empty(),
+        "values from reply without id must be ignored"
+    );
+    assert_eq!(d.lookups[0].evicted, 1);
+
+    // Seed node replies with a wrong-length (19-byte) `id`.
+    let (to_seed, q_seed) = out.iter().find(|(a, _)| *a == seed_node).unwrap();
+    let Some(reply_short) = reply_with_r(
+        q_seed,
+        vec![
+            ("id", bytes(&[0x11; 19])),
+            ("token", bytes(b"tok")),
+            ("nodes", bytes(&compact_node)),
+            ("values", B::List(vec![bytes(&to_compact(fake_peer))])),
+        ],
+    ) else {
+        panic!("failed to encode reply with short id");
+    };
+    assert!(d.handle(*to_seed, &reply_short));
+    assert!(d.drain_found().is_empty());
+    assert_eq!(
+        d.lookups[0].cands.len(),
+        2,
+        "injected nodes must be ignored"
+    );
+    assert!(d.lookups[0].cands.iter().all(|c| c.ask == Ask::Failed));
+
+    let done = d.tick(now);
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].replied, 0);
+    assert_eq!(done[0].announced, 0);
+    assert_eq!(done[0].evicted, 1);
+    assert!(d.drain_out().is_empty());
 }

@@ -1,8 +1,6 @@
 //! Text encodings the stand-ins' services speak: base64 (RFC 4648), GUID-shaped ids and
 //! random text from an alphabet.
 
-use crate::util::crypto::random_bytes;
-
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -138,8 +136,21 @@ pub fn guid(id: &[u8; 16]) -> String {
 
 /// A random GUID-shaped id.
 pub fn uuid() -> String {
-    let bytes = random_bytes(16);
-    guid(&std::array::from_fn(|i| bytes.get(i).copied().unwrap_or(0)))
+    let mut bytes = [0u8; 16];
+    peerparty_core::crypto::random(&mut bytes);
+    guid(&bytes)
+}
+
+/// Derives a deterministic v4-formatted UUID string from a [`peerparty_core::PeerId`].
+pub fn uuid_from_peer(peer: peerparty_core::PeerId) -> String {
+    let mut b = peer.0;
+    if let Some(slot) = b.get_mut(6) {
+        *slot = (*slot & 0x0F) | 0x40;
+    }
+    if let Some(slot) = b.get_mut(8) {
+        *slot = (*slot & 0x3F) | 0x80;
+    }
+    guid(&b)
 }
 
 /// Parses a 32-hex-digit id (with optional `-` separators and surrounding whitespace)
@@ -181,7 +192,9 @@ pub fn random_text(len: usize, alphabet: &[u8]) -> String {
         return out;
     }
     while out.len() < len {
-        for b in random_bytes(16) {
+        let mut bytes = [0u8; 16];
+        peerparty_core::crypto::random(&mut bytes);
+        for b in bytes {
             if out.len() < len
                 && let Some(&ch) = alphabet.get(b as usize % alphabet.len())
             {

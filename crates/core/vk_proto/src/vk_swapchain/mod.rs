@@ -155,7 +155,7 @@ pub struct VirtualSwapchainGeometry {
     pub height: u32,
     /// Requested `imageArrayLayers` (must be `1`).
     pub array_layers: u32,
-    /// Requested `minImageCount` (must be `<= SLOTS`).
+    /// Requested `minImageCount` (must be in `1..=SLOTS`).
     pub min_image_count: u32,
     /// Requested `imageUsage` flags (must be non-zero).
     pub image_usage: VkFlags,
@@ -178,6 +178,7 @@ pub fn is_virtual_swapchain_geometry_eligible(geom: VirtualSwapchainGeometry) ->
         return false;
     }
     if geom.array_layers != 1
+        || geom.min_image_count == 0
         || geom.min_image_count > SLOTS as u32
         || geom.image_usage == 0
         || (geom.flags & !ALLOWED_VIRTUAL_SWAPCHAIN_FLAGS) != 0

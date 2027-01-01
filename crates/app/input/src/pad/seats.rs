@@ -202,6 +202,12 @@ impl Pads {
         if a < self.pins.len() && b < self.pins.len() {
             self.pins.swap(a, b);
         }
+        if self.explicit_pads.len() < n && self.explicit_pads.iter().any(|&e| e) {
+            self.explicit_pads.resize(n, false);
+        }
+        if a < self.explicit_pads.len() && b < self.explicit_pads.len() {
+            self.explicit_pads.swap(a, b);
+        }
     }
 
     /// Seat `k` lets its controller go: the next controller used takes it (that one

@@ -66,7 +66,7 @@ pub fn platform_of(grant: &str) -> Platform {
     for (dst, &b) in lower.iter_mut().zip(bytes) {
         *dst = b.to_ascii_lowercase();
     }
-    let (name, portal_id) = match &lower[..bytes.len()] {
+    let (name, portal_id) = match lower.get(..bytes.len()).unwrap_or_default() {
         b"steam" => ("Steam", Some(5)),
         b"xboxlive" | b"xbox" => ("XboxLive", Some(10)),
         b"psn" => ("PSN", Some(9)),

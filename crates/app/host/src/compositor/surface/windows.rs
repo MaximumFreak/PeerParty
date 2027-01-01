@@ -19,6 +19,24 @@ pub struct CachedPane {
     hud: Option<Arc<PaneToast>>,
 }
 
+/// Replaces `slot` with `next` when the `Arc<PaneToast>` pointer identity differs.
+/// Returns `true` when `slot` was updated.
+pub(in crate::compositor) fn replace_pane_bitmap(
+    slot: &mut Option<Arc<PaneToast>>,
+    next: Option<Arc<PaneToast>>,
+) -> bool {
+    let same = match (&*slot, &next) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    if same {
+        return false;
+    }
+    *slot = next;
+    true
+}
+
 impl CachedPane {
     pub fn set_frame(&mut self, ring: Option<Arc<RingBlock>>, handle: Option<FrameHandle>) {
         self.ring = ring;
@@ -50,29 +68,11 @@ impl CachedPane {
     }
 
     pub fn set_toast(&mut self, toast: Option<Arc<PaneToast>>) -> bool {
-        let same = match (&self.toast, &toast) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        if same {
-            return false;
-        }
-        self.toast = toast;
-        true
+        replace_pane_bitmap(&mut self.toast, toast)
     }
 
     pub fn set_hud(&mut self, hud: Option<Arc<PaneToast>>) -> bool {
-        let same = match (&self.hud, &hud) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        if same {
-            return false;
-        }
-        self.hud = hud;
-        true
+        replace_pane_bitmap(&mut self.hud, hud)
     }
 }
 

@@ -41,8 +41,10 @@
 //! the overlay is drawn inside its frames only, worked with controllers (evdev), and the
 //! keyboard hooks, the window over the game and Game Bar are stand-ins (platform/unix.rs).
 
-#![deny(clippy::undocumented_unsafe_blocks)]
-#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
+)]
 
 pub mod session_handoff;
 pub use session_handoff::SessionHandoff;

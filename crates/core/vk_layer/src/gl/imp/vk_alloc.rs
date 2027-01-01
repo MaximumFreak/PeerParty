@@ -206,12 +206,20 @@ impl GlxVkAllocator {
         {
             return None;
         }
+        let cleanup_img = |memory: vk::VkDeviceMemory| {
+            // SAFETY: Freeing owned `memory` (if non-zero) and `image` created on `self.device` on early error return.
+            unsafe {
+                if memory != 0 {
+                    (self.free_memory)(self.device, memory, ptr::null());
+                }
+                (self.destroy_image)(self.device, image, ptr::null());
+            }
+        };
         let mut reqs = vk::VkMemoryRequirements::default();
         // SAFETY: `image` was just created on `self.device`.
         unsafe { (self.get_image_memory_requirements)(self.device, image, &mut reqs) };
         let Some(mem_type_index) = find_memory_type(&self.mem_props, reqs.memory_type_bits) else {
-            // SAFETY: `image` is owned here and not yet bound or returned.
-            unsafe { (self.destroy_image)(self.device, image, ptr::null()) };
+            cleanup_img(0);
             return None;
         };
         let dedicated = vk::VkMemoryDedicatedAllocateInfo {
@@ -237,17 +245,12 @@ impl GlxVkAllocator {
             != vk::VK_SUCCESS
             || memory == 0
         {
-            // SAFETY: `image` is owned here and allocation failed.
-            unsafe { (self.destroy_image)(self.device, image, ptr::null()) };
+            cleanup_img(0);
             return None;
         }
         // SAFETY: `image` and `memory` were created on `self.device` with matching requirements.
         if unsafe { (self.bind_image_memory)(self.device, image, memory, 0) } != vk::VK_SUCCESS {
-            // SAFETY: Binding failed; freeing owned `memory` and `image`.
-            unsafe {
-                (self.free_memory)(self.device, memory, ptr::null());
-                (self.destroy_image)(self.device, image, ptr::null());
-            }
+            cleanup_img(memory);
             return None;
         }
 

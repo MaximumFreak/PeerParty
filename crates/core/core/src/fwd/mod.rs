@@ -1,8 +1,9 @@
 //! Games where a player types the host's IP address (no lobby SDK): the forwarder carries
 //! their plain UDP and TCP traffic over the mesh, so they work with internet peers too.
 //!
-//! Each peer has a stand-in address (`redact::stand_in`, in 198.18.0.0/15, never
-//! routed and never its real address). The hook rewrites the game's socket calls:
+//! Each peer has a synthetic stand-in address (RFC 1918 `10.240.0.0/12` by default when
+//! no local network adapter overlaps it, falling back to `198.18.0.0/15` on overlap; never
+//! its real address). The hook rewrites the game's socket calls:
 //!
 //! - UDP: a `sendto` to stand-in:P goes to a local "alias" socket instead
 //!   (`udp_dest`), which carries the datagram to the peer with a `[dst, src]` port
@@ -53,6 +54,7 @@ use crate::{Event, Lan, Packet, PeerId, SendResult, Trust};
 
 mod lan_beacon;
 mod owned;
+mod relay;
 mod tcp;
 #[cfg(test)]
 mod tests;
@@ -63,7 +65,11 @@ pub use lan_beacon::{
     rewrite_lan_beacon_host_ip,
 };
 use owned::*;
-pub use owned::{is_routable, is_stand_in, is_vlan_backing, is_vlan_ip};
+pub use owned::{
+    default_rfc1918_stand_in, is_routable, is_stand_in, is_vlan_backing, is_vlan_ip,
+    local_overlaps_vlan_range,
+};
+use relay::{detect_primary_net, should_relay_peer};
 use tcp::*;
 use udp::*;
 pub use udp::{is_excluded_broadcast, parse_udp_frame};
@@ -171,8 +177,8 @@ impl PeerCache {
 #[derive(Default)]
 struct St {
     tcp: HashMap<(PeerId, String), Arc<Tcp>>,
-    /// Client-side TCP listeners handed out by `tcp_dest`: local listener addr -> (id, original stand-in dest).
-    tcp_dests: HashMap<SocketAddrV4, (u64, SocketAddrV4)>,
+    /// Client-side TCP listeners handed out by `tcp_dest`: local listener addr -> (id, original stand-in dest, pending peer until accepted into `tcp`).
+    tcp_dests: HashMap<SocketAddrV4, (u64, SocketAddrV4, Option<PeerId>)>,
     /// Streams a peer asked for that are still connecting to the game: they count toward
     /// its limit, and one closed (or whose peer left) meanwhile is dropped once connected.
     connecting: HashSet<(PeerId, String)>,
@@ -185,6 +191,9 @@ struct St {
     pub_udp_budget: HashMap<PeerId, (f32, Instant)>,
     subnets: Vec<Ipv4Addr>,
     subnets_at: Option<Instant>,
+    /// Primary default-route IPv4 address and its netmask (refreshed with `SUBNETS_FRESH`).
+    primary_net: Option<(Ipv4Addr, Ipv4Addr)>,
+    primary_net_at: Option<Instant>,
     bcast_tokens: f32,
     bcast_at: Option<Instant>,
 }
@@ -238,11 +247,18 @@ pub struct Forwarder {
     /// Count of connecting + active server-side (`!opener`) TCP streams for lock-free fast paths.
     incoming_tcp: AtomicUsize,
     /// Fast lock-free check: true when broadcasts should be relayed (internet peers, or
-    /// remote-PC LAN peers while `vlan_mode` is active).
+    /// remote-PC LAN peers while `vlan_mode` is active or outside our primary subnet).
     has_relay: AtomicBool,
+    /// Monotonic origin for `relay_checked_ms`.
+    born: Instant,
+    /// Elapsed ms since `born` when `has_relay` was last computed.
+    relay_checked_ms: AtomicU64,
     /// Virtual LAN mode (`hook/src/net/vlan.rs`): remote peers display in `10.240.0.0/12`
     /// and broadcasts also relay to remote-PC LAN peers.
     vlan_mode: AtomicBool,
+    /// RFC 1918 internet stand-in mode: defaults `true` unless a local adapter overlaps
+    /// `10.240.0.0/12`, kept separate from `vlan_mode` relay and vLAN fan-out behavior.
+    rfc1918_stand_in: AtomicBool,
     log: fn(&str),
 }
 
@@ -283,11 +299,11 @@ impl Forwarder {
     /// and polls `lan` itself (it then sees every event; only for a process with no
     /// other user of `lan`).
     pub fn new(lan: Lan, tick: Option<fn()>, log: fn(&str)) -> Arc<Forwarder> {
-        let has_internet = lan
-            .peers()
-            .into_iter()
-            .any(|(p, _)| lan.peer_is_internet(p));
-        Arc::new_cyclic(|me| Forwarder {
+        let rfc1918 = default_rfc1918_stand_in();
+        if !rfc1918 {
+            log("ipfwd: local adapter overlaps 10.240.0.0/12; falling back to 198.18.0.0/15");
+        }
+        let fwd = Arc::new_cyclic(|me| Forwarder {
             lan,
             st: Mutex::new(St::default()),
             peer_cache: RwLock::new(PeerCache::default()),
@@ -309,15 +325,18 @@ impl Forwarder {
             lan_aliases: AtomicBool::new(false),
             tcp_cv: Condvar::new(),
             incoming_tcp: AtomicUsize::new(0),
-            has_relay: AtomicBool::new(has_internet),
+            has_relay: AtomicBool::new(false),
+            born: Instant::now(),
+            relay_checked_ms: AtomicU64::new(0),
             vlan_mode: AtomicBool::new(false),
+            rfc1918_stand_in: AtomicBool::new(rfc1918),
             log,
-        })
+        });
+        fwd.refresh_relay_flags();
+        fwd
     }
 
-    /// Enables or disables virtual LAN mode: remote peers are shown in `10.240.0.0/12`
-    /// (same subnet as local virtual adapters) and broadcasts also relay to remote-PC
-    /// LAN peers that cannot see local loopback-backed sockets directly.
+    /// Enables or disables virtual LAN mode (`10.240.0.0/12` and remote-PC broadcast relay).
     pub fn set_vlan_mode(&self, on: bool) {
         self.vlan_mode.store(on, Ordering::Relaxed);
         self.refresh_relay_flags();
@@ -326,6 +345,28 @@ impl Forwarder {
     /// Returns whether virtual LAN mode is currently enabled.
     pub fn vlan_mode(&self) -> bool {
         self.vlan_mode.load(Ordering::Relaxed)
+    }
+
+    /// Returns whether RFC 1918 (`10.240.0.0/12`) internet stand-in mode is enabled.
+    pub fn rfc1918_stand_in(&self) -> bool {
+        self.rfc1918_stand_in.load(Ordering::Relaxed)
+    }
+
+    /// Overrides RFC 1918 internet stand-in mode (tests only; leaves `vlan_mode` untouched).
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn set_rfc1918_stand_in(&self, on: bool) {
+        self.rfc1918_stand_in.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether `10.240.0.0/12` is actively used and routed (`vlan_mode` or RFC 1918 stand-in).
+    pub fn routes_vlan_ip(&self) -> bool {
+        self.vlan_mode.load(Ordering::Relaxed) || self.rfc1918_stand_in.load(Ordering::Relaxed)
+    }
+
+    /// Always routes `198.18.0.0/15`; routes `10.240.0.0/12` only when `routes_vlan_ip()`.
+    pub fn is_routable_ip(&self, ip: Ipv4Addr) -> bool {
+        is_stand_in(ip) || (is_vlan_ip(ip) && self.routes_vlan_ip())
     }
 
     /// Records the `PeerId`s of copies running on this PC's local virtual LAN board so
@@ -345,45 +386,91 @@ impl Forwarder {
     }
 
     /// Fast check on the hook's broadcast path: true when at least one peer should
-    /// receive relayed broadcasts (any internet peer, or any remote-PC LAN peer in
-    /// virtual LAN mode).
+    /// receive relayed broadcasts (any internet peer, any remote-PC LAN peer in virtual
+    /// LAN mode, or any non-loopback LAN peer outside our primary default-route subnet).
+    /// When `false`, re-checks at most once per `SUBNETS_FRESH` so `primary_net` or
+    /// peer-IP changes are picked up without another `PeerJoined` event.
     pub fn has_relay_peers(&self) -> bool {
-        self.has_relay.load(Ordering::Relaxed)
-    }
-
-    fn should_relay_to(&self, peer: PeerId, local_peers: &HashSet<PeerId>, vlan: bool) -> bool {
-        if self.lan.peer_is_internet(peer) {
+        if self.has_relay.load(Ordering::Relaxed) {
             return true;
         }
-        if !vlan || local_peers.contains(&peer) {
-            return false;
+        let now_ms = self.born.elapsed().as_millis() as u64;
+        let last_ms = self.relay_checked_ms.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(last_ms) >= SUBNETS_FRESH.as_millis() as u64
+            && self
+                .relay_checked_ms
+                .compare_exchange(last_ms, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            self.refresh_relay_flags();
+            return self.has_relay.load(Ordering::Relaxed);
         }
-        // Without a local peer list (or before a same-PC copy registers), loopback LAN
-        // peers on non-test runs are already on this PC.
-        crate::loopback_only() || self.lan.peer_ip(peer).is_none_or(|ip| !ip.is_loopback())
+        false
+    }
+
+    fn primary_net(st: &mut St) -> Option<(Ipv4Addr, Ipv4Addr)> {
+        if st
+            .primary_net_at
+            .is_none_or(|t| t.elapsed() >= SUBNETS_FRESH)
+        {
+            st.primary_net = detect_primary_net();
+            st.primary_net_at = Some(Instant::now());
+        }
+        st.primary_net
+    }
+
+    fn should_relay_to(
+        &self,
+        peer: PeerId,
+        local_peers: &HashSet<PeerId>,
+        vlan: bool,
+        primary_net: Option<(Ipv4Addr, Ipv4Addr)>,
+    ) -> bool {
+        let is_internet = self.lan.peer_is_internet(peer);
+        let is_local_slot = local_peers.contains(&peer);
+        let peer_ip = if is_internet || is_local_slot {
+            None
+        } else {
+            self.lan.game_address(peer)
+        };
+        should_relay_peer(is_internet, peer_ip, is_local_slot, vlan, primary_net)
+    }
+
+    fn update_relay_flags(&self, ids: &[PeerId]) {
+        let vlan = self.vlan_mode.load(Ordering::Relaxed);
+        let any_inet = ids.iter().any(|p| self.lan.peer_is_internet(*p));
+        let any_relay = if any_inet {
+            true
+        } else if ids.is_empty() {
+            false
+        } else {
+            let mut st = self.st.lock();
+            let primary_net = if vlan {
+                None
+            } else {
+                Self::primary_net(&mut st)
+            };
+            ids.iter()
+                .any(|p| self.should_relay_to(*p, &st.local_peers, vlan, primary_net))
+        };
+        self.has_relay.store(any_relay, Ordering::Relaxed);
+        self.relay_checked_ms
+            .store(self.born.elapsed().as_millis() as u64, Ordering::Relaxed);
     }
 
     fn refresh_relay_flags(&self) {
-        let vlan = self.vlan_mode.load(Ordering::Relaxed);
-        let peers = self.lan.peers();
-        let any_inet = peers.iter().any(|(p, _)| self.lan.peer_is_internet(*p));
-        let any_relay = if any_inet {
-            true
-        } else if vlan {
-            let st = self.st.lock();
-            peers
-                .iter()
-                .any(|(p, _)| self.should_relay_to(*p, &st.local_peers, true))
-        } else {
-            false
-        };
-        self.has_relay.store(any_relay, Ordering::Relaxed);
+        let peers: Vec<PeerId> = self.lan.peers().into_iter().map(|(p, _)| p).collect();
+        self.update_relay_flags(&peers);
     }
 
     /// Whether a datagram's sender can be one of our aliases: a loopback one always
     /// can, another one only once an alias sits on a LAN address.
     pub fn may_be_alias(&self, from: IpAddr) -> bool {
-        from.is_loopback() || (from.is_ipv4() && self.lan_aliases.load(Ordering::Relaxed))
+        let ip = match from {
+            IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(from, IpAddr::V4),
+            v4 => v4,
+        };
+        ip.is_loopback() || (ip.is_ipv4() && self.lan_aliases.load(Ordering::Relaxed))
     }
 
     /// Whether public players are kept off ports the game bound to loopback only. On
@@ -408,10 +495,11 @@ impl Forwarder {
     }
 
     /// The peer behind a stand-in (`198.18.0.0/15`) or virtual LAN (`10.240.0.0/12`) address.
+    /// `10.240.0.0/12` is only matched when `routes_vlan_ip()` is true.
     pub fn peer_at(&self, ip: Ipv4Addr) -> Option<PeerId> {
         let vlan_lookup = if is_stand_in(ip) {
             false
-        } else if is_vlan_ip(ip) {
+        } else if is_vlan_ip(ip) && self.routes_vlan_ip() {
             true
         } else {
             return None;
@@ -437,18 +525,7 @@ impl Forwarder {
         }
         // Best first: `find` takes the first peer at an address (see the module docs).
         let ids = self.lan.peers_by_standing();
-        let vlan = self.vlan_mode.load(Ordering::Relaxed);
-        let any_inet = ids.iter().any(|id| self.lan.peer_is_internet(*id));
-        let any_relay = if any_inet {
-            true
-        } else if vlan {
-            let st = self.st.lock();
-            ids.iter()
-                .any(|id| self.should_relay_to(*id, &st.local_peers, true))
-        } else {
-            false
-        };
-        self.has_relay.store(any_relay, Ordering::Relaxed);
+        self.update_relay_flags(&ids);
         let peers = ids.iter().map(|id| (stand_in(&id.0), *id)).collect();
         let vlan_peers = ids.into_iter().map(|id| (vlan_ip(&id.0), id)).collect();
         let mut cache = self.peer_cache.write();
@@ -469,9 +546,10 @@ impl Forwarder {
     }
 
     /// The synthetic address this forwarder presents for `peer` on incoming connections
-    /// and unsolicited datagrams (`10.240/12` in virtual LAN mode, `198.18/15` otherwise).
+    /// and unsolicited datagrams (`10.240/12` in virtual LAN mode or RFC 1918 stand-in
+    /// mode, `198.18/15` on local-adapter overlap fallback).
     pub fn display_address_of(&self, peer: PeerId) -> Ipv4Addr {
-        if self.vlan_mode.load(Ordering::Relaxed) {
+        if self.routes_vlan_ip() {
             vlan_ip(&peer.0)
         } else {
             stand_in(&peer.0)
@@ -561,6 +639,7 @@ impl Forwarder {
     /// from loopback, so a game server can't tell them from a local client otherwise.
     /// Also answers for datagrams from one of our UDP aliases.
     pub fn forwarded_peer(&self, game_sees: SocketAddr) -> Option<PeerId> {
+        let game_sees = normalize_addr(game_sees);
         // The alias knows its peer: not through its stand-in address, which two peers
         // can share and which `peer_at` reads from a list that may not have it yet.
         if let Some(a) = self.udp_routes.read().by_addr.get(&game_sees) {
@@ -572,6 +651,7 @@ impl Forwarder {
     /// The internet peer behind a TCP connection the game accepted from `game_sees`
     /// (checks only server-side forwarded TCP streams, never UDP aliases).
     pub fn forwarded_tcp_peer(&self, game_sees: SocketAddr) -> Option<PeerId> {
+        let game_sees = normalize_addr(game_sees);
         let mut st = self.st.lock();
         let find_tcp = |st: &St| {
             st.tcp
@@ -600,6 +680,24 @@ impl Forwarder {
                 return None;
             }
         }
+    }
+
+    /// Returns this process's currently open non-loopback-only game ports as `(tcp, port)`
+    /// pairs (excluding PeerParty's own held sockets and infrastructure broadcast ports,
+    /// sorted with TCP listeners first, capped to 8 entries).
+    pub fn listening_ports(&self) -> Vec<(bool, u16)> {
+        {
+            let st = self.st.lock();
+            if let Some((at, owned)) = &st.owned
+                && at.elapsed() < OWNER_CACHE
+            {
+                return owned.listening_ports_from(true);
+            }
+        }
+        let owned = Owned::read();
+        let ports = owned.listening_ports_from(true);
+        self.st.lock().owned = Some((Instant::now(), owned));
+        ports
     }
 
     /// Streams and aliases alive (tests, the overlay).

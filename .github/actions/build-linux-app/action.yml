@@ -15,11 +15,7 @@ inputs:
     required: false
     default: ""
   strict-warnings:
-    description: When 'true', builds the main app with cargo rustc and -D dead_code -D unused_imports
-    required: false
-    default: "false"
-  use-sccache:
-    description: Whether to wrap rustc with sccache ('true' or 'false')
+    description: When 'true', builds the main app with cargo rustc and -D warnings
     required: false
     default: "false"
   icon-out:
@@ -48,14 +44,10 @@ runs:
         PEERPARTY_NO_BUILD_SHA: ${{ inputs.no-build-sha }}
         PEERPARTY_ICON_OUT: ${{ github.workspace }}/${{ inputs.icon-out }}
         STRICT_WARNINGS: ${{ inputs.strict-warnings }}
-        USE_SCCACHE: ${{ inputs.use-sccache }}
         VK_LAYER_OUT_DIR: ${{ inputs.vk-layer-out-dir }}
         COPY_APP_TO: ${{ inputs.copy-app-to }}
       run: |
         set -euo pipefail
-        if [ "$USE_SCCACHE" = "true" ]; then
-          export RUSTC_WRAPPER=sccache
-        fi
         if ! grep -qx i686-unknown-linux-gnu < <(rustup target list --installed); then
           rustup target add i686-unknown-linux-gnu
         fi
@@ -63,18 +55,40 @@ runs:
           echo "::error::Missing 32-bit multilib toolchain (gcc-multilib). Bake gcc-multilib into the pinned CI image (.github/ci/Dockerfile.linux) instead of installing it at runtime." >&2
           exit 1
         fi
+        # Full RELRO is also configured in .cargo/config.toml for local builds;
+        # repeat it here because setting RUSTFLAGS overrides target.*.rustflags.
         export RUSTFLAGS="-C link-arg=-fuse-ld=lld -C link-arg=-Wl,-z,relro,-z,now"
         if [ "$STRICT_WARNINGS" = "true" ]; then
-          cargo rustc --profile "$APP_PROFILE" --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
+          cargo rustc --profile "$APP_PROFILE" --locked -p peerparty --bin peerparty -- -D warnings
         else
           cargo build --profile "$APP_PROFILE" --locked -p peerparty
         fi
-        cargo build --locked --release -p peerparty_vk_layer
-        cargo build --locked --release --target i686-unknown-linux-gnu -p peerparty_vk_layer
+
+        # Build 64-bit and 32-bit Vulkan capture layers concurrently using a dedicated
+        # target-dir for the 32-bit layer so Cargo locks do not serialize the two builds.
+        vk_log_dir="$(mktemp -d)"
+        cargo rustc --locked --release -p peerparty_vk_layer -- -D warnings > "$vk_log_dir/x64.log" 2>&1 &
+        pid_x64=$!
+        cargo rustc --locked --release --target i686-unknown-linux-gnu --target-dir target/vk32 -p peerparty_vk_layer -- -D warnings > "$vk_log_dir/x86.log" 2>&1 &
+        pid_x86=$!
+        rc_x64=0
+        rc_x86=0
+        wait "$pid_x64" || rc_x64=$?
+        wait "$pid_x86" || rc_x86=$?
+        echo "::group::peerparty_vk_layer x64 build (exit $rc_x64)"
+        cat "$vk_log_dir/x64.log"
+        echo "::endgroup::"
+        echo "::group::peerparty_vk_layer x86 build (exit $rc_x86)"
+        cat "$vk_log_dir/x86.log"
+        echo "::endgroup::"
+        rm -rf "$vk_log_dir"
+        if [ "$rc_x64" -ne 0 ] || [ "$rc_x86" -ne 0 ]; then
+          exit 1
+        fi
 
         mkdir -p "$VK_LAYER_OUT_DIR"
         cp target/release/libpeerparty_vk_layer.so "$VK_LAYER_OUT_DIR/libpeerparty_vk_layer.so"
-        cp target/i686-unknown-linux-gnu/release/libpeerparty_vk_layer.so "$VK_LAYER_OUT_DIR/libpeerparty_vk_layer32.so"
+        cp target/vk32/i686-unknown-linux-gnu/release/libpeerparty_vk_layer.so "$VK_LAYER_OUT_DIR/libpeerparty_vk_layer32.so"
         if [ -n "$COPY_APP_TO" ]; then
           mkdir -p "$(dirname "$COPY_APP_TO")"
           cp "target/$APP_PROFILE/peerparty" "$COPY_APP_TO"
@@ -87,57 +101,16 @@ runs:
         ICON_OUT: ${{ inputs.icon-out }}
         VK_LAYER_OUT_DIR: ${{ inputs.vk-layer-out-dir }}
       run: |
+        set -euo pipefail
+        # --require-cet is omitted because stable rustc does not emit CET IBT+SHSTK notes
+        # on Linux GNU targets (-Zcf-protection=full is nightly-only).
+        bash tools/elf_hardening.sh --max-glibc 2.35 "target/${APP_PROFILE}/peerparty"
+        bash tools/elf_hardening.sh --max-glibc 2.35 "${VK_LAYER_OUT_DIR}/libpeerparty_vk_layer.so"
+        bash tools/elf_hardening.sh --elf32 --max-glibc 2.35 "${VK_LAYER_OUT_DIR}/libpeerparty_vk_layer32.so"
         python3 - << 'EOF'
-        import os, pathlib, re, shutil, subprocess
+        import os, pathlib
 
-        profile = os.environ["APP_PROFILE"]
-        vk_dir = pathlib.Path(os.environ["VK_LAYER_OUT_DIR"])
         icon = pathlib.Path(os.environ["ICON_OUT"])
-        elf = pathlib.Path("target") / profile / "peerparty"
-        assert elf.read_bytes()[:5] == b"\x7fELF\x02", f"Expected 64-bit ELF binary at {elf}"
-        layer = vk_dir / "libpeerparty_vk_layer.so"
-        assert layer.read_bytes()[:5] == b"\x7fELF\x02", f"Expected 64-bit ELF shared library at {layer}"
-        layer32 = vk_dir / "libpeerparty_vk_layer32.so"
-        assert layer32.read_bytes()[:5] == b"\x7fELF\x01", f"Expected 32-bit ELF shared library at {layer32}"
         assert icon.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", f"Expected PNG icon at {icon}"
-
-        readelf = shutil.which("readelf")
-        assert readelf is not None, "readelf is required to verify Linux ELF hardening and glibc floor"
-
-        hdr = subprocess.check_output([readelf, "-h", str(elf)], text=True)
-        if not re.search(r"^\s*Type:\s+DYN\b", hdr, re.MULTILINE):
-            raise SystemExit(f"ELF hardening check failed: {elf} is not PIE (expected ET_DYN)")
-
-        phdrs = subprocess.check_output([readelf, "-lW", str(elf)], text=True)
-        if "GNU_RELRO" not in phdrs:
-            raise SystemExit(f"ELF hardening check failed: {elf} is missing GNU_RELRO")
-        dyn = subprocess.check_output([readelf, "-dW", str(elf)], text=True)
-        if not re.search(r"\b(?:BIND_NOW|DF_1_NOW)\b|FLAGS_1[^\n]*\bNOW\b", dyn):
-            raise SystemExit(
-                f"ELF hardening check failed: {elf} is missing Full RELRO (BIND_NOW / FLAGS_1 NOW)"
-            )
-        stack_match = re.search(r"^\s*GNU_STACK\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\S+)", phdrs, re.MULTILINE)
-        if not stack_match:
-            raise SystemExit(f"ELF hardening check failed: {elf} is missing GNU_STACK header")
-        stack_flags = stack_match.group(1)
-        if "E" in stack_flags:
-            raise SystemExit(f"ELF hardening check failed: {elf} has executable stack (GNU_STACK flags={stack_flags!r})")
-
-        verinfo = subprocess.check_output([readelf, "--version-info", str(elf)], text=True)
-        max_ver = (0, 0, 0)
-        for m in re.finditer(r"\bGLIBC_(\d+)\.(\d+)(?:\.(\d+))?", verinfo):
-            ver = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
-            if ver > max_ver:
-                max_ver = ver
-        floor = (2, 35, 0)
-        if max_ver > floor:
-            raise SystemExit(
-                f"glibc ceiling check failed: {elf} requires GLIBC_{max_ver[0]}.{max_ver[1]}.{max_ver[2]} "
-                f"(max allowed {floor[0]}.{floor[1]}.{floor[2]} for Ubuntu 22.04)"
-            )
-        ver_str = f"{max_ver[0]}.{max_ver[1]}" + (f".{max_ver[2]}" if max_ver[2] else "")
-        print(
-            f"Verified Linux ELF binary (PIE/ET_DYN, Full RELRO GNU_RELRO+BIND_NOW, NX GNU_STACK={stack_flags}, "
-            f"max GLIBC_{ver_str} <= 2.35), 64-bit & 32-bit Vulkan capture layer .so, and PNG icon."
-        )
+        print(f"Verified PNG icon at {icon}.")
         EOF

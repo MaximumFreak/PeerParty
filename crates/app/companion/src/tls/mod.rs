@@ -148,8 +148,21 @@ impl TrafficCipher {
         plaintext: &[u8],
         out: &mut Vec<u8>,
     ) -> io::Result<()> {
+        out.clear();
+        out.reserve(5 + plaintext.len() + 1 + 16);
+        out.extend_from_slice(&[0u8; 5]);
+        out.extend_from_slice(plaintext);
+        self.encrypt_record_in_place(inner_type, out)
+    }
+
+    /// Encrypts plaintext already staged in `out[5..]` in place as a single TLS 1.3 record.
+    fn encrypt_record_in_place(&mut self, inner_type: u8, out: &mut Vec<u8>) -> io::Result<()> {
+        let plain_len = out
+            .len()
+            .checked_sub(5)
+            .ok_or_else(|| io::Error::other("tls13 encrypt buffer error"))?;
         let nonce = self.next_nonce()?;
-        let cipher_len = plaintext.len() + 1 + 16;
+        let cipher_len = plain_len + 1 + 16;
         let hdr = [
             REC_APP_DATA,
             0x03,
@@ -157,14 +170,14 @@ impl TrafficCipher {
             (cipher_len >> 8) as u8,
             (cipher_len & 0xFF) as u8,
         ];
-        out.clear();
-        out.reserve(5 + cipher_len);
-        out.extend_from_slice(&hdr);
-        let body_start = out.len();
-        out.extend_from_slice(plaintext);
+        if let Some(dst_hdr) = out.get_mut(..5) {
+            dst_hdr.copy_from_slice(&hdr);
+        } else {
+            return Err(io::Error::other("tls13 encrypt buffer error"));
+        }
         out.push(inner_type);
         let body = out
-            .get_mut(body_start..)
+            .get_mut(5..)
             .ok_or_else(|| io::Error::other("tls13 encrypt buffer error"))?;
         let tag = self
             .cipher
@@ -211,6 +224,12 @@ impl TrafficCipher {
     }
 }
 
+#[derive(Default)]
+struct TlsReadCounters {
+    ccs: usize,
+    skipped: usize,
+}
+
 /// Decrypts the next application-data TLS 1.3 record into `read_buf`.
 fn fill_tls_read_buf<R: Read>(
     inner: &mut R,
@@ -218,10 +237,10 @@ fn fill_tls_read_buf<R: Read>(
     read_buf: &mut Vec<u8>,
     read_pos: &mut usize,
     eof: &mut bool,
+    counters: &mut TlsReadCounters,
     key_update_requested: &AtomicBool,
 ) -> io::Result<usize> {
-    let mut ccs_count = 0usize;
-    let mut skipped_records = 0usize;
+    let mut key_updates = 0usize;
     loop {
         read_buf.clear();
         if *eof {
@@ -248,8 +267,8 @@ fn fill_tls_read_buf<R: Read>(
         }
 
         if rec_type == REC_CHANGE_CIPHER_SPEC {
-            ccs_count += 1;
-            if ccs_count > MAX_CCS_RECORDS {
+            counters.ccs = counters.ccs.saturating_add(1);
+            if counters.ccs > MAX_CCS_RECORDS {
                 read_buf.clear();
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -281,8 +300,8 @@ fn fill_tls_read_buf<R: Read>(
         match inner_type {
             REC_APP_DATA => {
                 if plain_len == 0 {
-                    skipped_records += 1;
-                    if skipped_records > MAX_SKIPPED_RECORDS {
+                    counters.skipped = counters.skipped.saturating_add(1);
+                    if counters.skipped > MAX_SKIPPED_RECORDS {
                         read_buf.clear();
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
@@ -296,38 +315,42 @@ fn fill_tls_read_buf<R: Read>(
                 return Ok(plain_len);
             }
             REC_HANDSHAKE => {
-                skipped_records += 1;
-                if skipped_records > MAX_SKIPPED_RECORDS {
-                    read_buf.clear();
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "too many post-handshake TLS records",
-                    ));
-                }
                 // Handle RFC 8446 §4.6.3 KeyUpdate by rotating the read traffic secret
                 // and flagging the writer to reciprocate when `update_requested == 1`.
+                // Bound valid KeyUpdates per read call so long-lived sessions can rotate
+                // keys without permanently exhausting `counters.skipped`.
                 if plain_len >= 1 && read_buf.first() == Some(&HS_KEY_UPDATE) {
-                    let Some([_, b1, b2, b3, b4]) = read_buf.get(..plain_len) else {
+                    key_updates += 1;
+                    if key_updates > MAX_SKIPPED_RECORDS {
+                        read_buf.clear();
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "too many consecutive TLS KeyUpdate records",
+                        ));
+                    }
+                    let Some([_, 0x00, 0x00, 0x01, req @ 0..=1]) = read_buf.get(..plain_len) else {
                         read_buf.clear();
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
                             "invalid tls13 KeyUpdate message",
                         ));
                     };
-                    if [*b1, *b2, *b3] != [0x00, 0x00, 0x01] || *b4 > 1 {
-                        read_buf.clear();
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "invalid tls13 KeyUpdate message",
-                        ));
-                    }
-                    let update_requested = *b4 == 1;
+                    let update_requested = *req == 1;
                     if let Err(e) = cipher.advance_key_update() {
                         read_buf.clear();
                         return Err(e);
                     }
                     if update_requested {
                         key_update_requested.store(true, Ordering::Release);
+                    }
+                } else {
+                    counters.skipped = counters.skipped.saturating_add(1);
+                    if counters.skipped > MAX_SKIPPED_RECORDS {
+                        read_buf.clear();
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "too many post-handshake TLS records",
+                        ));
                     }
                 }
                 continue;
@@ -376,6 +399,7 @@ pub struct TlsServerStream<S> {
     write_scratch: Vec<u8>,
     key_update_requested: Arc<AtomicBool>,
     eof: bool,
+    counters: TlsReadCounters,
 }
 
 /// Independent read half of a split [`TlsServerStream`], safe to move to a reader thread.
@@ -386,6 +410,7 @@ pub struct TlsReader<R> {
     read_pos: usize,
     key_update_requested: Arc<AtomicBool>,
     eof: bool,
+    counters: TlsReadCounters,
 }
 
 /// Independent write half of a split [`TlsServerStream`], safe to move to a writer thread.
@@ -394,6 +419,35 @@ pub struct TlsWriter<W> {
     cipher: TrafficCipher,
     write_scratch: Vec<u8>,
     key_update_requested: Arc<AtomicBool>,
+}
+
+fn copy_read_buf(read_buf: &[u8], read_pos: &mut usize, buf: &mut [u8]) -> usize {
+    let avail = read_buf.get(*read_pos..).unwrap_or(&[]);
+    let n = avail.len().min(buf.len());
+    if let (Some(dst), Some(src)) = (buf.get_mut(..n), avail.get(..n)) {
+        dst.copy_from_slice(src);
+    }
+    *read_pos += n;
+    n
+}
+
+fn tls_write<W: Write>(
+    inner: &mut W,
+    cipher: &mut TrafficCipher,
+    scratch: &mut Vec<u8>,
+    key_update_requested: &AtomicBool,
+    buf: &[u8],
+) -> io::Result<usize> {
+    if buf.is_empty() {
+        return Ok(0);
+    }
+    maybe_send_reciprocal_key_update(inner, cipher, scratch, key_update_requested)?;
+    let chunk = buf
+        .get(..buf.len().min(MAX_RECORD_PLAINTEXT))
+        .unwrap_or(buf);
+    cipher.encrypt_record(REC_APP_DATA, chunk, scratch)?;
+    inner.write_all(scratch)?;
+    Ok(chunk.len())
 }
 
 impl<R: Read> Read for TlsReader<R> {
@@ -408,26 +462,36 @@ impl<R: Read> Read for TlsReader<R> {
                 &mut self.read_buf,
                 &mut self.read_pos,
                 &mut self.eof,
+                &mut self.counters,
                 &self.key_update_requested,
             )? == 0
         {
             return Ok(0);
         }
-        let Some(avail) = self.read_buf.get(self.read_pos..) else {
-            return Ok(0);
-        };
-        let n = avail.len().min(buf.len());
-        if let (Some(dst), Some(src)) = (buf.get_mut(..n), avail.get(..n)) {
-            dst.copy_from_slice(src);
-        }
-        self.read_pos += n;
-        Ok(n)
+        Ok(copy_read_buf(&self.read_buf, &mut self.read_pos, buf))
     }
 }
 
 impl<W: Write> Write for TlsWriter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if buf.is_empty() {
+        tls_write(
+            &mut self.inner,
+            &mut self.cipher,
+            &mut self.write_scratch,
+            &self.key_update_requested,
+            buf,
+        )
+    }
+
+    fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+        let mut total_avail = 0usize;
+        for buf in bufs {
+            total_avail = total_avail.saturating_add(buf.len());
+            if total_avail >= MAX_RECORD_PLAINTEXT {
+                break;
+            }
+        }
+        if total_avail == 0 {
             return Ok(0);
         }
         maybe_send_reciprocal_key_update(
@@ -436,12 +500,27 @@ impl<W: Write> Write for TlsWriter<W> {
             &mut self.write_scratch,
             &self.key_update_requested,
         )?;
-        let chunk_len = buf.len().min(MAX_RECORD_PLAINTEXT);
-        let chunk = buf.get(..chunk_len).unwrap_or(buf);
+        let cap = total_avail.min(MAX_RECORD_PLAINTEXT);
+        self.write_scratch.clear();
+        self.write_scratch.reserve(5 + cap + 1 + 16);
+        self.write_scratch.extend_from_slice(&[0u8; 5]);
+        let mut remaining = cap;
+        let mut written = 0usize;
+        for buf in bufs {
+            if remaining == 0 {
+                break;
+            }
+            let take = buf.len().min(remaining);
+            if let Some(src) = buf.get(..take) {
+                self.write_scratch.extend_from_slice(src);
+                written += take;
+                remaining -= take;
+            }
+        }
         self.cipher
-            .encrypt_record(REC_APP_DATA, chunk, &mut self.write_scratch)?;
+            .encrypt_record_in_place(REC_APP_DATA, &mut self.write_scratch)?;
         self.inner.write_all(&self.write_scratch)?;
-        Ok(chunk_len)
+        Ok(written)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -614,6 +693,7 @@ impl<S: Read + Write> TlsServerStream<S> {
             write_scratch: Vec::with_capacity(4096),
             key_update_requested: Arc::new(AtomicBool::new(false)),
             eof: false,
+            counters: TlsReadCounters::default(),
         })
     }
 
@@ -640,6 +720,7 @@ impl TlsServerStream<TcpStream> {
             read_pos: self.read_pos,
             key_update_requested: Arc::clone(&self.key_update_requested),
             eof: self.eof,
+            counters: self.counters,
         };
         let writer = TlsWriter {
             inner: write_sock,
@@ -663,40 +744,25 @@ impl<S: Read + Write> Read for TlsServerStream<S> {
                 &mut self.read_buf,
                 &mut self.read_pos,
                 &mut self.eof,
+                &mut self.counters,
                 &self.key_update_requested,
             )? == 0
         {
             return Ok(0);
         }
-        let Some(avail) = self.read_buf.get(self.read_pos..) else {
-            return Ok(0);
-        };
-        let n = avail.len().min(buf.len());
-        if let (Some(dst), Some(src)) = (buf.get_mut(..n), avail.get(..n)) {
-            dst.copy_from_slice(src);
-        }
-        self.read_pos += n;
-        Ok(n)
+        Ok(copy_read_buf(&self.read_buf, &mut self.read_pos, buf))
     }
 }
 
 impl<S: Read + Write> Write for TlsServerStream<S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        maybe_send_reciprocal_key_update(
+        tls_write(
             &mut self.inner,
             &mut self.write_cipher,
             &mut self.write_scratch,
             &self.key_update_requested,
-        )?;
-        let chunk_len = buf.len().min(MAX_RECORD_PLAINTEXT);
-        let chunk = buf.get(..chunk_len).unwrap_or(buf);
-        self.write_cipher
-            .encrypt_record(REC_APP_DATA, chunk, &mut self.write_scratch)?;
-        self.inner.write_all(&self.write_scratch)?;
-        Ok(chunk_len)
+            buf,
+        )
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -894,6 +960,7 @@ pub fn fuzz_fill_tls_read_buf(secret: &[u8; 32], data: &[u8]) -> io::Result<usiz
     let mut read_buf = Vec::new();
     let mut read_pos = 0usize;
     let mut eof = false;
+    let mut counters = TlsReadCounters::default();
     let key_update_requested = AtomicBool::new(false);
     fill_tls_read_buf(
         &mut cursor,
@@ -901,6 +968,7 @@ pub fn fuzz_fill_tls_read_buf(secret: &[u8; 32], data: &[u8]) -> io::Result<usiz
         &mut read_buf,
         &mut read_pos,
         &mut eof,
+        &mut counters,
         &key_update_requested,
     )
 }

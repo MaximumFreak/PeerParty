@@ -108,7 +108,6 @@ thread_local! {
 }
 
 pub fn init(module: *mut core::ffi::c_void) {
-    crate::sys::register_runtime_hooks();
     crate::register_host_services();
     STARTING.with(|s| s.set(true));
     struct Started;
@@ -316,13 +315,15 @@ crate::sys::ffi::ffi_fn! {
             if c == 0 {
                 break;
             }
-            buf[len] = c;
+            if let Some(slot) = buf.get_mut(len) {
+                *slot = c;
+            }
             len += 1;
         }
         if len == 0 || len == 512 {
             return handle;
         }
-        let req = String::from_utf16_lossy(&buf[..len]);
+        let req = String::from_utf16_lossy(buf.get(..len).unwrap_or(&buf));
         let Some(full) = resolve_plugin_dll(plugin_dir, &req) else {
             return handle;
         };
@@ -362,12 +363,15 @@ fn ensure_plugin_dll_dir(exe: &Path) {
     let Some(addr) = (unsafe { GetProcAddress(kb, c"LoadLibraryExW".as_ptr().cast()) }) else {
         return;
     };
-    if LOAD_EX_W_SLOT.arm_at(
-        addr as usize,
-        load_library_ex_w_hook as LoadLibraryExWFn,
-        "loader:",
-        "LoadLibraryExW",
-    ) {
+    // SAFETY: `addr` is the resolved `LoadLibraryExW` export matching `LoadLibraryExWFn`.
+    if unsafe {
+        LOAD_EX_W_SLOT.arm_at(
+            addr as usize,
+            load_library_ex_w_hook as LoadLibraryExWFn,
+            "loader:",
+            "LoadLibraryExW",
+        )
+    } {
         log!(
             "loader: install path contains ';'; hooked LoadLibraryExW for {}",
             plugin_dir.display()
@@ -694,7 +698,9 @@ fn module_path(module: *mut core::ffi::c_void) -> PathBuf {
     if n == 0 {
         return PathBuf::from("unknown");
     }
-    PathBuf::from(String::from_utf16_lossy(&buf[..n as usize]))
+    PathBuf::from(String::from_utf16_lossy(
+        buf.get(..n as usize).unwrap_or(&buf),
+    ))
 }
 
 /// (base, full path) of every loaded module.
@@ -721,6 +727,7 @@ fn on_module_unloaded(base: usize) {
     crate::sys::lock(&STATE.packed).retain(|(b, _, _, _)| *b != base);
     crate::sys::lock(&STATE.wrapped).remove(&base);
     crate::sys::swap::on_unload(base);
+    crate::video::module_unloaded(base);
 }
 
 #[cfg(test)]

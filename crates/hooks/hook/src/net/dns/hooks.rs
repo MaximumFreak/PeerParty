@@ -5,8 +5,8 @@ use super::records::{
     note_dns_records, note_hostent,
 };
 use super::{
-    HOOKS, LastErrorGuard, dns_query_impl, gai_impl, gaiex_impl, host_a, host_w, log, probe_a,
-    redirect, redirect_a,
+    HOOKS, LastErrorGuard, RedirectBuf, dns_query_impl, gai_impl, gaiex_impl, host_a, host_w, log,
+    probe_a, redirect, resolve_redirect,
 };
 
 thread_local! {
@@ -217,9 +217,9 @@ crate::sys::ffi::ffi_fn! {
         };
         let host = host_a(name);
         // gethostbyname takes a dotted address too; NULL and "" both resolve the local host.
-        let redirected = redirect_a(ghbn_lookup_host(name, &host));
-        // SAFETY: Forwards `redirected` (static interned C string) or caller's `name` to real `gethostbyname`.
-        let mut r = unsafe { hook.call(redirected.unwrap_or(name)) };
+        let redirected = resolve_redirect::<i8>(ghbn_lookup_host(name, &host), true);
+        // SAFETY: Forwards `redirected` (static interned or call-scoped C string) or caller's `name` to real `gethostbyname`.
+        let mut r = unsafe { hook.call(redirected.as_ref().map_or(name, RedirectBuf::as_ptr)) };
         if r.is_null()
             && redirected.is_none()
             && !name.is_null()

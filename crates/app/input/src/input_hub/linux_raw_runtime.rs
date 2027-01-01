@@ -13,7 +13,7 @@ use crate::input_hub::direct::{
     self, DirectEngine, KbStep, mono_ms, mouse_button_label, note_activity, vk_short_label,
 };
 use crate::input_hub::{DirectKbTarget, DirectRouting, RawEvent, raw_kbm};
-use crate::linux_pads::{BTN_SOUTH, EVENT_SIZE, event_node_num, events};
+use crate::linux_pads::{EVENT_SIZE, events, list_event_paths, probe_kbm_fd};
 
 /// Synthetic device keys used for X11 fallback events when `/dev/input/event*` is
 /// unreadable (e.g. user not in the `input` group). Never collide with FNV-1a evdev keys.
@@ -133,6 +133,7 @@ fn release_held_mouse_buttons(
 
 fn refresh_routing(st: &mut DirectState) {
     st.engine.refresh_routing(
+        crate::input_hub::session::generation(),
         |cur, old| cur.instance_idx == old.instance_idx,
         |cur, old| std::sync::Arc::ptr_eq(&cur.mapping, &old.mapping),
         release_held_keys_state,
@@ -423,18 +424,6 @@ pub fn release_x11_fallback() {
     dispatch_events(&to_release, false);
 }
 
-/// `_IOC(_IOC_READ, 'E', nr, size)`.
-const fn ior(nr: u32, size: u32) -> libc::c_ulong {
-    ((2u32 << 30) | (size << 16) | (0x45 << 8) | nr) as libc::c_ulong
-}
-
-const EVIOCGID: libc::c_ulong = ior(0x02, 8);
-const EVIOCGNAME: libc::c_ulong = ior(0x06, 128);
-const EVIOCGPHYS: libc::c_ulong = ior(0x07, 128);
-const EVIOCGUNIQ: libc::c_ulong = ior(0x08, 128);
-const EVIOCGBIT_EV: libc::c_ulong = ior(0x20, 4);
-const EVIOCGBIT_KEY: libc::c_ulong = ior(0x21, 96);
-
 /// Returns true when a compositor-forwarded `wl_keyboard` / X11 key-down event has no
 /// backing physical `evdev` keyboard on a Steam Deck / Steam Input system (meaning it
 /// originated from Steam Input's virtual Desktop Config, e.g. A -> Enter pausing the game).
@@ -491,20 +480,6 @@ pub fn should_drop_synthetic_wayland_mouse_button(down: bool) -> bool {
     true
 }
 
-fn read_ioctl_str(fd: libc::c_int, req: libc::c_ulong) -> String {
-    let mut buf = [0u8; 128];
-    // SAFETY: `fd` is an open evdev descriptor and `req` writes at most 128 bytes into `buf`.
-    let n = unsafe { libc::ioctl(fd, req, buf.as_mut_ptr()) };
-    if n > 0 {
-        let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-        String::from_utf8_lossy(buf.get(..len).unwrap_or(&buf))
-            .trim()
-            .to_string()
-    } else {
-        String::new()
-    }
-}
-
 struct OpenDev {
     path: String,
     file: std::fs::File,
@@ -514,20 +489,7 @@ struct OpenDev {
 }
 
 fn scan_kbm_devices(devs: &mut Vec<OpenDev>) {
-    let Ok(dir) = std::fs::read_dir("/dev/input") else {
-        return;
-    };
-    let mut paths: Vec<String> = dir
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with("event"))
-        .map(|e| e.path().to_string_lossy().into_owned())
-        .collect();
-    paths.sort_by(|a, b| {
-        event_node_num(a)
-            .cmp(&event_node_num(b))
-            .then_with(|| a.cmp(b))
-    });
-    for path in paths {
+    for path in list_event_paths() {
         if devs.iter().any(|d| d.path == path) {
             continue;
         }
@@ -539,61 +501,19 @@ fn scan_kbm_devices(devs: &mut Vec<OpenDev>) {
             continue;
         };
         EVDEV.readable.store(true, Ordering::Release);
-        let fd = file.as_raw_fd();
-        let mut ev_bits = [0u8; 4];
-        let mut keys = [0u8; 96];
-        // SAFETY: `fd` is an open evdev descriptor and `ev_bits` matches `EVIOCGBIT_EV` (4 bytes).
-        let ev_rc = unsafe { libc::ioctl(fd, EVIOCGBIT_EV, ev_bits.as_mut_ptr()) };
-        // SAFETY: `fd` is an open evdev descriptor and `keys` matches `EVIOCGBIT_KEY` (96 bytes).
-        let key_rc = unsafe { libc::ioctl(fd, EVIOCGBIT_KEY, keys.as_mut_ptr()) };
-        if ev_rc < 0 || key_rc < 0 {
+        let Some(probe) = probe_kbm_fd(file.as_raw_fd(), &path) else {
             continue;
-        }
-        let has_ev = |ev: u8| {
-            ev_bits
-                .get(usize::from(ev / 8))
-                .is_some_and(|b| b & (1 << (ev % 8)) != 0)
         };
-        let has_key = |code: u16| {
-            keys.get(usize::from(code / 8))
-                .is_some_and(|b| b & (1 << (code % 8)) != 0)
-        };
-        if has_key(BTN_SOUTH) {
-            continue;
-        }
-        let is_kb = has_ev(1) && has_key(30) && has_key(28); // KEY_A + KEY_ENTER
-        let is_mouse = has_ev(2) && has_key(0x110); // EV_REL + BTN_LEFT
-        if !is_kb && !is_mouse {
-            continue;
-        }
-        let mut id = [0u16; 4];
-        // SAFETY: `fd` is an open evdev descriptor and `id` matches `EVIOCGID` (8 bytes).
-        let id_rc = unsafe { libc::ioctl(fd, EVIOCGID, id.as_mut_ptr()) };
-        let (bustype, vendor, product) = if id_rc >= 0 {
-            (id[0], id[1], id[2])
-        } else {
-            (0, 0, 0)
-        };
-        let name = read_ioctl_str(fd, EVIOCGNAME);
-        if super::is_steam_virtual_kbm(bustype, vendor, product, &name) {
-            if is_kb {
+        if super::is_steam_virtual_kbm(probe.bustype, probe.vendor, probe.product, &probe.label) {
+            if probe.is_kb {
                 EVDEV.steam_virtual_kb_seen.store(true, Ordering::Release);
             }
-            if is_mouse {
+            if probe.is_mouse {
                 EVDEV.steam_virtual_ms_seen.store(true, Ordering::Release);
             }
             continue;
         }
-        let phys = read_ioctl_str(fd, EVIOCGPHYS);
-        let uniq = read_ioctl_str(fd, EVIOCGUNIQ);
-        let key_seed = if !uniq.is_empty() {
-            uniq.as_str()
-        } else if !phys.is_empty() {
-            phys.as_str()
-        } else {
-            path.as_str()
-        };
-        let (kb_key, ms_key) = kbm_device_keys(key_seed, is_kb, is_mouse);
+        let (kb_key, ms_key) = kbm_device_keys(&probe.key_seed, probe.is_kb, probe.is_mouse);
         devs.push(OpenDev {
             path,
             file,

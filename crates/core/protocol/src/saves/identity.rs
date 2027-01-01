@@ -76,7 +76,7 @@ impl Zone {
 
 /// A path's first component.
 fn first(rel: &str) -> Option<&str> {
-    rel.split('\\').find(|c| !c.is_empty())
+    rel.split(['\\', '/']).find(|c| !c.is_empty())
 }
 
 /// Whether `rel` is a safe relative path below a zone root (no traversal, root, drive, or NUL).
@@ -273,21 +273,28 @@ pub fn lan_gfwl_xuid(peer: &[u8; 16]) -> u64 {
 /// either side) replaced by `to`'s at the same place; None when nothing matched.
 pub fn remap_name(name: &str, from: &[String], to: &[String]) -> Option<String> {
     let mut out = name.to_string();
+    let mut out_low = name.to_ascii_lowercase();
     let mut changed = false;
     for (f, t) in from.iter().zip(to) {
         if f.is_empty() || f.eq_ignore_ascii_case(t) {
             continue;
         }
         let f_low = f.to_ascii_lowercase();
-        let t_low = t.to_ascii_lowercase();
-        let mut out_low = out.to_ascii_lowercase();
+        let mut t_low: Option<String> = None;
         let mut at = 0;
-        while let Some(i) = out_low[at..].find(&f_low).map(|i| i + at) {
+        while let Some(i) = out_low
+            .get(at..)
+            .and_then(|s| s.find(&f_low))
+            .map(|i| i + at)
+        {
             let end = i + f.len();
             let edge = |c: Option<char>| c.is_none_or(|c| !c.is_ascii_alphanumeric());
-            if edge(out[..i].chars().next_back()) && edge(out[end..].chars().next()) {
+            if edge(out.get(..i).and_then(|s| s.chars().next_back()))
+                && edge(out.get(end..).and_then(|s| s.chars().next()))
+            {
+                let tl = t_low.get_or_insert_with(|| t.to_ascii_lowercase());
                 out.replace_range(i..end, t);
-                out_low.replace_range(i..end, &t_low);
+                out_low.replace_range(i..end, tl);
                 changed = true;
                 at = i + t.len();
             } else {

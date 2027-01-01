@@ -188,10 +188,11 @@ pub fn file_name(name: &str) -> Option<String> {
         .strip_prefix("COM")
         .or_else(|| stem.strip_prefix("LPT"))
         .is_some_and(|rest| {
-            rest.chars().count() == 1
-                && rest
-                    .chars()
-                    .all(|c| c.is_ascii_digit() || "¹²³".contains(c))
+            let mut rc = rest.chars();
+            matches!(
+                (rc.next(), rc.next()),
+                (Some(c), None) if c.is_ascii_digit() || "¹²³".contains(c)
+            )
         });
     if device {
         n.insert(0, '_');

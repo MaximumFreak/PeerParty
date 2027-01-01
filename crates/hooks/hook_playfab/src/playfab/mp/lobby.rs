@@ -1,10 +1,63 @@
-use super::exports::{member_attrs, new_lobby};
 use super::*;
+
+/// Our member attributes: our entity, then the game's member properties.
+pub(super) fn member_attrs(
+    entity: &(String, String),
+    props: &[(String, Option<String>)],
+) -> Vec<Attr> {
+    let mut out = vec![
+        str_attr("pf".into(), &entity.0, true),
+        str_attr("pft".into(), &entity.1, true),
+    ];
+    for (k, v) in props {
+        if let Some(v) = v {
+            out.push(str_attr(format!("m:{k}"), v, false));
+        }
+    }
+    out
+}
+
+/// A new LAN lobby holding a PlayFab lobby's settings, with us as its only member.
+pub(super) fn new_lobby(
+    id: &str,
+    lan: &Lan,
+    (max, migration, access): (u32, u32, u32),
+    search: &[(String, Option<String>)],
+    props: &[(String, Option<String>)],
+    mine: Vec<Attr>,
+) -> Lobby {
+    let mut l = Lobby::new(NS);
+    l.id = id.to_string();
+    l.max_members = max.clamp(2, 128);
+    l.permission = permission_of(access);
+    l.host_migration = true;
+    l.join_by_id = true;
+    l.attrs = vec![
+        str_attr("acc".into(), &access.to_string(), true),
+        str_attr("mig".into(), &migration.to_string(), true),
+        str_attr("lock".into(), "0", true),
+    ];
+    for (k, v) in search {
+        if let Some(v) = v {
+            l.attrs.push(str_attr(format!("s:{k}"), v, true));
+        }
+    }
+    for (k, v) in props {
+        if let Some(v) = v {
+            l.attrs.push(str_attr(format!("l:{k}"), v, false));
+        }
+    }
+    l.members = vec![Member {
+        id: lan.me(),
+        attrs: mine,
+    }];
+    l
+}
 
 // ---- lobby operations ----
 
 fn lobby_leave_impl(lobby: usize, who: Option<(String, String)>, ctx: usize) -> i32 {
-    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+    let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
     let Some(l) = s.lobbies.get(&lobby) else {
         return E_INVALIDARG;
     };
@@ -36,7 +89,7 @@ crate::sys::ffi::ffi_fn! {
         let who = if user == 0 {
             None
         } else {
-            let Some(entity) = crate::playfab::resolve_entity_handle(user) else {
+            let Some(entity) = crate::playfab::common::resolve_entity_handle(user) else {
                 return E_INVALIDARG;
             };
             Some(entity)
@@ -58,7 +111,7 @@ unsafe fn lobby_add_member_impl(
     ctx: usize,
 ) -> i32 {
     let Some(lan) = net::lan() else { return E_FAIL };
-    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+    let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
     let Some(l) = s.lobbies.get(&lobby) else {
         return E_INVALIDARG;
     };
@@ -137,7 +190,7 @@ crate::sys::ffi::ffi_fn! {
         prop_values: usize,
         ctx: usize,
     ) -> i32 {
-        let Some(entity) = crate::playfab::resolve_entity_handle(user) else {
+        let Some(entity) = crate::playfab::common::resolve_entity_handle(user) else {
             return E_INVALIDARG;
         };
         // SAFETY: Caller guarantees the property arrays hold `prop_count` readable string pointers.
@@ -212,7 +265,7 @@ fn apply_lobby_meta(
 /// does, minus the completion (the HTTP answer is the result). Err: PlayFab's error name.
 pub(crate) fn rest_update(id: &str, u: RestUpdate) -> Result<(), &'static str> {
     let lan = net::lan().ok_or("LobbyNotFound")?;
-    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+    let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
     // A lobby the library holds, or one the web API made or joined (no library object).
     let h = s.lobby_of(id);
     let mut fetched = None;
@@ -348,7 +401,7 @@ pub(super) fn wait_joined(lan: &Lan, id: &str, wait: Duration) -> Result<(), &'s
         // Other requests' searches and joins wait in the same queue (net::take_one).
         let mine = |e: &Event| matches!(e, Event::JoinDone { lobby, .. } if lobby == id);
         if let Some(Event::JoinDone { result, .. }) =
-            net::take_one(net::Front::PlayFab, mine, crate::playfab::api::waited_for)
+            net::take_one(net::Front::PlayFab, mine, pf_common::waited_for)
             && result != JoinResult::Ok
         {
             return Err(match result {
@@ -357,7 +410,7 @@ pub(super) fn wait_joined(lan: &Lan, id: &str, wait: Duration) -> Result<(), &'s
                 _ => "LobbyNotFound",
             });
         }
-        let Some(elapsed) = crate::playfab::api::wait_after_miss(deadline, last_wait) else {
+        let Some(elapsed) = pf_common::wait_after_miss(deadline, last_wait) else {
             break;
         };
         last_wait = Some(elapsed);
@@ -487,7 +540,7 @@ pub(crate) fn rest_delete(id: &str) -> Result<(), &'static str> {
         return Err("LobbyPlayerNotOwner");
     }
     lan.destroy(id).map_err(|_| "LobbyNotFound")?;
-    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+    let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
     if let Some(h) = s.lobby_of(id) {
         s.gone(h, Some(LOCAL_LEFT), None);
     }
@@ -523,7 +576,7 @@ pub(crate) fn rest_remove(id: &str, entity: &str) -> Result<(), &'static str> {
 /// `InviteToLobby`: a LAN invite to the lobby for the player with that entity id.
 pub(crate) fn rest_invite(id: &str, invitee: &str) -> Result<(), &'static str> {
     let lan = net::lan().ok_or("ServiceUnavailable")?;
-    let want = api::decode_entity_id(invitee).ok_or("InvalidParams")?;
+    let want = pf_common::decode_entity_id(invitee).ok_or("InvalidParams")?;
     let peer = lan
         .peers()
         .into_iter()
@@ -544,7 +597,7 @@ pub(crate) fn rest_leave(id: &str) {
     {
         let _ = lan.leave(id);
     }
-    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+    let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
     if let Some(h) = s.lobby_of(id) {
         log!("pfmp-lan left lobby {id} through the web API");
         s.gone(h, Some(LOCAL_LEFT), None);
@@ -580,7 +633,7 @@ unsafe fn lobby_post_update_impl(
     ctx: usize,
 ) -> i32 {
     let Some(lan) = net::lan() else { return E_FAIL };
-    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+    let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
     let Some(l) = s.lobbies.get(&lobby) else {
         return E_INVALIDARG;
     };
@@ -704,7 +757,7 @@ crate::sys::ffi::ffi_fn! {
         member_update: *const MemberDataUpdate,
         ctx: usize,
     ) -> i32 {
-        let Some(who) = crate::playfab::resolve_entity_handle(user) else {
+        let Some(who) = crate::playfab::common::resolve_entity_handle(user) else {
             return E_INVALIDARG;
         };
         // SAFETY: Caller guarantees `update` and `member_update` are null or valid readable structs.
@@ -720,7 +773,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(lan) = net::lan() else { return E_FAIL };
         // SAFETY: Caller guarantees `target` is null or a readable `EntityKey`.
         let Some(target) = (unsafe { entity_in(target) }) else { return E_INVALIDARG };
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
         let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
         if matches!(l.phase, Phase::Gone) {
             return E_INVALIDARG;
@@ -756,7 +809,7 @@ fn lobby_send_invite_impl(
     ctx: usize,
 ) -> i32 {
     let Some(lan) = net::lan() else { return E_FAIL };
-    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+    let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
     let Some(l) = s.lobbies.get(&lobby) else {
         return E_INVALIDARG;
     };
@@ -764,7 +817,7 @@ fn lobby_send_invite_impl(
         return E_INVALIDARG;
     }
     let connect = format!("{CONNECT_PREFIX}{}", l.id);
-    let peer = api::decode_entity_id(&to.0).and_then(|want| {
+    let peer = pf_common::decode_entity_id(&to.0).and_then(|want| {
         lan.peers()
             .into_iter()
             .map(|(p, _)| p)
@@ -823,7 +876,7 @@ crate::sys::ffi::ffi_fn! {
     ) -> i32 {
         // SAFETY: Caller guarantees `invitee` is null or a readable `EntityKey`.
         let (Some(from), Some(to)) = (
-            crate::playfab::resolve_entity_handle(sender),
+            crate::playfab::common::resolve_entity_handle(sender),
             unsafe { entity_in(invitee) },
         ) else {
             return E_INVALIDARG;

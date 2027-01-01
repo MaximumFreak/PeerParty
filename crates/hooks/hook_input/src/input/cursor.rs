@@ -275,16 +275,6 @@ fn with_per_monitor_v2<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
-/// Pure helper: whether a `SetCursorPos` at `now` is part of a continuous recentering
-/// loop rather than a one-shot warp or synchronous multi-call burst.
-#[cfg(test)]
-pub(super) fn is_recentering_call(prev_set: Option<Instant>, now: Instant) -> bool {
-    prev_set.is_some_and(|t| {
-        let dt = now.saturating_duration_since(t);
-        dt >= RECENTER_MIN_GAP && dt < RECENTER_WINDOW
-    })
-}
-
 /// Pure helper: classifies a `SetCursorPos` call at `now`, returning `(recenter, update_last_set)`.
 /// Synchronous bursts (`dt < RECENTER_MIN_GAP`, such as SDL3's 3-call `WIN_SetCursorPos`)
 /// preserve `was_recentering` without advancing `last_set`.
@@ -350,12 +340,6 @@ pub(super) fn position_with_live(
         live.unwrap_or((snap.mouse.cursor_x, snap.mouse.cursor_y))
     };
     (clamp_clip(pos, own.clip), expired)
-}
-
-/// Pure helper for tests: `position_with_live` with no live OS pointer.
-#[cfg(test)]
-pub(super) fn position(snap: &InputSnapshot, own: &mut Own, now: Instant) -> (i32, i32) {
-    position_with_live(snap, None, own, now).0
 }
 
 /// Projects the real OS hardware pointer directly into `hwnd`'s client pixels in-process.
@@ -491,10 +475,9 @@ pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
     let (mut pos, expired) = position_with_live(snap, live, &mut guard, Instant::now());
     let use_virtual = snap.mouse.virtual_cursor && live.is_none() && !guard.recentering;
     let clip = guard.clip;
-    let expired_copy = expired.then(|| {
+    if expired {
         STATE.recentering.store(false, Ordering::Relaxed);
-        *guard
-    });
+    }
     drop(guard);
     if use_virtual {
         let hwnd = crate::window::game_window() as HWND;
@@ -511,7 +494,7 @@ pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
         };
         pos = clamp_clip(raw, clip);
     }
-    if let Some(_copy) = expired_copy {
+    if expired {
         publish_own();
     }
     pos
@@ -587,16 +570,15 @@ pub fn on_forwarded_mouse_move(hwnd: isize, lparam: isize) -> isize {
     }
     let h = hwnd as HWND;
     if STATE.recentering.load(Ordering::Relaxed) {
-        let (screen_pos, expired_copy) = {
+        let (screen_pos, expired) = {
             let mut guard = crate::sys::lock(&STATE.own);
             let (pos, expired) = recentered_move_screen_pos(&snap, &mut guard, Instant::now());
-            let expired_copy = expired.then(|| {
+            if expired {
                 STATE.recentering.store(false, Ordering::Relaxed);
-                *guard
-            });
-            (pos, expired_copy)
+            }
+            (pos, expired)
         };
-        if let Some(_copy) = expired_copy {
+        if expired {
             publish_own();
         }
         if let Some((sx, sy)) = screen_pos {

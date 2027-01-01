@@ -12,7 +12,7 @@ pub(super) fn datagram(is_auth: bool, data: &[u8], replies: usize) {
 }
 
 fn line(is_auth: bool, data: &[u8], replies: usize) -> String {
-    let head = peerparty_core::hex(&data[..data.len().min(16)]);
+    let head = peerparty_core::hex(data.get(..data.len().min(16)).unwrap_or(data));
     let read = match PrudpPacket::parse(data) {
         Some(p) => format!("{:?} type {} flags {:#x}", p.version, p.pkt_type, p.flags),
         None => "not a PRUDP packet it reads".to_string(),

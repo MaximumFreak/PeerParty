@@ -43,13 +43,16 @@ ROLE = sys.argv[1]
 HERE = os.path.abspath(__file__)
 sys.path.insert(0, os.path.dirname(HERE))
 from _win32_capture import (  # noqa: E402
+    NO_WINDOW,
+    close_and_wait_session,
     copy_probe_scripts,
     interpreter,
+    open_k32_session_api,
+    pid_alive,
     read_own_log,
+    wait_for,
     write_json_atomic,
 )
-
-NO_WINDOW = 0x08000000
 
 GENERIC_READ = 0x80000000
 GENERIC_WRITE = 0x40000000
@@ -392,8 +395,7 @@ _H = Harness(DIR, ROLE)
 log, check, finish, skip = _H.log, _H.check, _H.finish, _H.skip
 
 
-k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-k32.OpenProcess.restype = ctypes.c_void_p
+k32 = open_k32_session_api()
 k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
 k32.GetExitCodeProcess.restype = ctypes.c_int
 k32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
@@ -401,7 +403,6 @@ k32.TerminateProcess.restype = ctypes.c_int
 k32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
 k32.WaitForSingleObject.restype = ctypes.c_uint32
 k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-k32.OpenEventW.restype = ctypes.c_void_p
 k32.OpenEventW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
 k32.SetEvent.restype = ctypes.c_int
 k32.SetEvent.argtypes = [ctypes.c_void_p]
@@ -410,15 +411,7 @@ k32.CloseHandle.argtypes = [ctypes.c_void_p]
 
 
 def alive(pid):
-    h = k32.OpenProcess(0x1000, False, pid)
-    if not h:
-        return False
-    try:
-        code = ctypes.c_uint32(0)
-        ok = k32.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code))
-        return bool(ok) and code.value == 259
-    finally:
-        k32.CloseHandle(ctypes.c_void_p(h))
+    return pid_alive(k32, pid)
 
 
 def terminate_pid(pid):
@@ -444,7 +437,8 @@ def _collect_child_pids():
         for pat in ("ready-*", "written-*", "deleted-*"):
             for path in glob.glob(os.path.join(phase_dir, pat)):
                 try:
-                    val = int(open(path, encoding="utf-8").read().strip())
+                    with open(path, encoding="utf-8") as fh:
+                        val = int(fh.read().strip())
                     if val > 0:
                         pids.add(val)
                 except (OSError, ValueError):
@@ -500,14 +494,6 @@ def read_text(path):
         return None
     with open(path, encoding="utf-8", errors="replace") as fh:
         return fh.read()
-
-
-def wait_for(pred, until):
-    while time.time() < until:
-        if pred():
-            return True
-        time.sleep(0.15)
-    return pred()
 
 
 pp = os.environ.get("PPTEST_PEERPARTY")
@@ -643,22 +629,8 @@ try:
         )
 
     # Trigger Close all and verify clean session + child teardown before inspecting disk/cleanup.
-    ev = k32.OpenEventW(0x0002, False, f"Local\\peerparty-close-{session.pid}")
-    check("session listens for Close all", bool(ev))
-    asked = time.time()
-    if ev:
-        k32.SetEvent(ctypes.c_void_p(ev))
-        k32.CloseHandle(ctypes.c_void_p(ev))
-    try:
-        rc = session.wait(timeout=25)
-    except subprocess.TimeoutExpired:
-        rc = None
-        session.kill()
-        try:
-            session.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
-    took = time.time() - asked
+    listened, rc, took = close_and_wait_session(k32, session, err_fh)
+    check("session listens for Close all", listened)
     check(
         "session exited cleanly after Close all",
         rc is not None and took < 20,
@@ -737,10 +709,7 @@ try:
     )
 
     p2_pid = r1.get("pid")
-    p2_log = "".join(
-        open(f, encoding="utf-8", errors="replace").read()
-        for f in glob.glob(os.path.join(logs, f"*-{p2_pid}.log"))
-    )
+    p2_log = "".join(read_text(f) or "" for f in glob.glob(os.path.join(logs, f"*-{p2_pid}.log")))
     check(
         "player 2 hook log confirmed isolated save VFS activation",
         "saves: player 2's saves are its own" in p2_log,
@@ -757,12 +726,12 @@ check(
 )
 
 if any(not ok for ok in _H.results):
-    session_err = open(err_path, encoding="utf-8", errors="replace").read()
+    session_err = read_text(err_path) or ""
     log("--- peerparty.err tail ---")
     log(session_err[-1200:])
     for f in sorted(glob.glob(os.path.join(logs, "*.log"))):
         log(f"--- {os.path.basename(f)} ---")
-        text = open(f, encoding="utf-8", errors="replace").read()
+        text = read_text(f) or ""
         relevant = [ln for ln in text.splitlines() if "saves:" in ln or "session:" in ln]
         log("\n".join(relevant[-40:]))
 

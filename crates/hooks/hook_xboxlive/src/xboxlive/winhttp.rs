@@ -145,51 +145,44 @@ pub fn attach(exports: &[Export]) -> usize {
     let find = |name: &str| exports.iter().find(|e| e.name == name).map(|e| e.addr);
     let mut n = 0;
     if let Some(a) = find("WinHttpConnect") {
-        n += usize::from(arm(
-            &CONNECT,
+        n += usize::from(CONNECT.arm(
             // SAFETY: Export address from `winhttp.dll` matches the `Connect` ABI signature.
             unsafe { std::mem::transmute::<*const (), Connect>(a) },
             connect as Connect,
+            "xboxlive",
             "WinHttpConnect",
         ));
     }
     if let Some(a) = find("WinHttpOpenRequest") {
-        n += usize::from(arm(
-            &OPEN,
+        n += usize::from(OPEN.arm(
             // SAFETY: Export address from `winhttp.dll` matches the `OpenRequest` ABI signature.
             unsafe { std::mem::transmute::<*const (), OpenRequest>(a) },
             open as OpenRequest,
+            "xboxlive",
             "WinHttpOpenRequest",
         ));
     }
     if crate::curl::trace() {
         if let Some(a) = find("WinHttpSendRequest") {
-            n += usize::from(arm(
-                &SEND,
+            n += usize::from(SEND.arm(
                 // SAFETY: Export address from `winhttp.dll` matches the `SendRequest` ABI signature.
                 unsafe { std::mem::transmute::<*const (), SendRequest>(a) },
                 send as SendRequest,
+                "xboxlive",
                 "WinHttpSendRequest",
             ));
         }
         if let Some(a) = find("WinHttpWriteData") {
-            n += usize::from(arm(
-                &WRITE,
+            n += usize::from(WRITE.arm(
                 // SAFETY: Export address from `winhttp.dll` matches the `WriteData` ABI signature.
                 unsafe { std::mem::transmute::<*const (), WriteData>(a) },
                 write as WriteData,
+                "xboxlive",
                 "WinHttpWriteData",
             ));
         }
     }
     n
-}
-
-fn arm<T>(slot: &DetourSlot<T>, target: T, detour: T, label: &str) -> bool
-where
-    T: retour::Function + Copy + Send + Sync + 'static,
-{
-    slot.arm(target, detour, "xboxlive", label)
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -233,7 +226,12 @@ crate::sys::ffi::ffi_fn! {
         let Some(host) = super::state().winhttp.host_or_clear_request(connection, h) else {
             return h;
         };
-        let verb = Some(wstr(verb)).filter(|v| !v.is_empty()).unwrap_or_else(|| "GET".into()).to_ascii_uppercase();
+        let mut verb = wstr(verb);
+        if verb.is_empty() {
+            verb.push_str("GET");
+        } else {
+            verb.make_ascii_uppercase();
+        }
         let path = Some(wstr(object)).filter(|p| !p.is_empty()).unwrap_or_else(|| "/".into());
         let is_xbl = host.ends_with(".xboxlive.com");
         if is_xbl && let Some(x) = super::own_xuid_for(&verb, &host, &path) {

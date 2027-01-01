@@ -141,35 +141,26 @@ impl RelayState {
     /// Marks the relay as registered if `want` matches our in-flight challenge nonce.
     /// Returns `(accepted, first_registration)`.
     pub(super) fn on_registered(&mut self, want: [u8; 8], now: Instant) -> (bool, bool) {
-        match *self {
+        let (addr, first) = match *self {
             Self::Registering {
                 addr,
                 nonce: Some(n),
                 ..
-            } if n == want => {
-                *self = Self::Registered {
-                    addr,
-                    nonce: None,
-                    next_reg: now + Duration::from_secs(50),
-                    next_list: now + Duration::from_secs(10),
-                };
-                (true, true)
-            }
+            } if n == want => (addr, true),
             Self::Registered {
                 addr,
                 nonce: Some(n),
                 ..
-            } if n == want => {
-                *self = Self::Registered {
-                    addr,
-                    nonce: None,
-                    next_reg: now + Duration::from_secs(50),
-                    next_list: now + Duration::from_secs(10),
-                };
-                (true, false)
-            }
-            _ => (false, false),
-        }
+            } if n == want => (addr, false),
+            _ => return (false, false),
+        };
+        *self = Self::Registered {
+            addr,
+            nonce: None,
+            next_reg: now + Duration::from_secs(50),
+            next_list: now + Duration::from_secs(10),
+        };
+        (true, first)
     }
 
     pub(super) fn poll_reg(&mut self, now: Instant) -> Option<(SocketAddr, [u8; 8])> {
@@ -233,6 +224,8 @@ pub(super) struct Disc {
 
 const MAX_BANNED: usize = 4096;
 pub(super) const MAX_GIVEN_UP: usize = 4096;
+/// At most this many external addresses for ourselves are tracked.
+pub(super) const MAX_SELVES: usize = 64;
 const BAN_FOR: Duration = Duration::from_secs(600);
 
 fn bump_min_expire(slot: &mut Option<Instant>, exp: Instant) {
@@ -261,6 +254,14 @@ fn prune_until_map(
         }
     });
     *next = min_next;
+}
+
+/// Records an observed external address for ourselves, bounded at `MAX_SELVES` so
+/// untrusted DHT replies cannot grow the set without bound.
+pub(super) fn record_self(selves: &mut HashSet<SocketAddr>, addr: SocketAddr) {
+    if selves.len() < MAX_SELVES {
+        selves.insert(addr);
+    }
 }
 
 impl Disc {
@@ -432,7 +433,7 @@ pub(super) fn unix_now() -> u64 {
 /// `punch_for` at most.
 pub(super) fn punch(sh: &Arc<Shared>, addr: SocketAddr, punch_for: Duration) -> bool {
     let now = Instant::now();
-    if sh.is_blocked_addr(addr, now) {
+    if sh.is_blocked_addr(addr, now) || sh.is_rejected_addr(addr, now) {
         return false;
     }
     let mut tx = TxBatch::default();
@@ -530,6 +531,7 @@ pub(super) fn kick_blocked(sh: &Arc<Shared>) {
             }
         }
         if !removed.is_empty() {
+            sh.clear_dup_rejections();
             let mut alts = sh.alt_sessions.write();
             alts.retain(|_, list| {
                 list.retain(|(_, cur)| !removed.iter().any(|(_, s)| Arc::ptr_eq(cur, s)));
@@ -747,7 +749,7 @@ fn poll_dht(sh: &Arc<Shared>, d: &mut Disc, now: Instant) {
     // when the router kept the port. (Another PC on this LAN is found by LAN
     // discovery anyway.)
     if let Some(e) = x.external {
-        d.selves.insert(e);
+        record_self(&mut d.selves, e);
     }
     let lan_ip = lan_ipv4();
     let this_hour = sh.cfg.room.topic(&sh.me.game, unix_now() / SLOT_SECS);

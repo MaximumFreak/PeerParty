@@ -19,7 +19,6 @@ peerparty_perf = { path = "../perf" }
 peerparty_rt = { path = "../rt" }
 peerparty_scan = { path = "../scan" }
 peerparty_shell_ui = { path = "../shell_ui" }
-peerparty_steamos = { path = "../steamos" }
 peerparty_sys = { path = "../sys" }
 peerparty_ui_kit = { path = "../ui_kit" }
 # What the app and the hook agree on: messages, the frame block, the catalog.
@@ -60,6 +59,7 @@ windows-sys = { workspace = true, features = [
 # process checks (backend/linux, platform/linux.rs); the window through X11 or Wayland.
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+peerparty_steamos = { path = "../steamos" }
 
 [build-dependencies]
 peerparty_protocol = { path = "../../core/protocol" }

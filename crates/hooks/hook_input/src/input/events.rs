@@ -63,9 +63,8 @@ pub fn devices_changed() -> DeviceChange {
         let mut now = [(false, 0u32, 0u64); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE];
         if let Some((pads, count)) = *super::lock_state(&SEAT.pads, "input.seat.pads") {
             let n = (count as usize).min(now.len());
-            for i in 0..n {
-                let p = pads[i];
-                now[i] = (
+            for (dst, p) in now.iter_mut().zip(pads.iter()).take(n) {
+                *dst = (
                     p.connected,
                     p.xinput_slot.map_or(0, |k| u32::from(k) + 1),
                     p.hid_key,
@@ -117,29 +116,29 @@ pub fn devices_changed() -> DeviceChange {
         } else if !staying_in_standby {
             GLOBALS.xinput.was_standby.store(false, Ordering::Relaxed);
         }
-        for i in 0..now.len() {
-            if prev[i] == now[i]
-                && !(i == 0 && !now[i].0 && prev.iter().all(|p| !p.0) && now.iter().all(|p| !p.0))
-            {
+        let all_prev_down = prev.iter().all(|p| !p.0);
+        let all_now_down = now.iter().all(|p| !p.0);
+        for (i, (&p_entry, &n_entry)) in prev.iter().zip(now.iter()).enumerate() {
+            if p_entry == n_entry && !(i == 0 && !n_entry.0 && all_prev_down && all_now_down) {
                 continue;
             }
-            let (a, r) = classify_seat_change(prev[i], now[i]);
+            let (a, r) = classify_seat_change(p_entry, n_entry);
             if a {
                 arrived = true;
                 if arrival_path.is_none() {
-                    arrival_path = device::cached_path_for(now[i].2);
+                    arrival_path = device::cached_path_for(n_entry.2);
                 }
                 if arrival_raw_handle.is_none() {
-                    arrival_raw_handle = device::raw_handle_for_hid(now[i].2);
+                    arrival_raw_handle = device::raw_handle_for_hid(n_entry.2);
                 }
             }
             if r && !staying_in_standby {
                 removed = true;
                 if removal_path.is_none() {
-                    removal_path = device::cached_path_for(prev[i].2);
+                    removal_path = device::cached_path_for(p_entry.2);
                 }
                 if removal_raw_handle.is_none() {
-                    removal_raw_handle = device::raw_handle_for_hid(prev[i].2);
+                    removal_raw_handle = device::raw_handle_for_hid(p_entry.2);
                 }
             }
         }

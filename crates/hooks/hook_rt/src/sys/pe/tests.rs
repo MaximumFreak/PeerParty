@@ -262,6 +262,77 @@ fn write_slot_rejects_null_and_unaligned_pointers() {
     unsafe {
         assert!(!write_slot(std::ptr::null_mut(), 0x1234));
         assert!(!write_slot(unaligned, 0x1234));
+        assert_eq!(
+            write_slot_status(std::ptr::null_mut(), 0x1234),
+            WriteSlotStatus::Failed
+        );
+        assert_eq!(
+            write_slot_status(unaligned, 0x1234),
+            WriteSlotStatus::Failed
+        );
     }
+    assert!(WriteSlotStatus::Ok.written());
+    assert!(WriteSlotStatus::WrittenRestoreFailed.written());
+    assert!(!WriteSlotStatus::Failed.written());
     assert_eq!(buf, [0, 0]);
+}
+
+#[test]
+fn rejects_bad_dos_nt_and_optional_magics_and_tiny_size_of_image() {
+    let mut img = vec![0u8; 0x200];
+    let img_len = img.len() as u32;
+    let lfanew = 0x80usize;
+    let coff = lfanew + 4;
+    let opt = coff + 20;
+    let magic = if cfg!(target_pointer_width = "64") {
+        0x20bu16
+    } else {
+        0x10bu16
+    };
+
+    // SAFETY: `img` is a local 512-byte buffer; every rejected image exits before OOB reads.
+    unsafe {
+        // Bad DOS magic.
+        assert!(PeImage::parse(img.as_ptr()).is_err());
+
+        // Valid DOS magic, bad NT signature.
+        img[0..2].copy_from_slice(&0x5a4du16.to_le_bytes());
+        img[0x3c..0x40].copy_from_slice(&(lfanew as u32).to_le_bytes());
+        img[lfanew..lfanew + 4].copy_from_slice(&0x1234u32.to_le_bytes());
+        assert!(PeImage::parse(img.as_ptr()).is_err());
+
+        // Valid NT signature, wrong optional-header magic.
+        img[lfanew..lfanew + 4].copy_from_slice(&0x4550u32.to_le_bytes());
+        img[coff + 16..coff + 18].copy_from_slice(&0x70u16.to_le_bytes());
+        img[opt..opt + 2].copy_from_slice(&0x0107u16.to_le_bytes());
+        img[opt + 56..opt + 60].copy_from_slice(&img_len.to_le_bytes());
+        assert!(PeImage::parse(img.as_ptr()).is_err());
+
+        // Correct magic, SizeOfImage smaller than optional header end: parse succeeds but
+        // `inside()` bounds keep directory and section reads from accessing past SizeOfImage.
+        img[opt..opt + 2].copy_from_slice(&magic.to_le_bytes());
+        img[opt + 56..opt + 60].copy_from_slice(&(lfanew as u32).to_le_bytes());
+        let parsed = PeImage::parse(img.as_ptr()).expect("parse checks header page only");
+        assert!(!parsed.inside(opt, 1));
+        assert!(imports(img.as_ptr()).is_empty());
+
+        // Export and import directories pointing beyond SizeOfImage do not read OOB.
+        img[opt + 56..opt + 60].copy_from_slice(&img_len.to_le_bytes());
+        let num_dirs_off = if cfg!(target_pointer_width = "64") {
+            opt + 108
+        } else {
+            opt + 92
+        };
+        let dirs = num_dirs_off + 4;
+        img[coff + 16..coff + 18].copy_from_slice(&((dirs + 16 - opt) as u16).to_le_bytes());
+        img[num_dirs_off..num_dirs_off + 4].copy_from_slice(&2u32.to_le_bytes());
+        // Export dir RVA past image end
+        img[dirs..dirs + 4].copy_from_slice(&0x900u32.to_le_bytes());
+        img[dirs + 4..dirs + 8].copy_from_slice(&40u32.to_le_bytes());
+        // Import dir RVA past image end
+        img[dirs + 8..dirs + 12].copy_from_slice(&0x900u32.to_le_bytes());
+        img[dirs + 12..dirs + 16].copy_from_slice(&20u32.to_le_bytes());
+        assert!(exports(img.as_ptr()).is_err());
+        assert!(imports(img.as_ptr()).is_empty());
+    }
 }

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::net::Front;
-use peerparty_core::{Event, MemberStatus, PeerId};
+use peerparty_core::{Event, MemberStatus};
 
 use super::prudp::{
     self, DEFAULT_RC4_KEY, FLAG_ACK, MAX_FRAGMENT_PAYLOAD, PrudpPacket, PrudpVersion, Rc4,
@@ -110,10 +110,9 @@ pub fn decode_session_ticket(ticket: &[u8]) -> Option<(u32, [u8; 16])> {
     if ticket.len() != TICKET_BLOB_LEN || !ticket.starts_with(TICKET_MAGIC) {
         return None;
     }
-    let mut key = [0u8; 16];
-    key.copy_from_slice(&ticket[5..21]);
-    let pid = u32::from_le_bytes([ticket[21], ticket[22], ticket[23], ticket[24]]);
-    Some((pid, key))
+    let key: [u8; 16] = ticket.get(5..21)?.try_into().ok()?;
+    let pid_bytes: [u8; 4] = ticket.get(21..25)?.try_into().ok()?;
+    Some((u32::from_le_bytes(pid_bytes), key))
 }
 
 fn valid_session_ticket(ticket: &[u8]) -> Option<(u32, [u8; 16])> {
@@ -133,13 +132,7 @@ fn generate_session_rc4_key() -> [u8; 16] {
     out
 }
 
-/// Derives a deterministic UUID string from a PeerParty `PeerId`.
-pub fn uuid_from_peer(peer: PeerId) -> String {
-    let mut b = peer.0;
-    b[6] = (b[6] & 0x0F) | 0x40;
-    b[8] = (b[8] & 0x3F) | 0x80;
-    crate::util::encoding::guid(&b)
-}
+pub use crate::util::encoding::uuid_from_peer;
 
 /// Returns the local player's display name.
 pub fn local_player_name() -> String {
@@ -577,10 +570,11 @@ fn bind_quazal_udp(ip: Ipv4Addr, preferred_port: u16, is_auth: bool, secure_port
                     continue;
                 }
             };
+            let packet = buf.get(..n).unwrap_or(&[]);
             let replies = classic
-                .handle(&mut endpoint, &buf[..n], peer)
-                .unwrap_or_else(|| endpoint.handle_datagram(&buf[..n], peer));
-            super::packet_trace::datagram(is_auth, &buf[..n], replies.len());
+                .handle(&mut endpoint, packet, peer)
+                .unwrap_or_else(|| endpoint.handle_datagram(packet, peer));
+            super::packet_trace::datagram(is_auth, packet, replies.len());
             for reply in replies {
                 let _ = sock.send_to(&reply, peer);
             }

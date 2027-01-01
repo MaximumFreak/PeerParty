@@ -6,7 +6,9 @@ impl Server {
     // ------------------------------------------------------------ master server
 
     pub(super) fn lobby_key(&self, id: u64, params: &Params) -> LobbyKey {
-        let c = &self.conns[&id];
+        let Some(c) = self.conns.get(&id) else {
+            return (AppKey::default(), String::new(), 0);
+        };
         let app = c.app.clone().unwrap_or_default();
         let req_ty = param(params, key::LOBBY_TYPE).and_then(Value::as_u8);
         match param(params, key::LOBBY_NAME).and_then(Value::as_str) {
@@ -82,7 +84,13 @@ impl Server {
     }
 
     pub(super) fn on_join_lobby(&mut self, id: u64, req: &Request) {
-        let app = self.conns[&id].app.clone().unwrap_or_default();
+        let Some(app) = self
+            .conns
+            .get(&id)
+            .map(|c| c.app.clone().unwrap_or_default())
+        else {
+            return;
+        };
         let name = param(&req.params, key::LOBBY_NAME)
             .and_then(Value::as_str)
             .unwrap_or("")
@@ -212,7 +220,9 @@ impl Server {
         );
         let mut gk = (app.clone(), String::new());
         for k in keys {
-            let l = &self.lobbies[k];
+            let Some(l) = self.lobbies.get(k) else {
+                continue;
+            };
             let mut actor_sum = 0usize;
             let mut created = 0usize;
             for n in &l.games {
@@ -238,7 +248,13 @@ impl Server {
     }
 
     pub(super) fn on_lobby_stats(&mut self, id: u64, req: &Request) {
-        let app = self.conns[&id].app.clone().unwrap_or_default();
+        let Some(app) = self
+            .conns
+            .get(&id)
+            .map(|c| c.app.clone().unwrap_or_default())
+        else {
+            return;
+        };
         let names: Option<Vec<&str>> = match param(&req.params, key::LOBBY_NAME) {
             Some(Value::Strs(v)) => Some(v.iter().map(String::as_str).collect()),
             Some(Value::Objects(v)) => v.iter().map(Value::as_str).collect(),
@@ -260,11 +276,13 @@ impl Server {
     }
 
     pub(super) fn on_find_friends(&mut self, id: u64, req: &Request) {
-        let app_id = self.conns[&id]
-            .app
-            .as_ref()
-            .map(|a| a.0.as_str())
-            .unwrap_or("");
+        let Some(app_id) = self
+            .conns
+            .get(&id)
+            .map(|c| c.app.as_ref().map(|a| a.0.as_str()).unwrap_or(""))
+        else {
+            return;
+        };
         let users = param(&req.params, 1)
             .and_then(Value::as_strs)
             .unwrap_or_default();
@@ -339,14 +357,15 @@ impl Server {
     /// the game server with a token that carries the invitation.
     pub(super) fn on_matchmaking(&mut self, id: u64, req: &Request, now: i64) {
         let code = req.code;
-        let (app, user, ip, player) = {
-            let c = &self.conns[&id];
+        let Some((app, user, ip, player)) = self.conns.get(&id).map(|c| {
             (
                 c.app.clone().unwrap_or_default(),
                 c.user_id.clone(),
                 c.addr.ip(),
                 (self.cfg.player)(c.addr),
             )
+        }) else {
+            return;
         };
         let mode = param(&req.params, key::JOIN_MODE)
             .and_then(Value::as_u8)
@@ -359,10 +378,12 @@ impl Server {
             .and_then(Value::as_strs)
             .unwrap_or_default();
         let fail = |s: &mut Server, ret: i16, why: &str| {
-            let addr = RedactedLanAddr::new(s.conns[&id].addr);
-            s.log(&format!(
-                "photon: {addr} matchmaking op {code} failed: {why}"
-            ));
+            if let Some(c) = s.conns.get(&id) {
+                let addr = RedactedLanAddr::new(c.addr);
+                s.log(&format!(
+                    "photon: {addr} matchmaking op {code} failed: {why}"
+                ));
+            }
             s.respond(id, resp(code, ret, Some(why), vec![]), 0, false);
         };
         let gk = match code {
@@ -502,7 +523,8 @@ impl Server {
                         .min_by(|a, b| f.compare(&|c| a.1.sql_prop(c), &|c| b.1.sql_prop(c))),
                     0 => pick_max_first_tie(&found, |(_, g)| g.actors.len()),
                     2 if !found.is_empty() => {
-                        let i = random_bytes(1)[0] as usize % found.len();
+                        let b = random_bytes(1).first().copied().unwrap_or(0);
+                        let i = b as usize % found.len();
                         found.get(i)
                     }
                     _ => found.first(),
@@ -527,8 +549,10 @@ impl Server {
                 }
             }
         };
-        if gk.0.1 != app.1 {
-            let addr = RedactedLanAddr::new(self.conns[&id].addr);
+        if gk.0.1 != app.1
+            && let Some(c) = self.conns.get(&id)
+        {
+            let addr = RedactedLanAddr::new(c.addr);
             self.log(&format!(
                 "photon: {addr} ({user}) matched room '{}' across app versions ('{}' -> '{}')",
                 gk.1, app.1, gk.0.1
@@ -551,8 +575,11 @@ impl Server {
         if let Some(p) = self.tokens.get_mut(&token) {
             p.invite = Some(gk);
         }
-        let gs = self.address(&self.conns[&id], Role::Game);
-        let addr = RedactedLanAddr::new(self.conns[&id].addr);
+        let Some(c) = self.conns.get(&id) else {
+            return;
+        };
+        let gs = self.address(c, Role::Game);
+        let addr = RedactedLanAddr::new(c.addr);
         let verb = match code {
             op::CREATE_GAME => "create",
             op::JOIN_GAME => "join",

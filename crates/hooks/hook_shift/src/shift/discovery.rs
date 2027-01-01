@@ -32,33 +32,30 @@ pub struct ClientRoute {
 pub fn parse_client_route(path: &str) -> Option<ClientRoute> {
     let base = path.split('?').next().unwrap_or(path);
     let segs: Vec<&str> = base.split('/').filter(|s| !s.is_empty()).take(8).collect();
-    if segs.len() < 5 {
+    let (raw_version, raw_client, platform, store, title, endpoint) = match segs.as_slice() {
+        [v, c, p, s, t, rest @ ..] if !rest.is_empty() => {
+            let mut ep = rest.join("/");
+            ep.make_ascii_lowercase();
+            (*v, *c, *p, *s, *t, ep)
+        }
+        [v, c, p, t, ep] => (*v, *c, *p, "", *t, clamp_lower(ep)),
+        _ => return None,
+    };
+    let version = raw_version.to_ascii_lowercase();
+    if (version != "v1" && version != "v2") || !raw_client.eq_ignore_ascii_case("client") {
         return None;
     }
-    let version = segs[0].to_ascii_lowercase();
-    if (version != "v1" && version != "v2") || !segs[1].eq_ignore_ascii_case("client") {
-        return None;
-    }
-    let clamp = |s: &str| s.chars().take(64).collect::<String>().to_ascii_lowercase();
-    if segs.len() >= 6 {
-        let mut endpoint = segs[5..].join("/");
-        endpoint.make_ascii_lowercase();
-        Some(ClientRoute {
-            version,
-            platform: clamp(segs[2]),
-            store: clamp(segs[3]),
-            title: clamp(segs[4]),
-            endpoint,
-        })
-    } else {
-        Some(ClientRoute {
-            version,
-            platform: clamp(segs[2]),
-            store: String::new(),
-            title: clamp(segs[3]),
-            endpoint: clamp(segs[4]),
-        })
-    }
+    Some(ClientRoute {
+        version,
+        platform: clamp_lower(platform),
+        store: clamp_lower(store),
+        title: clamp_lower(title),
+        endpoint,
+    })
+}
+
+fn clamp_lower(s: &str) -> String {
+    s.chars().take(64).collect::<String>().to_ascii_lowercase()
 }
 
 /// Handles discovery, verification, service directory, and hotfix/CDN config requests.
@@ -94,7 +91,7 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
         if route.endpoint.contains("verification") || route.endpoint.contains("hotfix") {
             return Some((
                 "discovery.verification",
-                HttpResponse::json(200, verification_body(&route)),
+                HttpResponse::json(200, verification_body(Some(&route))),
             ));
         }
         return Some((
@@ -109,7 +106,7 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
             if lower.contains("verification") {
                 return Some((
                     "discovery.verification",
-                    HttpResponse::json(200, verification_body_generic()),
+                    HttpResponse::json(200, verification_body(None)),
                 ));
             }
             if lower == "/"
@@ -588,24 +585,8 @@ fn discovery_body(route: Option<&ClientRoute>) -> String {
     Json::obj(fields).to_string()
 }
 
-fn verification_body(route: &ClientRoute) -> String {
-    Json::obj(vec![
-        ("status", Json::str("ok")),
-        ("verified", Json::Bool(true)),
-        ("platform", Json::str(route.platform.as_str())),
-        ("store", Json::str(route.store.as_str())),
-        ("title", Json::str(route.title.as_str())),
-        ("services", post_auth_services()),
-        ("hotfixes", Json::Arr(Vec::new())),
-        ("patches", Json::Arr(Vec::new())),
-        ("news", Json::Arr(Vec::new())),
-        ("data", Json::Arr(Vec::new())),
-    ])
-    .to_string()
-}
-
-fn verification_body_generic() -> String {
-    Json::obj(vec![
+fn verification_body(route: Option<&ClientRoute>) -> String {
+    let mut fields = vec![
         ("status", Json::str("ok")),
         ("verified", Json::Bool(true)),
         ("services", post_auth_services()),
@@ -613,8 +594,13 @@ fn verification_body_generic() -> String {
         ("patches", Json::Arr(Vec::new())),
         ("news", Json::Arr(Vec::new())),
         ("data", Json::Arr(Vec::new())),
-    ])
-    .to_string()
+    ];
+    if let Some(r) = route {
+        fields.push(("platform", Json::str(r.platform.as_str())));
+        fields.push(("store", Json::str(r.store.as_str())));
+        fields.push(("title", Json::str(r.title.as_str())));
+    }
+    Json::obj(fields).to_string()
 }
 
 fn empty_content_body() -> String {
@@ -754,7 +740,10 @@ fn zlib_stored(data: &[u8]) -> Vec<u8> {
         let len16 = chunk_len as u16;
         out.extend_from_slice(&len16.to_le_bytes());
         out.extend_from_slice(&(!len16).to_le_bytes());
-        out.extend_from_slice(&data[pos..pos + chunk_len]);
+        let Some(chunk) = data.get(pos..pos + chunk_len) else {
+            break;
+        };
+        out.extend_from_slice(chunk);
         pos += chunk_len;
         if is_final {
             break;

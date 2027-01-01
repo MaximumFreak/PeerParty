@@ -44,6 +44,14 @@ pub enum ExtractError {
     Io { path: String, err: std::io::Error },
 }
 
+#[cfg(any(windows, test))]
+fn temp_name(name: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    format!("{name}.{}.{seq}.tmp", std::process::id())
+}
+
 /// Path of the hook DLL for a game of that bitness, written out if needed. (On Linux the
 /// Windows peerparty.exe that starts the game inside Proton writes out its own.)
 #[cfg(windows)]
@@ -69,8 +77,9 @@ pub fn extract(x86: bool) -> Result<PathBuf, ExtractError> {
         path: dir.display().to_string(),
         err,
     })?;
-    // Write beside it and rename, so a second launcher never loads a partial file.
-    let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
+    // Write beside it and rename, so a second launcher or concurrent thread never
+    // collides on the same staging file or loads a partial one.
+    let tmp = dir.join(temp_name(name));
     fs::write(&tmp, bytes).map_err(|err| ExtractError::Io {
         path: tmp.display().to_string(),
         err,
@@ -147,5 +156,17 @@ mod tests {
             assert_eq!(peerparty_core::hash::fnv1a64(dll), hash);
             assert!(dll.is_empty() || dll.starts_with(b"MZ"));
         }
+    }
+
+    #[test]
+    fn temp_name_is_unique_per_call() {
+        let a = temp_name("peerparty_hook.dll");
+        let b = temp_name("peerparty_hook.dll");
+        let pid = std::process::id();
+        assert_ne!(a, b);
+        assert!(a.starts_with(&format!("peerparty_hook.dll.{pid}.")));
+        assert!(b.starts_with(&format!("peerparty_hook.dll.{pid}.")));
+        assert!(a.ends_with(".tmp"));
+        assert!(b.ends_with(".tmp"));
     }
 }

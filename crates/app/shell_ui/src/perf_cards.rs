@@ -16,6 +16,16 @@ const COL_GPU: Color32 = Color32::from_rgb(245, 182, 72);
 const COL_VRAM: Color32 = Color32::from_rgb(80, 212, 232);
 const COL_CPU: Color32 = Color32::from_rgb(112, 178, 255);
 
+pub(super) const RENDER_SCALE_PRESETS: [(u8, &str); 7] = [
+    (100, "100%"),
+    (85, "85%"),
+    (75, "75%"),
+    (67, "67%"),
+    (50, "50%"),
+    (40, "40%"),
+    (33, "33%"),
+];
+
 pub(super) fn draw_perf_system_card(ui: &mut egui::Ui, perf: &PerfSnapshot) {
     let sys = &perf.system;
     ui.push_id("perf-system", |ui| {
@@ -160,15 +170,7 @@ pub(super) fn draw_perf_player_tune_controls(
                     scale: None,
                 });
             }
-            for (pct, lbl) in [
-                (100u8, "100%"),
-                (85, "85%"),
-                (75, "75%"),
-                (67, "67%"),
-                (50, "50%"),
-                (40, "40%"),
-                (33, "33%"),
-            ] {
+            for (pct, lbl) in RENDER_SCALE_PRESETS {
                 if shell_chrome::pill_button(ui, lbl, scale_ov == Some(pct)) {
                     actions.push(ShellAction::SetPaneRenderScale {
                         index: c.index,
@@ -411,4 +413,23 @@ pub(super) fn mini_badge(ui: &mut egui::Ui, text: &str, col: Color32) {
         gal,
         col,
     );
+}
+
+/// Computes the target FPS for a single copy's sparkline and color thresholds using
+/// its hosting monitor's refresh rate (or the explicit FPS cap when set).
+pub(crate) fn copy_target_fps(
+    fps_cap: u16,
+    sync: peerparty_layout::StudioSync,
+    monitor_hz: u32,
+) -> f32 {
+    if fps_cap > 0 {
+        f32::from(fps_cap)
+    } else {
+        let hz = monitor_hz.max(30) as f32;
+        match sync {
+            peerparty_layout::StudioSync::Half => hz * 0.5,
+            peerparty_layout::StudioSync::Third => hz / 3.0,
+            _ => hz,
+        }
+    }
 }

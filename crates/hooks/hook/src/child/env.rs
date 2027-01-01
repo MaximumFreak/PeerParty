@@ -47,25 +47,18 @@ const COMPANION_STRIP: &[&str] = &[
     peerparty_protocol::env::PUBLIC_PORT,
     peerparty_protocol::env::INET_PORT,
     peerparty_protocol::env::FOLLOW,
+    peerparty_protocol::env::SHARE_OVERLAY,
     peerparty_protocol::env::DEDICATED,
     peerparty_protocol::env::GAME,
     peerparty_protocol::env::COMPANION_OF,
+    peerparty_protocol::env::COMPANION_SLOT,
 ];
 
 /// Whether an environment entry ("NAME=value") has a name in `COMPANION_STRIP`.
 fn is_companion_strip<T: Copy + Into<u32>>(entry: &[T]) -> bool {
-    let eq = entry
+    COMPANION_STRIP
         .iter()
-        .position(|&c| c.into() == b'=' as u32)
-        .unwrap_or(entry.len());
-    let name = &entry[..eq];
-    COMPANION_STRIP.iter().any(|&strip| {
-        name.len() == strip.len()
-            && name
-                .iter()
-                .zip(strip.bytes())
-                .all(|(&c, s)| c.into() < 128 && (c.into() as u8).to_ascii_uppercase() == s)
-    })
+        .any(|&strip| entry_matches_key(entry, strip))
 }
 
 /// Case-insensitive ASCII/Unicode key sort for Win32 environment blocks (`CreateProcessW`
@@ -75,7 +68,9 @@ fn env_key_upper<T: Copy + Into<u32>>(entry: &[T]) -> Vec<u32> {
         .iter()
         .position(|&c| c.into() == b'=' as u32)
         .unwrap_or(entry.len());
-    entry[..eq]
+    entry
+        .get(..eq)
+        .unwrap_or(entry)
         .iter()
         .map(|&c| {
             let u = c.into();
@@ -88,13 +83,14 @@ fn env_key_upper<T: Copy + Into<u32>>(entry: &[T]) -> Vec<u32> {
         .collect()
 }
 
-/// Copies an environment block without `COMPANION_STRIP` entries and appends `extras`,
-/// encoding each `KEY=VALUE` pair via `push`.
+/// Copies an environment block, dropping entries for which `drop_entry` returns `true`,
+/// appending `extras` encoded via `push`, and sorting by uppercase key.
 ///
 /// # Safety
 /// `block` points at a whole environment block ending in an empty entry.
-pub(super) unsafe fn companion_block<T: Copy + Into<u32> + From<u8>>(
+unsafe fn rewrite_env_block<T: Copy + Into<u32> + From<u8>>(
     block: *const T,
+    drop_entry: impl Fn(&[T]) -> bool,
     extras: &[(&str, String)],
     push: impl Fn(&str, &mut Vec<T>),
 ) -> Vec<T> {
@@ -110,7 +106,7 @@ pub(super) unsafe fn companion_block<T: Copy + Into<u32> + From<u8>>(
         }
         // SAFETY: We scanned `len` initialized elements before the NUL terminator.
         let entry = unsafe { std::slice::from_raw_parts(at, len) };
-        if !is_companion_strip(entry) {
+        if !drop_entry(entry) {
             entries.push(entry.to_vec());
         }
         // SAFETY: Advances past the entry and its NUL terminator inside the double-NUL-terminated block.
@@ -136,22 +132,35 @@ pub(super) unsafe fn companion_block<T: Copy + Into<u32> + From<u8>>(
     out
 }
 
-/// The environment a companion server child gets: the caller's (or this process's)
-/// environment without split-screen/IPC vars, plus `extras`.
-pub(super) fn companion_env(env: usize, unicode: bool, extras: &[(&str, String)]) -> Option<Block> {
+/// Copies an environment block without `COMPANION_STRIP` entries and appends `extras`,
+/// encoding each `KEY=VALUE` pair via `push`.
+///
+/// # Safety
+/// `block` points at a whole environment block ending in an empty entry.
+pub(super) unsafe fn companion_block<T: Copy + Into<u32> + From<u8>>(
+    block: *const T,
+    extras: &[(&str, String)],
+    push: impl Fn(&str, &mut Vec<T>),
+) -> Vec<T> {
+    // SAFETY: Caller guarantees `block` is a valid double-NUL-terminated environment block.
+    unsafe { rewrite_env_block(block, is_companion_strip, extras, push) }
+}
+
+fn map_env_block(
+    env: usize,
+    unicode: bool,
+    on_wide: impl FnOnce(*const u16) -> Option<Vec<u16>>,
+    on_ansi: impl FnOnce(*const u8) -> Option<Vec<u8>>,
+) -> Option<Block> {
     use windows_sys::Win32::System::Environment::{
         FreeEnvironmentStringsW, GetEnvironmentStringsW,
     };
-    let push_wide = |s: &str, out: &mut Vec<u16>| out.extend(s.encode_utf16());
-    let push_ansi = |s: &str, out: &mut Vec<u8>| out.extend_from_slice(s.as_bytes());
     if env != 0 {
-        return Some(if unicode {
-            // SAFETY: Non-null caller-provided Unicode environment block for `CreateProcessInternalW`.
-            Block::Wide(unsafe { companion_block(env as *const u16, extras, push_wide) })
+        return if unicode {
+            on_wide(env as *const u16).map(Block::Wide)
         } else {
-            // SAFETY: Non-null caller-provided ANSI environment block for `CreateProcessInternalW`.
-            Block::Ansi(unsafe { companion_block(env as *const u8, extras, push_ansi) })
-        });
+            on_ansi(env as *const u8).map(Block::Ansi)
+        };
     }
     // SAFETY: `GetEnvironmentStringsW` has no preconditions and returns null on failure.
     let own = unsafe { GetEnvironmentStringsW() };
@@ -159,10 +168,93 @@ pub(super) fn companion_env(env: usize, unicode: bool, extras: &[(&str, String)]
         return None;
     }
     // SAFETY: `own` is a valid non-null double-NUL-terminated UTF-16 block owned until `FreeEnvironmentStringsW`.
-    let block = unsafe { companion_block(own as *const u16, extras, push_wide) };
+    let block = on_wide(own as *const u16);
     // SAFETY: `own` was returned by `GetEnvironmentStringsW` and is freed once here.
     unsafe { FreeEnvironmentStringsW(own) };
-    Some(Block::Wide(block))
+    block.map(Block::Wide)
+}
+
+/// Whether an environment entry ("NAME=value") has a name matching `key` (ASCII case-insensitive).
+fn entry_matches_key<T: Copy + Into<u32>>(entry: &[T], key: &str) -> bool {
+    let eq = entry
+        .iter()
+        .position(|&c| c.into() == b'=' as u32)
+        .unwrap_or(entry.len());
+    let name = entry.get(..eq).unwrap_or(entry);
+    name.len() == key.len()
+        && name
+            .iter()
+            .zip(key.bytes())
+            .all(|(&c, s)| c.into() < 128 && (c.into() as u8).eq_ignore_ascii_case(&s))
+}
+
+/// Copies an environment block while replacing any existing keys listed in `overrides`,
+/// encoding each `KEY=VALUE` pair via `push`.
+///
+/// # Safety
+/// `block` points at a whole environment block ending in an empty entry.
+pub(super) unsafe fn override_block<T: Copy + Into<u32> + From<u8>>(
+    block: *const T,
+    overrides: &[(&str, String)],
+    push: impl Fn(&str, &mut Vec<T>),
+) -> Vec<T> {
+    // SAFETY: Caller guarantees `block` is a valid double-NUL-terminated environment block.
+    unsafe {
+        rewrite_env_block(
+            block,
+            |entry| overrides.iter().any(|(k, _)| entry_matches_key(entry, k)),
+            overrides,
+            push,
+        )
+    }
+}
+
+/// Environment overrides applied to a `Follow::Share` child so it runs strictly in
+/// overlay-only mode while updating `PEERPARTY_GAME_ROOT` when inside a library folder.
+pub(super) fn share_overrides(image: &str) -> Vec<(&'static str, String)> {
+    let mut overrides = vec![(peerparty_protocol::env::SHARE_OVERLAY, "1".to_string())];
+    let norm = super::path::norm_path(image);
+    if let Some(lib) = super::filter::game_library_root(&norm) {
+        overrides.push((
+            peerparty_protocol::env::GAME_ROOT,
+            lib.trim_end_matches('\\').to_string(),
+        ));
+    }
+    overrides
+}
+
+/// The environment a shared-overlay child gets: preserves all PeerParty variables
+/// (including IPC/overlay/input/frame handles) and applies `overrides`.
+pub(super) fn with_env_overrides(
+    env: usize,
+    unicode: bool,
+    overrides: &[(&str, String)],
+) -> Option<Block> {
+    let push_wide = |s: &str, out: &mut Vec<u16>| out.extend(s.encode_utf16());
+    let push_ansi = |s: &str, out: &mut Vec<u8>| out.extend_from_slice(s.as_bytes());
+    map_env_block(
+        env,
+        unicode,
+        // SAFETY: Valid non-null double-NUL-terminated UTF-16 environment block.
+        |p| Some(unsafe { override_block(p, overrides, push_wide) }),
+        // SAFETY: Valid non-null double-NUL-terminated ANSI environment block.
+        |p| Some(unsafe { override_block(p, overrides, push_ansi) }),
+    )
+}
+
+/// The environment a companion server child gets: the caller's (or this process's)
+/// environment without split-screen/IPC vars, plus `extras`.
+pub(super) fn companion_env(env: usize, unicode: bool, extras: &[(&str, String)]) -> Option<Block> {
+    let push_wide = |s: &str, out: &mut Vec<u16>| out.extend(s.encode_utf16());
+    let push_ansi = |s: &str, out: &mut Vec<u8>| out.extend_from_slice(s.as_bytes());
+    map_env_block(
+        env,
+        unicode,
+        // SAFETY: Valid non-null double-NUL-terminated UTF-16 environment block.
+        |p| Some(unsafe { companion_block(p, extras, push_wide) }),
+        // SAFETY: Valid non-null double-NUL-terminated ANSI environment block.
+        |p| Some(unsafe { companion_block(p, extras, push_ansi) }),
+    )
 }
 
 /// The entries of a block that ends in an empty one, without PeerParty's; None when it
@@ -207,26 +299,12 @@ pub(super) unsafe fn filter_block<T: Copy + Into<u32>>(block: *const T) -> Optio
 /// The environment a child left alone gets: the one it was given (wide or ANSI), else
 /// this process's, without PeerParty's variables. None: nothing to take out.
 pub(super) fn scrubbed_env(env: usize, unicode: bool) -> Option<Block> {
-    use windows_sys::Win32::System::Environment::{
-        FreeEnvironmentStringsW, GetEnvironmentStringsW,
-    };
-    if env != 0 {
-        return if unicode {
-            // SAFETY: Non-null caller-provided Unicode environment block for `CreateProcessInternalW`.
-            unsafe { filter_block(env as *const u16) }.map(Block::Wide)
-        } else {
-            // SAFETY: Non-null caller-provided ANSI environment block for `CreateProcessInternalW`.
-            unsafe { filter_block(env as *const u8) }.map(Block::Ansi)
-        };
-    }
-    // SAFETY: `GetEnvironmentStringsW` has no preconditions and returns null on failure.
-    let own = unsafe { GetEnvironmentStringsW() };
-    if own.is_null() {
-        return None;
-    }
-    // SAFETY: `own` is a valid non-null double-NUL-terminated UTF-16 block owned until `FreeEnvironmentStringsW`.
-    let block = unsafe { filter_block(own as *const u16) };
-    // SAFETY: `own` was returned by `GetEnvironmentStringsW` and is freed once here.
-    unsafe { FreeEnvironmentStringsW(own) };
-    block.map(Block::Wide)
+    map_env_block(
+        env,
+        unicode,
+        // SAFETY: Valid non-null double-NUL-terminated UTF-16 environment block.
+        |p| unsafe { filter_block(p) },
+        // SAFETY: Valid non-null double-NUL-terminated ANSI environment block.
+        |p| unsafe { filter_block(p) },
+    )
 }

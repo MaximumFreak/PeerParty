@@ -9,16 +9,11 @@ pub mod linux_raw;
 mod overlay;
 mod publish;
 mod raw;
-mod routing;
+pub(crate) mod routing;
 mod session;
 mod shm;
 #[cfg(test)]
 mod tests;
-
-#[cfg(windows)]
-pub(crate) fn raw_hotplug_active() -> bool {
-    raw::is_hotplug_active()
-}
 
 #[cfg(windows)]
 pub(super) fn session_raw_active() -> bool {

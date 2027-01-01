@@ -86,13 +86,9 @@ pub(super) fn spawn_worker(
                     slot,
                     in_flight,
                 } = &job.done
+                    && let Some(a) = in_flight.get(*slot)
                 {
-                    let _ = in_flight[*slot].compare_exchange(
-                        *generation,
-                        0,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    );
+                    let _ = a.compare_exchange(*generation, 0, Ordering::AcqRel, Ordering::Acquire);
                 }
                 job.busy.store(false, Ordering::Release);
             }

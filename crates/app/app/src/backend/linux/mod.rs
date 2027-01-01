@@ -1,20 +1,14 @@
 //! Linux's side (SteamOS and other Linux systems): the games are Windows programs under
 //! Proton or Wine, which run PeerParty's Windows hook DLL as they would on Windows. This
-//! side is the native program around them:
+//! module holds the launcher-side `handoff` and `launch` submodules and re-exports the
+//! shared Linux helpers from sibling crates:
 //!
-//! - launch.rs: `peerparty %command%` in a game's Steam launch options. PeerParty runs
-//!   Steam's command for the game with its settings in the environment, the overlay's
-//!   connection on loopback TCP (`PEERPARTY_IPC`), and waits for it.
-//! - control.rs: a socket per running game, for `peerparty --invite` and the window's
-//!   Close all.
-//! - overlay.rs: the overlay's frame, in a file under `$XDG_RUNTIME_DIR/peerparty` that
-//!   this process `mmap`s and the hook maps through Wine (works inside Gamescope).
-//! - pads.rs: controllers from evdev (`/dev/input/event*`), into `host::pad`'s buttons.
-//! - scan.rs: the game libraries: Steam (its libraries and SD cards), Heroic, Lutris.
-//! - http.rs: the update check, through curl.
-//!
-//! The parsers here (VDF, manifests, input events, paths) are plain functions with tests
-//! that run on any system; what opens devices, sockets or memory is Unix-only.
+//! - `handoff`: hands off a Steam launch from the native launcher into the session host.
+//! - `launch`: `peerparty %command%` resolution, environment translation, single-game and
+//!   split-screen session spawning, and process-group teardown.
+//! - Re-exports from `peerparty_rt` (`display`, `processes`, `runtime_dir`,
+//!   `shared_frame_dir`, `xdg_dir`), `peerparty_scan` (`scan`), and `peerparty_sys`
+//!   (`audio_map`, `console`, `control`, `http`, `proton`, `vk_layer`).
 
 // The parsers are built on Windows too, for their tests; the rest of this module is
 // Linux's alone and unused there.
@@ -24,7 +18,7 @@
 )]
 
 pub use peerparty_rt::linux_display as display;
-pub use peerparty_steamos::handoff;
+pub mod handoff;
 pub use peerparty_sys::linux_audio_map as audio_map;
 #[cfg(unix)]
 pub use peerparty_sys::linux_console as console;

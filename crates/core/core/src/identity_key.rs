@@ -46,16 +46,19 @@ impl IdentityKey {
     }
 
     /// Constructs an identity key from a 32-byte secret seed.
-    pub fn from_seed(seed: [u8; 32]) -> IdentityKey {
-        IdentityKey {
-            key: SigningKey::from_bytes(&seed),
-        }
+    pub fn from_seed(mut seed: [u8; 32]) -> IdentityKey {
+        let key = SigningKey::from_bytes(&seed);
+        seed.zeroize();
+        IdentityKey { key }
     }
 
     /// The key in a key file's text (its 32-byte seed in hex), as `load_or_create`
     /// reads it.
     pub fn from_text(text: &str) -> Option<IdentityKey> {
-        unhex::<32>(text).map(IdentityKey::from_seed)
+        let mut seed = unhex::<32>(text)?;
+        let key = IdentityKey::from_seed(seed);
+        seed.zeroize();
+        Some(key)
     }
 
     /// Loads the key at `path`, or makes one and saves it there. A key that can't be
@@ -68,8 +71,10 @@ impl IdentityKey {
     /// whole or not at all.
     pub fn load_or_create(path: &Path) -> IdentityKey {
         match std::fs::read_to_string(path) {
-            Ok(s) => {
-                if let Some(k) = IdentityKey::from_text(&s) {
+            Ok(mut s) => {
+                let parsed = IdentityKey::from_text(&s);
+                s.zeroize();
+                if let Some(k) = parsed {
                     tighten_private_permissions(path);
                     return k;
                 }
@@ -109,18 +114,21 @@ impl IdentityKey {
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 let _ = std::fs::remove_file(&tmp);
-                if let Ok(s) = std::fs::read_to_string(path)
-                    && let Some(existing) = IdentityKey::from_text(&s)
-                {
-                    tighten_private_permissions(path);
-                    return existing;
+                if let Ok(mut s) = std::fs::read_to_string(path) {
+                    let parsed = IdentityKey::from_text(&s);
+                    s.zeroize();
+                    if let Some(existing) = parsed {
+                        tighten_private_permissions(path);
+                        return existing;
+                    }
                 }
                 k
             }
             Err(_) => {
-                if std::fs::rename(&tmp, path).is_err() {
-                    let _ = std::fs::remove_file(&tmp);
+                if !path.exists() {
+                    let _ = std::fs::rename(&tmp, path);
                 }
+                let _ = std::fs::remove_file(&tmp);
                 k
             }
         }
@@ -262,7 +270,14 @@ pub fn fingerprint(key: &[u8; KEY_LEN]) -> String {
         .chain_update(key)
         .finalize();
     let s = hex(h.get(..8).unwrap_or_default());
-    format!("{}-{}-{}-{}", &s[..4], &s[4..8], &s[8..12], &s[12..16])
+    let mut out = String::with_capacity(19);
+    for (i, chunk) in s.as_bytes().as_chunks::<4>().0.iter().take(4).enumerate() {
+        if i > 0 {
+            out.push('-');
+        }
+        out.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+    }
+    out
 }
 
 /// A fingerprint as typed (any case, with or without dashes), in its usual form.
@@ -275,13 +290,14 @@ pub fn normalize_fingerprint(s: &str) -> Option<String> {
     if h.len() != 16 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
-    Some(format!(
-        "{}-{}-{}-{}",
-        &h[..4],
-        &h[4..8],
-        &h[8..12],
-        &h[12..16]
-    ))
+    let mut out = String::with_capacity(19);
+    for (i, chunk) in h.as_bytes().as_chunks::<4>().0.iter().take(4).enumerate() {
+        if i > 0 {
+            out.push('-');
+        }
+        out.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+    }
+    Some(out)
 }
 
 fn write_private_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
@@ -320,7 +336,11 @@ fn tighten_private_permissions(path: &Path) {
 }
 
 #[cfg(not(unix))]
-fn tighten_private_permissions(_path: &Path) {}
+fn tighten_private_permissions(_path: &Path) {
+    // On Windows, identity keys live under the user's profile directory (e.g.
+    // `%APPDATA%` / `%LOCALAPPDATA%`), which inherits a per-user ACL restricting
+    // access to the owning account, SYSTEM, and Administrators.
+}
 
 #[cfg(test)]
 mod tests {

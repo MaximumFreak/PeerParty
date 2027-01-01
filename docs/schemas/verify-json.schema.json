@@ -23,25 +23,27 @@
     },
     "Violation": {
       "type": "object",
-      "required": ["rule", "file", "line", "message", "fix_cmd"],
+      "required": ["rule", "file", "line", "message", "fix_cmd", "severity"],
       "properties": {
         "rule": { "type": "string" },
         "file": { "type": "string" },
         "line": { "type": ["integer", "null"] },
         "message": { "type": "string" },
-        "fix_cmd": { "type": "string" }
+        "fix_cmd": { "type": "string" },
+        "severity": { "type": "string", "enum": ["error", "warning"] }
       },
       "additionalProperties": false
     },
     "Diagnostic": {
       "type": "object",
-      "required": ["file", "line", "code", "message", "suggestion"],
+      "required": ["file", "line", "code", "message", "suggestion", "severity"],
       "properties": {
         "file": { "type": "string" },
         "line": { "type": ["integer", "null"] },
         "code": { "type": "string" },
         "message": { "type": "string" },
-        "suggestion": { "type": "string" }
+        "suggestion": { "type": "string" },
+        "severity": { "type": "string", "enum": ["error", "warning"] }
       },
       "additionalProperties": false
     },
@@ -91,6 +93,8 @@
         "core_pkgs",
         "hook_pkgs",
         "hook_x86_pkgs",
+        "hook_x64_shards",
+        "hook_x86_shards",
         "app_pkgs",
         "linux_app_pkgs",
         "linux_hook_pkgs",
@@ -105,7 +109,8 @@
         "run_fmt_fuzz",
         "run_deny",
         "run_machete",
-        "run_tools_tests"
+        "run_tools_tests",
+        "run_ruff"
       ],
       "properties": {
         "run_all": { "type": "boolean" },
@@ -115,6 +120,8 @@
         "core_pkgs": { "type": "array", "items": { "type": "string" } },
         "hook_pkgs": { "type": "array", "items": { "type": "string" } },
         "hook_x86_pkgs": { "type": "array", "items": { "type": "string" } },
+        "hook_x64_shards": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+        "hook_x86_shards": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
         "app_pkgs": { "type": "array", "items": { "type": "string" } },
         "linux_app_pkgs": { "type": "array", "items": { "type": "string" } },
         "linux_hook_pkgs": { "type": "array", "items": { "type": "string" } },
@@ -129,7 +136,8 @@
         "run_fmt_fuzz": { "type": "boolean" },
         "run_deny": { "type": "boolean" },
         "run_machete": { "type": "boolean" },
-        "run_tools_tests": { "type": "boolean" }
+        "run_tools_tests": { "type": "boolean" },
+        "run_ruff": { "type": "boolean" }
       },
       "additionalProperties": false
     },
@@ -145,6 +153,7 @@
         "skip_machete",
         "skip_tests",
         "no_linters",
+        "allow_network",
         "strict",
         "fix",
         "keep_going",
@@ -163,6 +172,7 @@
         "skip_machete": { "type": "boolean" },
         "skip_tests": { "type": "boolean" },
         "no_linters": { "type": "boolean" },
+        "allow_network": { "type": "boolean" },
         "strict": { "type": "boolean" },
         "fix": { "type": "boolean" },
         "keep_going": { "type": "boolean" },

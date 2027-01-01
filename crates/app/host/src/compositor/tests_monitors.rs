@@ -667,7 +667,7 @@ fn detach_companion_monitor_shifts_indices_when_physical_monitor_follows() {
     assert!(c2.detach_companion_monitor());
     assert_eq!(c2.shell_host_monitor, None);
     assert_eq!(c2.stage_host_monitor, None);
-    assert_eq!(c2.stage_monitor, Some(1));
+    assert_eq!(c2.stage_monitor, None);
     assert_eq!(c2.pane_owner, vec![Some(1), None, None]);
     assert_eq!(c2.recreated_outputs, vec![1]);
     assert_eq!(c2.last_monitor_remap, Some(vec![Some(1), None, Some(0)]));

@@ -5,7 +5,8 @@
 
 use peerparty_core::sync::{Condvar, Mutex};
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui;
@@ -103,25 +104,64 @@ fn path_of(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(decoded))
 }
 
+/// The maximum cover file size read into memory.
+const MAX_COVER_FILE_BYTES: u64 = 32 << 20;
+/// Maximum decoded image width or height accepted before thumbnailing.
+const MAX_IMAGE_DIM: u32 = 8192;
+/// Maximum allocation budget handed to the `image` decoder.
+const MAX_IMAGE_ALLOC_BYTES: u64 = 128 << 20;
+/// Maximum queued cover decode jobs waiting for workers.
+const MAX_PENDING_JOBS: usize = 256;
+
 #[derive(Debug, thiserror::Error)]
-enum DecodeError {
+pub(crate) enum DecodeError {
     #[error("not a file")]
     NotAFile,
+    #[error("cover file too large ({0} bytes)")]
+    TooLarge(u64),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Image(#[from] image::ImageError),
 }
 
+/// Decodes a regular image file at `path` with bounded file size and decoder limits,
+/// scaling down so neither dimension exceeds `max_side`.
+pub(crate) fn load_bounded_thumbnail(
+    path: &Path,
+    max_side: u32,
+) -> Result<image::RgbaImage, DecodeError> {
+    let file = std::fs::File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(DecodeError::NotAFile);
+    }
+    if meta.len() > MAX_COVER_FILE_BYTES {
+        return Err(DecodeError::TooLarge(meta.len()));
+    }
+    let mut bytes = Vec::with_capacity(meta.len().min(MAX_COVER_FILE_BYTES) as usize);
+    file.take(MAX_COVER_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_COVER_FILE_BYTES {
+        return Err(DecodeError::TooLarge(bytes.len() as u64));
+    }
+    let mut reader = image::ImageReader::new(Cursor::new(&bytes)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIM);
+    limits.max_image_height = Some(MAX_IMAGE_DIM);
+    limits.max_alloc = Some(MAX_IMAGE_ALLOC_BYTES);
+    reader.limits(limits);
+    let mut img = reader.decode()?;
+    if max_side > 0 && img.width().max(img.height()) > max_side {
+        img = img.thumbnail(max_side, max_side);
+    }
+    Ok(img.to_rgba8())
+}
+
 /// The picture at `uri`, decoded and no larger than `MAX_SIDE`.
 fn decode(uri: &str) -> Result<ColorImage, DecodeError> {
     let path = path_of(uri).ok_or(DecodeError::NotAFile)?;
-    let bytes = std::fs::read(&path)?;
-    let mut img = image::load_from_memory(&bytes)?;
-    if img.width().max(img.height()) > MAX_SIDE {
-        img = img.thumbnail(MAX_SIDE, MAX_SIDE);
-    }
-    let rgba = img.to_rgba8();
+    let rgba = load_bounded_thumbnail(&path, MAX_SIDE)?;
     Ok(ColorImage::from_rgba_unmultiplied(
         [rgba.width() as usize, rgba.height() as usize],
         rgba.as_raw(),
@@ -189,16 +229,19 @@ impl ImageLoader for FileImages {
                 .map(|(k, _)| k.clone());
             if let Some(k) = evict_key {
                 cache.remove(&k);
+            } else {
+                return Ok(ImagePoll::Pending { size: None });
             }
         }
+        let mut q = self.shared.queue.lock();
+        if q.jobs.len() >= MAX_PENDING_JOBS {
+            return Ok(ImagePoll::Pending { size: None });
+        }
         cache.insert(uri.to_string(), Entry::Pending);
+        q.jobs.push_back((uri.to_string(), ctx.clone()));
+        drop(q);
         drop(cache);
         self.start();
-        self.shared
-            .queue
-            .lock()
-            .jobs
-            .push_back((uri.to_string(), ctx.clone()));
         self.shared.wake.notify_one();
         Ok(ImagePoll::Pending { size: None })
     }

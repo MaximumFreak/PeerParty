@@ -135,8 +135,7 @@ impl<'a> PbReader<'a> {
     pub fn read_varint(&mut self) -> Option<u64> {
         let mut out: u64 = 0;
         let mut shift: u32 = 0;
-        while self.pos < self.buf.len() {
-            let b = self.buf[self.pos];
+        while let Some(&b) = self.buf.get(self.pos) {
             self.pos += 1;
             if shift == 63 && (b & 0x7F) > 1 {
                 return None;
@@ -174,10 +173,7 @@ impl<'a> PbReader<'a> {
     pub fn read_bytes(&mut self) -> Option<&'a [u8]> {
         let len = usize::try_from(self.read_varint()?).ok()?;
         let end = self.pos.checked_add(len)?;
-        if end > self.buf.len() {
-            return None;
-        }
-        let slice = &self.buf[self.pos..end];
+        let slice = self.buf.get(self.pos..end)?;
         self.pos = end;
         Some(slice)
     }
@@ -251,18 +247,15 @@ pub fn grpc_unframe(raw: &[u8]) -> Option<&[u8]> {
     if raw.is_empty() {
         return Some(&[]);
     }
-    if raw.len() < 5 {
-        return None;
-    }
-    let compressed = raw[0];
+    let (&[compressed, b1, b2, b3, b4], rest) = raw.split_first_chunk::<5>()?;
     if compressed != 0 {
         return None;
     }
-    let len = u32::from_be_bytes([raw[1], raw[2], raw[3], raw[4]]) as usize;
-    if len > MAX_GRPC_PAYLOAD || 5 + len > raw.len() {
+    let len = u32::from_be_bytes([b1, b2, b3, b4]) as usize;
+    if len > MAX_GRPC_PAYLOAD {
         return None;
     }
-    Some(&raw[5..5 + len])
+    rest.get(..len)
 }
 
 /// Encodes `google.protobuf.Timestamp` (`1: int64 seconds; 2: int32 nanos`).

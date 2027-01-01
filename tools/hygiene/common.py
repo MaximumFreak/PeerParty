@@ -17,7 +17,7 @@ if _TOOLS_DIR not in sys.path:
 from workspace_graph import ROOT_DEFAULT  # noqa: E402, F401
 from workspace_graph.cycles import (  # noqa: E402
     _raw_string_hashes,
-    _skip_block_comment,
+    _scan_rust_line_core,
     _skip_rust_char_literal,
 )
 
@@ -37,8 +37,11 @@ ROOT_DOC_FILES = (
     "CHANGELOG.md",
     "THIRD-PARTY-NOTICES.md",
 )
-DOC_PATH_EXT_RE = r"\.(?:rs|py|ps1|sh|json|txt|glsl|vert|frag|toml|yml|yaml|lock|md)"
+DOC_PATH_EXT_RE = (
+    r"\.(?:rs|py|ps1|sh|bat|cmd|json|txt|glsl|vert|frag|spv|toml|yml|yaml|lock|md|mjs)"
+)
 UNSAFE_BLOCK_RE = re.compile(r"\bunsafe\s*\{")
+UNSAFE_IMPL_RE = re.compile(r"\bunsafe\s+impl\b")
 FN_START_RE = re.compile(
     r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]+"\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b'
 )
@@ -83,14 +86,13 @@ BANNED_EXTENSIONS = frozenset(
 
 FFI_ALLOWLIST = frozenset(
     {
+        # Windows DLL entry point (must remain a raw exported `extern "system"` symbol).
         ("crates/hooks/hook/src/lib.rs", "DllMain"),
+        # Const-generic detours (`<const I: usize>` / `<const N: usize>`) cannot be expressed in `ffi_fn!`; each body explicitly calls `catch_ffi`.
         ("crates/hooks/hook/src/curl/mod.rs", "setopt"),
-        ("crates/hooks/hook/src/curl/mod.rs", "read_wrap"),
-        ("crates/hooks/hook/src/curl/mod.rs", "write_wrap"),
         ("crates/hooks/hook/src/curl/mod.rs", "reset"),
         ("crates/hooks/hook/src/curl/mod.rs", "cleanup"),
         ("crates/hooks/hook/src/sys/swap.rs", "chained_get_proc"),
-        ("crates/hooks/hook_rt/src/sys/hook/mod.rs", "on_enter"),
         # Non-hook/non-vk OS callbacks (Win32 wndprocs, EnumWindows, hooks, X11 error & signal handlers).
         ("crates/app/app/src/backend/windows/tree.rs", "each"),
         ("crates/app/app/src/platform/windows.rs", "each"),
@@ -129,7 +131,7 @@ OWN_SOCKET_ALLOWLIST = frozenset(
         ("crates/hooks/hook_ubisoft/src/ubisoft/mod.rs", "udp"),
         # UGS relay UDP socket explicitly omits own::udp so remote peers can reach it via forwarder.
         ("crates/hooks/hook_ugs/src/ugs/relay.rs", "udp"),
-        # Loopback relay listener registered via inner.register_tunnel instead of own::tcp().
+        # TcpListener::bind occurs in tick(); crate::own::tcp(addr.port()) is registered in start() once the far peer answers.
         ("crates/core/core/src/lan/relay.rs", "tcp"),
         # Ephemeral IPv6 route/source-IP probe (socket dropped immediately).
         ("crates/core/core/src/inet/shared.rs", "udp"),
@@ -150,7 +152,7 @@ RAW_BIND_RE = re.compile(r"\b(TcpListener|UdpSocket)::bind\s*\(")
 OWN_REG_TCP_RE = re.compile(r"\bown::tcp\s*\(")
 OWN_REG_UDP_RE = re.compile(r"\bown::udp\s*\(")
 LOG_OR_NOTE_RE = re.compile(
-    r"(?:\b(?:log|print|eprint|println|eprintln|write|writeln|dbg|info|warn|error|debug|trace)!\s*[\(\[\{]|\btracing::[A-Za-z_][A-Za-z0-9_]*!\s*[\(\[\{]|\bnote\s*\()"
+    r"(?:\b(?:log|log_throttled|log_gap|print|eprint|println|eprintln|write|writeln|dbg|info|warn|error|debug|trace)!\s*[\(\[\{]|\btracing::[A-Za-z_][A-Za-z0-9_]*!\s*[\(\[\{]|\blog::(?:line|gap)\s*\(|\bnote\s*\()"
 )
 SENSITIVE_ADDR_VAR_NAMES = (
     r"(?:peer_addr|remote_addr|src_addr|dst_addr|from_addr|client_addr|socket_addr|"
@@ -167,16 +169,28 @@ FFI_FN_PREFIX_RE = re.compile(
 CFG_TEST_RE = re.compile(r"^\s*#\[cfg\((?:test|all\(test\b[^)]*\))\)\]")
 BLOCK_KW_RE = re.compile(r"\b(?:mod|fn|struct|enum|trait|impl|if|match|for|while|loop)\b")
 BRITTLE_UNWRAP_RE = re.compile(
-    r"\.(?:get\s*\([^)\s][^)]*\)|(?:get_mut|remove|take|pop|as_mut|as_ref|min|max|first|last|get_key_value)\s*\([^)]*\))\s*\.unwrap\s*\("
+    r"\.(?:get\s*\([^)\s][^)]*\)|(?:get_mut|remove|take|pop|pop_front|pop_back|front|back|as_mut|as_ref|min|max|first|first_mut|last|last_mut|get_key_value|next|position|rposition|strip_prefix|strip_suffix|split_once|rsplit_once|checked_add|checked_sub|checked_mul|checked_div)\s*\([^)]*\))\s*\.unwrap\s*\("
 )
-RAW_DETOUR_RE = re.compile(r"OnceLock\s*<\s*GenericDetour|\b(?:RawDetour|static_detour)\b")
+BRITTLE_UNWRAP_METHOD_RE = re.compile(
+    r"\.(get|get_mut|remove|take|pop|pop_front|pop_back|front|back|as_mut|as_ref|min|max|first|first_mut|last|last_mut|get_key_value|next|position|rposition|strip_prefix|strip_suffix|split_once|rsplit_once|checked_add|checked_sub|checked_mul|checked_div)\s*\("
+)
+RAW_DETOUR_RE = re.compile(
+    r"(?<!&)(?:OnceLock|OnceCell|LazyLock|Option|Mutex|RwLock|RefCell|Cell)\s*<\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*GenericDetour"
+    r"|\bArc\s*<\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*Mutex\s*<\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*GenericDetour"
+    r"|\b(?:RawDetour|static_detour)\b"
+)
 TRACED_GROUP_RE = re.compile(r"\btraced::\{[^{}]*\}")
 UNTRACED_MUTEX_RE = re.compile(
-    r"(?:\bstd::sync|peerparty_(?:core|base)::sync|\bsync)::(?:Mutex\b|\{[^{}]*(?<!traced::)\bMutex\b)"
+    r"(?:\bstd::sync|\bparking_lot|peerparty_(?:core|base)::sync|\bsync)::(?:Mutex\b|\{[^{}]*(?<!traced::)\bMutex\b)"
 )
-ENV_LIT_RE = re.compile(r'(?<!\benv!\()(?<!\boption_env!\()"PEERPARTY_[A-Z0-9_]+"')
+ENV_LIT_RE = re.compile(
+    r'(?<!\benv!\()(?<!\boption_env!\()\br#*"PEERPARTY_[A-Z0-9_]+"#*'
+    r'|(?<!\benv!\()(?<!\boption_env!\()(?<!\benv!\(r)(?<!\boption_env!\(r)(?<!#)"PEERPARTY_[A-Z0-9_]+"'
+)
 RAW_COM_REFCOUNT_RE = re.compile(r"\.(?:AddRef|Release)\s*\(")
-STALE_SCRIPT_PATH_RE = re.compile(r"(?<![A-Za-z0-9_./\\-])launcher[\\/][A-Za-z0-9_.]")
+STALE_SCRIPT_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_./\\-])(?:launcher(?:_[a-z]+)?[\\/][A-Za-z0-9_.]|app[\\/]src[\\/])"
+)
 CI_IMAGE_TAG_RE = re.compile(
     r'ghcr\.io/maximumfreak/peerparty-ci-linux:([^\s"\'@]+)(?:@([^\s"\']+))?'
 )
@@ -198,93 +212,15 @@ def _scan_rust_line(
     (`raw_hashes`) across lines. String/raw-string/char literals are preserved verbatim in the
     returned code string so downstream literal-matching regexes continue to work.
     """
-    n = len(line)
-    if (
-        block_depth == 0
-        and raw_hashes is None
-        and "/" not in line
-        and '"' not in line
-        and "'" not in line
-    ):
-        opens = line.count("{")
-        closes = line.count("}")
-        fast_delims = "".join(ch for ch in line if ch in "()[]{};")
-        return line, opens, closes, fast_delims, 0, None
-
-    i = 0
-    opens = 0
-    closes = 0
-    delims: list[str] = []
-    code_parts: list[str] | None = None
-    chunk_start = 0
-
-    if raw_hashes is not None:
-        end_tok = '"' + ("#" * raw_hashes)
-        k = line.find(end_tok)
-        if k == -1:
-            masked = " " * (len(line) - 1) + "\n" if line.endswith("\n") else " " * len(line)
-            return masked, 0, 0, "", 0, raw_hashes
-        i = k + len(end_tok)
-        code_parts = [" " * i]
-        chunk_start = i
-        raw_hashes = None
-
-    while i < n:
-        ch = line[i]
-        # Inside a nested block comment.
-        if block_depth > 0:
-            if code_parts is None:
-                code_parts = [line[:chunk_start]]
-            comment_start = i
-            i, block_depth = _skip_block_comment(line, i, block_depth)
-            code_parts.append(" " * (i - comment_start))
-            chunk_start = i
-            continue
-        # Line comment outside literals.
-        if ch == "/" and i + 1 < n and line[i + 1] == "/":
-            if code_parts is None:
-                return line[:i], opens, closes, "".join(delims), 0, None
-            code_parts.append(line[chunk_start:i])
-            return "".join(code_parts), opens, closes, "".join(delims), 0, None
-        # Block comment start outside literals.
-        if ch == "/" and i + 1 < n and line[i + 1] == "*":
-            if code_parts is None:
-                code_parts = [line[:i]]
-            else:
-                code_parts.append(line[chunk_start:i])
-            comment_start = i
-            i, block_depth = _skip_block_comment(line, i + 2, 1)
-            code_parts.append(" " * (i - comment_start))
-            chunk_start = i
-            continue
-        # Raw string literal: track unclosed multi-line raw strings via `raw_hashes`.
-        raw = _raw_string_hashes(line, i)
-        if raw is not None:
-            content_start, hashes = raw
-            end_tok = '"' + ("#" * hashes)
-            k = line.find(end_tok, content_start)
-            if k != -1:
-                i = k + len(end_tok)
-                continue
-            raw_hashes = hashes
-            break
-        # Normal/byte string or char literal.
-        if ch in ('"', "'"):
-            lit_end = _skip_rust_literal(line, i)
-            if lit_end is not None:
-                i = lit_end
-                continue
-        if ch == "{":
-            opens += 1
-        elif ch == "}":
-            closes += 1
-        if ch in "()[]{};":
-            delims.append(ch)
-        i += 1
-    if code_parts is None:
-        return line, opens, closes, "".join(delims), block_depth, raw_hashes
-    code_parts.append(line[chunk_start:])
-    return "".join(code_parts), opens, closes, "".join(delims), block_depth, raw_hashes
+    code, opens, closes, delims, block_depth, raw_hashes, _ = _scan_rust_line_core(
+        line,
+        block_depth,
+        raw_hashes,
+        False,
+        mask_literals=False,
+        collect_delims=True,
+    )
+    return code, opens, closes, delims, block_depth, raw_hashes
 
 
 def _scan_code_line(line: str) -> tuple[str, int, int]:
@@ -620,7 +556,12 @@ def _extract_rust_block(text: str, marker: str) -> str | None:
     return None
 
 
-def _make_violation(rule: str, raw: str, fix_cmd: str = "") -> dict[str, object]:
+def _make_violation(
+    rule: str,
+    raw: str,
+    fix_cmd: str = "",
+    severity: str = "error",
+) -> dict[str, object]:
     m = _VIOLATION_LOC_RE.match(raw)
     if m:
         return {
@@ -629,6 +570,7 @@ def _make_violation(rule: str, raw: str, fix_cmd: str = "") -> dict[str, object]
             "line": int(m.group(2)),
             "message": m.group(3) or raw,
             "fix_cmd": fix_cmd,
+            "severity": severity,
         }
     return {
         "rule": rule,
@@ -636,4 +578,5 @@ def _make_violation(rule: str, raw: str, fix_cmd: str = "") -> dict[str, object]
         "line": None,
         "message": raw,
         "fix_cmd": fix_cmd,
+        "severity": severity,
     }

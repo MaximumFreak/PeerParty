@@ -31,8 +31,9 @@ pub(super) fn bat_arg(a: &str, crt_quote: &dyn Fn(&str) -> String) -> String {
         .filter(|c| *c == '\t' || !c.is_control())
         .collect();
     if a.contains('"') {
-        let mut out = String::new();
-        for c in crt_quote(&a).chars() {
+        let q = crt_quote(&a);
+        let mut out = String::with_capacity(q.len());
+        for c in q.chars() {
             if "\"&|<>^()".contains(c) {
                 out.push('^');
             }
@@ -203,9 +204,9 @@ pub(super) fn why_text(stderr: &str) -> Option<String> {
         .find_map(|l| l.strip_prefix("peerparty-why: "))
         .map(|r| {
             let (key, value) = r.split_once('\t').unwrap_or((r, ""));
-            (key.trim().to_string(), value.trim().to_string())
+            (key.trim(), value.trim())
         });
-    let said = match reason.as_ref().map(|(k, v)| (k.as_str(), v.clone())) {
+    let said = match reason {
         Some(("missing", v)) => Some(t!("why.missing", path = v)),
         Some(("not_program", v)) => Some(t!("why.not_program", path = v)),
         Some(("machine", _)) => Some(t!("why.machine").to_string()),

@@ -104,18 +104,9 @@ fn path(store: Store, name: &str) -> Option<PathBuf> {
     Some(dir(store)?.join(crate::util::local_store::file_name(name)?))
 }
 
-/// Counts the store's files without allocating or sorting filenames.
+/// Counts the store's files.
 fn file_count(store: Store) -> usize {
-    let Some(d) = dir(store) else {
-        return 0;
-    };
-    std::fs::read_dir(d)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .filter(|e| e.file_name().into_string().is_ok())
-        .count()
+    files(store).len()
 }
 
 /// The store's files, sorted by name.
@@ -385,6 +376,22 @@ fn metadata(store: Store, name: &str) -> Option<usize> {
     })
 }
 
+/// Writes metadata handle for `(store, name)` into non-null `out`.
+///
+/// # Safety
+/// Caller must guarantee `out` is non-null and writable.
+unsafe fn finish_metadata(store: Store, name: &str, out: *mut usize) -> i32 {
+    match metadata(store, name) {
+        Some(0) => LIMIT_EXCEEDED,
+        Some(m) => {
+            // SAFETY: Caller guarantees `out` is non-null and writable.
+            unsafe { *out = m };
+            SUCCESS
+        }
+        None => NOT_FOUND,
+    }
+}
+
 fn copy_at(store: Store, o: *const IndexOptions, out: *mut usize) -> i32 {
     if out.is_null() || o.is_null() {
         return INVALID_PARAMETERS;
@@ -395,15 +402,8 @@ fn copy_at(store: Store, o: *const IndexOptions, out: *mut usize) -> i32 {
     let Some(name) = files(store).into_iter().nth(unsafe { (*o).index } as usize) else {
         return NOT_FOUND;
     };
-    match metadata(store, &name) {
-        Some(0) => LIMIT_EXCEEDED,
-        Some(m) => {
-            // SAFETY: `out` was checked non-null and caller guarantees it is writable.
-            unsafe { *out = m };
-            SUCCESS
-        }
-        None => NOT_FOUND,
-    }
+    // SAFETY: `out` was checked non-null above.
+    unsafe { finish_metadata(store, &name, out) }
 }
 
 fn copy_by_name(store: Store, o: *const NameOptions, out: *mut usize) -> i32 {
@@ -412,16 +412,8 @@ fn copy_by_name(store: Store, o: *const NameOptions, out: *mut usize) -> i32 {
     }
     // SAFETY: `out` was checked non-null and caller guarantees it is writable.
     unsafe { *out = 0 };
-    // SAFETY: `o` was checked non-null and `o.filename` is read via `ids::text`.
-    match metadata(store, &unsafe { text((*o).filename) }) {
-        Some(0) => LIMIT_EXCEEDED,
-        Some(m) => {
-            // SAFETY: `out` was checked non-null and caller guarantees it is writable.
-            unsafe { *out = m };
-            SUCCESS
-        }
-        None => NOT_FOUND,
-    }
+    // SAFETY: `o` was checked non-null and `o.filename` is read via `ids::text`; `out` is non-null.
+    unsafe { finish_metadata(store, &text((*o).filename), out) }
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -504,6 +496,20 @@ fn request(h: usize) -> Option<std::sync::Arc<Request>> {
         .cloned()
 }
 
+fn defer_limit_exceeded(name: String, cd: usize, cb: usize) {
+    later(move || {
+        let c_name = std::ffi::CString::new(name.replace('\0', "")).unwrap_or_default();
+        let info = FileDone {
+            result: LIMIT_EXCEEDED,
+            client_data: cd,
+            local: me_id(),
+            filename: c_name.as_ptr(),
+        };
+        // SAFETY: Caller supplied completion callback `cb` and `info` lives for the call.
+        unsafe { call(cb, &info) };
+    });
+}
+
 fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize {
     if o.is_null() {
         return 0;
@@ -518,17 +524,7 @@ fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize 
         o.progress_callback,
     );
     let Some(req) = new_request(&name) else {
-        later(move || {
-            let c_name = std::ffi::CString::new(name.replace('\0', "")).unwrap_or_default();
-            let info = FileDone {
-                result: LIMIT_EXCEEDED,
-                client_data: cd,
-                local: me_id(),
-                filename: c_name.as_ptr(),
-            };
-            // SAFETY: Caller supplied completion callback `cb` and `info` lives for the call.
-            unsafe { call(cb, &info) };
-        });
+        defer_limit_exceeded(name, cd, cb);
         return 0;
     };
     let handle = handle_of(&req);
@@ -585,7 +581,7 @@ fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize 
                             data: if end == at {
                                 std::ptr::null()
                             } else {
-                                d[at..].as_ptr()
+                                d.get(at..).map_or(std::ptr::null(), <[u8]>::as_ptr)
                             },
                         };
                         let answer = if data_cb == 0 {
@@ -688,17 +684,7 @@ crate::sys::ffi::ffi_fn! {
         let name = unsafe { text(o.filename) };
         let (chunk, data_cb, progress_cb) = (write_chunk_size(o.chunk), o.data_callback, o.progress_callback);
         let Some(req) = new_request(&name) else {
-            later(move || {
-                let c_name = std::ffi::CString::new(name.replace('\0', "")).unwrap_or_default();
-                let info = FileDone {
-                    result: LIMIT_EXCEEDED,
-                    client_data: cd,
-                    local: me_id(),
-                    filename: c_name.as_ptr(),
-                };
-                // SAFETY: Caller supplied completion callback `cb` and `info` lives for the call.
-                unsafe { call(cb, &info) };
-            });
+            defer_limit_exceeded(name, cd, cb);
             return 0;
         };
         let handle = handle_of(&req);
@@ -730,7 +716,9 @@ crate::sys::ffi::ffi_fn! {
                     result = LIMIT_EXCEEDED;
                     break;
                 }
-                contents.extend_from_slice(&buf[..take]);
+                if let Some(chunk_bytes) = buf.get(..take) {
+                    contents.extend_from_slice(chunk_bytes);
+                }
                 if progress_cb != 0 {
                     let p = Progress { client_data: cd, local, filename: c_name.as_ptr(), transferred: contents.len() as u32, total: contents.len() as u32 };
                     // SAFETY: Caller supplied `progress_cb` and `p` lives for the call.

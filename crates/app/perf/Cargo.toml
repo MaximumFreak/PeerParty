@@ -10,7 +10,6 @@ publish = false
 [dependencies]
 egui = { workspace = true }
 peerparty_gfx = { path = "../gfx" }
-peerparty_layout = { path = "../layout" }
 peerparty_rt = { path = "../rt" }
 peerparty_ui_kit = { path = "../ui_kit" }
 peerparty_protocol = { path = "../../core/protocol" }

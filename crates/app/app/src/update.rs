@@ -40,7 +40,7 @@ use std::cmp::Ordering;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use peerparty_rt::t;
 use peerparty_sys::release;
@@ -185,10 +185,7 @@ pub fn in_addon() -> bool {
 }
 
 pub fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    peerparty_rt::os::now_unix_secs()
 }
 
 /// Asks GitHub on its own thread; `wake` runs when the answer is in [`status`].
@@ -371,18 +368,22 @@ fn nightly_is_newer(
     {
         return !shas_match(rel, build_sha);
     }
-    // Fallback when built outside git (no BUILD_SHA): on Windows, compare the running exe's
-    // SHA-256 against the nightly asset's digest so we don't re-offer the exact same exe.
-    #[cfg(windows)]
-    if let Some(exp) = expected
-        && let Ok(exe) = std::env::current_exe()
-        && let Ok((sha, _)) = release::sha256_file(&exe)
-        && sha == exp.sha256
-    {
-        return false;
+    // Fallback when built outside git (no BUILD_SHA): compare the installed binary's
+    // SHA-256 against the nightly asset's digest so we don't re-offer the exact same build.
+    if let Some(exp) = expected {
+        #[cfg(target_os = "linux")]
+        let target = install::linux_install_target()
+            .ok()
+            .or_else(|| std::env::current_exe().ok());
+        #[cfg(not(target_os = "linux"))]
+        let target = std::env::current_exe().ok();
+        if let Some(exe) = target
+            && let Ok((sha, _)) = release::sha256_file(&exe)
+            && sha == exp.sha256
+        {
+            return false;
+        }
     }
-    #[cfg(not(windows))]
-    let _ = expected;
     true
 }
 
@@ -506,6 +507,20 @@ pub fn newer(a: &str, b: &str) -> bool {
     }
 }
 
+/// Records a failed update status message so the UI can surface it instead of silently
+/// ignoring an unresolvable action. Leaves an active download, ready install, or restart
+/// untouched so a stale UI action cannot clobber in-flight progress.
+pub fn report_failed(reason: String) {
+    let mut guard = state().lock();
+    if matches!(
+        *guard,
+        Some(Status::Downloading(..) | Status::Ready(..) | Status::Restarting)
+    ) {
+        return;
+    }
+    *guard = Some(Status::Failed(reason));
+}
+
 /// Downloads `r` directly over HTTPS into a temporary staging file, reports progress via
 /// [`status`], verifies its magic header, size, and SHA-256, and moves to [`Status::Ready`].
 pub fn download(r: Release, wake: impl Fn() + Send + 'static) {
@@ -618,9 +633,11 @@ pub fn download(r: Release, wake: impl Fn() + Send + 'static) {
 }
 
 mod install;
-#[cfg(test)]
-use install::old_path;
 pub use install::{cancel, clean_up, install};
+#[cfg(test)]
+use install::{clean_up_staging_in, old_path, staging_pid};
+#[cfg(all(test, target_os = "linux"))]
+use install::{copy_target_no_follow, remove_old_file};
 
 #[cfg(test)]
 mod tests;

@@ -77,6 +77,9 @@ impl Keys {
         // The HKDF state holds the PRK and doesn't wipe it on drop: it's wiped here (it
         // is plain arrays, so all zeros is still a valid value, and it is never used or
         // dropped again).
+        const {
+            assert!(!std::mem::needs_drop::<Hkdf<Sha256>>());
+        }
         let mut hk = std::mem::ManuallyDrop::new(Hkdf::<Sha256>::new(Some(psk), dh.as_bytes()));
         let mut okm = [0u8; 64];
         let expanded = hk.expand_multi_info(&[b"peerparty inet v1 keys", lo, hi], &mut okm);
@@ -117,11 +120,18 @@ impl Keys {
 
     /// `seal` with the packet built in one buffer: `out[ad_len..]` is sealed where it is,
     /// `out[..ad_len]` is the associated data, and the tag goes on the end. The same bytes
-    /// as `seal`'s after the associated data.
-    pub(crate) fn seal_in_place(&self, counter: u64, out: &mut Vec<u8>, ad_len: usize) {
-        let (ad, msg) = out.split_at_mut(ad_len);
+    /// as `seal`'s after the associated data. Returns `None` without mutating `out` if
+    /// `ad_len > out.len()`.
+    pub(crate) fn seal_in_place(
+        &self,
+        counter: u64,
+        out: &mut Vec<u8>,
+        ad_len: usize,
+    ) -> Option<()> {
+        let (ad, msg) = out.split_at_mut_checked(ad_len)?;
         let tag = self.seal_detached(counter, ad, msg);
         out.extend_from_slice(&tag);
+        Some(())
     }
 
     /// Like `seal_in_place`, over a caller-owned slice with at least `ad_len + plain_len + 16`
@@ -250,7 +260,7 @@ mod tests {
         let sealed = ka.seal(7, b"ad", b"hello");
         let mut packet = b"ad".to_vec();
         packet.extend_from_slice(b"hello");
-        ka.seal_in_place(7, &mut packet, 2);
+        assert_eq!(ka.seal_in_place(7, &mut packet, 2), Some(()));
         assert_eq!(&packet[2..], &sealed[..], "sealed in place, the same bytes");
         assert_eq!(kb.open(7, b"ad", &sealed).as_deref(), Some(&b"hello"[..]));
         assert!(kb.open(8, b"ad", &sealed).is_none(), "wrong counter");
@@ -297,6 +307,18 @@ mod tests {
         // Valid open decrypts in place and matches `open`.
         let plain = kb.open_in_place_slice(42, b"header", &mut buf).unwrap();
         assert_eq!(plain, b"payload bytes");
+    }
+
+    #[test]
+    fn seal_in_place_rejects_ad_len_past_end() {
+        let psk = random_array::<32>();
+        let (a, b) = (Ephemeral::new(), Ephemeral::new());
+        let ka = Keys::derive(&psk, &a, &b.blob).unwrap();
+        let mut packet = b"short".to_vec();
+        let snapshot = packet.clone();
+        let bad_ad_len = packet.len() + 1;
+        assert_eq!(ka.seal_in_place(7, &mut packet, bad_ad_len), None);
+        assert_eq!(packet, snapshot);
     }
 
     #[test]

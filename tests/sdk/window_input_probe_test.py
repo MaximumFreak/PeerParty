@@ -35,6 +35,7 @@ ROLE = sys.argv[1]
 HERE = os.path.abspath(__file__)
 sys.path.insert(0, os.path.dirname(HERE))
 from _win32_capture import (  # noqa: E402
+    NO_WINDOW,
     RECT,
     WNDCLASSEXW,
     WNDPROC,
@@ -49,8 +50,6 @@ from _win32_capture import (  # noqa: E402
     wait_for_hooks_ready,
     write_json_atomic,
 )
-
-NO_WINDOW = 0x08000000
 
 WM_ACTIVATE = 0x0006
 WM_KILLFOCUS = 0x0008
@@ -326,96 +325,96 @@ args = [
     "G",
 ]
 err_path = os.path.join(phase_dir, "peerparty.err")
-err_fh = open(err_path, "w", encoding="utf-8")
-session = subprocess.Popen(
-    args,
-    env=env,
-    stderr=err_fh,
-    stdout=subprocess.DEVNULL,
-    creationflags=NO_WINDOW,
-    cwd=phase_dir,
-)
-ACTIVE_SESSIONS.append(session)
-log(f"session pid {session.pid}")
+with open(err_path, "w", encoding="utf-8") as err_fh:
+    session = subprocess.Popen(
+        args,
+        env=env,
+        stderr=err_fh,
+        stdout=subprocess.DEVNULL,
+        creationflags=NO_WINDOW,
+        cwd=phase_dir,
+    )
+    ACTIVE_SESSIONS.append(session)
+    log(f"session pid {session.pid}")
 
-done = wait_for(
-    lambda: all(os.path.exists(os.path.join(phase_dir, f"winprobe-{s}.json")) for s in (0, 1)),
-    time.time() + 45.0,
-)
-check("both players completed window/input probe", done, sorted(os.listdir(phase_dir)))
+    done = wait_for(
+        lambda: all(os.path.exists(os.path.join(phase_dir, f"winprobe-{s}.json")) for s in (0, 1)),
+        time.time() + 45.0,
+    )
+    check("both players completed window/input probe", done, sorted(os.listdir(phase_dir)))
 
-reports = {}
-for s in (0, 1):
-    p = os.path.join(phase_dir, f"winprobe-{s}.json")
-    if os.path.exists(p):
-        try:
-            with open(p, encoding="utf-8") as fh:
-                reports[s] = json.load(fh)
-        except (OSError, ValueError) as exc:
-            reports[s] = {"error": repr(exc)}
+    reports = {}
+    for s in (0, 1):
+        p = os.path.join(phase_dir, f"winprobe-{s}.json")
+        if os.path.exists(p):
+            try:
+                with open(p, encoding="utf-8") as fh:
+                    reports[s] = json.load(fh)
+            except (OSError, ValueError) as exc:
+                reports[s] = {"error": repr(exc)}
 
-for s in (0, 1):
-    r = reports.get(s, {})
-    hwnd = r.get("hwnd", 0)
-    check(
-        f"player {s + 1} hooks armed and window created",
-        r.get("hooks_ready") is True and hwnd != 0,
-        r,
-    )
-    check(f"player {s + 1} normal messages reach WndProc", r.get("ping_ok") is True, r)
-    check(
-        f"player {s + 1} foreground/active/focus spoofed to own window",
-        r.get("set_fg_ok") is True
-        and r.get("get_fg") == hwnd
-        and r.get("get_active") == hwnd
-        and r.get("get_focus") == hwnd,
-        r,
-    )
-    check(
-        f"player {s + 1} focus-loss messages suppressed",
-        r.get("focus_loss_leaked") == [] and r.get("ncactivate_ret") == 1,
-        r,
-    )
-    check(
-        f"player {s + 1} virtual capture preserved across external WM_CAPTURECHANGED",
-        r.get("capture_after_set") == hwnd
-        and r.get("capture_after_external_msg") == hwnd
-        and r.get("capture_changed_leaked") == []
-        and r.get("release_capture_ok") is True
-        and r.get("capture_after_release") == 0,
-        r,
-    )
-    check(
-        f"player {s + 1} WH_KEYBOARD_LL/WH_MOUSE_LL intercepted with synthetic handles",
-        r.get("hk_kbd_synthetic") is True
-        and r.get("hk_mouse_synthetic") is True
-        and r.get("hk_distinct") is True
-        and r.get("unhook_kbd_ok") is True
-        and r.get("unhook_mouse_ok") is True,
-        r,
-    )
-    clipped = r.get("clipped_rect") or [0, 0, 0, 0]
-    unclipped = r.get("unclipped_rect") or [0, 0, 0, 0]
-    clip_w = clipped[2] - clipped[0]
-    clip_h = clipped[3] - clipped[1]
-    unclip_w = unclipped[2] - unclipped[0]
-    unclip_h = unclipped[3] - unclipped[1]
-    check(
-        f"player {s + 1} ClipCursor contained and restored on unclip",
-        r.get("clip_set_ok") is True
-        and r.get("get_clip_ok") is True
-        and 0 < clip_w <= 200
-        and 0 < clip_h <= 160
-        and r.get("clip_clear_ok") is True
-        and r.get("get_unclipped_ok") is True
-        and unclip_w > clip_w
-        and unclip_h > clip_h,
-        r,
-    )
-    check(f"player {s + 1} destroyed window cleanly", r.get("destroyed") is True, r)
+    for s in (0, 1):
+        r = reports.get(s, {})
+        hwnd = r.get("hwnd", 0)
+        check(
+            f"player {s + 1} hooks armed and window created",
+            r.get("hooks_ready") is True and hwnd != 0,
+            r,
+        )
+        check(f"player {s + 1} normal messages reach WndProc", r.get("ping_ok") is True, r)
+        check(
+            f"player {s + 1} foreground/active/focus spoofed to own window",
+            r.get("set_fg_ok") is True
+            and r.get("get_fg") == hwnd
+            and r.get("get_active") == hwnd
+            and r.get("get_focus") == hwnd,
+            r,
+        )
+        check(
+            f"player {s + 1} focus-loss messages suppressed",
+            r.get("focus_loss_leaked") == [] and r.get("ncactivate_ret") == 1,
+            r,
+        )
+        check(
+            f"player {s + 1} virtual capture preserved across external WM_CAPTURECHANGED",
+            r.get("capture_after_set") == hwnd
+            and r.get("capture_after_external_msg") == hwnd
+            and r.get("capture_changed_leaked") == []
+            and r.get("release_capture_ok") is True
+            and r.get("capture_after_release") == 0,
+            r,
+        )
+        check(
+            f"player {s + 1} WH_KEYBOARD_LL/WH_MOUSE_LL intercepted with synthetic handles",
+            r.get("hk_kbd_synthetic") is True
+            and r.get("hk_mouse_synthetic") is True
+            and r.get("hk_distinct") is True
+            and r.get("unhook_kbd_ok") is True
+            and r.get("unhook_mouse_ok") is True,
+            r,
+        )
+        clipped = r.get("clipped_rect") or [0, 0, 0, 0]
+        unclipped = r.get("unclipped_rect") or [0, 0, 0, 0]
+        clip_w = clipped[2] - clipped[0]
+        clip_h = clipped[3] - clipped[1]
+        unclip_w = unclipped[2] - unclipped[0]
+        unclip_h = unclipped[3] - unclipped[1]
+        check(
+            f"player {s + 1} ClipCursor contained and restored on unclip",
+            r.get("clip_set_ok") is True
+            and r.get("get_clip_ok") is True
+            and 0 < clip_w <= 200
+            and 0 < clip_h <= 160
+            and r.get("clip_clear_ok") is True
+            and r.get("get_unclipped_ok") is True
+            and unclip_w > clip_w
+            and unclip_h > clip_h,
+            r,
+        )
+        check(f"player {s + 1} destroyed window cleanly", r.get("destroyed") is True, r)
 
-# Trigger Close all and verify clean session + child teardown.
-listened, rc, took = close_and_wait_session(k32, session, err_fh)
+    # Trigger Close all and verify clean session + child teardown.
+    listened, rc, took = close_and_wait_session(k32, session, err_fh)
 check("session listens for Close all", listened)
 check(
     "session exited cleanly after Close all", rc is not None and took < 20, f"rc={rc} {took:.1f}s"
@@ -430,10 +429,11 @@ check(
 
 for s in (0, 1):
     pid = reports.get(s, {}).get("pid")
-    own = "".join(
-        open(f, encoding="utf-8", errors="replace").read()
-        for f in glob.glob(os.path.join(logs, f"*-{pid}.log"))
-    )
+    parts = []
+    for f in glob.glob(os.path.join(logs, f"*-{pid}.log")):
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            parts.append(fh.read())
+    own = "".join(parts)
     check(
         f"player {s + 1} log confirmed focus wrapper and focus-loss suppression",
         "isn't told when it loses the focus" in own and "window: a focus loss (" in own,
@@ -457,12 +457,14 @@ for s in (0, 1):
     )
 
 if any(not ok for ok in _H.results):
-    session_err = open(err_path, encoding="utf-8", errors="replace").read()
+    with open(err_path, encoding="utf-8", errors="replace") as fh:
+        session_err = fh.read()
     log("--- peerparty.err tail ---")
     log(session_err[-1200:])
     for f in sorted(glob.glob(os.path.join(logs, "*.log"))):
         log(f"--- {os.path.basename(f)} ---")
-        text = open(f, encoding="utf-8", errors="replace").read()
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
         relevant = [ln for ln in text.splitlines() if "window:" in ln or "input:" in ln]
         log("\n".join(relevant[-40:]))
 

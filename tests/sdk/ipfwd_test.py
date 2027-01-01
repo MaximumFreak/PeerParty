@@ -1,6 +1,6 @@
 """Typed-IP games on async sockets, between two copies joined by a room code over
 loopback (LAN discovery off, so each sees the other only at its stand-in address,
-198.18.x.y). Run as
+10.240.x.y by default or 198.18.x.y on overlap fallback). Run as
 
     run_pair.ps1 ipfwd_test.py -Env PEERPARTY_ROOM=<code>,PEERPARTY_LAN_DISCOVERY=0,
         PEERPARTY_INET_DHT=0,PEERPARTY_INET_STUN=0,PEERPARTY_INET_PORTMAP=0,PEERPARTY_IPV6=0
@@ -35,23 +35,25 @@ log, check, finish = _H.log, _H.check, _H.finish
 
 def is_stand_in(ip):
     a, b = (int(x) for x in ip.split(".")[:2])
-    return a == 198 and b & 0xFE == 18
+    return (a == 10 and 240 <= b <= 255) or (a == 198 and b & 0xFE == 18)
 
 
 # ---- A: answers whatever arrives ----
 
 if ROLE == "A":
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind(("127.0.0.1", PORT))
-    s.settimeout(90)
-    for i in range(7):
-        try:
-            data, sender = s.recvfrom(2048)
-        except TimeoutError:
-            check(f"datagram {i} arrived", False, "timed out")
-            finish()
-        check(f"datagram {i} came from B's stand-in", is_stand_in(sender[0]), f"{sender} {data!r}")
-        s.sendto(b"reply " + data, sender)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("127.0.0.1", PORT))
+        s.settimeout(90)
+        for i in range(7):
+            try:
+                data, sender = s.recvfrom(2048)
+            except TimeoutError:
+                check(f"datagram {i} arrived", False, "timed out")
+                finish()
+            check(
+                f"datagram {i} came from B's stand-in", is_stand_in(sender[0]), f"{sender} {data!r}"
+            )
+            s.sendto(b"reply " + data, sender)
     time.sleep(2)
     finish()
 
@@ -177,7 +179,9 @@ k32.GetOverlappedResult.argtypes = [
 k32.CreateThreadpoolIo.restype = ctypes.c_void_p
 k32.CreateThreadpoolIo.argtypes = [HANDLE, TP_IO_CALLBACK, ctypes.c_void_p, ctypes.c_void_p]
 k32.StartThreadpoolIo.argtypes = [ctypes.c_void_p]
+k32.WaitForThreadpoolIoCallbacks.argtypes = [ctypes.c_void_p, wintypes.BOOL]
 k32.CloseThreadpoolIo.argtypes = [ctypes.c_void_p]
+k32.CancelIoEx.argtypes = [HANDLE, ctypes.POINTER(OVERLAPPED)]
 k32.BindIoCompletionCallback.argtypes = [HANDLE, BIND_ROUTINE, wintypes.ULONG]
 k32.CloseHandle.argtypes = [HANDLE]
 
@@ -196,10 +200,9 @@ def stand_in_of_a():
     deadline = time.time() + 60
     while time.time() < deadline:
         for path in glob.glob(os.path.join(DIR, "logs", f"*-{os.getpid()}.log")):
-            m = re.search(
-                r"ipfwd: .* is at (198\.1[89]\.\d+\.\d+)",
-                open(path, encoding="utf-8", errors="replace").read(),
-            )
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+            m = re.search(r"ipfwd: .* is at ((?:10\.(?:24\d|25[0-5])|198\.1[89])\.\d+\.\d+)", text)
             if m:
                 return m.group(1)
         time.sleep(0.25)
@@ -214,9 +217,13 @@ class Recv:
             socket.AF_INET, socket.SOCK_DGRAM, 17, None, 0, 0x01
         )  # WSA_FLAG_OVERLAPPED
         local = sockaddr("127.0.0.1", 0)
-        assert ws2.bind(self.s, ctypes.byref(local), ctypes.sizeof(local)) == 0, (
-            ctypes.get_last_error()
-        )
+        if not check(
+            "bound local UDP socket",
+            ws2.bind(self.s, ctypes.byref(local), ctypes.sizeof(local)) == 0,
+            f"err={ctypes.get_last_error()}",
+        ):
+            ws2.closesocket(self.s)
+            finish()
         self.data = ctypes.create_string_buffer(2048)
         self.buf = WSABUF(2048, ctypes.cast(self.data, ctypes.c_char_p))
         self.frm = SOCKADDR_IN()
@@ -364,6 +371,9 @@ def by_threadpool(a_ip):
 
     def cleanup(r, ctx):
         if ctx.get("io"):
+            if not results:
+                k32.CancelIoEx(HANDLE(r.s), ctypes.byref(r.ov))
+                k32.WaitForThreadpoolIoCallbacks(ctx["io"], True)
             k32.CloseThreadpoolIo(ctx["io"])
 
     try:

@@ -10,7 +10,7 @@ use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{Lobby, Permission, Query};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
-use crate::util::baas::{attr_string as attr_str, pub_attr};
+use crate::util::baas::{attr_string as attr_str, clamp_trimmed_chars, pub_attr};
 use crate::util::encoding::uuid;
 use crate::util::json::Json;
 
@@ -121,21 +121,22 @@ impl PartyRec {
 }
 
 pub(super) fn format_i64_stack(n: i64, buf: &mut [u8; 20]) -> &str {
-    let mut u = n.unsigned_abs();
-    let mut pos = buf.len();
-    loop {
+    let (mut u, mut pos) = (n.unsigned_abs(), buf.len());
+    for slot in buf.iter_mut().rev() {
         pos -= 1;
-        buf[pos] = b'0' + (u % 10) as u8;
+        *slot = b'0' + (u % 10) as u8;
         u /= 10;
         if u == 0 {
             break;
         }
     }
-    if n < 0 {
+    if n < 0
+        && let Some(slot) = buf.get_mut(pos.saturating_sub(1))
+    {
         pos -= 1;
-        buf[pos] = b'-';
+        *slot = b'-';
     }
-    std::str::from_utf8(&buf[pos..]).unwrap_or("")
+    std::str::from_utf8(buf.get(pos..).unwrap_or_default()).unwrap_or("")
 }
 
 #[derive(Clone, Debug)]
@@ -286,6 +287,45 @@ fn emit_party_event(event: &str, party_id: &str) {
     ])
     .to_string();
     ws::broadcast_notification("party.update", &payload);
+}
+
+fn mutate_party_as_leader(
+    id: &str,
+    local_pid: &str,
+    forbidden_msg: &str,
+    event: &str,
+    mutate: impl FnOnce(&mut PartyRec),
+) -> (u16, String) {
+    let (mut prev_snap, mut snap) = (None, None);
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+        if let Some(p) = st.parties.get_mut(id) {
+            if p.leader != local_pid {
+                return (403, error_json(403, "ERR_FORBIDDEN", forbidden_msg));
+            }
+            prev_snap = Some(p.clone());
+            mutate(p);
+            snap = Some(p.clone());
+        }
+    }
+    let Some(mut s) = snap else {
+        return (404, error_json(404, "ERR_PARTY_NOT_FOUND", "not found"));
+    };
+    if let Err(err) = publish_party_to_lan(&mut s) {
+        if let Some(prev) = prev_snap {
+            let evicted = lock_ordered(state(), LockLevel::SdkState, "beamable.social")
+                .insert_party(id.to_string(), prev);
+            party::leave_lan_parties(evicted);
+        }
+        return (
+            500,
+            error_json(500, "ERR_LAN_SYNC_FAILED", &err.to_string()),
+        );
+    }
+    sync_party_lan_id(id, s.lan_id.as_deref());
+    let resp = s.to_json().to_string();
+    emit_party_event(event, id);
+    (200, resp)
 }
 
 /// Records an incoming LAN party invite packet and notifies local WebSocket listeners.
@@ -454,90 +494,50 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
             emit_party_event("PlayerJoined", id);
             (200, resp)
         }
-        ("PUT", ["api", "parties", id, "metadata"]) => {
-            let (mut prev_snap, mut snap) = (None, None);
-            {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-                if let Some(p) = st.parties.get_mut(*id) {
-                    if p.leader != local_pid {
-                        let msg = "only party leader can update metadata";
-                        return (403, error_json(403, "ERR_FORBIDDEN", msg));
-                    }
-                    prev_snap = Some(p.clone());
-                    if let Some(r) = parsed.get_str("restriction") {
-                        p.restriction = r.chars().take(64).collect();
-                    }
-                    if let Some(ms) = parsed.get("maxSize").as_i64() {
-                        p.max_size = ms.clamp(1, 64) as i32;
-                    }
-                    snap = Some(p.clone());
+        ("PUT", ["api", "parties", id, "metadata"]) => mutate_party_as_leader(
+            id,
+            &local_pid,
+            "only party leader can update metadata",
+            "PartyUpdated",
+            |p| {
+                if let Some(r) = parsed.get_str("restriction") {
+                    p.restriction = r.chars().take(64).collect();
                 }
-            }
-            let Some(mut s) = snap else {
-                return (404, error_json(404, "ERR_PARTY_NOT_FOUND", "not found"));
-            };
-            if let Err(err) = publish_party_to_lan(&mut s) {
-                if let Some(prev) = prev_snap {
-                    let evicted = lock_ordered(state(), LockLevel::SdkState, "beamable.social")
-                        .insert_party((*id).to_string(), prev);
-                    party::leave_lan_parties(evicted);
+                if let Some(ms) = parsed.get("maxSize").as_i64() {
+                    p.max_size = ms.clamp(1, 64) as i32;
                 }
-                return (
-                    500,
-                    error_json(500, "ERR_LAN_SYNC_FAILED", &err.to_string()),
-                );
-            }
-            sync_party_lan_id(id, s.lan_id.as_deref());
-            let resp = s.to_json().to_string();
-            emit_party_event("PartyUpdated", id);
-            (200, resp)
-        }
+            },
+        ),
         ("PUT", ["api", "parties", id, "promote"]) => {
-            let target = parsed.get_str("playerId").unwrap_or("").to_string();
-            let (mut prev_snap, mut snap) = (None, None);
-            {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-                if let Some(p) = st.parties.get_mut(*id) {
-                    if p.leader != local_pid {
-                        let msg = "only party leader can promote";
-                        return (403, error_json(403, "ERR_FORBIDDEN", msg));
-                    }
-                    prev_snap = Some(p.clone());
+            let target = clamp_trimmed_chars(parsed.get_str("playerId").unwrap_or(""), 128);
+            mutate_party_as_leader(
+                id,
+                &local_pid,
+                "only party leader can promote",
+                "PlayerPromotedToLeader",
+                |p| {
                     if !target.is_empty() && p.members.iter().any(|m| m == &target) {
                         p.leader = target;
                     }
-                    snap = Some(p.clone());
-                }
-            }
-            let Some(mut s) = snap else {
-                return (404, error_json(404, "ERR_PARTY_NOT_FOUND", "not found"));
-            };
-            if let Err(err) = publish_party_to_lan(&mut s) {
-                if let Some(prev) = prev_snap {
-                    let evicted = lock_ordered(state(), LockLevel::SdkState, "beamable.social")
-                        .insert_party((*id).to_string(), prev);
-                    party::leave_lan_parties(evicted);
-                }
-                return (
-                    500,
-                    error_json(500, "ERR_LAN_SYNC_FAILED", &err.to_string()),
-                );
-            }
-            sync_party_lan_id(id, s.lan_id.as_deref());
-            let resp = s.to_json().to_string();
-            emit_party_event("PlayerPromotedToLeader", id);
-            (200, resp)
+                },
+            )
         }
         ("POST", ["api", "parties", id, "invite"]) => {
-            let target = parsed.get_str("playerId").unwrap_or("").to_string();
+            let target = parsed.get_str("playerId").unwrap_or("");
+            if target.is_empty() || target.len() > 128 {
+                return (400, error_json(400, "ERR_INVALID", "invalid playerId"));
+            }
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-                if let Some(p) = st.parties.get_mut(*id)
-                    && !target.is_empty()
-                    && !p.pending_invites.contains(&target)
-                    && p.pending_invites.len() < MAX_INVITES
-                {
-                    p.pending_invites.push(target.clone());
+                let Some(p) = st.parties.get_mut(*id) else {
+                    return (404, error_json(404, "ERR_PARTY_NOT_FOUND", "not found"));
+                };
+                if p.leader != local_pid && !p.members.iter().any(|m| m == &local_pid) {
+                    return (403, error_json(403, "ERR_FORBIDDEN", "not party member"));
+                }
+                let inv = &mut p.pending_invites;
+                if inv.len() < MAX_INVITES && !inv.iter().any(|x| x == target) {
+                    inv.push(target.to_string());
                 }
             }
             if let Ok(target_tag) = target.parse::<i64>()
@@ -954,7 +954,7 @@ pub fn handle_chat(method: &str, path: &str, body: &str) -> (u16, String) {
             )
         }
         ("POST", ["object", "chatV2" | "chatv2", _, "messages"]) => {
-            let room_id = parsed.get_str("roomId").unwrap_or("global").to_string();
+            let room_id = clamp_trimmed_chars(parsed.get_str("roomId").unwrap_or("global"), 128);
             let content: String = parsed
                 .get_str("content")
                 .unwrap_or("")

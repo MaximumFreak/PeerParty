@@ -18,61 +18,50 @@ pub(crate) mod tls;
 
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 
-pub(crate) use server::{HttpResponse, Request};
+pub(crate) use server::Request;
 use state::{MAX_CONNECTIONS, STATE};
-use tls::TlsStream;
 
 use crate::log;
+pub use crate::service_types::{HttpsService, SchannelService};
 use crate::sys::pe::Export;
 
-/// A web service the local server answers for.
-pub struct HttpsService {
-    /// Its name, for the log (and its layer, `PEERPARTY_SKIP`).
-    pub name: &'static str,
-    /// The names its hosts' certificate must carry (`*.` covers one label).
-    pub cert_names: fn() -> Vec<&'static str>,
-    /// Whether a request's `Host` header (port and case as the game sent them) is one
-    /// of this service's.
-    pub is_host: fn(&str) -> bool,
-    /// Answers a request with a typed HTTP response (status, content type, headers, body).
-    pub handle: fn(&Request) -> HttpResponse,
-    /// Takes the connection over for a WebSocket upgrade, for a service that has one:
-    /// the stream, the request and the bytes read past it.
-    pub upgrade: Option<fn(TlsStream, &Request, Vec<u8>)>,
-    /// Takes a cleartext WebSocket upgrade connection over, for a service supporting `ws://`.
-    pub plain_upgrade: Option<fn(std::net::TcpStream, &Request, Vec<u8>)>,
-    /// Whether the game may check this service's certificate against the ROOT store it
-    /// reads itself (UnityTls), before its first lookup comes here: then PeerParty's
-    /// certificate is listed there from crypt32's load on.
-    pub reads_root_early: fn() -> bool,
+static SERVICES: std::sync::OnceLock<&'static [&'static HttpsService]> = std::sync::OnceLock::new();
+static SCHANNEL_SERVICES: std::sync::OnceLock<&'static [&'static SchannelService]> =
+    std::sync::OnceLock::new();
+
+/// Registers the static HTTPS service table once from `hub::init_tables`.
+pub(crate) fn register_services(services: &'static [&'static HttpsService]) {
+    if SERVICES.set(services).is_err() {
+        crate::log!("warning: https::register_services called more than once; ignoring duplicate");
+    }
 }
 
-/// A service whose TLS connections may use Windows SChannel (bypassing crypt32's
-/// `CertGetCertificateChain` check and requiring the `sspicli` SChannel hook).
-pub struct SchannelService {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "verified against hub::HTTPS and catalog::LAYERS in tests"
-        )
-    )]
-    pub name: &'static str,
-    pub active_or_wanted: fn() -> bool,
-    pub is_active_host: fn(&str) -> bool,
+/// Registers the static SChannel service table once from `hub::init_tables`.
+pub(crate) fn register_schannel_services(services: &'static [&'static SchannelService]) {
+    if SCHANNEL_SERVICES.set(services).is_err() {
+        crate::log!(
+            "warning: https::register_schannel_services called more than once; ignoring duplicate"
+        );
+    }
+}
+
+/// The registered SChannel services.
+pub(crate) fn schannel_services() -> &'static [&'static SchannelService] {
+    SCHANNEL_SERVICES.get().copied().unwrap_or(&[])
 }
 
 /// The services, in the order requests are matched; the last answers any request whose
 /// Host none of the others claims.
 pub fn services() -> &'static [&'static HttpsService] {
-    crate::hub::HTTPS
+    SERVICES.get().copied().unwrap_or(&[])
 }
 
-/// The service a request's `Host` header names.
-pub fn service_for(host: Option<&str>) -> &'static HttpsService {
+/// The service a request's `Host` header names, or `None` if no services are registered.
+pub fn service_for(host: Option<&str>) -> Option<&'static HttpsService> {
     let all = services();
     host.and_then(|h| all.iter().find(|s| (s.is_host)(h)))
-        .unwrap_or(&all[all.len() - 1])
+        .or_else(|| all.last())
+        .copied()
 }
 
 /// Every name the certificate carries, each once.
@@ -243,79 +232,193 @@ mod tests {
 
     #[test]
     fn requests_go_to_the_service_their_host_names() {
+        crate::register_host_services();
         assert_eq!(
-            service_for(Some("Lobby.Services.Api.Unity.Com:443")).name,
+            service_for(Some("Lobby.Services.Api.Unity.Com:443"))
+                .expect("service")
+                .name,
             "ugs"
         );
         assert_eq!(
-            service_for(Some("title-pc-auth3.prod.demonware.net")).name,
+            service_for(Some("title-pc-auth3.prod.demonware.net"))
+                .expect("service")
+                .name,
             "demonware"
         );
         assert_eq!(
-            service_for(Some("discovery.services.gearboxsoftware.com")).name,
+            service_for(Some("discovery.services.gearboxsoftware.com"))
+                .expect("service")
+                .name,
             "shift"
         );
-        assert_eq!(service_for(Some("social.xboxlive.com")).name, "xboxlive");
-        assert_eq!(service_for(Some("a3cac.playfabapi.com")).name, "playfab");
-        assert_eq!(service_for(Some("api.steampowered.com")).name, "steam");
-        assert_eq!(service_for(Some("game.heroiclabs.com:7350")).name, "nakama");
         assert_eq!(
-            service_for(Some("studio-game.prod.gamingservices.accelbyte.io")).name,
+            service_for(Some("social.xboxlive.com"))
+                .expect("service")
+                .name,
+            "xboxlive"
+        );
+        assert_eq!(
+            service_for(Some("a3cac.playfabapi.com"))
+                .expect("service")
+                .name,
+            "playfab"
+        );
+        assert_eq!(
+            service_for(Some("api.steampowered.com"))
+                .expect("service")
+                .name,
+            "steam"
+        );
+        assert_eq!(
+            service_for(Some("game.heroiclabs.com:7350"))
+                .expect("service")
+                .name,
+            "nakama"
+        );
+        assert_eq!(
+            service_for(Some("studio-game.prod.gamingservices.accelbyte.io"))
+                .expect("service")
+                .name,
             "accelbyte"
         );
-        assert_eq!(service_for(Some("global-eds.prismray.io")).name, "pros");
-        assert_eq!(service_for(Some("local.prismray.io:443")).name, "pros");
-        assert_eq!(service_for(Some("api.prod.coherence.io")).name, "coherence");
-        assert_eq!(service_for(Some("coherence.io:443")).name, "coherence");
-        assert_eq!(service_for(Some("api.lootlocker.io")).name, "lootlocker");
         assert_eq!(
-            service_for(Some("11aaa11.api.lootlocker.io:443")).name,
+            service_for(Some("global-eds.prismray.io"))
+                .expect("service")
+                .name,
+            "pros"
+        );
+        assert_eq!(
+            service_for(Some("local.prismray.io:443"))
+                .expect("service")
+                .name,
+            "pros"
+        );
+        assert_eq!(
+            service_for(Some("api.prod.coherence.io"))
+                .expect("service")
+                .name,
+            "coherence"
+        );
+        assert_eq!(
+            service_for(Some("coherence.io:443")).expect("service").name,
+            "coherence"
+        );
+        assert_eq!(
+            service_for(Some("api.lootlocker.io"))
+                .expect("service")
+                .name,
             "lootlocker"
         );
-        assert_eq!(service_for(Some("api.lootlocker.com")).name, "lootlocker");
         assert_eq!(
-            service_for(Some("11aaa11.api.lootlocker.com:443")).name,
+            service_for(Some("11aaa11.api.lootlocker.io:443"))
+                .expect("service")
+                .name,
             "lootlocker"
         );
-        assert_eq!(service_for(Some("api.beamable.com")).name, "beamable");
-        assert_eq!(service_for(Some("beamable.com:443")).name, "beamable");
         assert_eq!(
-            service_for(Some("normcore-matcher.normcore.io:3000")).name,
+            service_for(Some("api.lootlocker.com"))
+                .expect("service")
+                .name,
+            "lootlocker"
+        );
+        assert_eq!(
+            service_for(Some("11aaa11.api.lootlocker.com:443"))
+                .expect("service")
+                .name,
+            "lootlocker"
+        );
+        assert_eq!(
+            service_for(Some("api.beamable.com")).expect("service").name,
+            "beamable"
+        );
+        assert_eq!(
+            service_for(Some("beamable.com:443")).expect("service").name,
+            "beamable"
+        );
+        assert_eq!(
+            service_for(Some("normcore-matcher.normcore.io:3000"))
+                .expect("service")
+                .name,
             "normcore"
         );
-        assert_eq!(service_for(Some("normcore.io:443")).name, "normcore");
         assert_eq!(
-            service_for(Some("us-nyc-12345.colyseus.cloud")).name,
+            service_for(Some("normcore.io:443")).expect("service").name,
+            "normcore"
+        );
+        assert_eq!(
+            service_for(Some("us-nyc-12345.colyseus.cloud"))
+                .expect("service")
+                .name,
             "colyseus"
         );
-        assert_eq!(service_for(Some("demo.colyseus.dev:443")).name, "colyseus");
-        assert_eq!(service_for(Some("api.pragma.gg")).name, "pragma");
-        assert_eq!(service_for(Some("pragma.gg:443")).name, "pragma");
         assert_eq!(
-            service_for(Some("game.pragmaplatform.com:10000")).name,
+            service_for(Some("demo.colyseus.dev:443"))
+                .expect("service")
+                .name,
+            "colyseus"
+        );
+        assert_eq!(
+            service_for(Some("api.pragma.gg")).expect("service").name,
             "pragma"
         );
-        assert_eq!(service_for(Some("wb-hydra.wbgames.com:443")).name, "hydra");
-        assert_eq!(service_for(Some("dokken-api.wbgames.com")).name, "hydra");
-        assert_eq!(service_for(Some("api.bethesda.net")).name, "bethesda");
         assert_eq!(
-            service_for(Some("prod-notification-websocket.bethesda.net:443")).name,
+            service_for(Some("pragma.gg:443")).expect("service").name,
+            "pragma"
+        );
+        assert_eq!(
+            service_for(Some("game.pragmaplatform.com:10000"))
+                .expect("service")
+                .name,
+            "pragma"
+        );
+        assert_eq!(
+            service_for(Some("wb-hydra.wbgames.com:443"))
+                .expect("service")
+                .name,
+            "hydra"
+        );
+        assert_eq!(
+            service_for(Some("dokken-api.wbgames.com"))
+                .expect("service")
+                .name,
+            "hydra"
+        );
+        assert_eq!(
+            service_for(Some("api.bethesda.net")).expect("service").name,
             "bethesda"
         );
         assert_eq!(
-            service_for(Some("api.braincloudservers.com")).name,
+            service_for(Some("prod-notification-websocket.bethesda.net:443"))
+                .expect("service")
+                .name,
+            "bethesda"
+        );
+        assert_eq!(
+            service_for(Some("api.braincloudservers.com"))
+                .expect("service")
+                .name,
             "braincloud"
         );
         assert_eq!(
-            service_for(Some("sharedprod.braincloudservers.com:443")).name,
+            service_for(Some("sharedprod.braincloudservers.com:443"))
+                .expect("service")
+                .name,
             "braincloud"
         );
         // RallyHere's hosts come from the game's config: none known here, so none are its.
         assert!(services().iter().any(|s| s.name == "rallyhere"));
-        assert_ne!(service_for(Some("api.rallyhere.example")).name, "rallyhere");
+        assert_ne!(
+            service_for(Some("api.rallyhere.example"))
+                .expect("service")
+                .name,
+            "rallyhere"
+        );
         // Anything else, or no Host at all: the last one (PlayFab's API).
-        assert_eq!(service_for(Some("www.example.com")).name, "playfab");
-        assert_eq!(service_for(None).name, "playfab");
+        assert_eq!(
+            service_for(Some("www.example.com")).expect("service").name,
+            "playfab"
+        );
+        assert_eq!(service_for(None).expect("service").name, "playfab");
         assert_eq!(services().last().unwrap().name, "playfab");
         let names = cert_names();
         for n in [
@@ -353,6 +456,7 @@ mod tests {
     /// deterministically without shelling out to PowerShell.
     #[test]
     fn answers_playfab_over_local_tls_and_http_in_process() {
+        crate::register_host_services();
         use std::io::{Read, Write};
         use std::net::TcpStream;
         use std::time::Duration;

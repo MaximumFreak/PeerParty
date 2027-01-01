@@ -12,12 +12,12 @@ use crate::util::json::Json;
 
 fn collect_handles(lobby: &Lobby) -> Vec<Json> {
     let mut out = Vec::new();
-    for h in jattr(&lobby.attrs, "handles").as_arr() {
-        out.push(h.clone());
+    if let Json::Arr(items) = jattr(&lobby.attrs, "handles") {
+        out.extend(items);
     }
     for mem in &lobby.members {
-        for h in jattr(&mem.attrs, "h").as_arr() {
-            out.push(h.clone());
+        if let Json::Arr(items) = jattr(&mem.attrs, "h") {
+            out.extend(items);
         }
     }
     out
@@ -51,28 +51,11 @@ pub(super) fn upsert_handle_in_list(list: &mut VecDeque<Json>, handle_json: &Jso
     list.push_back(handle_json.clone());
 }
 
-/// Error returned when syncing MPSD handle lists with the LAN lobby.
-#[derive(Debug, Clone)]
-enum HandleSyncError {
-    /// Updating the backing LAN lobby or member attributes failed.
-    LanUpdate(String),
-}
-
-impl std::fmt::Display for HandleSyncError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::LanUpdate(detail) => write!(f, "{detail}"),
-        }
-    }
-}
-
-impl std::error::Error for HandleSyncError {}
-
 fn update_handle_list(
     lobby_id: &str,
     update_both: bool,
     mut f: impl FnMut(&mut VecDeque<Json>) -> bool,
-) -> Result<(), HandleSyncError> {
+) -> Result<(), String> {
     let Some(lan) = net::lan() else {
         return Ok(());
     };
@@ -81,7 +64,10 @@ fn update_handle_list(
     };
     let is_owner = lobby.owner == lan.me();
     if is_owner {
-        let mut list = VecDeque::from(jattr(&lobby.attrs, "handles").as_arr().to_vec());
+        let mut list = match jattr(&lobby.attrs, "handles") {
+            Json::Arr(v) => VecDeque::from(v),
+            _ => VecDeque::new(),
+        };
         if f(&mut list) {
             set_attr(
                 &mut lobby.attrs,
@@ -89,14 +75,17 @@ fn update_handle_list(
             );
             if let Err(e) = lan.update(lobby_id, Some(&lobby), &[], &[]) {
                 log!("xboxlive mpsd: handle list lan.update failed for {lobby_id}: {e:?}");
-                return Err(HandleSyncError::LanUpdate(format!("{e:?}")));
+                return Err(format!("{e:?}"));
             }
         }
     }
     if (update_both || !is_owner)
         && let Some(me) = lobby.member(lan.me())
     {
-        let mut list = VecDeque::from(jattr(&me.attrs, "h").as_arr().to_vec());
+        let mut list = match jattr(&me.attrs, "h") {
+            Json::Arr(v) => VecDeque::from(v),
+            _ => VecDeque::new(),
+        };
         if f(&mut list)
             && let Err(e) = lan.update(
                 lobby_id,
@@ -106,13 +95,13 @@ fn update_handle_list(
             )
         {
             log!("xboxlive mpsd: member handle lan.update failed for {lobby_id}: {e:?}");
-            return Err(HandleSyncError::LanUpdate(format!("{e:?}")));
+            return Err(format!("{e:?}"));
         }
     }
     Ok(())
 }
 
-fn attach_handle_to_lobby(lobby_id: &str, handle_json: &Json) -> Result<(), HandleSyncError> {
+fn attach_handle_to_lobby(lobby_id: &str, handle_json: &Json) -> Result<(), String> {
     update_handle_list(lobby_id, false, |list| {
         upsert_handle_in_list(list, handle_json);
         true
@@ -226,15 +215,14 @@ pub(super) fn resolve_handle(handle_id: &str) -> Option<(String, String, String)
 }
 
 pub(super) fn query_handles(q: &str, body: &Json) -> (u16, String) {
-    let want_type = body
-        .get("type")
-        .as_str()
-        .unwrap_or("activity")
-        .to_ascii_lowercase();
+    let want_type = body.get("type").as_str().unwrap_or("activity");
     let scid = body.get("scid").as_str().filter(|s| !s.is_empty());
     let template = body.get("templateName").as_str().filter(|s| !s.is_empty());
-    let include_related = super::super::api::query(q, "include")
-        .is_some_and(|v| v.to_ascii_lowercase().contains("relatedinfo"));
+    let include_related = super::super::api::query(q, "include").is_some_and(|v| {
+        v.as_bytes()
+            .windows(11)
+            .any(|w| w.eq_ignore_ascii_case(b"relatedinfo"))
+    });
 
     let mut owner_filter: Option<Vec<u64>> = None;
     let owners = body.get("owners");
@@ -267,7 +255,7 @@ pub(super) fn query_handles(q: &str, body: &Json) -> (u16, String) {
                 .get("type")
                 .as_str()
                 .unwrap_or_default()
-                .eq_ignore_ascii_case(&want_type)
+                .eq_ignore_ascii_case(want_type)
             {
                 continue;
             }

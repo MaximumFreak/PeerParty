@@ -273,15 +273,25 @@ crate::sys::ffi::ffi_fn! {
     ) -> u8 {
         let h = handle as usize;
         if client::is_managed_handle(h) {
-            if out_event.is_null() {
+            if out_event.is_null()
+                || !crate::sys::win::writable(
+                    out_event as usize,
+                    std::mem::size_of::<ClientStateEventBridged>(),
+                )
+            {
                 return 0;
             }
             if let Some(ev) = client::poll_state_event(h) {
-                // SAFETY: `out_event` is non-null and provided by the caller to receive the event struct.
+                // SAFETY: `out_event` was verified writable for `size_of::<ClientStateEventBridged>()` bytes.
                 unsafe {
-                    (*out_event).event_code = ev.code;
-                    (*out_event).message = alloc_com_str(&ev.message);
-                    (*out_event).internals = alloc_com_str(&ev.internals);
+                    std::ptr::write_unaligned(
+                        out_event,
+                        ClientStateEventBridged {
+                            event_code: ev.code,
+                            message: alloc_com_str(&ev.message),
+                            internals: alloc_com_str(&ev.internals),
+                        },
+                    );
                 }
                 1
             } else {
@@ -338,23 +348,31 @@ crate::sys::ffi::ffi_fn! {
     ) {
         let h = handle as usize;
         if client::is_managed_handle(h) {
-            if !out_stats.is_null() {
-                let s = client::stats(h);
-                // SAFETY: `out_stats` is non-null and provided by the caller to receive the stats struct.
+            if !out_stats.is_null()
+                && crate::sys::win::writable(
+                    out_stats as usize,
+                    std::mem::size_of::<ConnectionStatisticsBridged>(),
+                )
+            {
+                let (s, ping_ms) = client::stats_and_ping(h);
+                // SAFETY: `out_stats` was verified writable for `size_of::<ConnectionStatisticsBridged>()` bytes.
                 unsafe {
-                    (*out_stats) = ConnectionStatisticsBridged {
-                        stats_ready: 1,
-                        connection_ping: client::ping(h),
-                        connection_sent_packets: s.sent_packets,
-                        connection_received_packets: s.received_packets,
-                        channel_sent_bytes: s.sent_bytes,
-                        channel_sent_messages: s.sent_messages,
-                        channel_send_rate: 0.0,
-                        channel_received_bytes: s.received_bytes,
-                        channel_received_messages: s.received_messages,
-                        channel_receive_rate: 0.0,
-                        channel_receive_jitter: 0.0,
-                    };
+                    std::ptr::write_unaligned(
+                        out_stats,
+                        ConnectionStatisticsBridged {
+                            stats_ready: 1,
+                            connection_ping: ping_ms,
+                            connection_sent_packets: s.sent_packets,
+                            connection_received_packets: s.received_packets,
+                            channel_sent_bytes: s.sent_bytes,
+                            channel_sent_messages: s.sent_messages,
+                            channel_send_rate: 0.0,
+                            channel_received_bytes: s.received_bytes,
+                            channel_received_messages: s.received_messages,
+                            channel_receive_rate: 0.0,
+                            channel_receive_jitter: 0.0,
+                        },
+                    );
                 }
             }
         } else {
@@ -404,17 +422,25 @@ crate::sys::ffi::ffi_fn! {
     ) -> u8 {
         let h = handle as usize;
         if client::is_managed_handle(h) {
-            if out_evt.is_null() {
+            if out_evt.is_null()
+                || !crate::sys::win::writable(
+                    out_evt as usize,
+                    std::mem::size_of::<PersistenceMessageEvent>(),
+                )
+            {
                 return 0;
             }
             if let Some((cid, len, reliable)) = client::poll_persistence(h) {
-                // SAFETY: `out_evt` is non-null and provided by the caller to receive the event struct.
+                // SAFETY: `out_evt` was verified writable for `size_of::<PersistenceMessageEvent>()` bytes.
                 unsafe {
-                    (*out_evt) = PersistenceMessageEvent {
-                        client_id: cid,
-                        message_length: len,
-                        reliable: u8::from(reliable),
-                    };
+                    std::ptr::write_unaligned(
+                        out_evt,
+                        PersistenceMessageEvent {
+                            client_id: cid,
+                            message_length: len,
+                            reliable: u8::from(reliable),
+                        },
+                    );
                 }
                 1
             } else {
@@ -427,37 +453,49 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+unsafe fn recv_client_data(
+    handle: *mut c_void,
+    data: *mut u8,
+    data_len: i32,
+    take: fn(usize, usize, bool) -> Option<Vec<u8>>,
+) -> u8 {
+    let h = handle as usize;
+    if data_len < 0 {
+        return 0;
+    }
+    let cap = (data_len as usize).min(MAX_CLIENT_MSG_LEN);
+    if data.is_null() || (cap > 0 && !crate::sys::win::writable(data as usize, cap)) {
+        return 0;
+    }
+    let Some(msg) = take(h, cap, true) else {
+        return 0;
+    };
+    if !msg.is_empty() {
+        // SAFETY: `data` was verified writable for `cap` bytes and `take` ensures `msg.len() <= cap`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(msg.as_ptr(), data, msg.len());
+        }
+    }
+    if cap > msg.len() {
+        // SAFETY: `data` was verified writable for `cap > msg.len()` bytes, so trailing bytes are in bounds.
+        unsafe {
+            std::ptr::write_bytes(data.add(msg.len()), 0, cap - msg.len());
+        }
+    }
+    1
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn detour_client_recv_persist_data(
         handle: *mut c_void,
         data: *mut u8,
         data_len: i32,
     ) -> u8 {
-        let h = handle as usize;
-        if client::is_managed_handle(h) {
-            if data_len < 0 {
-                return 0;
+        if client::is_managed_handle(handle as usize) {
+            // SAFETY: Caller supplies `data` and `data_len` per the `ClientReceiveIncomingPersistenceMessageData` ABI.
+            unsafe {
+                recv_client_data(handle, data, data_len, client::take_persistence_data_if_fits)
             }
-            let cap = (data_len as usize).min(MAX_CLIENT_MSG_LEN);
-            if data.is_null() || (cap > 0 && !crate::sys::win::writable(data as usize, cap)) {
-                return 0;
-            }
-            let Some(msg) = client::take_persistence_data_if_fits(h, cap, true) else {
-                return 0;
-            };
-            if !msg.is_empty() {
-                // SAFETY: `data` was verified writable for `cap` bytes and `take_persistence_data_if_fits` ensures `msg.len() <= cap`.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(msg.as_ptr(), data, msg.len());
-                }
-            }
-            if cap > msg.len() {
-                // SAFETY: `data` was verified writable for `cap > msg.len()` bytes, so trailing bytes are in bounds.
-                unsafe {
-                    std::ptr::write_bytes(data.add(msg.len()), 0, cap - msg.len());
-                }
-            }
-            1
         } else {
             // SAFETY: Forwards unmanaged handle and buffer arguments to the original `ClientReceiveIncomingPersistenceMessageData` export.
             CLIENT_RECV_PERSIST_DATA.call_or(0, |orig| unsafe { orig.call(handle, data, data_len) })
@@ -503,17 +541,25 @@ crate::sys::ffi::ffi_fn! {
     ) -> u8 {
         let h = handle as usize;
         if client::is_managed_handle(h) {
-            if out_evt.is_null() {
+            if out_evt.is_null()
+                || !crate::sys::win::writable(
+                    out_evt as usize,
+                    std::mem::size_of::<RpcMessageEvent>(),
+                )
+            {
                 return 0;
             }
             if let Some((cid, len, reliable)) = client::poll_rpc(h) {
-                // SAFETY: `out_evt` is non-null and provided by the caller to receive the event struct.
+                // SAFETY: `out_evt` was verified writable for `size_of::<RpcMessageEvent>()` bytes.
                 unsafe {
-                    (*out_evt) = RpcMessageEvent {
-                        client_id: cid,
-                        message_length: len,
-                        reliable: u8::from(reliable),
-                    };
+                    std::ptr::write_unaligned(
+                        out_evt,
+                        RpcMessageEvent {
+                            client_id: cid,
+                            message_length: len,
+                            reliable: u8::from(reliable),
+                        },
+                    );
                 }
                 1
             } else {
@@ -532,31 +578,9 @@ crate::sys::ffi::ffi_fn! {
         data: *mut u8,
         data_len: i32,
     ) -> u8 {
-        let h = handle as usize;
-        if client::is_managed_handle(h) {
-            if data_len < 0 {
-                return 0;
-            }
-            let cap = (data_len as usize).min(MAX_CLIENT_MSG_LEN);
-            if data.is_null() || (cap > 0 && !crate::sys::win::writable(data as usize, cap)) {
-                return 0;
-            }
-            let Some(msg) = client::take_rpc_data_if_fits(h, cap, true) else {
-                return 0;
-            };
-            if !msg.is_empty() {
-                // SAFETY: `data` was verified writable for `cap` bytes and `take_rpc_data_if_fits` ensures `msg.len() <= cap`.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(msg.as_ptr(), data, msg.len());
-                }
-            }
-            if cap > msg.len() {
-                // SAFETY: `data` was verified writable for `cap > msg.len()` bytes, so trailing bytes are in bounds.
-                unsafe {
-                    std::ptr::write_bytes(data.add(msg.len()), 0, cap - msg.len());
-                }
-            }
-            1
+        if client::is_managed_handle(handle as usize) {
+            // SAFETY: Caller supplies `data` and `data_len` per the `ClientReceiveIncomingRPCMessageData` ABI.
+            unsafe { recv_client_data(handle, data, data_len, client::take_rpc_data_if_fits) }
         } else {
             // SAFETY: Forwards unmanaged handle and buffer arguments to the original `ClientReceiveIncomingRPCMessageData` export.
             CLIENT_RECV_RPC_DATA.call_or(0, |orig| unsafe { orig.call(handle, data, data_len) })
@@ -612,7 +636,8 @@ fn arm_export<F: Copy + 'static + retour::Function + Send + Sync>(
     let Some(e) = exports.iter().find(|e| e.name == name) else {
         return 0;
     };
-    usize::from(slot.arm_at(e.addr as usize, detour, "normcore", name))
+    // SAFETY: `e.addr` is the resolved Normcore export `name` matching signature `F`.
+    usize::from(unsafe { slot.arm_at(e.addr as usize, detour, "normcore", name) })
 }
 
 /// Hooks `MatcherCreate` and `Client*` entry points in a loaded Normcore native plugin DLL.

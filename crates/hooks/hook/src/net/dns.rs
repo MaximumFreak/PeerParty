@@ -145,11 +145,26 @@ impl DnsState {
 static HOOKS: DnsHooks = DnsHooks::new();
 static STATE: DnsState = DnsState::new();
 
+pub(crate) struct DnsHttpsHooks {
+    pub server: fn() -> Option<std::net::Ipv4Addr>,
+    pub offline_probe: fn(&str) -> Option<String>,
+}
+
+static HTTPS_HOOKS: OnceLock<DnsHttpsHooks> = OnceLock::new();
+
+pub(crate) fn register_https_hooks(hooks: DnsHttpsHooks) {
+    if HTTPS_HOOKS.set(hooks).is_err() {
+        crate::log!(
+            "warning: net::dns::register_https_hooks called more than once; ignoring duplicate"
+        );
+    }
+}
+
 fn offline_probe_redirect(host: &str) -> Option<String> {
     if BYPASS.with(|b| b.get()) || crate::net::skip("dns") {
         return None;
     }
-    crate::https::learn::try_offline_probe(host)
+    (HTTPS_HOOKS.get()?.offline_probe)(host)
 }
 
 pub fn attach_winsock(exports: &[Export]) -> usize {
@@ -224,34 +239,64 @@ where
     slot.arm(target, detour, "dns", label)
 }
 
-/// A service whose hosts' lookups PeerParty answers (the table: hub/mod.rs `DNS`).
-pub struct DnsService {
-    /// Its layer (`PEERPARTY_SKIP`, catalog id): when it's turned off for this game, a
-    /// lookup of its hosts is noted for the overlay.
-    pub layer: &'static str,
-    /// Whether a looked-up name (lowercase, no trailing dot) is one of its hosts.
-    pub is_host: fn(&str) -> bool,
-    /// Where a lookup of `host` goes instead, as an address's text; None leaves it
-    /// alone (the service is off for this game, or isn't up).
-    pub redirect: fn(&str) -> Option<String>,
+pub use crate::service_types::DnsService;
+
+static SERVICES: OnceLock<&'static [&'static DnsService]> = OnceLock::new();
+
+/// Registers the static DNS service table once from `hub::init_tables`.
+pub(crate) fn register_services(services: &'static [&'static DnsService]) {
+    if SERVICES.set(services).is_err() {
+        crate::log!(
+            "warning: net::dns::register_services called more than once; ignoring duplicate"
+        );
+    }
 }
 
-/// Where a lookup of `host` goes instead: the first service in hub/mod.rs `DNS` whose
+fn services() -> &'static [&'static DnsService] {
+    SERVICES.get().copied().unwrap_or(&[])
+}
+
+fn strip_peer_ip_port_with(host: &str, routes_vlan: bool) -> Option<String> {
+    let addr: std::net::SocketAddrV4 = host.trim().parse().ok()?;
+    if addr.port() == 0 {
+        return None;
+    }
+    let ip = *addr.ip();
+    (peerparty_core::fwd::is_stand_in(ip) || (routes_vlan && peerparty_core::fwd::is_vlan_ip(ip)))
+        .then(|| ip.to_string())
+}
+
+/// Strips the `:port` suffix when an actively routed PeerParty virtual address
+/// (`198.18.0.0/15` stand-in, or `10.240.0.0/12` when virtual LAN / RFC 1918 stand-in
+/// mode is active) is pasted into a host-only address field.
+fn strip_peer_ip_port(host: &str) -> Option<String> {
+    strip_peer_ip_port_with(
+        host,
+        crate::net::vlan::active() || crate::net::ipfwd::routes_vlan_ip(),
+    )
+}
+
+/// Where a lookup of `host` goes instead: the first service in `services()` whose
 /// host it is and that redirects it (PeerParty's web stand-ins on its HTTPS server, or
-/// the copy of PeerParty on the LAN that hosts Photon's servers), or this slot's virtual
-/// LAN IP when a split-screen copy looks up its own hostname.
-fn redirect(host: &str) -> Option<String> {
+/// the copy of PeerParty on the LAN that hosts Photon's servers), this slot's virtual
+/// LAN IP when a split-screen copy looks up its own hostname, or a bare PeerParty
+/// virtual IP when `IP:port` is pasted into a host-only address field.
+/// Returns `(ip, is_peer_ip_port)`.
+fn redirect_kind(host: &str) -> Option<(String, bool)> {
     if BYPASS.with(|b| b.get()) {
         return None;
     }
     if let Some(ip) = crate::net::vlan::local_dns_ip(host) {
-        return Some(ip);
+        return Some((ip, false));
+    }
+    if let Some(ip) = strip_peer_ip_port(host) {
+        return Some((ip, true));
     }
     if crate::net::skip("dns") {
         return None;
     }
     let h = host.trim_end_matches('.').to_ascii_lowercase();
-    crate::hub::DNS
+    let ip = services()
         .iter()
         .filter(|s| (s.is_host)(&h))
         .find_map(|s| {
@@ -260,7 +305,12 @@ fn redirect(host: &str) -> Option<String> {
                 crate::net::needed_but_off(s.layer);
             }
             (s.redirect)(host)
-        })
+        })?;
+    Some((ip, false))
+}
+
+fn redirect(host: &str) -> Option<String> {
+    redirect_kind(host).map(|(ip, _)| ip)
 }
 
 /// Whether a lookup of `host` comes to PeerParty's own HTTPS server (https/), so a
@@ -270,7 +320,10 @@ pub fn answered_here(host: &str) -> bool {
     let Some(to) = redirect(host) else {
         return false;
     };
-    crate::https::server().is_some_and(|ip| to.parse::<std::net::Ipv4Addr>() == Ok(ip))
+    let Some(hooks) = HTTPS_HOOKS.get() else {
+        return false;
+    };
+    (hooks.server)().is_some_and(|ip| to.parse::<std::net::Ipv4Addr>() == Ok(ip))
 }
 
 /// Whether `host` is redirected by PeerParty (local HTTPS stand-in, LAN Photon, or vLAN).
@@ -295,7 +348,7 @@ pub fn rewrap_patched() -> usize {
 /// Whether `host` is one of a service PeerParty stands in for, answered here or not.
 pub fn is_service_host(host: &str) -> bool {
     let h = host.trim_end_matches('.').to_ascii_lowercase();
-    crate::hub::DNS.iter().any(|s| (s.is_host)(&h))
+    services().iter().any(|s| (s.is_host)(&h))
 }
 
 thread_local! {
@@ -308,12 +361,22 @@ pub fn bypass_this_thread() {
     BYPASS.with(|b| b.set(true));
 }
 
-/// Each redirect address as a C string and a wide string, kept for the whole run so
-/// lookups that finish later can keep pointing at it (a handful of addresses at most).
-fn interned(ip: String) -> Option<(&'static std::ffi::CStr, &'static [u16])> {
-    let mut t = lock_ordered(&STATE.texts, LockLevel::Net, "dns.texts");
+/// Cap on interned redirect strings kept in [`DnsState::texts`].
+const MAX_INTERNED_TEXTS: usize = 128;
+
+fn intern_in(
+    t: &mut InternedTexts,
+    ip: String,
+    cap: usize,
+) -> Option<(&'static std::ffi::CStr, &'static [u16])> {
     if let Some((_, a, w)) = t.iter().find(|(s, _, _)| *s == ip) {
         return Some((a, w));
+    }
+    if t.len() >= cap {
+        log::throttled_key(("dns", "texts-cap"), 1, |n| {
+            log!("dns intern table full ({cap}), refusing new redirect ip n={n}");
+        });
+        return None;
     }
     let cstr = std::ffi::CString::new(ip.clone()).ok()?;
     let a: &'static std::ffi::CStr = Box::leak(cstr.into_boxed_c_str());
@@ -322,12 +385,34 @@ fn interned(ip: String) -> Option<(&'static std::ffi::CStr, &'static [u16])> {
     Some((a, w))
 }
 
-fn redirect_a(host: &str) -> Option<*const i8> {
-    Some(interned(redirect(host)?)?.0.as_ptr())
+/// Each redirect address as a C string and a wide string, kept for the whole run so
+/// lookups that finish later can keep pointing at it (bounded to [`MAX_INTERNED_TEXTS`]).
+fn interned(ip: String) -> Option<(&'static std::ffi::CStr, &'static [u16])> {
+    let mut t = lock_ordered(&STATE.texts, LockLevel::Net, "dns.texts");
+    intern_in(&mut t, ip, MAX_INTERNED_TEXTS)
 }
 
-fn redirect_w(host: &str) -> Option<*const u16> {
-    Some(interned(redirect(host)?)?.1.as_ptr())
+enum RedirectBuf<C> {
+    Static(*const C),
+    Owned(Vec<C>),
+}
+
+impl<C: Copy> RedirectBuf<C> {
+    fn as_ptr(&self) -> *const C {
+        match self {
+            Self::Static(p) => *p,
+            Self::Owned(v) => v.as_ptr(),
+        }
+    }
+}
+
+fn resolve_redirect<C: DnsChar>(host: &str, synchronous: bool) -> Option<RedirectBuf<C>> {
+    let (ip, is_peer_ip_port) = redirect_kind(host)?;
+    if is_peer_ip_port && synchronous {
+        return C::owned_buf(&ip).map(RedirectBuf::Owned);
+    }
+    let (a, w) = interned(ip)?;
+    Some(RedirectBuf::Static(C::static_ptr(a, w)))
 }
 
 fn probe_a(host: &str) -> Option<*const i8> {
@@ -357,7 +442,8 @@ fn host_w(p: *const u16) -> String {
 trait DnsChar: Copy {
     const CHARSET: u32;
     fn read_host(p: *const Self) -> String;
-    fn redirect_ptr(host: &str) -> Option<*const Self>;
+    fn static_ptr(a: &'static std::ffi::CStr, w: &'static [u16]) -> *const Self;
+    fn owned_buf(ip: &str) -> Option<Vec<Self>>;
     fn probe_ptr(host: &str) -> Option<*const Self>;
 }
 
@@ -366,8 +452,17 @@ impl DnsChar for i8 {
     fn read_host(p: *const Self) -> String {
         host_a(p)
     }
-    fn redirect_ptr(host: &str) -> Option<*const Self> {
-        redirect_a(host)
+    fn static_ptr(a: &'static std::ffi::CStr, _w: &'static [u16]) -> *const Self {
+        a.as_ptr()
+    }
+    fn owned_buf(ip: &str) -> Option<Vec<Self>> {
+        let c = std::ffi::CString::new(ip).ok()?;
+        Some(
+            c.into_bytes_with_nul()
+                .into_iter()
+                .map(|b| b as i8)
+                .collect(),
+        )
     }
     fn probe_ptr(host: &str) -> Option<*const Self> {
         probe_a(host)
@@ -379,12 +474,50 @@ impl DnsChar for u16 {
     fn read_host(p: *const Self) -> String {
         host_w(p)
     }
-    fn redirect_ptr(host: &str) -> Option<*const Self> {
-        redirect_w(host)
+    fn static_ptr(_a: &'static std::ffi::CStr, w: &'static [u16]) -> *const Self {
+        w.as_ptr()
+    }
+    fn owned_buf(ip: &str) -> Option<Vec<Self>> {
+        Some(crate::sys::win::wide(ip))
     }
     fn probe_ptr(host: &str) -> Option<*const Self> {
         probe_w(host)
     }
+}
+
+fn redact_addrinfos_for_log(addrs: &str) -> String {
+    if addrs.is_empty() {
+        return String::new();
+    }
+    addrs
+        .split(',')
+        .map(|raw| {
+            let s = raw.trim();
+            match s.parse::<std::net::IpAddr>() {
+                Ok(std::net::IpAddr::V4(ip))
+                    if ip.is_loopback()
+                        || ip.is_private()
+                        || ip.is_link_local()
+                        || ip.is_unspecified()
+                        || peerparty_core::fwd::is_stand_in(ip)
+                        || peerparty_core::fwd::is_vlan_ip(ip) =>
+                {
+                    s.to_string()
+                }
+                Ok(std::net::IpAddr::V6(ip))
+                    if ip.is_loopback()
+                        || ip.is_unique_local()
+                        || ip.is_unicast_link_local()
+                        || ip.is_unspecified() =>
+                {
+                    s.to_string()
+                }
+                Ok(_) => "<redacted>".to_string(),
+                Err(_) => s.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// # Safety
@@ -403,9 +536,9 @@ unsafe fn gai_impl<C: DnsChar>(
     let redirected = if node.is_null() {
         None
     } else {
-        C::redirect_ptr(&host)
+        resolve_redirect::<C>(&host, true)
     };
-    let mut rc = call(redirected.unwrap_or(node));
+    let mut rc = call(redirected.as_ref().map_or(node, RedirectBuf::as_ptr));
     if rc != 0
         && redirected.is_none()
         && !node.is_null()
@@ -422,7 +555,8 @@ unsafe fn gai_impl<C: DnsChar>(
     };
     note_resolved_v4(&addrs);
     log::throttled_key((label, &host), 4, |n| {
-        log!("{label} n={n} host={host} service={service_name} -> {rc} {addrs}");
+        let shown = redact_addrinfos_for_log(&addrs);
+        log!("{label} n={n} host={host} service={service_name} -> {rc} {shown}");
     });
     rc
 }
@@ -444,9 +578,9 @@ unsafe fn gaiex_impl<C: DnsChar>(
     let redirected = if name.is_null() {
         None
     } else {
-        C::redirect_ptr(&host)
+        resolve_redirect::<C>(&host, overlapped.is_null())
     };
-    let mut rc = call(redirected.unwrap_or(name));
+    let mut rc = call(redirected.as_ref().map_or(name, RedirectBuf::as_ptr));
     if rc != 0
         && redirected.is_none()
         && overlapped.is_null()
@@ -465,7 +599,8 @@ unsafe fn gaiex_impl<C: DnsChar>(
     };
     note_resolved_v4(&addrs);
     log::throttled_key((label, &host), 4, |n| {
-        log!("{label} n={n} host={host} service={service_name} -> {rc} {addrs}");
+        let shown = redact_addrinfos_for_log(&addrs);
+        log!("{label} n={n} host={host} service={service_name} -> {rc} {shown}");
     });
     rc
 }

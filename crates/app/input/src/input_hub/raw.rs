@@ -14,7 +14,7 @@ pub(super) use raw_win::*;
 pub(crate) mod raw_win {
     use std::cell::RefCell;
     use std::collections::HashMap;
-    use std::ops::{Deref, DerefMut};
+    use std::ops::Deref;
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::time::Instant;
@@ -51,7 +51,7 @@ pub(crate) mod raw_win {
     /// XInput slots immediately instead of waiting out the 2-second backoff, and caches refresh.
     pub(crate) static DEVICE_CHANGED: AtomicBool = AtomicBool::new(false);
     pub(super) static DEVICE_CACHE_GEN: AtomicU64 = AtomicU64::new(1);
-    pub(super) static HOTPLUG_ACTIVE: AtomicBool = AtomicBool::new(false);
+    pub(super) use crate::pad_common::RAW_HOTPLUG_ACTIVE as HOTPLUG_ACTIVE;
     pub(super) static RAW_HWND: AtomicUsize = AtomicUsize::new(0);
     const WM_APP_REFRESH_ROUTING: u32 = 0x8001;
 
@@ -122,19 +122,6 @@ pub(crate) mod raw_win {
         pub(crate) engine: DirectEngine,
         mouse_move_posted: HashMap<u64, (u32, Instant)>,
         high_priority: bool,
-    }
-
-    impl Deref for ThreadState {
-        type Target = DirectEngine;
-        fn deref(&self) -> &Self::Target {
-            &self.engine
-        }
-    }
-
-    impl DerefMut for ThreadState {
-        fn deref_mut(&mut self) -> &mut Self::Target {
-            &mut self.engine
-        }
     }
 
     thread_local! {
@@ -266,6 +253,7 @@ pub(crate) mod raw_win {
         if st.dev_gen != cur_gen {
             st.dev_gen = cur_gen;
             st.dev_keys.clear();
+            st.mouse_move_posted.clear();
         }
         if let Some(&k) = st.dev_keys.get(&hdev) {
             return k;
@@ -342,6 +330,7 @@ pub(crate) mod raw_win {
 
     pub(crate) fn refresh_routing(st: &mut ThreadState) {
         st.engine.refresh_routing(
+            crate::input_hub::session::generation(),
             |cur, old| cur.hwnd == old.hwnd,
             |cur, old| {
                 std::sync::Arc::ptr_eq(&cur.mapping, &old.mapping)
@@ -539,8 +528,15 @@ pub(crate) mod raw_win {
                     if in_flight {
                         false
                     } else {
-                        st.mouse_move_posted
-                            .insert(applied.pos_key, (seq, Instant::now()));
+                        let now = Instant::now();
+                        if st.mouse_move_posted.len() >= 64 {
+                            st.mouse_move_posted
+                                .retain(|_, &mut (_, at)| now.duration_since(at).as_millis() < 16);
+                            if st.mouse_move_posted.len() >= 64 {
+                                st.mouse_move_posted.clear();
+                            }
+                        }
+                        st.mouse_move_posted.insert(applied.pos_key, (seq, now));
                         true
                     }
                 } else {

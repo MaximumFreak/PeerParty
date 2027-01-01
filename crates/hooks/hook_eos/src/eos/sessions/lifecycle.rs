@@ -14,6 +14,22 @@ use crate::eos::ids::{self, intern, text};
 use crate::eos::shared_handles::{AttrCopy, eos_fn, handle_key};
 use crate::eos::{call, lan, later, trace};
 
+fn insert_mod(m: Box<ModObj>) -> usize {
+    let k = handle_key(&*m);
+    let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
+    let h = &mut *h;
+    crate::eos::shared_handles::fifo_evict_if_full(
+        &mut h.mods,
+        &mut h.mods_order,
+        &k,
+        crate::eos::shared_handles::MAX_EOS_HANDLES,
+    );
+    if h.mods.insert(k, m).is_none() {
+        h.mods_order.push_back(k);
+    }
+    k
+}
+
 eos_fn! {
     pub(super) create_modification(_h: usize, o: *const CreateOptions, out: *mut usize) -> i32 => {
         if o.is_null() || out.is_null() { return INVALID_PARAMETERS; }
@@ -50,20 +66,7 @@ eos_fn! {
             edited: l,
             presence,
         });
-        let k = handle_key(&*m);
-        {
-            let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
-            let h = &mut *h;
-            crate::eos::shared_handles::fifo_evict_if_full(
-                &mut h.mods,
-                &mut h.mods_order,
-                &k,
-                crate::eos::shared_handles::MAX_EOS_HANDLES,
-            );
-            if h.mods.insert(k, m).is_none() {
-                h.mods_order.push_back(k);
-            }
-        }
+        let k = insert_mod(m);
         // SAFETY: `out` is checked non-null above.
         unsafe { *out = k };
         SUCCESS
@@ -76,20 +79,7 @@ eos_fn! {
         let Some(name) = (unsafe { ptr_text(o) }) else { return INVALID_PARAMETERS; };
         let Some(l) = session_id(&name).and_then(|id| lan()?.lobby(&id)) else { return NOT_FOUND; };
         let m = Box::new(ModObj { name, creating: false, edited: l, presence: false });
-        let k = handle_key(&*m);
-        {
-            let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
-            let h = &mut *h;
-            crate::eos::shared_handles::fifo_evict_if_full(
-                &mut h.mods,
-                &mut h.mods_order,
-                &k,
-                crate::eos::shared_handles::MAX_EOS_HANDLES,
-            );
-            if h.mods.insert(k, m).is_none() {
-                h.mods_order.push_back(k);
-            }
-        }
+        let k = insert_mod(m);
         // SAFETY: `out` is checked non-null above.
         unsafe { *out = k };
         SUCCESS
@@ -122,7 +112,7 @@ eos_fn! {
         if o.is_null() { return INVALID_PARAMETERS; }
         // SAFETY: `o` is checked non-null above.
         let n = unsafe { (*o).Value };
-        with_mod(h, |m| { m.edited.max_members = n.max(1); SUCCESS })
+        with_mod(h, |m| { m.edited.max_members = n.clamp(1, 256); SUCCESS })
     };
     pub(super) mod_set_invites(h: usize, o: *const abi::I32Options) -> i32 => {
         if o.is_null() { return INVALID_PARAMETERS; }
@@ -291,79 +281,88 @@ eos_fn! {
             // SAFETY: `api_version >= 2` guarantees `bPresenceEnabled` is in bounds.
             && unsafe { std::ptr::addr_of!((*o).bPresenceEnabled).read() } != 0;
         trace("EOS_Sessions_JoinSession", || format!("{name} -> {} owner={}", target.id, target.owner));
-        let err = {
-            const MAX_SESSION_IDS: usize = 512;
-            const MAX_SESSION_JOINS: usize = 128;
-            {
-                let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
-                let h = &mut *h;
-                crate::eos::shared_handles::fifo_insert_set(
-                    &mut h.ids,
-                    &mut h.ids_order,
-                    target.id.clone(),
-                    MAX_SESSION_IDS,
-                );
-                if let Some(waiting) = h.joins.get_mut(&target.id) {
+        const MAX_SESSION_JOINS: usize = 128;
+        const MAX_SESSION_JOIN_WAITERS: usize = 64;
+        let evicted_waiters = {
+            let mut guard = crate::eos::lock_sdk(&H, "eos.sessions.h");
+            let h = &mut *guard;
+            crate::eos::shared_handles::fifo_insert_set(
+                &mut h.ids,
+                &mut h.ids_order,
+                target.id.clone(),
+                MAX_SESSION_IDS,
+            );
+            if let Some(waiting) = h.joins.get_mut(&target.id) {
+                let overflow = waiting.len() >= MAX_SESSION_JOIN_WAITERS;
+                if !overflow {
                     waiting.push(PendingJoin {
                         name,
                         presence,
                         cb,
                         cd,
                     });
-                    return;
                 }
-                if let Some((_, waiting)) = h.delivering.values_mut().find(|(id, _)| *id == target.id) {
-                    waiting.push(PendingJoin {
-                        name,
-                        presence,
-                        cb,
-                        cd,
-                    });
-                    return;
+                drop(guard);
+                if overflow {
+                    done(cb, cd, LIMIT_EXCEEDED);
                 }
+                return;
             }
-            match lan.join(&target) {
-                Ok(()) => {
-                    let evicted_waiters = {
-                        let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
-                        let h = &mut *h;
-                        let evicted = if h.joins.len() >= MAX_SESSION_JOINS
-                            && !h.joins.contains_key(&target.id)
-                        {
-                            let mut removed = Vec::new();
-                            while let Some(oldest) = h.joins_order.pop_front() {
-                                if let Some(waiters) = h.joins.remove(&oldest) {
-                                    removed = waiters;
-                                    break;
-                                }
-                            }
-                            removed
-                        } else {
-                            Vec::new()
-                        };
-                        let pending = PendingJoin {
-                            name,
-                            presence,
-                            cb,
-                            cd,
-                        };
-                        if let Some(slot) = h.joins.get_mut(&target.id) {
-                            slot.push(pending);
-                        } else {
-                            h.joins.insert(target.id.clone(), vec![pending]);
-                            h.joins_order.push_back(target.id);
-                        }
-                        evicted
-                    };
-                    for w in evicted_waiters {
-                        done(w.cb, w.cd, LIMIT_EXCEEDED);
+            if let Some((_, waiting)) = h.delivering.values_mut().find(|(id, _)| *id == target.id) {
+                let overflow = waiting.len() >= MAX_SESSION_JOIN_WAITERS;
+                if !overflow {
+                    waiting.push(PendingJoin {
+                        name,
+                        presence,
+                        cb,
+                        cd,
+                    });
+                }
+                drop(guard);
+                if overflow {
+                    done(cb, cd, LIMIT_EXCEEDED);
+                }
+                return;
+            }
+            let evicted = if h.joins.len() >= MAX_SESSION_JOINS {
+                let mut removed = Vec::new();
+                while let Some(oldest) = h.joins_order.pop_front() {
+                    if let Some(waiters) = h.joins.remove(&oldest) {
+                        removed = waiters;
+                        break;
                     }
-                    return;
                 }
-                Err(e) => e,
-            }
+                removed
+            } else {
+                Vec::new()
+            };
+            h.joins.insert(
+                target.id.clone(),
+                vec![PendingJoin {
+                    name,
+                    presence,
+                    cb,
+                    cd,
+                }],
+            );
+            h.joins_order.push_back(target.id.clone());
+            evicted
         };
-        done(cb, cd, lobby_error(err));
+        for w in evicted_waiters {
+            done(w.cb, w.cd, LIMIT_EXCEEDED);
+        }
+        if let Err(e) = lan.join(&target) {
+            let failed_waiters = {
+                let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
+                let removed = h.joins.remove(&target.id).unwrap_or_default();
+                h.joins_order.retain(|id| id != &target.id);
+                removed
+            };
+            let code = lobby_error(e);
+            for w in failed_waiters {
+                done(w.cb, w.cd, code);
+            }
+        }
     };
     pub(super) start_session(_h: usize, o: *const abi::PtrOptions, cd: usize, cb: usize) => {
         set_state(o, cd, cb, STATE_IN_PROGRESS, &[STATE_PENDING, STATE_ENDED]);

@@ -97,24 +97,24 @@ impl SessionHost {
         host
     }
 
-    /// Monotonic view generation aggregated from every `Tracked<T>` UI-visible host field
+    /// View generation fingerprint aggregated from every `Tracked<T>` UI-visible host field
     /// plus external invalidations (monitor/pad hotplug and `shell_fast_sig` deltas).
-    /// Read-only access never changes this value; any state mutation automatically bumps it.
+    /// Read-only access never changes this value; any state mutation changes it using
+    /// non-commutative FNV-1a mixing so cancelling counter deltas still invalidate the view.
     pub(crate) fn view_gen(&self) -> u64 {
-        let mut rev = self
-            .shell
-            .external_view_gen
-            .wrapping_add(self.focus.rev())
-            .wrapping_add(self.prefs.view_rev())
-            .wrapping_add(self.lifecycle.view_rev())
-            .wrapping_add(self.audio.view_rev())
-            .wrapping_add(self.firewall.view_rev())
-            .wrapping_add(self.input.view_rev())
-            .wrapping_add(self.perf.view_rev())
-            .wrapping_add(self.companion.view_rev())
-            .wrapping_add(self.instances.len() as u64);
+        let mut rev = FNV1A64_OFFSET;
+        rev = fnv1a_mix_u64(rev, self.shell.external_view_gen);
+        rev = fnv1a_mix_u64(rev, self.focus.rev());
+        rev = fnv1a_mix_u64(rev, self.prefs.view_rev());
+        rev = fnv1a_mix_u64(rev, self.lifecycle.view_rev());
+        rev = fnv1a_mix_u64(rev, self.audio.view_rev());
+        rev = fnv1a_mix_u64(rev, self.firewall.view_rev());
+        rev = fnv1a_mix_u64(rev, self.input.view_rev());
+        rev = fnv1a_mix_u64(rev, self.perf.view_rev());
+        rev = fnv1a_mix_u64(rev, self.companion.view_rev());
+        rev = fnv1a_mix_u64(rev, self.instances.len() as u64);
         for inst in &self.instances {
-            rev = rev.wrapping_add(inst.view_rev());
+            rev = fnv1a_mix_u64(rev, inst.view_rev());
         }
         rev
     }
@@ -522,5 +522,34 @@ impl SessionHost {
             }
         }
         self.update_capture();
+    }
+}
+
+use peerparty_core::hash::{FNV1A64_OFFSET, FNV1A64_PRIME};
+
+fn fnv1a_mix_u64(mut hash: u64, value: u64) -> u64 {
+    for b in value.to_le_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(FNV1A64_PRIME);
+    }
+    hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fnv1a_mix_u64_is_order_and_delta_sensitive() {
+        let ab = fnv1a_mix_u64(fnv1a_mix_u64(FNV1A64_OFFSET, 1), 2);
+        let ba = fnv1a_mix_u64(fnv1a_mix_u64(FNV1A64_OFFSET, 2), 1);
+        assert_ne!(ab, ba, "FNV-1a mixing must be non-commutative");
+
+        let balanced_a = fnv1a_mix_u64(fnv1a_mix_u64(FNV1A64_OFFSET, 10), 20);
+        let balanced_b = fnv1a_mix_u64(fnv1a_mix_u64(FNV1A64_OFFSET, 11), 19);
+        assert_ne!(
+            balanced_a, balanced_b,
+            "zero-sum counter deltas must produce distinct hashes"
+        );
     }
 }

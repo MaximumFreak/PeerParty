@@ -46,9 +46,13 @@ pub(super) const IFF_LOOPBACK: u32 = 0x0000_0004;
 pub(super) const IF_OPER_STATUS_UP: i32 = 1;
 pub(super) const IF_OPER_STATUS_DOWN: i32 = 2;
 pub(super) const MAX_DNS_CACHE: usize = 512;
+pub(super) const MAX_NATIVE_LOOPBACK_PORTS: usize = 256;
 pub(super) const MAX_ALIASED_PEERS_PER_SOCK: usize = 64;
+
+type NativeLoopbackPortCache = (HashSet<(bool, u16)>, VecDeque<(bool, u16)>);
 pub(super) const MAX_EXT_ALIASES_PER_SOCK: usize = 512;
 pub(super) const HARD_MAX_EXT_ALIASES_PER_SOCK: usize = 1024;
+pub(super) const MAX_CONNECTED_EXT_ALIASES_PER_SOCK: usize = 32;
 pub(super) const EXT_ALIAS_REUSE_IDLE: Duration = Duration::from_secs(1);
 pub(super) const EXT_UDP_RCVBUF_BYTES: i32 = 512 * 1024;
 pub(super) const SNAPSHOT_TTL: Duration = Duration::from_millis(50);
@@ -164,6 +168,8 @@ pub(super) enum SockKind {
         orig_ip: Ipv4Addr,
         port: u16,
     },
+    /// Socket bound natively to ephemeral `127.0.0.1:0` (not isolated or on the board).
+    NativeLoopback { is_udp: bool, port: u16 },
 }
 
 pub(super) struct ExtAlias {
@@ -268,6 +274,10 @@ pub(super) struct VlanRuntime {
     pub(super) lan_wanted: AtomicBool,
     pub(super) last_fwd_sync_ms: AtomicU64,
     pub(super) sockets: LazyLock<RwLock<HashMap<usize, SockKind>>>,
+    /// Bounded cache of `(is_udp, port)` pairs assigned by native `bind(127.0.0.1:0)` calls
+    /// in this process so subsequent in-process binds reusing that ephemeral port stay native
+    /// instead of splitting a loopback socketpair across `127.0.0.1` and the slot namespace.
+    pub(super) native_loopback_ports: LazyLock<RwLock<NativeLoopbackPortCache>>,
     /// Per-socket peer-address aliases kept separately from `sockets` so dialing a local slot
     /// via `127.0.0.1` or the PC's real LAN IP never overwrites a socket's `VlanBound` state.
     pub(super) aliased_peers: LazyLock<RwLock<HashMap<usize, HashMap<SocketAddrV4, Ipv4Addr>>>>,
@@ -298,6 +308,7 @@ impl VlanRuntime {
             lan_wanted: AtomicBool::new(false),
             last_fwd_sync_ms: AtomicU64::new(0),
             sockets: LazyLock::new(RwLock::default),
+            native_loopback_ports: LazyLock::new(RwLock::default),
             aliased_peers: LazyLock::new(RwLock::default),
             aliased_any: AtomicBool::new(false),
             own_sockets: LazyLock::new(RwLock::default),
@@ -492,7 +503,10 @@ pub(crate) fn clear_own_socket(s: usize) {
 /// skipped (`PEERPARTY_SKIP=vlan`). Runs in Official Servers mode too (`LOCAL_LAYERS`).
 pub fn enabled() -> bool {
     let c = crate::config::HookConfig::global();
-    c.process.active && c.split.multi_instance && !crate::net::skip("vlan")
+    c.process.active
+        && !c.process.share_overlay
+        && c.split.multi_instance
+        && !crate::net::skip("vlan")
 }
 
 pub fn active() -> bool {
@@ -552,6 +566,54 @@ pub(crate) fn slot_loopback_range(slot: u32) -> (u8, u8) {
     } else {
         (128 + ((slot - 4).min(11) as u8) * 4, 4)
     }
+}
+
+/// Whether an explicit loopback bind should be rewritten into this slot's namespace.
+/// Ephemeral `127.0.0.1:0` binds stay native because the OS assigns distinct ports across
+/// processes, avoiding breakage in internal loopback socketpairs (such as async resolver
+/// wakeup pipes) and preserving entries in the fixed per-slot loopback port table.
+pub(crate) fn should_isolate_loopback_bind(ip: Ipv4Addr, port: u16) -> bool {
+    !(ip == Ipv4Addr::LOCALHOST && port == 0)
+}
+
+/// Whether this process holds an open native ephemeral `127.0.0.1:0` bind on `(is_udp, port)`.
+pub(super) fn has_native_loopback(is_udp: bool, port: u16) -> bool {
+    if port == 0 {
+        return false;
+    }
+    RUNTIME.sockets.read().values().any(|v| {
+        matches!(v, SockKind::NativeLoopback { is_udp: u, port: p } if *u == is_udp && *p == port)
+    })
+}
+
+/// Records an OS-assigned `(is_udp, port)` from a native `bind(127.0.0.1:0)` call in this
+/// process so follow-up binds reusing that port remain native.
+pub(super) fn note_native_loopback_port(is_udp: bool, port: u16) {
+    if port == 0 {
+        return;
+    }
+    let key = (is_udp, port);
+    let mut cache = RUNTIME.native_loopback_ports.write();
+    if cache.0.insert(key) {
+        cache.1.push_back(key);
+        while cache.1.len() > MAX_NATIVE_LOOPBACK_PORTS {
+            if let Some(old) = cache.1.pop_front() {
+                cache.0.remove(&old);
+            }
+        }
+    }
+}
+
+/// Whether `(is_udp, port)` was returned by a prior native `bind(127.0.0.1:0)` in this process.
+pub(super) fn is_native_loopback_port(is_udp: bool, port: u16) -> bool {
+    if port == 0 {
+        return false;
+    }
+    RUNTIME
+        .native_loopback_ports
+        .read()
+        .0
+        .contains(&(is_udp, port))
 }
 
 /// Translates a game loopback IP (`127.a.b.c`, `a < span`) into slot `slot`'s kernel

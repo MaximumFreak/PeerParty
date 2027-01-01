@@ -92,7 +92,7 @@ pub(super) fn from_graphics_driver() -> bool {
     };
     static OUR_MODULE: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
     let ours = *OUR_MODULE.get_or_init(|| owner(from_graphics_driver as *const () as usize));
-    for &f in &frames[..n.min(frames.len())] {
+    for &f in frames.get(..n).unwrap_or(&frames) {
         // Code outside any module (a game's generated code, another program's patch).
         let Some(m) = owner(f as usize) else {
             return false;
@@ -144,7 +144,7 @@ pub(in crate::window) fn caller_kind(m: usize) -> Caller {
     if len == 0 {
         return Caller::Other;
     }
-    let path = String::from_utf16_lossy(&buf[..len.min(buf.len())]).to_ascii_lowercase();
+    let path = String::from_utf16_lossy(buf.get(..len).unwrap_or(&buf)).to_ascii_lowercase();
     static SYSTEM_PREFIXES: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
     let (sys32, syswow64) = SYSTEM_PREFIXES.get_or_init(|| {
         let system = std::env::var("SystemRoot")
@@ -221,11 +221,6 @@ pub(in crate::window) fn patch_devmode(
 /// `DEVMODEW` and `DEVMODEA`'s sizes, without driver data.
 pub(super) const DEVMODEW_FULL: u16 = 220;
 pub(super) const DEVMODEA_FULL: u16 = 156;
-
-#[cfg(test)]
-pub(in crate::window) fn mode_list_key(wide: bool, flags: u32, dev: &str) -> String {
-    format!("{}:{flags:x}:{dev}", if wide { "w" } else { "a" })
-}
 
 /// Pure helper: looks up `(list.get(mode), list.len())` for `(wide, flags, dev)` in `lists`
 /// without cloning the cached `Vec<u32>`.

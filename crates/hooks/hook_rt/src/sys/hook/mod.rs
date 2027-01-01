@@ -60,29 +60,41 @@ pub fn set_call_observer(observer: CallObserver) {
     let _ = STATE.call_observer.set(observer);
 }
 
+/// Returned by [`try_freeze`] / [`try_frozen`] when another thread's instruction pointer
+/// remains inside a target prologue after all retry attempts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FreezeTimeout;
+
+impl std::fmt::Display for FreezeTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("thread freeze timed out with IP still inside target prologue")
+    }
+}
+
+impl std::error::Error for FreezeTimeout {}
+
 /// Runs `f` (which must not allocate, lock or log: a paused thread may hold the heap or
 /// a lock) with every other thread of the process paused, none of them with its next
 /// instruction in the first bytes of the function at `at` (the bytes a hook overwrites:
-/// a thread paused there would resume into the middle of the new jump). For hooks
-/// switched on while the game runs (the overlay's); the start-up hooks go in before the
-/// game's threads exist, so in the hook's own start (`watch::starting`, under the loader
-/// lock) nothing is paused.
+/// a thread paused there would resume into the middle of the new jump). Returns
+/// `Err(FreezeTimeout)` without running `f` if a thread remains in the prologue after
+/// all retry attempts.
 #[inline]
-pub fn frozen<R>(at: usize, f: impl FnOnce() -> R) -> R {
-    let paused = freeze(&[at]);
+pub fn try_frozen<R>(at: usize, f: impl FnOnce() -> R) -> Result<R, FreezeTimeout> {
+    let paused = try_freeze(&[at])?;
     let r = f();
     #[cfg(windows)]
     drop(paused);
     #[cfg(not(windows))]
     let _ = paused;
-    r
+    Ok(r)
 }
 
-/// The process's other threads, paused until this is dropped (`freeze`).
+/// The process's other threads, paused until this is dropped (`try_freeze`).
 #[cfg(windows)]
 pub struct Paused(Vec<(windows_sys::Win32::Foundation::HANDLE, bool)>);
 
-/// The process's other threads, paused until this is dropped (`freeze`).
+/// The process's other threads, paused until this is dropped (`try_freeze`).
 #[cfg(not(windows))]
 pub struct Paused(());
 
@@ -138,16 +150,16 @@ fn should_freeze(watch_starting: bool, is_wine: bool) -> bool {
 
 /// Pauses every other thread of the process, none of them with its next instruction in
 /// the first bytes of any function in `at` (see `frozen`), until the result is dropped;
-/// None (nothing paused) in the hook's own start or under Wine/Proton (see
-/// `should_freeze`). One function, not generic: every hook armed while the game runs
-/// goes through it.
+/// `Ok(None)` (nothing paused) in the hook's own start or under Wine/Proton (see
+/// `should_freeze`). Returns `Err(FreezeTimeout)` with all threads resumed if any thread
+/// remains inside a target prologue after all retry attempts.
 #[inline(never)]
-pub fn freeze(at: &[usize]) -> Option<Paused> {
+pub fn try_freeze(at: &[usize]) -> Result<Option<Paused>, FreezeTimeout> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::CloseHandle;
         if !should_freeze(crate::sys::watch_starting(), crate::sys::wine::is_wine()) {
-            return None;
+            return Ok(None);
         }
         use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
         use windows_sys::Win32::System::Threading::*;
@@ -189,6 +201,7 @@ pub fn freeze(at: &[usize]) -> Option<Paused> {
         #[cfg(test)]
         tests::before_pause(me);
         // A thread caught in those bytes runs on for a moment, then all are paused again.
+        let mut clear = false;
         for attempt in 0..100 {
             threads.suspend_all();
             if !threads
@@ -196,20 +209,25 @@ pub fn freeze(at: &[usize]) -> Option<Paused> {
                 .iter()
                 .any(|(h, paused)| *paused && at.iter().any(|&a| inside(*h, a)))
             {
+                clear = true;
                 break;
             }
+            threads.resume_all();
             if attempt + 1 < 100 {
-                threads.resume_all();
                 // SAFETY: `Sleep(1)` has no preconditions.
                 unsafe { Sleep(1) };
             }
         }
-        Some(threads)
+        if !clear {
+            // All threads were resumed above; dropping `threads` closes their handles.
+            return Err(FreezeTimeout);
+        }
+        Ok(Some(threads))
     }
     #[cfg(not(windows))]
     {
         let _ = at;
-        None
+        Ok(None)
     }
 }
 
@@ -362,6 +380,12 @@ pub fn stub_for(base: usize, name: &str) -> Option<usize> {
 
 /// Drops cached swap-logged export stubs for a module that just unloaded, so a later
 /// DLL mapped at the same base address never resolves a stale stub into the old image.
+///
+/// Lifetime invariant: only the `(base, name) -> stub` lookup entry is removed here.
+/// The underlying RX stub bytes in `STATE.arena` and leaked export-name `CString` are
+/// intentionally retained (bounded by the number of distinct modules/exports loaded in
+/// the process) so any caller that already resolved a stub address before unload cannot
+/// hit a use-after-free while executing it.
 pub fn evict_swapped(base: usize) {
     if base == 0 {
         return;
@@ -423,6 +447,15 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
         if let Some(base) = swapped {
             // SAFETY: `stub_w + tramp_off` holds a pointer-sized slot reserved by `stub_bytes`.
             unsafe { stub_w.add(tramp_off).cast::<usize>().write_unaligned(addr) };
+            #[cfg(windows)]
+            // SAFETY: `stub + tramp_off` is the RX alias of the patched pointer slot.
+            unsafe {
+                let _ = windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache(
+                    windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                    stub.add(tramp_off).cast(),
+                    size_of::<usize>(),
+                );
+            }
             let mut map = lock_ordered(&STATE.swapped, LockLevel::SwappedTable, "hook.swapped");
             for n in names {
                 map.insert((base, n.clone()), stub as usize);
@@ -458,6 +491,15 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
         }
         // SAFETY: `stub_w + tramp_off` holds a pointer-sized slot reserved by `stub_bytes`.
         unsafe { stub_w.add(tramp_off).cast::<usize>().write_unaligned(tramp) };
+        #[cfg(windows)]
+        // SAFETY: `stub + tramp_off` is the RX alias of the patched pointer slot.
+        unsafe {
+            let _ = windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache(
+                windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                stub.add(tramp_off).cast(),
+                size_of::<usize>(),
+            );
+        }
         // SAFETY: `detour` was built for `addr` and `hook_lock` is held.
         let enabled = unsafe { detour.enable() };
         if let Err(e) = enabled {
@@ -466,8 +508,11 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
             note_fail(&mut summary, format!("{label}: enable {e}"));
             continue;
         }
-        // Leak so Drop doesn't unhook while the game is still inside a call.
-        // The trampoline has to outlive this function, not just skip its destructor.
+        // Intentional bounded leak: do not drop or unhook `detour` because live threads
+        // may still be executing inside (or about to enter) its stub or trampoline. The
+        // retained allocations (detour, trampoline, optional relay, arena stub, and name
+        // `CString`) are bounded by the number of distinct hooked exports loaded in the
+        // process lifetime and are reclaimed by the OS on process exit.
         Box::leak(Box::new(detour));
         summary.hooked += 1;
     }
@@ -529,16 +574,46 @@ fn place_stub(name: *const u8) -> Option<(*mut u8, *mut u8, usize, usize)> {
     let (w, r) = ((*write + *used) as *mut u8, (*run + *used) as *mut u8);
     // SAFETY: `arena` reserved `need >= bytes.len()` writable bytes at `w`, non-overlapping with `bytes`.
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), w, bytes.len()) };
+    #[cfg(windows)]
+    // SAFETY: `r` points to `bytes.len()` committed executable bytes in the current process
+    // backed by the same section as `w`; flush the instruction cache so CPUs observe the
+    // freshly written stub bytes.
+    unsafe {
+        let _ = windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache(
+            windows_sys::Win32::System::Threading::GetCurrentProcess(),
+            r.cast(),
+            bytes.len(),
+        );
+    }
     *used += need;
     Some((r, w, tramp_off, need))
 }
 
 fn unplace_stub(stub_w: *mut u8, need: usize) {
     let mut arena = lock_ordered(&STATE.arena, LockLevel::HookArena, "hook.arena");
-    if let Some((write, _, _, used)) = arena.chunks.last_mut()
+    if let Some((write, run, _, used)) = arena.chunks.last_mut()
         && *used >= need
         && *write + (*used - need) == stub_w as usize
     {
+        if need > 0 {
+            // SAFETY: `stub_w` points to `need` writable bytes reserved at the tail of the
+            // active RW arena view before rewinding `*used`.
+            unsafe { std::ptr::write_bytes(stub_w, 0xCC, need) };
+            #[cfg(windows)]
+            {
+                let stub_r = (*run + (*used - need)) as *const std::ffi::c_void;
+                // SAFETY: `stub_r` is the RX alias of the `need` bytes just filled with `0xCC`.
+                unsafe {
+                    let _ = windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache(
+                        windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                        stub_r,
+                        need,
+                    );
+                }
+            }
+            #[cfg(not(windows))]
+            let _ = run;
+        }
         *used -= need;
     }
 }

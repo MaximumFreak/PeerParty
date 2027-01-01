@@ -152,6 +152,16 @@ def summarize_and_check(
     return 0
 
 
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Snapshot or summarize Criterion benchmark baselines."
@@ -181,13 +191,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--warning-threshold",
         type=float,
-        default=float(os.environ.get("WARNING_THRESHOLD_PCT", "15.0")),
+        default=_env_float("WARNING_THRESHOLD_PCT", 15.0),
         help="Slowdown percentage threshold for warnings.",
     )
     parser.add_argument(
         "--regression-threshold",
         type=float,
-        default=float(os.environ.get("REGRESSION_THRESHOLD_PCT", "30.0")),
+        default=_env_float("REGRESSION_THRESHOLD_PCT", 30.0),
         help="Slowdown percentage threshold for failure.",
     )
     args = parser.parse_args(argv)

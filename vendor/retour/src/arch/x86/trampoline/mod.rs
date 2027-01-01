@@ -154,7 +154,7 @@ impl Builder {
       .rip_displacement_offset(displacement)
       .ok_or(Error::UnsupportedInstruction)?;
 
-    Ok(Box::new(pic::UnsafeThunk::new(
+    Ok(Box::new(pic::UnsafeThunk::try_new(
       move |offset| {
         let mut bytes = instruction_bytes.clone();
 
@@ -164,12 +164,14 @@ impl Builder {
         let adjusted_displacement = instruction_address
           .wrapping_sub(offset as isize)
           .wrapping_add(displacement);
-        assert!(crate::arch::is_within_range(adjusted_displacement));
+        if !crate::arch::is_within_range(adjusted_displacement) {
+          return Err(Error::UnsupportedInstruction);
+        }
 
         // Write the adjusted displacement offset to the operand
         let as_bytes: [u8; 4] = (adjusted_displacement as u32).to_ne_bytes();
         bytes[index..index + mem::size_of::<u32>()].copy_from_slice(&as_bytes);
-        bytes
+        Ok(bytes)
       },
       instruction.len(),
     )))
@@ -209,17 +211,10 @@ impl Builder {
       self.finished = !self.is_instruction_in_branch(instruction);
       Ok(thunk::jmp(destination_address_abs))
     } else {
-      // Conditional jumps (Jcc)
-      // To extract the condition, the primary opcode is required. Short
-      // jumps are only one byte, but long jccs are prefixed with 0x0F.
-      let primary_opcode = instruction
-        .as_slice()
-        .iter()
-        .find(|op| **op != 0x0F)
-        .expect("retrieving conditional jump primary op code");
-
-      // Extract the condition (i.e 0x74 is [jz rel8] ⟶ 0x74 & 0x0F == 4)
-      let condition = primary_opcode & 0x0F;
+      // Conditional jumps (Jcc): skip legacy prefixes (and 0x0F escape for near Jcc).
+      let condition = instruction
+        .jcc_condition()
+        .ok_or(Error::UnsupportedInstruction)?;
       Ok(thunk::jcc(destination_address_abs, condition))
     }
   }

@@ -9,8 +9,6 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 #[cfg(any(windows, test))]
 use std::fs;
-#[cfg(any(windows, test))]
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 #[cfg(any(windows, test))]
@@ -315,19 +313,7 @@ pub fn parse_target(data: &[u8]) -> Option<String> {
 /// Reads a `.lnk` file and returns its `.exe` target path, if any.
 #[cfg(any(windows, test))]
 pub fn target_from_file(lnk_path: &Path) -> Option<PathBuf> {
-    let meta = fs::metadata(lnk_path).ok()?;
-    if meta.len() > MAX_LNK_BYTES {
-        return None;
-    }
-    let mut data = Vec::with_capacity(meta.len() as usize);
-    fs::File::open(lnk_path)
-        .ok()?
-        .take(MAX_LNK_BYTES + 1)
-        .read_to_end(&mut data)
-        .ok()?;
-    if data.len() as u64 > MAX_LNK_BYTES {
-        return None;
-    }
+    let data = crate::read_bytes_bounded(lnk_path, MAX_LNK_BYTES).ok()?;
     let parsed = parse_lnk(&data)?;
     let path = match parsed.target {
         Some(t) => PathBuf::from(t),

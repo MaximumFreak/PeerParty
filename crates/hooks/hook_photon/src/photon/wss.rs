@@ -368,7 +368,7 @@ impl SpliceBuf {
     }
 
     fn readable(&self) -> &[u8] {
-        &self.data[self.head..self.tail]
+        self.data.get(self.head..self.tail).unwrap_or(&[])
     }
 
     fn consume(&mut self, n: usize) {
@@ -386,7 +386,7 @@ impl SpliceBuf {
             self.head = 0;
             self.tail = len;
         }
-        &mut self.data[self.tail..]
+        self.data.get_mut(self.tail..).unwrap_or(&mut [])
     }
 
     fn produce(&mut self, n: usize) {

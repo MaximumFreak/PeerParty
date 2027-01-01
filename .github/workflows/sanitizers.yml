@@ -4,7 +4,8 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, labeled]
-    # PR runs execute ASan/TSan for sanitizer-relevant paths and coverage when labeled
+    # PR runs execute ASan/TSan for sanitizer-relevant paths, Tier 0/1 coverage when
+    # touching crates/core/** or crates/hooks/hook_rt/**, and full coverage when labeled
     # `coverage`; tools/workspace_graph/ci_plan.py gates which jobs actually run.
   push:
     branches: [main]
@@ -35,6 +36,7 @@ on:
       - "tools/workspace_graph.py"
       - "tools/workspace_graph/**"
       - ".github/actions/install-rustup-nightly/**"
+      - ".github/actions/setup-rust-nightly/**"
       - ".github/workflows/sanitizers.yml"
   schedule:
     - cron: "0 5 * * *"
@@ -64,6 +66,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+          persist-credentials: false
 
       - name: Check whether ASan/TSan/coverage targets changed
         id: filter
@@ -97,8 +100,14 @@ jobs:
           echo "$CHANGED"
           CHANGED="$CHANGED" EVENT_NAME="$EVENT_NAME" python3 tools/workspace_graph.py sanitizer-plan --github-output
 
+      - name: Verify Linux CI image signature with Cosign
+        if: steps.filter.outputs.coverage == 'true'
+        uses: ./.github/actions/verify-ci-image
+        with:
+          image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
+
   asan:
-    name: ASan (base, protocol, vk_proto, core, hook_rt)
+    name: ASan (base, protocol, vk_proto, core, hook_rt, companion, scan)
     needs: changes
     if: needs.changes.outputs.sanitizers == 'true' && (github.event_name != 'pull_request' || github.event.action != 'labeled')
     runs-on: ubuntu-latest
@@ -106,42 +115,27 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Restore pinned nightly toolchain (shared)
-        id: toolchain_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-nightly-v2-${{ runner.os }}-nightly-2026-12-01
+          persist-credentials: false
 
-      - name: Install pinned nightly toolchain with shared components
-        if: steps.toolchain_cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/install-rustup-nightly
+      - name: Setup pinned nightly toolchain (shared)
+        uses: ./.github/actions/setup-rust-nightly
         with:
           toolchain: nightly-2026-12-01
           component: clippy,miri,rust-src
           check-component: rust-src
-
-      - name: Save pinned nightly toolchain (shared)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.toolchain_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-nightly-v2-${{ runner.os }}-nightly-2026-12-01
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: sanitizers-asan-v1
+          shared-key: sanitizers-asan-v2
           save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
 
       - name: Run AddressSanitizer tests
         env:
           PEERPARTY_LOOPBACK: "1"
-          # Disable LeakSanitizer: Rust's test harness and intentionally leaked
-          # static/OnceLock allocations trigger false positives under ASan.
-          ASAN_OPTIONS: "detect_leaks=0"
+          ASAN_OPTIONS: "detect_leaks=1"
           RUSTFLAGS: "-Zsanitizer=address"
           CORE_PKGS: ${{ needs.changes.outputs.sanitizer_core_pkgs }}
           RUN_HOOK_RT: ${{ needs.changes.outputs.sanitizer_hook_rt }}
@@ -152,15 +146,17 @@ jobs:
             CORE_ARGS+=(-p "$pkg")
           done
           if [ "${#CORE_ARGS[@]}" -gt 0 ]; then
-            cargo +nightly-2026-12-01 test --locked --target x86_64-unknown-linux-gnu --lib "${CORE_ARGS[@]}"
+            cargo +nightly-2026-12-01 test -Z build-std --locked --target x86_64-unknown-linux-gnu --lib "${CORE_ARGS[@]}"
           fi
+          cargo +nightly-2026-12-01 test -Z build-std --locked --target x86_64-unknown-linux-gnu --lib \
+            -p peerparty_companion -p peerparty_scan
           if [ "$RUN_HOOK_RT" = "true" ]; then
-            cargo +nightly-2026-12-01 test --locked --target x86_64-unknown-linux-gnu --lib \
-              -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
+            cargo +nightly-2026-12-01 test -Z build-std --locked --target x86_64-unknown-linux-gnu --lib \
+              -p peerparty_hook_rt -- sys::pe::tests sys::ffi::tests sys::read::pure_tests sys::linux_mem::tests util::ws::tests util::http::tests
           fi
 
   tsan:
-    name: TSan (base, protocol, vk_proto, core, hook_rt)
+    name: TSan (base, protocol, vk_proto, core, hook_rt, companion, scan)
     needs: changes
     if: needs.changes.outputs.sanitizers == 'true' && (github.event_name != 'pull_request' || github.event.action != 'labeled')
     runs-on: ubuntu-latest
@@ -168,21 +164,16 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Restore pinned nightly toolchain (shared)
-        id: toolchain_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-nightly-v2-${{ runner.os }}-nightly-2026-12-01
+          persist-credentials: false
 
-      - name: Install pinned nightly toolchain with shared components
-        if: steps.toolchain_cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/install-rustup-nightly
+      - name: Setup pinned nightly toolchain (shared)
+        uses: ./.github/actions/setup-rust-nightly
         with:
           toolchain: nightly-2026-12-01
           component: clippy,miri,rust-src
           check-component: rust-src
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -206,9 +197,11 @@ jobs:
           if [ "${#CORE_ARGS[@]}" -gt 0 ]; then
             cargo +nightly-2026-12-01 test -Z build-std --locked --target x86_64-unknown-linux-gnu --lib "${CORE_ARGS[@]}"
           fi
+          cargo +nightly-2026-12-01 test -Z build-std --locked --target x86_64-unknown-linux-gnu --lib \
+            -p peerparty_companion -p peerparty_scan
           if [ "$RUN_HOOK_RT" = "true" ]; then
             cargo +nightly-2026-12-01 test -Z build-std --locked --target x86_64-unknown-linux-gnu --lib \
-              -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
+              -p peerparty_hook_rt -- sys::pe::tests sys::ffi::tests sys::read::pure_tests sys::linux_mem::tests util::ws::tests util::http::tests
           fi
 
   loom:
@@ -220,31 +213,14 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Read pinned Rust channel
-        id: channel
-        shell: bash
-        run: |
-          set -euo pipefail
-          channel="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' rust-toolchain.toml | head -n1)"
-          if [ -z "$channel" ]; then
-            echo "Failed to read channel from rust-toolchain.toml" >&2
-            exit 1
-          fi
-          echo "rust_channel=$channel" >> "$GITHUB_OUTPUT"
-
-      - name: Restore pinned Linux Rust toolchain
-        id: rustup_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.rustup/toolchains/${{ steps.channel.outputs.rust_channel }}*
-          key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.channel.outputs.rust_channel }}
+          persist-credentials: false
 
-      - name: Install pinned Linux Rust toolchain
-        uses: ./.github/actions/install-rustup-toolchain
+      - name: Setup pinned Linux Rust toolchain
+        uses: ./.github/actions/setup-rust-linux
         with:
-          channel: ${{ steps.channel.outputs.rust_channel }}
           set-minimal-profile: "true"
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -266,31 +242,14 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Read pinned Rust channel
-        id: channel
-        shell: bash
-        run: |
-          set -euo pipefail
-          channel="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' rust-toolchain.toml | head -n1)"
-          if [ -z "$channel" ]; then
-            echo "Failed to read channel from rust-toolchain.toml" >&2
-            exit 1
-          fi
-          echo "rust_channel=$channel" >> "$GITHUB_OUTPUT"
-
-      - name: Restore pinned Linux Rust toolchain
-        id: rustup_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.rustup/toolchains/${{ steps.channel.outputs.rust_channel }}*
-          key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.channel.outputs.rust_channel }}
+          persist-credentials: false
 
-      - name: Install pinned Linux Rust toolchain
-        uses: ./.github/actions/install-rustup-toolchain
+      - name: Setup pinned Linux Rust toolchain
+        uses: ./.github/actions/setup-rust-linux
         with:
-          channel: ${{ steps.channel.outputs.rust_channel }}
           set-minimal-profile: "true"
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -310,7 +269,7 @@ jobs:
     runs-on: ubuntu-latest
     # Prebaked Ubuntu 22.04 image with GUI/X11/Wayland/Vulkan dev libs needed by Tier 2a crates.
     container:
-      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:fd8f06adbb7e8133a0823a10707bc88b8f19ef777033ca31f008b9843f5ba138
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -318,29 +277,18 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Restore pinned nightly toolchain (with llvm-tools)
-        id: cov_toolchain_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: /usr/local/rustup/toolchains/nightly-2026-12-01*
-          key: rustup-cov-${{ runner.os }}-nightly-2026-12-01
+          persist-credentials: false
 
-      - name: Install pinned nightly toolchain with llvm-tools
-        if: steps.cov_toolchain_cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/install-rustup-nightly
+      - name: Setup pinned nightly toolchain (with llvm-tools)
+        uses: ./.github/actions/setup-rust-nightly
         with:
           toolchain: nightly-2026-12-01
           component: llvm-tools-preview
           check-component: llvm-tools
-
-      - name: Save pinned nightly toolchain (with llvm-tools)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.cov_toolchain_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /usr/local/rustup/toolchains/nightly-2026-12-01*
-          key: rustup-cov-${{ runner.os }}-nightly-2026-12-01
+          cache-path: /usr/local/rustup/toolchains/nightly-2026-12-01*
+          cache-key-prefix: rustup-cov
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -348,31 +296,18 @@ jobs:
           shared-key: sanitizers-cov-v2
           save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
 
-      - name: Restore cargo-llvm-cov
-        id: llvm_cov_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /usr/local/cargo/bin/cargo-llvm-cov
-          key: tool-cargo-llvm-cov-0.9.4-${{ runner.os }}-${{ runner.arch }}
-
       - name: Install cargo-llvm-cov
-        if: steps.llvm_cov_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: ./.github/actions/install-cached-tool
         with:
           tool: cargo-llvm-cov@0.9.4
-
-      - name: Save cargo-llvm-cov
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.llvm_cov_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /usr/local/cargo/bin/cargo-llvm-cov
-          key: tool-cargo-llvm-cov-0.9.4-${{ runner.os }}-${{ runner.arch }}
+          bin-path: /usr/local/cargo/bin/cargo-llvm-cov
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
 
       - name: Run cargo-llvm-cov summary and LCOV report
         shell: bash
         env:
           PEERPARTY_LOOPBACK: "1"
+          FULL_COVERAGE: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'coverage') }}
         run: |
           set -euo pipefail
           mkdir -p coverage
@@ -385,35 +320,40 @@ jobs:
           )"
           # shellcheck disable=SC2086
           cargo +nightly-2026-12-01 llvm-cov --no-report --locked $CORE_COV_PKGS
-          APP_COV_PKGS="$(python3 - << 'EOF'
+          if [ "$FULL_COVERAGE" = "true" ]; then
+            APP_COV_PKGS="$(python3 - << 'EOF'
           import sys
           sys.path.insert(0, "tools")
           from workspace_graph import load_workspace, sanitizer_cov_app_pkgs
           print(" ".join(f"-p {pkg}" for pkg in sanitizer_cov_app_pkgs(load_workspace())))
           EOF
           )"
-          if [ -n "$APP_COV_PKGS" ]; then
-            # shellcheck disable=SC2086
-            cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib $APP_COV_PKGS
-          fi
-          cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib \
-            -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
-          HOOK_PKGS="$(python3 - << 'EOF'
+            if [ -n "$APP_COV_PKGS" ]; then
+              # shellcheck disable=SC2086
+              cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib $APP_COV_PKGS
+            fi
+            cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib \
+              -p peerparty_hook_rt -- sys::pe::tests sys::ffi::tests sys::read::pure_tests sys::linux_mem::tests util::ws::tests util::http::tests
+            HOOK_PKGS="$(python3 - << 'EOF'
           import sys
           sys.path.insert(0, "tools")
           from workspace_graph import load_workspace, sanitizer_cov_hook_pkgs
           print(" ".join(f"-p {pkg}" for pkg in sanitizer_cov_hook_pkgs(load_workspace())))
           EOF
           )"
-          if [ -n "$HOOK_PKGS" ]; then
-            # shellcheck disable=SC2086
-            cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib $HOOK_PKGS
+            if [ -n "$HOOK_PKGS" ]; then
+              # shellcheck disable=SC2086
+              cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib $HOOK_PKGS
+            fi
+            SUMMARY_HEADING="## Tier 0/1, Tier 2a & Linux Hook Coverage Summary"
+          else
+            SUMMARY_HEADING="## Tier 0/1 Core Coverage Summary (PR)"
           fi
           cargo +nightly-2026-12-01 llvm-cov report --lcov --output-path coverage/lcov.info
           cargo +nightly-2026-12-01 llvm-cov report --json --output-path coverage/coverage.json
           cargo +nightly-2026-12-01 llvm-cov report --summary-only > coverage/summary.txt
           {
-            echo "## Tier 0/1, Tier 2a & Linux Hook Coverage Summary"
+            echo "$SUMMARY_HEADING"
             echo ""
             echo "_Note: \`vk_layer\` is probed separately in \`ci.yml\`._"
             echo ""
@@ -425,17 +365,19 @@ jobs:
 
       - name: Enforce minimum line coverage floor
         env:
-          # Ratcheted from 45.0% after measuring 67.43% overall workspace line coverage
+          FULL_COVERAGE: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'coverage') }}
+          # Ratcheted from 60.0% toward 67.43% measured overall workspace line coverage
           # (run 52163496661), covering Tier 0/1 core, Tier 1 `rt`, all 12 Tier 2a crates,
           # and LINUX_HOOK_TEST_MEMBERS.
-          MIN_LINE_COVERAGE: "60.0"
-          # Ratcheted from 55.0% after measuring 89.71% line coverage on Tier 0/1 core crates
+          MIN_LINE_COVERAGE: "65.0"
+          # Ratcheted from 80.0% toward 89.71% measured line coverage on Tier 0/1 core crates
           # (`peerparty_base`, `peerparty_protocol`, `peerparty_vk_proto`, `peerparty_core`).
-          MIN_TIER01_LINE_COVERAGE: "80.0"
+          MIN_TIER01_LINE_COVERAGE: "85.0"
         run: |
           python3 - << 'EOF'
           import json, os, pathlib, re, sys
 
+          full_cov = os.environ.get("FULL_COVERAGE", "true").lower() == "true"
           text = pathlib.Path("coverage/summary.txt").read_text(encoding="utf-8")
           lines = text.splitlines()
           header = next((line for line in lines if line.startswith("Filename")), None)
@@ -466,7 +408,7 @@ jobs:
               sys.exit(f"Could not parse line coverage percentage from column {cover_idx}: {total}")
           line_cov = float(m.group(1))
           floor = float(os.environ["MIN_LINE_COVERAGE"])
-          print(f"Line coverage: {line_cov:.2f}% (floor: {floor:.2f}%)")
+          print(f"Line coverage: {line_cov:.2f}% (floor: {floor:.2f}%, full_cov={full_cov})")
 
           # Compute Tier 0/1 (`peerparty_base`, `peerparty_protocol`, `peerparty_vk_proto`, `peerparty_core`) line coverage from JSON.
           cov_json = json.loads(pathlib.Path("coverage/coverage.json").read_text(encoding="utf-8"))
@@ -500,7 +442,8 @@ jobs:
           summary = os.environ.get("GITHUB_STEP_SUMMARY")
           if summary:
               with open(summary, "a", encoding="utf-8") as fh:
-                  fh.write(f"\nLine coverage: **{line_cov:.2f}%** (floor: **{floor:.2f}%**)\n")
+                  if full_cov:
+                      fh.write(f"\nLine coverage: **{line_cov:.2f}%** (floor: **{floor:.2f}%**)\n")
                   fh.write("\n### Tier 0/1 Core Line Coverage\n\n")
                   fh.write("| Crate | Covered | Lines | Coverage |\n")
                   fh.write("| --- | ---: | ---: | ---: |\n")
@@ -511,7 +454,7 @@ jobs:
                   fh.write(f"| **Tier 0/1 Total** | **{tier_covered}** | **{tier_count}** | **{tier_cov:.2f}%** (floor: **{tier_floor:.2f}%**) |\n")
 
           failed = False
-          if line_cov < floor:
+          if full_cov and line_cov < floor:
               print(f"ERROR: Line coverage {line_cov:.2f}% dropped below floor {floor:.2f}%", file=sys.stderr)
               failed = True
           if tier_cov < tier_floor:

@@ -674,8 +674,8 @@ fn embedded_desktop_slot_and_command_routes_through_shell() {
 
 #[test]
 fn idle_osk_helpers_honor_explicit_steamos_flag() {
-    assert!(crate::IdleShellUi::can_open_osk_for(true, true));
-    assert!(!crate::IdleShellUi::can_open_osk_for(false, true));
+    assert!(crate::osk::can_open_osk_for(true, true));
+    assert!(!crate::osk::can_open_osk_for(false, true));
     let mut shell = crate::IdleShellUi::new_desktop();
     shell.on_steamos = true;
     assert!(
@@ -776,18 +776,7 @@ fn losing_accept_input_releases_pointer_and_cancels_active_drag() {
 
 #[test]
 fn losing_accept_input_releases_primary_and_secondary_without_clicking() {
-    struct CleanupGuard(
-        #[expect(dead_code, reason = "holds mutex guard for RAII scope")]
-        std::sync::MutexGuard<'static, ()>,
-    );
-    impl Drop for CleanupGuard {
-        fn drop(&mut self) {
-            #[cfg(unix)]
-            input::capture(false);
-            let _ = input::take();
-        }
-    }
-    let _guard = CleanupGuard(input::TEST_LOCK.lock());
+    let _guard = super::layout::CleanupGuard(input::TEST_LOCK.lock());
     let _ = input::take();
 
     let push_btn = |left: bool, down: bool| {

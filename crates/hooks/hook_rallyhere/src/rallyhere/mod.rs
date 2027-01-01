@@ -40,6 +40,7 @@ pub mod config;
 mod files;
 pub mod harvest;
 pub mod instance;
+mod instance_view;
 pub mod inventory;
 pub mod notify;
 mod platform;

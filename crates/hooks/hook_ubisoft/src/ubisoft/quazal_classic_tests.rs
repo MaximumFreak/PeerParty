@@ -359,7 +359,7 @@ fn a_players_number_survives_a_float() {
     for first in [[0x0c, 0x39, 0x8a, 0xa9], [0xff; 4], [0; 4]] {
         let mut id = [7; 16];
         id[..4].copy_from_slice(&first);
-        let pid = pid_from_peer(PeerId(id));
+        let pid = pid_from_peer(peerparty_core::PeerId(id));
         assert_eq!(pid as f32 as u32, pid);
         assert!(pid >= 1000, "not one of the servers' own");
     }

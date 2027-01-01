@@ -648,6 +648,9 @@ impl PresentLoop {
                 *s.rendered.get(index as usize)?,
             ))
         }) else {
+            recreate_swap(b, swap);
+            self.last_present = None;
+            self.dirty = true;
             return true;
         };
         let active_egui = effective_egui_layer(

@@ -1,7 +1,7 @@
 use std::fs;
 use std::time::UNIX_EPOCH;
 
-use super::super::mm::Reader;
+use super::super::wire::Reader;
 use super::{
     MAX_FILE_SIZE, MAX_LIST, NO_FILE, StorageDirs, StorageReply, account_for,
     encode_context_file_info, encode_file_data, encode_file_info, encode_file2,

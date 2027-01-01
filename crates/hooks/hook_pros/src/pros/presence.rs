@@ -9,7 +9,7 @@ use peerparty_core::{Attr, JoinResult, Lan, Lobby, Member, Permission, Query, Va
 
 use crate::util::encoding::uuid;
 
-use super::auth::{local_identity, peer_from_user_id, peer_user_id};
+use super::auth::{local_identity, peer_user_id};
 use super::pb::{PbReader, PbWriter, WIRE_LEN, WIRE_VARINT};
 use super::push_ws::{
     PUSH_MSG_PRESENCE_PARTY_UPDATE, PUSH_MSG_PRESENCE_SESSION_UPDATE, broadcast_push, ensure_pump,
@@ -47,10 +47,6 @@ fn set_attr_in(attrs: &mut Vec<Attr>, key: &str, val: String) {
             public: true,
         });
     }
-}
-
-fn set_attr(lobby: &mut Lobby, key: &str, val: String) {
-    set_attr_in(&mut lobby.attrs, key, val);
 }
 
 fn search_lobbies(lan: &Lan, ns: &str) -> Vec<Lobby> {
@@ -418,16 +414,49 @@ fn active_lobby(lan: &Lan, ns: &str) -> Option<(String, Lobby)> {
         .find_map(|id| lan.lobby(&id).map(|lobby| (id, lobby)))
 }
 
-fn handle_party_update(method: &str, body: &[u8]) -> Vec<u8> {
+struct LobbyUpdateSpec {
+    ns: &'static str,
+    kind: &'static str,
+    set_data_method: &'static str,
+    set_member_method: &'static str,
+    set_settings_method: &'static str,
+    update_permission: bool,
+    push_msg_type: i32,
+    encode_update: fn(&Lobby, Option<&str>) -> Vec<u8>,
+}
+
+const PARTY_UPDATE_SPEC: LobbyUpdateSpec = LobbyUpdateSpec {
+    ns: PARTY_NS,
+    kind: "party",
+    set_data_method: "PartySetData",
+    set_member_method: "PartySetMemberData",
+    set_settings_method: "PartySetSettings",
+    update_permission: true,
+    push_msg_type: PUSH_MSG_PRESENCE_PARTY_UPDATE,
+    encode_update: encode_party_update,
+};
+
+const SESSION_UPDATE_SPEC: LobbyUpdateSpec = LobbyUpdateSpec {
+    ns: SESSION_NS,
+    kind: "session",
+    set_data_method: "MatchmakeSessionSetData",
+    set_member_method: "MatchmakeSessionSetMemberData",
+    set_settings_method: "MatchmakeSessionSetSettings",
+    update_permission: false,
+    push_msg_type: PUSH_MSG_PRESENCE_SESSION_UPDATE,
+    encode_update: encode_session_update,
+};
+
+fn handle_lobby_update(spec: &LobbyUpdateSpec, method: &str, body: &[u8]) -> Vec<u8> {
     let corr = uuid();
     if let Some(lan) = crate::net::lan()
-        && let Some((id, mut lobby)) = active_lobby(lan, PARTY_NS)
+        && let Some((id, mut lobby)) = active_lobby(lan, spec.ns)
     {
-        let updated = if method == "PartySetData" {
+        let updated = if method == spec.set_data_method {
             let val = extract_string_field(body, 2);
-            set_attr(&mut lobby, "data", val);
+            set_attr_in(&mut lobby.attrs, "data", val);
             Some(lan.update(&id, Some(&lobby), &[], &[]))
-        } else if method == "PartySetMemberData" {
+        } else if method == spec.set_member_method {
             let val = extract_string_field(body, 2);
             let me = lan.me();
             let member_attrs = if let Some(m) = lobby.members.iter_mut().find(|m| m.id == me) {
@@ -441,9 +470,11 @@ fn handle_party_update(method: &str, body: &[u8]) -> Vec<u8> {
                 }]
             };
             Some(lan.update(&id, None, &member_attrs, &[]))
-        } else if method == "PartySetSettings" {
+        } else if method == spec.set_settings_method {
             let (is_public, max_players) = parse_settings_update(body);
-            if let Some(pub_flag) = is_public {
+            if spec.update_permission
+                && let Some(pub_flag) = is_public
+            {
                 lobby.permission = if pub_flag {
                     Permission::Public
                 } else {
@@ -460,19 +491,25 @@ fn handle_party_update(method: &str, body: &[u8]) -> Vec<u8> {
         if let Some(res) = updated {
             match res {
                 Ok(()) => {
-                    let upd = encode_party_update(&lobby, Some(&corr));
-                    broadcast_push(PUSH_MSG_PRESENCE_PARTY_UPDATE, Some(&upd));
+                    let upd = (spec.encode_update)(&lobby, Some(&corr));
+                    broadcast_push(spec.push_msg_type, Some(&upd));
                 }
-                Err(e) => crate::log!("pros: {method} update failed for party {id}: {e:?}"),
+                Err(e) => {
+                    crate::log!("pros: {method} update failed for {} {id}: {e:?}", spec.kind);
+                }
             }
         }
     }
     correlation_response(&corr)
 }
 
+fn handle_party_update(method: &str, body: &[u8]) -> Vec<u8> {
+    handle_lobby_update(&PARTY_UPDATE_SPEC, method, body)
+}
+
 fn handle_party_send_invite(body: &[u8]) -> Vec<u8> {
     let target_uid = extract_string_field(body, 2);
-    if let Some(peer) = peer_from_user_id(&target_uid)
+    if let Some(peer) = crate::util::encoding::peer_from_hex(&target_uid)
         && let Some(lan) = crate::net::lan()
         && let Some((id, _)) = active_lobby(lan, PARTY_NS)
     {
@@ -582,48 +619,7 @@ fn handle_session_leave() -> Vec<u8> {
 }
 
 fn handle_session_update(method: &str, body: &[u8]) -> Vec<u8> {
-    let corr = uuid();
-    if let Some(lan) = crate::net::lan()
-        && let Some((id, mut lobby)) = active_lobby(lan, SESSION_NS)
-    {
-        let updated = if method == "MatchmakeSessionSetData" {
-            let val = extract_string_field(body, 2);
-            set_attr(&mut lobby, "data", val);
-            Some(lan.update(&id, Some(&lobby), &[], &[]))
-        } else if method == "MatchmakeSessionSetMemberData" {
-            let val = extract_string_field(body, 2);
-            let me = lan.me();
-            let member_attrs = if let Some(m) = lobby.members.iter_mut().find(|m| m.id == me) {
-                set_member_attr(&mut m.attrs, "data", val);
-                m.attrs.clone()
-            } else {
-                vec![Attr {
-                    key: "data".into(),
-                    value: Value::Str(val),
-                    public: true,
-                }]
-            };
-            Some(lan.update(&id, None, &member_attrs, &[]))
-        } else if method == "MatchmakeSessionSetSettings" {
-            let (_jip, max_players) = parse_settings_update(body);
-            if let Some(max_p) = max_players {
-                lobby.max_members = max_p;
-            }
-            Some(lan.update(&id, Some(&lobby), &[], &[]))
-        } else {
-            None
-        };
-        if let Some(res) = updated {
-            match res {
-                Ok(()) => {
-                    let upd = encode_session_update(&lobby, Some(&corr));
-                    broadcast_push(PUSH_MSG_PRESENCE_SESSION_UPDATE, Some(&upd));
-                }
-                Err(e) => crate::log!("pros: {method} update failed for session {id}: {e:?}"),
-            }
-        }
-    }
-    correlation_response(&corr)
+    handle_lobby_update(&SESSION_UPDATE_SPEC, method, body)
 }
 
 fn handle_session_get_info(body: &[u8]) -> Vec<u8> {
@@ -687,7 +683,7 @@ fn handle_quick_match(body: &[u8]) -> Vec<u8> {
 
 fn handle_kick(ns: &str, body: &[u8]) -> Vec<u8> {
     let target_uid = extract_string_field(body, 2);
-    if let Some(peer) = peer_from_user_id(&target_uid)
+    if let Some(peer) = crate::util::encoding::peer_from_hex(&target_uid)
         && let Some(lan) = crate::net::lan()
         && let Some((id, _)) = active_lobby(lan, ns)
     {
@@ -698,7 +694,7 @@ fn handle_kick(ns: &str, body: &[u8]) -> Vec<u8> {
 
 fn handle_set_owner(ns: &str, body: &[u8]) -> Vec<u8> {
     let target_uid = extract_string_field(body, 2);
-    if let Some(peer) = peer_from_user_id(&target_uid)
+    if let Some(peer) = crate::util::encoding::peer_from_hex(&target_uid)
         && let Some(lan) = crate::net::lan()
         && let Some((id, _)) = active_lobby(lan, ns)
     {

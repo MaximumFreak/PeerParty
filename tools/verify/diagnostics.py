@@ -6,80 +6,53 @@ import json
 import pathlib
 import re
 
+from .diagnostics_linters import (  # noqa: F401
+    _MACHETE_DEP_RE,
+    _MACHETE_HEADER_RE,
+    _MISSING_FILE_RE,
+    _MYPY_DIAG_RE,
+    _RUFF_FORMAT_RE,
+    _RUSTFMT_DIFF_RE,
+    _SHADER_DRIFT_RE,
+    _SHADER_NAGA_FAIL_RE,
+    _SHADER_NAGA_LINE_RE,
+    _VENDOR_RETOUR_LINE_RE,
+    _dedup_append,
+    _has_cargo_deny_error_diagnostic,
+    _normalize_diag_path,
+    _parse_json_items,
+    parse_actionlint_diagnostics,
+    parse_cargo_deny_diagnostics,
+    parse_cargo_machete_diagnostics,
+    parse_mypy_diagnostics,
+    parse_notices_diagnostics,
+    parse_ruff_diagnostics,
+    parse_ruff_format_diagnostics,
+    parse_rustfmt_diagnostics,
+    parse_shader_diagnostics,
+    parse_shellcheck_diagnostics,
+    parse_typos_diagnostics,
+    parse_vendor_retour_diagnostics,
+)
+from .diagnostics_probes import (
+    parse_rustc_text_diagnostics as _parse_rustc_text_diagnostics,
+    parse_vk_layer_probe_diagnostics as _parse_vk_layer_probe_diagnostics,
+)
+
 _UNITTEST_DIVIDER_RE = re.compile(r"-{70}|={70}")
 _UNITTEST_HEADER_RE = re.compile(r"^(FAIL|ERROR):\s+(.+)$")
 _UNITTEST_FRAME_RE = re.compile(r'^\s*File\s+"([^"]+)",\s+line\s+(\d+),\s+in\s+(.+)$')
 _UNITTEST_EXC_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Warning)?):\s*(.*)$")
-_MACHETE_HEADER_RE = re.compile(r"^([^\s]+)\s+--\s+(.+?):?\s*$")
-_MACHETE_DEP_RE = re.compile(r"^\s+([A-Za-z0-9_-]+)\s*$")
-
-
-def _normalize_diag_path(raw_path: str, root: pathlib.Path | None = None) -> str:
-    """Normalize a diagnostic file path to POSIX slashes, relative to `root` when possible."""
-    text = (raw_path or "").strip()
-    if not text:
-        return ""
-    norm_path = text.replace("\\", "/")
-    if norm_path.startswith("./"):
-        norm_path = norm_path[2:]
-    if root is not None:
-        try:
-            norm_path = pathlib.Path(text).resolve().relative_to(root.resolve()).as_posix()
-        except (OSError, ValueError):
-            pass
-    return norm_path
-
-
-def _parse_json_items(stdout: str) -> list[dict[str, object]]:
-    """Parse either a JSON array or NDJSON stream into a list of dicts."""
-    raw = (stdout or "").strip()
-    if not raw:
-        return []
-    try:
-        data = json.loads(raw)
-        if isinstance(data, list):
-            return [item for item in data if isinstance(item, dict)]
-        if isinstance(data, dict):
-            return [data]
-        return []
-    except json.JSONDecodeError:
-        items: list[dict[str, object]] = []
-        for raw_line in raw.splitlines():
-            line = raw_line.strip()
-            if not line.startswith("{"):
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(obj, dict):
-                items.append(obj)
-        return items
-
-
-def _dedup_append(
-    diags: list[dict[str, object]],
-    seen: set[tuple[str, int | None, str, str]],
-    *,
-    file: str,
-    line: int | None,
-    code: str,
-    message: str,
-    suggestion: str,
-) -> None:
-    key = (file, line, code, message)
-    if key in seen:
-        return
-    seen.add(key)
-    diags.append(
-        {
-            "file": file,
-            "line": line,
-            "code": code,
-            "message": message,
-            "suggestion": suggestion,
-        }
-    )
+_NEXTEST_FAIL_RE = re.compile(
+    r"^\s*(FAIL|TIMEOUT|SIGABRT|SIGSEGV|SIGKILL|LEAK)\s+\[[^\]]+\]\s+(?:\([^)]+\)\s+)?(\S+)\s+(\S+)\s*$"
+)
+_CARGO_TEST_FAIL_RE = re.compile(r"^test\s+(\S+)\s+\.\.\.\s+FAILED\s*$")
+_CARGO_TEST_STDOUT_HDR_RE = re.compile(r"^----\s+(\S+)\s+stdout\s+----\s*$")
+_NEXTEST_SECTION_HDR_RE = re.compile(r"^---\s+(?:STDOUT|STDERR):\s+(\S+)\s+(\S+)\s+---\s*$")
+_RUST_PANIC_AT_RE = re.compile(
+    r"^thread\s+'([^']+)'(?:\s+\(\d+\))?\s+panicked\s+at\s+"
+    r"(?:'([^']*)',\s+)?([^:\s]+):(\d+):(\d+):?\s*$"
+)
 
 
 def _extract_hygiene_violations(stdout: str) -> list[dict[str, object]] | None:
@@ -169,6 +142,7 @@ def parse_cargo_diagnostics(stdout: str) -> list[dict[str, object]]:
         if key in seen:
             continue
         seen.add(key)
+        severity = "warning" if level == "warning" else "error"
         diags.append(
             {
                 "file": file_name,
@@ -176,9 +150,29 @@ def parse_cargo_diagnostics(stdout: str) -> list[dict[str, object]]:
                 "code": code,
                 "message": text,
                 "suggestion": suggestion,
+                "severity": severity,
             }
         )
     return diags
+
+
+def _format_unittest_rerun_suggestion(test_label: str) -> str:
+    """Format a repo-root runnable unittest re-run command from a unittest header label."""
+    if "(" in test_label and test_label.endswith(")"):
+        test_method = test_label[: test_label.find("(")].strip()
+        test_target = test_label[test_label.find("(") + 1 : -1].strip()
+    else:
+        test_target = test_label.strip()
+        test_method = ""
+    if not test_target:
+        return ""
+    parts = [p for p in test_target.split(".") if p]
+    if not parts:
+        return ""
+    mod_name = parts[1] if parts[0] == "tools" and len(parts) > 1 else parts[0]
+    if test_method:
+        return f'Re-run: python3 -m unittest discover -s tools -p "{mod_name}.py" -k {test_method}'
+    return f'Re-run: python3 -m unittest discover -s tools -p "{mod_name}.py"'
 
 
 def parse_unittest_diagnostics(
@@ -254,10 +248,7 @@ def parse_unittest_diagnostics(
             if em:
                 code = em.group(1)
         message = f"{test_label}: {detail_line}" if detail_line else f"{kind}: {test_label}"
-        test_target = test_label
-        if "(" in test_label and test_label.endswith(")"):
-            test_target = test_label[test_label.find("(") + 1 : -1].strip()
-        suggestion = f"Re-run: python3 -m unittest {test_target}" if test_target else ""
+        suggestion = _format_unittest_rerun_suggestion(test_label)
 
         key = (chosen_file, chosen_line, code, message)
         if key not in seen:
@@ -269,6 +260,7 @@ def parse_unittest_diagnostics(
                     "code": code,
                     "message": message,
                     "suggestion": suggestion,
+                    "severity": "error",
                 }
             )
         i = j
@@ -283,236 +275,138 @@ def _has_error_diagnostic(stdout: str) -> bool:
     )
 
 
-def parse_ruff_diagnostics(
+def parse_test_diagnostics(
     stdout: str, root: pathlib.Path | None = None
 ) -> list[dict[str, object]]:
-    """Parse `ruff check --output-format=json` output into structured diagnostics."""
+    """Parse `cargo nextest` and `cargo test` failure output into structured diagnostics."""
     diags: list[dict[str, object]] = []
     seen: set[tuple[str, int | None, str, str]] = set()
-    for obj in _parse_json_items(stdout):
-        filename = _normalize_diag_path(str(obj.get("filename") or ""), root=root)
-        loc = obj.get("location")
-        line_no = loc.get("row") if isinstance(loc, dict) else None
-        if not isinstance(line_no, int):
-            line_no = None
-        code = str(obj.get("code") or "")
-        message = str(obj.get("message") or "")
-        fix = obj.get("fix")
-        suggestion = str(fix.get("message") or "") if isinstance(fix, dict) else ""
-        if not message and not code:
+    lines = (stdout or "").splitlines()
+
+    # Pass 1: extract panic location and detail per test from stdout/stderr sections.
+    # Keyed by test name (or `binary test_name` for nextest).
+    details: dict[str, tuple[str, int | None, str]] = {}
+    i = 0
+    while i < len(lines):
+        raw = lines[i]
+        key_name: str | None = None
+        alt_name: str | None = None
+        nh = _NEXTEST_SECTION_HDR_RE.match(raw)
+        ch = _CARGO_TEST_STDOUT_HDR_RE.match(raw) if not nh else None
+        if nh:
+            alt_name = nh.group(2)
+            key_name = f"{nh.group(1)} {nh.group(2)}"
+        elif ch:
+            key_name = ch.group(1)
+        if key_name is None:
+            i += 1
             continue
-        _dedup_append(
-            diags,
-            seen,
-            file=filename,
-            line=line_no,
-            code=code,
-            message=message,
-            suggestion=suggestion,
+
+        j = i + 1
+        panic_file = ""
+        panic_line: int | None = None
+        panic_msg = ""
+        while j < len(lines):
+            ln = lines[j]
+            if (
+                _NEXTEST_SECTION_HDR_RE.match(ln)
+                or _CARGO_TEST_STDOUT_HDR_RE.match(ln)
+                or ln.startswith("failures:")
+            ):
+                break
+            pm = _RUST_PANIC_AT_RE.match(ln.strip())
+            if pm:
+                panic_file = _normalize_diag_path(pm.group(3), root=root)
+                panic_line = int(pm.group(4))
+                if pm.group(2):
+                    panic_msg = pm.group(2).strip()
+                else:
+                    msg_lines: list[str] = []
+                    k = j + 1
+                    while k < len(lines):
+                        cand = lines[k]
+                        cand_s = cand.strip()
+                        if (
+                            not cand_s
+                            or cand_s.startswith("note: run with")
+                            or _NEXTEST_SECTION_HDR_RE.match(cand)
+                            or _CARGO_TEST_STDOUT_HDR_RE.match(cand)
+                            or cand.startswith("failures:")
+                        ):
+                            break
+                        msg_lines.append(cand_s)
+                        k += 1
+                    panic_msg = "\n".join(msg_lines)
+                break
+            j += 1
+
+        if panic_file or panic_msg:
+            info = (panic_file, panic_line, panic_msg)
+            details.setdefault(key_name, info)
+            if alt_name:
+                details.setdefault(alt_name, info)
+        i = j
+
+    # Pass 2: emit one diagnostic per failing test summary line.
+    for raw in lines:
+        nm = _NEXTEST_FAIL_RE.match(raw)
+        if nm:
+            status = nm.group(1)
+            binary = nm.group(2)
+            test_name = nm.group(3)
+            full_key = f"{binary} {test_name}"
+            p_file, p_line, p_msg = (
+                details.get(full_key) or details.get(test_name) or ("", None, "")
+            )
+            message = f"{full_key}: {p_msg}" if p_msg else f"{status}: {full_key}"
+            suggestion = f"Re-run: cargo nextest run {test_name}"
+            _dedup_append(
+                diags,
+                seen,
+                file=p_file,
+                line=p_line,
+                code=status.lower(),
+                message=message,
+                suggestion=suggestion,
+            )
+            continue
+
+        cm = _CARGO_TEST_FAIL_RE.match(raw)
+        if cm:
+            test_name = cm.group(1)
+            p_file, p_line, p_msg = details.get(test_name) or ("", None, "")
+            message = f"{test_name}: {p_msg}" if p_msg else f"FAILED: {test_name}"
+            suggestion = f"Re-run: cargo test -- {test_name}"
+            _dedup_append(
+                diags,
+                seen,
+                file=p_file,
+                line=p_line,
+                code="test-failed",
+                message=message,
+                suggestion=suggestion,
+            )
+
+    if not diags:
+        _parse_rustc_text_diagnostics(
+            lines,
+            root=root,
+            normalize_path=_normalize_diag_path,
+            dedup_append=_dedup_append,
+            diags=diags,
+            seen=seen,
         )
+
     return diags
 
 
-def parse_typos_diagnostics(
+def parse_vk_layer_probe_diagnostics(
     stdout: str, root: pathlib.Path | None = None
 ) -> list[dict[str, object]]:
-    """Parse `typos --format json` NDJSON output into structured diagnostics."""
-    diags: list[dict[str, object]] = []
-    seen: set[tuple[str, int | None, str, str]] = set()
-    for obj in _parse_json_items(stdout):
-        if obj.get("type") != "typo":
-            continue
-        filename = _normalize_diag_path(str(obj.get("path") or ""), root=root)
-        line_no = obj.get("line_num")
-        if not isinstance(line_no, int):
-            line_no = None
-        typo = str(obj.get("typo") or "")
-        raw_corr = obj.get("corrections")
-        corrections = (
-            [str(c) for c in raw_corr if c is not None] if isinstance(raw_corr, list) else []
-        )
-        if corrections:
-            corr_msg = ", ".join(f"`{c}`" for c in corrections)
-            message = f"`{typo}` should be {corr_msg}"
-            suggestion = ", ".join(corrections)
-        else:
-            message = f"typo: `{typo}`"
-            suggestion = ""
-        _dedup_append(
-            diags,
-            seen,
-            file=filename,
-            line=line_no,
-            code="typo",
-            message=message,
-            suggestion=suggestion,
-        )
-    return diags
-
-
-def parse_shellcheck_diagnostics(
-    stdout: str, root: pathlib.Path | None = None
-) -> list[dict[str, object]]:
-    """Parse `shellcheck -f json` output into structured diagnostics."""
-    diags: list[dict[str, object]] = []
-    seen: set[tuple[str, int | None, str, str]] = set()
-    for obj in _parse_json_items(stdout):
-        filename = _normalize_diag_path(str(obj.get("file") or ""), root=root)
-        line_no = obj.get("line")
-        if not isinstance(line_no, int):
-            line_no = None
-        raw_code = obj.get("code")
-        if isinstance(raw_code, int):
-            code = f"SC{raw_code}"
-        else:
-            code = str(raw_code or "")
-        message = str(obj.get("message") or "")
-        suggestion = ""
-        fix = obj.get("fix")
-        if isinstance(fix, dict):
-            repls = fix.get("replacements")
-            if isinstance(repls, list):
-                for rep in repls:
-                    if isinstance(rep, dict) and rep.get("replacement"):
-                        suggestion = str(rep["replacement"])
-                        break
-        if not message and not code:
-            continue
-        _dedup_append(
-            diags,
-            seen,
-            file=filename,
-            line=line_no,
-            code=code,
-            message=message,
-            suggestion=suggestion,
-        )
-    return diags
-
-
-def parse_actionlint_diagnostics(
-    stdout: str, root: pathlib.Path | None = None
-) -> list[dict[str, object]]:
-    """Parse `actionlint -format '{{json .}}'` output into structured diagnostics."""
-    diags: list[dict[str, object]] = []
-    seen: set[tuple[str, int | None, str, str]] = set()
-    for obj in _parse_json_items(stdout):
-        filename = _normalize_diag_path(str(obj.get("filepath") or ""), root=root)
-        line_no = obj.get("line")
-        if not isinstance(line_no, int):
-            line_no = None
-        code = str(obj.get("kind") or "actionlint")
-        message = str(obj.get("message") or "")
-        if not message:
-            continue
-        _dedup_append(
-            diags,
-            seen,
-            file=filename,
-            line=line_no,
-            code=code,
-            message=message,
-            suggestion="",
-        )
-    return diags
-
-
-def parse_cargo_deny_diagnostics(
-    stdout: str, root: pathlib.Path | None = None
-) -> list[dict[str, object]]:
-    """Parse `cargo deny --format json check` NDJSON output into structured diagnostics."""
-    diags: list[dict[str, object]] = []
-    seen: set[tuple[str, int | None, str, str]] = set()
-    for obj in _parse_json_items(stdout):
-        if obj.get("type") != "diagnostic":
-            continue
-        fields = obj.get("fields")
-        if not isinstance(fields, dict):
-            continue
-        severity = str(fields.get("severity") or "").lower()
-        if severity and severity not in ("error", "warning"):
-            continue
-        code = str(fields.get("code") or "")
-        message = str(fields.get("message") or "")
-        if not message and not code:
-            continue
-
-        file_name = _normalize_diag_path(str(fields.get("filename") or ""), root=root)
-        line_no: int | None = None
-        suggestion = ""
-        labels = fields.get("labels")
-        if isinstance(labels, list):
-            for lbl in labels:
-                if not isinstance(lbl, dict):
-                    continue
-                if not file_name and lbl.get("file"):
-                    file_name = _normalize_diag_path(str(lbl["file"]), root=root)
-                if line_no is None and isinstance(lbl.get("line"), int):
-                    line_no = lbl["line"]
-                if not suggestion and lbl.get("message"):
-                    suggestion = str(lbl["message"])
-        notes = fields.get("notes")
-        if isinstance(notes, list):
-            for note in notes:
-                if note:
-                    suggestion = str(note)
-                    break
-
-        _dedup_append(
-            diags,
-            seen,
-            file=file_name,
-            line=line_no,
-            code=code,
-            message=message,
-            suggestion=suggestion,
-        )
-    return diags
-
-
-def _has_cargo_deny_error_diagnostic(stdout: str) -> bool:
-    """Return True if `cargo deny --format json` contains an error-level diagnostic."""
-    for obj in _parse_json_items(stdout):
-        if obj.get("type") != "diagnostic":
-            continue
-        fields = obj.get("fields")
-        if isinstance(fields, dict) and str(fields.get("severity") or "").lower() == "error":
-            return True
-    return False
-
-
-def parse_cargo_machete_diagnostics(
-    stdout: str, root: pathlib.Path | None = None
-) -> list[dict[str, object]]:
-    """Parse `cargo machete` text output into structured unused-dependency diagnostics."""
-    diags: list[dict[str, object]] = []
-    seen: set[tuple[str, int | None, str, str]] = set()
-    current_crate = ""
-    current_manifest = ""
-    for raw_line in (stdout or "").splitlines():
-        if not raw_line.strip():
-            current_crate = ""
-            current_manifest = ""
-            continue
-        hm = _MACHETE_HEADER_RE.match(raw_line.strip())
-        if hm:
-            current_crate = hm.group(1)
-            current_manifest = _normalize_diag_path(hm.group(2), root=root)
-            continue
-        if current_crate and current_manifest:
-            dm = _MACHETE_DEP_RE.match(raw_line)
-            if dm:
-                dep = dm.group(1)
-                _dedup_append(
-                    diags,
-                    seen,
-                    file=current_manifest,
-                    line=None,
-                    code="unused-dependency",
-                    message=f"Unused dependency `{dep}` in crate `{current_crate}`",
-                    suggestion=(
-                        f"Remove `{dep}` from {current_manifest} "
-                        "or add it to [package.metadata.cargo-machete].ignored"
-                    ),
-                )
-    return diags
+    """Parse `tests/linux_runtime_probe.py --vk-layer ...` FAIL output into diagnostics."""
+    return _parse_vk_layer_probe_diagnostics(
+        stdout,
+        root=root,
+        normalize_path=_normalize_diag_path,
+        dedup_append=_dedup_append,
+    )

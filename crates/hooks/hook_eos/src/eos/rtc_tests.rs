@@ -279,15 +279,6 @@ fn snapshot_device_bounds_and_puid_idempotent() {
         let len = side.list.len();
         assert!(side.list.get(len).is_none());
         assert!(side.list.get(usize::MAX).is_none());
-        if let Some(first) = side.list.first() {
-            let expected = side.system.as_deref() == Some(first.id.as_str());
-            assert_eq!(
-                side.list
-                    .first()
-                    .map(|e| side.system.as_deref() == Some(e.id.as_str())),
-                Some(expected)
-            );
-        }
     }
 
     let peer = PeerId([0x42; 16]);

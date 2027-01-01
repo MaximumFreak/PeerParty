@@ -1,9 +1,9 @@
-//! The game libraries on Linux (`platform::scan_installed_games`):
+//! The game libraries on Linux (`crate::scan_installed_games`):
 //!
 //! - Steam: its folder (`~/.local/share/Steam`, `~/.steam/steam`, or Flatpak's), the
 //!   libraries its `libraryfolders.vdf` lists, and Steam libraries on SD cards and other
 //!   removable drives (`/run/media/...`, where SteamOS mounts them). Their app manifests
-//!   are read by ui/scan.rs, as on Windows.
+//!   are read by `crate::scan`, as on Windows.
 //! - Heroic: Epic games through its legendary configuration (`installed.json`), and
 //!   its GOG games (`gog_store/installed.json`).
 //! - Lutris: each game's configuration (`games/*.yml`), whose `exe` is the program.
@@ -17,6 +17,9 @@ use std::path::{Path, PathBuf};
 use crate::heroic::{self, Installed};
 use crate::scan::{Game, Source, acf_value, clean_name, steam_games};
 use peerparty_rt::os::linux::{home, xdg_dir};
+use peerparty_sys::linux_proton::{
+    expand_lutris_path, strip_yaml_inline_comment, strip_yaml_scalar,
+};
 
 /// Steam's folder: the first of the usual places that has a `steamapps` folder.
 pub fn steam_dir() -> Option<PathBuf> {
@@ -84,15 +87,10 @@ fn removable_libraries(media: &Path) -> Vec<PathBuf> {
 
 /// Steam's libraries: its own, the listed ones and those on removable drives.
 pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
-    let first = steam.join("steamapps");
-    let mut canon_libs = vec![fs::canonicalize(&first).ok()];
-    let mut libs = vec![first];
-    let vdf =
-        fs::read_to_string(steam.join("steamapps").join("libraryfolders.vdf")).unwrap_or_default();
-    for lib in library_paths(&vdf)
-        .into_iter()
-        .chain(removable_libraries(Path::new("/run/media")))
-    {
+    let mut libs = crate::scan::steam_libraries(steam);
+    let mut canon_libs: Vec<Option<PathBuf>> =
+        libs.iter().map(|l| fs::canonicalize(l).ok()).collect();
+    for lib in removable_libraries(Path::new("/run/media")) {
         let canon = fs::canonicalize(&lib).ok();
         let same = libs
             .iter()
@@ -106,71 +104,28 @@ pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
     libs
 }
 
-fn strip_yaml_inline_comment(raw: &str) -> &str {
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escaped = false;
-    let mut prev_ws = true;
-    let mut chars = raw.char_indices().peekable();
-    while let Some((idx, ch)) = chars.next() {
-        if in_double {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-            prev_ws = false;
-            continue;
-        }
-        if in_single {
-            if ch == '\'' {
-                if chars.peek().is_some_and(|&(_, next)| next == '\'') {
-                    let _ = chars.next();
-                } else {
-                    in_single = false;
-                }
-            }
-            prev_ws = false;
-            continue;
-        }
-        match ch {
-            '\'' => in_single = true,
-            '"' => in_double = true,
-            '#' if prev_ws => return &raw[..idx],
-            _ => {}
-        }
-        prev_ws = ch.is_ascii_whitespace();
-    }
-    raw
-}
-
-fn unquote_yaml_scalar(raw: &str) -> &str {
-    let v = strip_yaml_inline_comment(raw).trim();
-    if v.len() >= 2
-        && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')))
-    {
-        &v[1..v.len() - 1]
-    } else {
-        v
-    }
-}
-
 fn lutris_game_field(yml: &str, field: &str) -> Option<String> {
     let mut in_game = false;
+    let mut field_indent: Option<usize> = None;
     for line in yml.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        if !line.starts_with([' ', '\t']) {
+        let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+        if indent == 0 {
             in_game = strip_yaml_inline_comment(trimmed).trim() == "game:";
+            field_indent = None;
             continue;
         }
-        if in_game && let Some(v) = trimmed.strip_prefix(field) {
-            let v = unquote_yaml_scalar(v);
-            return (!v.is_empty()).then(|| v.to_string());
+        if in_game {
+            let expected = *field_indent.get_or_insert(indent);
+            if indent == expected
+                && let Some(v) = trimmed.strip_prefix(field)
+            {
+                let v = strip_yaml_scalar(v);
+                return (!v.is_empty()).then(|| v.to_string());
+            }
         }
     }
     None
@@ -245,7 +200,8 @@ fn heroic(send: &dyn Fn(Game)) {
         heroic::scan_heroic_dir(&config.join("heroic"), home_dir.as_deref(), &mut seen, send);
         let standalone_legendary = config.join("legendary/installed.json");
         for g in heroic::legendary_installed(
-            &fs::read_to_string(&standalone_legendary).unwrap_or_default(),
+            &crate::read_to_string_bounded(&standalone_legendary, crate::MAX_SCAN_FILE_BYTES)
+                .unwrap_or_default(),
         ) {
             heroic::emit_installed(g, Source::Epic, None, home_dir.as_deref(), &mut seen, send);
         }
@@ -292,19 +248,6 @@ fn heroic_games_folder(root: &Path, seen: &mut heroic::Seen, send: &dyn Fn(Game)
     }
 }
 
-fn expand_lutris_path(raw: &str, home: Option<&Path>) -> PathBuf {
-    let normalized = raw.replace('\\', "/");
-    if let Some(h) = home {
-        if normalized == "~" {
-            return h.to_path_buf();
-        }
-        if let Some(rest) = normalized.strip_prefix("~/") {
-            return h.join(rest);
-        }
-    }
-    PathBuf::from(normalized)
-}
-
 fn lutris(send: &dyn Fn(Game)) {
     let home_dir = home();
     let mut dirs = Vec::new();
@@ -337,7 +280,7 @@ fn lutris(send: &dyn Fn(Game)) {
             .collect();
         files.sort();
         for file in files {
-            let Ok(text) = fs::read_to_string(&file) else {
+            let Ok(text) = crate::read_to_string_bounded(&file, crate::MAX_SCAN_FILE_BYTES) else {
                 continue;
             };
             let Some(raw_exe) = lutris_exe(&text) else {
@@ -480,6 +423,17 @@ mod tests {
             Some("/g/x.exe")
         );
         assert_eq!(
+            lutris_exe("game:\n  env:\n    exe: /wrong/nested.exe\n  exe: /g/right.exe\n")
+                .as_deref(),
+            Some("/g/right.exe"),
+            "ignores nested mappings under game:"
+        );
+        assert_eq!(
+            lutris_exe("game:\n  env:\n    exe: /wrong/nested.exe\n"),
+            None,
+            "does not match exe inside nested mapping"
+        );
+        assert_eq!(
             lutris_exe("game: # inline comment\n  exe: \"/g/x.exe\" # note\n").as_deref(),
             Some("/g/x.exe")
         );
@@ -502,30 +456,6 @@ mod tests {
             lutris_name("orbit-couriers-2"),
             "Orbit Couriers 2",
             "a short number is the name's own"
-        );
-    }
-
-    #[test]
-    fn strip_yaml_inline_comment_handles_escaped_quotes() {
-        assert_eq!(
-            strip_yaml_inline_comment("\"foo \\\"bar\\\" #1/app.exe\" # real comment"),
-            "\"foo \\\"bar\\\" #1/app.exe\" "
-        );
-        assert_eq!(
-            strip_yaml_inline_comment("\"dir\\\\\" # after escaped backslash"),
-            "\"dir\\\\\" "
-        );
-        assert_eq!(
-            strip_yaml_inline_comment("'it''s #1/app.exe' # real comment"),
-            "'it''s #1/app.exe' "
-        );
-        assert_eq!(
-            strip_yaml_inline_comment("\"foo\"#not-a-comment"),
-            "\"foo\"#not-a-comment"
-        );
-        assert_eq!(
-            strip_yaml_inline_comment("plain/path.exe # tail"),
-            "plain/path.exe "
         );
     }
 }

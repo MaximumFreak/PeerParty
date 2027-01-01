@@ -113,27 +113,32 @@ pub fn fix(exe: &Path, public: bool) -> Result<String, FirewallError> {
     Ok(msg)
 }
 
-/// Windows PowerShell, by its full path in the system folder: a bare `powershell.exe` is
-/// looked for beside peerparty.exe first (a Downloads folder, often), and this runs as
-/// administrator.
-pub(super) fn powershell() -> PathBuf {
+fn system32_dir() -> PathBuf {
     use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
     let mut buf = [0u16; 260];
     // SAFETY: `buf` is valid for `buf.len()` writable UTF-16 code units.
     let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    let system = if n > 0
+    if n > 0
         && n < buf.len()
         && let Some(units) = buf.get(..n)
     {
         PathBuf::from(String::from_utf16_lossy(units))
     } else {
         PathBuf::from(r"C:\Windows\System32")
-    };
-    system
+    }
+}
+
+/// Windows PowerShell, by its full path in the system folder: a bare `powershell.exe` is
+/// looked for beside peerparty.exe first (a Downloads folder, often), and this runs as
+/// administrator.
+pub(super) fn powershell() -> PathBuf {
+    system32_dir()
         .join("WindowsPowerShell")
         .join("v1.0")
         .join("powershell.exe")
 }
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub(super) trait NoWindow {
     fn creation_flags_no_window(&mut self) -> &mut Self;
@@ -142,7 +147,7 @@ pub(super) trait NoWindow {
 impl NoWindow for std::process::Command {
     fn creation_flags_no_window(&mut self) -> &mut Self {
         use std::os::windows::process::CommandExt;
-        self.creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        self.creation_flags(CREATE_NO_WINDOW)
     }
 }
 
@@ -285,10 +290,8 @@ fn quote_win_arg(arg: &str) -> String {
 /// Runs `peerparty --fix-firewall` elevated (Windows shows its administrator prompt) and
 /// waits for it. Blocks: call it off the UI thread.
 pub fn fix_elevated(peerparty: &Path, exe: &Path, public: bool) -> Outcome {
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
-    use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, INFINITE, WaitForSingleObject,
-    };
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
     use windows_sys::Win32::UI::Shell::{
         SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
     };
@@ -328,13 +331,26 @@ pub fn fix_elevated(peerparty: &Path, exe: &Path, public: bool) -> Outcome {
         let e = unsafe { GetLastError() };
         return Outcome::Failed(peerparty_rt::t!("firewall.fix_not_started", error = e));
     }
+    const ELEVATED_FIX_TIMEOUT_MS: u32 = 60_000;
     let mut code = 1u32;
     // SAFETY: `info.hProcess` is a non-null process handle returned by `ShellExecuteExW`
     // with `SEE_MASK_NOCLOSEPROCESS`, waited on and closed exactly once here.
-    unsafe {
-        WaitForSingleObject(info.hProcess, INFINITE);
-        GetExitCodeProcess(info.hProcess, &mut code);
+    let wait_rc = unsafe {
+        let rc = WaitForSingleObject(info.hProcess, ELEVATED_FIX_TIMEOUT_MS);
+        if rc == WAIT_OBJECT_0 {
+            GetExitCodeProcess(info.hProcess, &mut code);
+        }
         CloseHandle(info.hProcess);
+        rc
+    };
+    if wait_rc == WAIT_TIMEOUT {
+        return Outcome::Failed(peerparty_rt::t!("firewall.fix_exit", code = "timeout"));
+    }
+    if wait_rc != WAIT_OBJECT_0 {
+        return Outcome::Failed(peerparty_rt::t!(
+            "firewall.fix_exit",
+            code = format!("wait 0x{wait_rc:08X}")
+        ));
     }
     match (code, report.and_then(|r| r.read())) {
         (0, _) => Outcome::Fixed,
@@ -354,10 +370,13 @@ pub fn fix_elevated(peerparty: &Path, exe: &Path, public: bool) -> Outcome {
 
 /// Opens the firewall's "Allowed apps" settings (or, failing that, its full rules).
 pub fn open_settings() -> bool {
+    let sys32 = system32_dir();
+    let control = sys32.join("control.exe");
+    let wf = sys32.join("wf.msc");
     shell_open(
-        "control.exe",
+        &control.to_string_lossy(),
         "/name Microsoft.WindowsFirewall /page pageConfigureApps",
-    ) || shell_open("wf.msc", "")
+    ) || shell_open(&wf.to_string_lossy(), "")
 }
 
 fn shell_open(file: &str, params: &str) -> bool {

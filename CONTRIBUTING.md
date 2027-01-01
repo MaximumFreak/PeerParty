@@ -22,7 +22,10 @@ The pinned Rust toolchain is specified in `rust-toolchain.toml`. Full local Pyth
 tooling (`tools/verify.py`, `tools/hygiene_check.py`, `tools/check_notices.py`)
 requires **Python 3.11+** (stdlib `tomllib`). The `tools/workspace_graph.py` CI
 planners (`ci-plan`, `sanitizer-plan`, `miri-plan`) keep a minimal stdlib-only
-fallback for Python 3.10 runners (e.g., Ubuntu 22.04).
+fallback for Python 3.10 runners (e.g., Ubuntu 22.04). To match CI type checking and linting locally, install the pinned `mypy` version
+(e.g., into `~/.local/share/mypy-venv`, which `tools/verify.py` detects automatically:
+`pip install --require-hashes -r .github/requirements-mypy.txt`) and `ruff`
+(`pip install --require-hashes -r .github/requirements-ruff.txt`).
 
 Run the CI-parity verifier before opening a PR:
 
@@ -41,11 +44,14 @@ Flags (run `python3 tools/verify.py --help` for argparse details):
 - `--no-cargo`: run only non-Cargo hygiene checks, Python tool unit tests, and fixes without invoking Cargo.
 - `--skip-deny`: skip optional `cargo-deny` checks (workspace and fuzz).
 - `--skip-machete`: skip the optional `cargo-machete` check.
-- `--no-linters`: skip optional linters (`actionlint`, `shellcheck`, `ruff`, `typos`; enabled by default unless `--no-cargo`).
+- `--no-linters`: skip optional linters (`actionlint`, `shellcheck`, `ruff`, `mypy`, `typos`; enabled by default, including with `--no-cargo`).
 - `--skip-tests`: skip Rust test execution.
-- `--strict`: fail instead of warning if optional tools (`cargo-deny`, `cargo-machete`, `actionlint`, `shellcheck`, `ruff`, `typos`) are missing (no effect with `--no-cargo`).
+- `--strict`: fail instead of warning if optional tools (`cargo-deny`, `cargo-machete`, `actionlint`, `shellcheck`, `ruff`, `mypy`, `typos`) are missing.
+- `--allow-network`: pass `--allow-network` to `tools/check_notices.py` so `cargo metadata` may fetch sparse-index metadata instead of running `--offline` (ignored with `--no-cargo`).
 - `--fix`: auto-format code and regenerate `docs/architecture-map.md` before checks.
 - `--keep-going`: run all remaining verification steps even after a failure.
+- `--step-timeout <seconds>`: override the per-step timeout for verification commands (positive float).
+- `--wsl-timeout <seconds>`: override the overall WSL dispatch timeout when running `--linux` from Windows (positive float).
 - `--dry-run`: preview the planned steps without running them.
 - `--json`: emit a machine-readable JSON summary for both `--dry-run` and real runs.
 - `--root <path>`: workspace root directory to inspect (default: repository root).
@@ -60,8 +66,12 @@ If you use `just`, common task-runner shortcuts wrap these commands:
 
 If your environment has a local **CodeGraph** index (`.codegraph/` outside cloud-synced folders), use it for cross-crate symbol lookup, caller/callee tracing, and blast-radius impact checks before broad grep/read loops. To check crate-level DAG acyclicity and inspect intra-crate module import cycles, run `python3 tools/workspace_graph.py cycles`.
 
-For faster Windows unit tests without rebuilding embedded x64/x86 hook DLLs, run
-`tests\unit.ps1` (or set `PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`).
+For faster unit tests without rebuilding embedded x64/x86 hook DLLs, run
+`tests\unit.ps1` on Windows (pass `-NoNextest` to force `cargo test`) or
+`tests/unit.sh` on Linux/Unix (pass `--no-nextest` to force `cargo test`), or set
+`PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`.
+`cargo nextest` skips doctests; run `cargo test --doc --locked` (or `python3 tools/verify.py`)
+to check them.
 See [README.md](README.md#build-from-source) for Windows and Linux / SteamOS build
 commands, and [docs/testing.md](docs/testing.md) for full test instructions.
 

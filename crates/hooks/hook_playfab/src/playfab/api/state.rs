@@ -1,9 +1,8 @@
 //! Shared constants, state, persistence, and JSON envelope helpers for the PlayFab web API.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::LazyLock;
-use std::time::{Instant, SystemTime};
 
 use peerparty_core::PeerId;
 use peerparty_core::sync::traced::Mutex;
@@ -12,39 +11,9 @@ use crate::log;
 use crate::net;
 use crate::util::json::Json;
 
-pub(super) const NS: &str = "playfab.ticket";
-pub(super) const ENTITY_TYPE: &str = "title_player_account";
-
-const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
-
-fn encode_hex_8(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(16);
-    for &b in bytes {
-        out.push(HEX_UPPER[(b >> 4) as usize] as char);
-        out.push(HEX_UPPER[(b & 0x0f) as usize] as char);
-    }
-    out
-}
+pub(super) use crate::playfab::common::{ENTITY_TYPE, encode_hex_8, entity_id};
 
 const MAX_SAVED_BYTES: u64 = 4 * 1024 * 1024;
-
-/// Decodes a 16-character ASCII hex PlayFab entity id onto the stack.
-pub(crate) fn decode_entity_id(s: &str) -> Option<[u8; 8]> {
-    if s.len() != 16 {
-        return None;
-    }
-    crate::util::encoding::unhex(s)?.try_into().ok()
-}
-
-/// A peer's PlayFab entity id: 16 hex digits, like PlayFab's own.
-pub fn entity_of(peer: PeerId) -> String {
-    encode_hex_8(&peer.0[..8])
-}
-
-/// Our entity id, or empty before the LAN is up.
-pub fn entity_id() -> String {
-    net::lan().map(|l| entity_of(l.me())).unwrap_or_default()
-}
 
 pub(super) fn playfab_id() -> String {
     net::lan().map(|l| playfab_of(l.me())).unwrap_or_default()
@@ -59,24 +28,8 @@ pub(super) fn display_name() -> String {
     net::lan().map(|l| l.name().to_string()).unwrap_or_default()
 }
 
-pub(super) struct Ticket {
-    pub(super) queue: String,
-    /// Who the ticket is for: us, under whichever entity id the game signed in with.
-    pub(super) entity: String,
-    pub(super) data: String,
-    pub(super) created: SystemTime,
-    pub(super) started: Instant,
-    pub(super) give_up: f64,
-    pub(super) canceled: Option<&'static str>,
-    pub(super) matched: Option<(String, Instant)>,
-    pub(super) cleaned: bool,
-}
-
 #[derive(Default)]
 pub(super) struct State {
-    pub(super) tickets: HashMap<String, Ticket>,
-    pub(super) matches: HashMap<String, Vec<(String, String)>>,
-    pub(super) match_order: VecDeque<String>,
     pub(super) avatar_url: String,
     pub(super) saved: Saved,
 }
@@ -115,7 +68,7 @@ pub(super) fn strings_of(j: &Json) -> BTreeMap<String, String> {
 }
 
 pub(super) fn with_saved<T>(f: impl FnOnce(&mut Saved) -> T) -> T {
-    let needs_load = !crate::playfab::lock_sdk(&STATE, "playfab.api.state")
+    let needs_load = !crate::playfab::common::lock_sdk(&STATE, "playfab.api.state")
         .saved
         .loaded;
     let loaded_data = if needs_load {
@@ -132,7 +85,7 @@ pub(super) fn with_saved<T>(f: impl FnOnce(&mut Saved) -> T) -> T {
     } else {
         None
     };
-    let mut st = crate::playfab::lock_sdk(&STATE, "playfab.api.state");
+    let mut st = crate::playfab::common::lock_sdk(&STATE, "playfab.api.state");
     let s = &mut st.saved;
     if !s.loaded {
         s.loaded = true;
@@ -208,9 +161,6 @@ pub(super) fn persist_saved(doc: Option<(PathBuf, String)>) -> std::io::Result<(
 pub(super) static PERSIST: Mutex<()> = Mutex::new("playfab.api.persist", ());
 pub(super) static STATE: LazyLock<Mutex<State>> =
     LazyLock::new(|| Mutex::new("playfab.api.state", Default::default()));
-/// Matchmaking decides one ticket at a time (the LAN search before it runs without it:
-/// each search takes only its own answer from the shared event queue).
-pub(super) static MATCHING: Mutex<()> = Mutex::new("playfab.api.matching", ());
 
 pub(super) fn ok(data: Json) -> (u16, String) {
     let body = Json::obj(vec![

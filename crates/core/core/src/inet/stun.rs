@@ -48,6 +48,9 @@ pub fn parse_response(d: &[u8]) -> Option<([u8; 12], SocketAddr)> {
         return None;
     }
     let len = u16::from_be_bytes([h2, h3]) as usize;
+    if !len.is_multiple_of(4) || d.len() != 20 + len {
+        return None;
+    }
     let body = d.get(20..20 + len)?;
     let xor_key = d.get(4..20)?;
     let txid: [u8; 12] = d.get(8..20)?.try_into().ok()?;
@@ -87,16 +90,34 @@ pub fn parse_response(d: &[u8]) -> Option<([u8; 12], SocketAddr)> {
 fn address(v: &[u8], xor: Option<&[u8]>) -> Option<SocketAddr> {
     let family = *v.get(1)?;
     let mut port = u16::from_be_bytes([*v.get(2)?, *v.get(3)?]);
-    let mut ip = v.get(4..)?.to_vec();
     if let Some(x) = xor {
         port ^= u16::from_be_bytes([*x.first()?, *x.get(1)?]);
-        for (b, k) in ip.iter_mut().zip(x) {
-            *b ^= k;
-        }
     }
     let ip = match family {
-        1 => IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(ip.get(..4)?).ok()?)),
-        2 => IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(ip.get(..16)?).ok()?)),
+        1 => {
+            if v.len() != 8 {
+                return None;
+            }
+            let mut octets: [u8; 4] = v.get(4..8)?.try_into().ok()?;
+            if let Some(x) = xor {
+                for (b, k) in octets.iter_mut().zip(x) {
+                    *b ^= k;
+                }
+            }
+            IpAddr::V4(Ipv4Addr::from(octets))
+        }
+        2 => {
+            if v.len() != 20 {
+                return None;
+            }
+            let mut octets: [u8; 16] = v.get(4..20)?.try_into().ok()?;
+            if let Some(x) = xor {
+                for (b, k) in octets.iter_mut().zip(x) {
+                    *b ^= k;
+                }
+            }
+            IpAddr::V6(Ipv6Addr::from(octets))
+        }
         _ => return None,
     };
     Some(SocketAddr::new(ip, port))
@@ -123,7 +144,7 @@ impl Nat {
         let Some(first) = mapped.first() else {
             return Nat::Unknown;
         };
-        if local.is_some_and(|l| l == *first) {
+        if local.is_some_and(|l| mapped.iter().all(|m| *m == l)) {
             return Nat::Open;
         }
         if mapped.len() < 2 {
@@ -223,6 +244,13 @@ mod tests {
         assert_eq!(parse_response(&req), None, "a request isn't a response");
         let r = response(&txid, addr);
         assert_eq!(parse_response(&r[..r.len() - 2]), None, "truncated");
+        let mut with_trailing = r.clone();
+        with_trailing.push(0);
+        assert_eq!(parse_response(&with_trailing), None, "trailing bytes");
+        let mut bad_align = r;
+        bad_align[2..4].copy_from_slice(&13u16.to_be_bytes());
+        bad_align.push(0);
+        assert_eq!(parse_response(&bad_align), None, "len not multiple of 4");
         assert!(!is_stun(b"d1:rd2:id20:aaaaaaaaaaaaaaaaaaaaee"));
     }
 
@@ -234,6 +262,8 @@ mod tests {
         assert_eq!(Nat::classify(None, &[a, a]), Nat::Friendly);
         assert_eq!(Nat::classify(None, &[a, b]), Nat::Symmetric);
         assert_eq!(Nat::classify(Some(a), &[a]), Nat::Open);
+        assert_eq!(Nat::classify(Some(a), &[a, a]), Nat::Open);
+        assert_eq!(Nat::classify(Some(a), &[a, b]), Nat::Symmetric);
         assert_eq!(Nat::classify(None, &[a]), Nat::Unknown);
         assert_eq!(Nat::classify(None, &[]), Nat::Unknown);
         assert_eq!(Nat::stride(&[a, b]), Some(1));
@@ -274,5 +304,36 @@ mod tests {
         pkt[2..4].copy_from_slice(&body_len.to_be_bytes());
 
         assert_eq!(parse_response(&pkt), Some((txid, valid)));
+    }
+
+    #[test]
+    fn address_rejects_trailing_bytes_and_parses_ipv6() {
+        let mut xor_key = [0u8; 16];
+        xor_key[..4].copy_from_slice(&COOKIE);
+        xor_key[4..].copy_from_slice(&[3u8; 12]);
+
+        let v4_ok = [0, 1, 0x00, 0x50, 203, 0, 113, 9];
+        assert_eq!(
+            address(&v4_ok, None),
+            Some("203.0.113.9:80".parse().unwrap())
+        );
+        let v4_trailing = [0, 1, 0x00, 0x50, 203, 0, 113, 9, 0xFF];
+        assert_eq!(address(&v4_trailing, None), None);
+
+        let ip6: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let port: u16 = 45678;
+        let mut v6_xored = [0u8; 20];
+        v6_xored[1] = 2;
+        v6_xored[2..4].copy_from_slice(&(port ^ 0x2112).to_be_bytes());
+        for (i, b) in ip6.octets().iter().enumerate() {
+            v6_xored[4 + i] = b ^ xor_key[i];
+        }
+        assert_eq!(
+            address(&v6_xored, Some(&xor_key)),
+            Some(SocketAddr::new(IpAddr::V6(ip6), port))
+        );
+        let mut v6_trailing = [0u8; 21];
+        v6_trailing[..20].copy_from_slice(&v6_xored);
+        assert_eq!(address(&v6_trailing, Some(&xor_key)), None);
     }
 }

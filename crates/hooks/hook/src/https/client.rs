@@ -111,6 +111,7 @@ impl TlsStream {
                 needs_more_input: false,
                 nonblocking: false,
                 eof: false,
+                server_cert: None,
                 client: Some((creds, target)),
             }),
             Err(e) => {
@@ -224,7 +225,18 @@ fn check_server(ctx: &SecHandle, host: &str) -> io::Result<()> {
     if rc != SEC_E_OK || cert.is_null() {
         return Err(io::Error::other(format!("no server certificate ({rc:#x})")));
     }
-    let verdict = if is_peerparty(cert) {
+    // SAFETY: `cert` was checked non-null above and is freed after `verdict` is computed;
+    // `pbCertEncoded` and `cbCertEncoded` are checked before forming the slice.
+    let ours = unsafe {
+        let c = &*cert;
+        if c.pbCertEncoded.is_null() || c.cbCertEncoded == 0 {
+            false
+        } else {
+            let der = std::slice::from_raw_parts(c.pbCertEncoded, c.cbCertEncoded as usize);
+            is_peerparty(der)
+        }
+    };
+    let verdict = if ours {
         Err(io::Error::other("the server is PeerParty's own"))
     } else {
         ssl_policy(cert, host)
@@ -356,6 +368,15 @@ pub enum HttpClientError {
 /// cannot exhaust OS thread limits.
 const MAX_PASS_ON_THREADS: usize = 32;
 static ACTIVE_PASS_ON: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static DNS_BYPASS: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+pub(crate) fn register_dns_bypass(f: fn()) {
+    if DNS_BYPASS.set(f).is_err() {
+        crate::log!(
+            "warning: https::client::register_dns_bypass called more than once; ignoring duplicate"
+        );
+    }
+}
 
 struct PassOnGuard;
 
@@ -392,7 +413,9 @@ pub fn pass_on(
         .name("peerparty-https-pass-on".into())
         .spawn(move || {
             let _guard = guard;
-            crate::net::dns::bypass_this_thread();
+            if let Some(bypass) = DNS_BYPASS.get() {
+                bypass();
+            }
             let _ = tx.send(exchange(host, &raw, waits));
         })
         .map_err(HttpClientError::Spawn)?;
@@ -485,7 +508,7 @@ pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), H
         let _ = tls.set_read_timeout(Some(rem));
         match tls.read(&mut chunk) {
             Ok(0) => break,
-            Ok(n) => got.extend_from_slice(&chunk[..n]),
+            Ok(n) => got.extend_from_slice(chunk.get(..n).unwrap_or(&chunk)),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e)
                 if !got.is_empty()
@@ -584,8 +607,10 @@ fn parse_response_framed_at(
     decode_body: bool,
 ) -> Option<(u16, String, bool, bool)> {
     if let Some(st) = chunked_state.as_mut() {
-        if st.fed_until < got.len() {
-            st.pending.extend_from_slice(&got[st.fed_until..]);
+        if let Some(tail) = got.get(st.fed_until..)
+            && !tail.is_empty()
+        {
+            st.pending.extend_from_slice(tail);
             st.fed_until = got.len();
             st.complete = st.dechunk.feed(&mut st.pending).ok()?;
         }
@@ -630,7 +655,7 @@ fn parse_response_framed_at(
         .filter(|t| !t.is_empty())
         .last()
         .is_some_and(|t| t.eq_ignore_ascii_case("chunked"));
-    let rest = &got[end + 4..];
+    let rest = got.get(end + 4..)?;
     if is_chunked {
         // The sizes are the server's: one past anything read so far is "not yet" (the
         // read stops at MAX_ANSWER), never a sum that wraps.
@@ -660,7 +685,7 @@ fn parse_response_framed_at(
     match content_length {
         Some(n) => {
             let body = if decode_body {
-                String::from_utf8_lossy(&rest[..rest.len().min(n)]).into()
+                String::from_utf8_lossy(rest.get(..rest.len().min(n)).unwrap_or(rest)).into()
             } else {
                 String::new()
             };

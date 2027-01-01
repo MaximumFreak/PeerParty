@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use super::BTN_SOUTH;
 use crate::input_hub::{KbmDeviceInfo, KbmKind};
-use crate::pad::{DeviceKind, Hid, Threads};
+use crate::pad_common::{DeviceKind, Hid, Threads};
 
 #[path = "linux_pads_open.rs"]
 mod open_impl;
@@ -31,19 +31,19 @@ const fn ior(nr: u32, size: u32) -> libc::c_ulong {
 }
 
 /// `EVIOCGID`: bus, vendor, product, version.
-pub(super) const EVIOCGID: libc::c_ulong = ior(0x02, 8);
+pub(crate) const EVIOCGID: libc::c_ulong = ior(0x02, 8);
 /// `EVIOCGNAME(128)`: the device's name.
-pub(super) const EVIOCGNAME: libc::c_ulong = ior(0x06, 128);
+pub(crate) const EVIOCGNAME: libc::c_ulong = ior(0x06, 128);
 /// `EVIOCGPHYS(128)`: physical USB/Bluetooth topology path (for `inst_key`).
-pub(super) const EVIOCGPHYS: libc::c_ulong = ior(0x07, 128);
+pub(crate) const EVIOCGPHYS: libc::c_ulong = ior(0x07, 128);
 /// `EVIOCGUNIQ(128)`: unique hardware serial / MAC address (for `serial_key`).
-pub(super) const EVIOCGUNIQ: libc::c_ulong = ior(0x08, 128);
+pub(crate) const EVIOCGUNIQ: libc::c_ulong = ior(0x08, 128);
 /// `EVIOCGKEY(96)`: current live key/button state bitmap on open.
 pub(super) const EVIOCGKEY: libc::c_ulong = ior(0x18, 96);
 /// `EVIOCGBIT(0, 4)`: supported event types (`EV_KEY`, `EV_REL`, `EV_ABS`).
-pub(super) const EVIOCGBIT_EV: libc::c_ulong = ior(0x20, 4);
+pub(crate) const EVIOCGBIT_EV: libc::c_ulong = ior(0x20, 4);
 /// `EVIOCGBIT(EV_KEY, 96)`: which keys and buttons it has (KEY_MAX is 0x2ff).
-pub(super) const EVIOCGBIT_KEY: libc::c_ulong = ior(0x21, 96);
+pub(crate) const EVIOCGBIT_KEY: libc::c_ulong = ior(0x21, 96);
 /// `EVIOCGBIT(EV_FF, 16)`: supported force-feedback effects (`FF_RUMBLE` = 0x50).
 #[cfg(target_os = "linux")]
 pub(super) const EVIOCGBIT_FF: libc::c_ulong = ior(0x35, 16);
@@ -83,14 +83,21 @@ pub struct FfHandle {
 }
 
 #[cfg(target_os = "linux")]
+impl crate::pad_common::RumbleSink for FfHandle {
+    fn pulse(&mut self, haptic: crate::pad_common::Haptic) {
+        self.pulse(haptic);
+    }
+}
+
+#[cfg(target_os = "linux")]
 impl FfHandle {
-    pub(crate) fn pulse(&mut self, haptic: crate::pad::Haptic) {
+    pub(crate) fn pulse(&mut self, haptic: crate::pad_common::Haptic) {
         use std::io::Write;
         if self.disabled {
             return;
         }
         let now = std::time::Instant::now();
-        if haptic == crate::pad::Haptic::Tick
+        if haptic == crate::pad_common::Haptic::Tick
             && self.last_at.is_some_and(|t| {
                 now.saturating_duration_since(t) < std::time::Duration::from_millis(40)
             })
@@ -151,7 +158,7 @@ impl FfHandle {
     }
 }
 
-pub(super) fn read_ioctl_str(fd: libc::c_int, req: libc::c_ulong) -> String {
+pub(crate) fn read_ioctl_str(fd: libc::c_int, req: libc::c_ulong) -> String {
     let mut buf = [0u8; 128];
     // SAFETY: `fd` is an open evdev descriptor and `req` writes at most 128 bytes into `buf`.
     let n = unsafe { libc::ioctl(fd, req, buf.as_mut_ptr()) };
@@ -193,8 +200,8 @@ pub(super) fn classify_kind(product: &str, keys: &[u8; 96]) -> DeviceKind {
     DeviceKind::Gamepad
 }
 
-/// Enumerates physical keyboards and mice visible in `/dev/input/event*` (static descriptors only).
-fn enumerate_kbm_devices() -> Vec<KbmDeviceInfo> {
+/// Returns sorted `/dev/input/event*` paths ordered by numeric event index.
+pub(crate) fn list_event_paths() -> Vec<String> {
     let Ok(dir) = std::fs::read_dir("/dev/input") else {
         return Vec::new();
     };
@@ -208,73 +215,115 @@ fn enumerate_kbm_devices() -> Vec<KbmDeviceInfo> {
             .cmp(&super::event_node_num(b))
             .then_with(|| a.cmp(b))
     });
+    paths
+}
+
+/// Metadata probed from a non-gamepad evdev keyboard/mouse file descriptor.
+pub(crate) struct KbmProbe {
+    pub(crate) is_kb: bool,
+    pub(crate) is_mouse: bool,
+    pub(crate) bustype: u16,
+    pub(crate) vendor: u16,
+    pub(crate) product: u16,
+    pub(crate) label: String,
+    pub(crate) phys: String,
+    pub(crate) key_seed: String,
+}
+
+/// Queries evdev capability/identity ioctls for `fd` and returns `Some` for keyboards/mice
+/// (skipping gamepads advertising `BTN_SOUTH`).
+pub(crate) fn probe_kbm_fd(fd: libc::c_int, path: &str) -> Option<KbmProbe> {
+    let mut ev_bits = [0u8; 4];
+    let mut keys = [0u8; 96];
+    // SAFETY: `fd` is an open evdev descriptor and `ev_bits` matches `EVIOCGBIT_EV` (4 bytes).
+    let ev_rc = unsafe { libc::ioctl(fd, EVIOCGBIT_EV, ev_bits.as_mut_ptr()) };
+    // SAFETY: `fd` is an open evdev descriptor and `keys` matches `EVIOCGBIT_KEY` (96 bytes).
+    let key_rc = unsafe { libc::ioctl(fd, EVIOCGBIT_KEY, keys.as_mut_ptr()) };
+    if ev_rc < 0 || key_rc < 0 {
+        return None;
+    }
+    let has_ev = |ev: u8| {
+        ev_bits
+            .get(usize::from(ev / 8))
+            .is_some_and(|b| b & (1 << (ev % 8)) != 0)
+    };
+    let has_key = |code: u16| {
+        keys.get(usize::from(code / 8))
+            .is_some_and(|b| b & (1 << (code % 8)) != 0)
+    };
+    // Skip gamepads (BTN_SOUTH).
+    if has_key(BTN_SOUTH) {
+        return None;
+    }
+    let is_kb = has_ev(1) && has_key(30) && has_key(28); // KEY_A (30) + KEY_ENTER (28)
+    let is_mouse = has_ev(2) && has_key(0x110); // EV_REL (2) + BTN_LEFT (0x110)
+    if !is_kb && !is_mouse {
+        return None;
+    }
+    let mut id = [0u16; 4];
+    // SAFETY: `fd` is an open evdev descriptor and `id` matches `EVIOCGID` (8 bytes).
+    let id_rc = unsafe { libc::ioctl(fd, EVIOCGID, id.as_mut_ptr()) };
+    let (bustype, vendor, product) = if id_rc >= 0 {
+        (id[0], id[1], id[2])
+    } else {
+        (0, 0, 0)
+    };
+    let label = read_ioctl_str(fd, EVIOCGNAME);
+    let phys = read_ioctl_str(fd, EVIOCGPHYS);
+    let uniq = read_ioctl_str(fd, EVIOCGUNIQ);
+    let key_seed = if !uniq.is_empty() {
+        uniq
+    } else if !phys.is_empty() {
+        phys.clone()
+    } else {
+        path.to_string()
+    };
+    Some(KbmProbe {
+        is_kb,
+        is_mouse,
+        bustype,
+        vendor,
+        product,
+        label,
+        phys,
+        key_seed,
+    })
+}
+
+/// Enumerates physical keyboards and mice visible in `/dev/input/event*` (static descriptors only).
+fn enumerate_kbm_devices() -> Vec<KbmDeviceInfo> {
     let mut out = Vec::new();
-    for path in paths {
+    for path in list_event_paths() {
         let Ok(file) = std::fs::File::open(&path) else {
             continue;
         };
-        let fd = file.as_raw_fd();
-        let mut ev_bits = [0u8; 4];
-        let mut keys = [0u8; 96];
-        // SAFETY: `fd` is an open evdev descriptor and `ev_bits` matches `EVIOCGBIT_EV` (4 bytes).
-        let ev_rc = unsafe { libc::ioctl(fd, EVIOCGBIT_EV, ev_bits.as_mut_ptr()) };
-        // SAFETY: `fd` is an open evdev descriptor and `keys` matches `EVIOCGBIT_KEY` (96 bytes).
-        let key_rc = unsafe { libc::ioctl(fd, EVIOCGBIT_KEY, keys.as_mut_ptr()) };
-        if ev_rc < 0 || key_rc < 0 {
+        let Some(probe) = probe_kbm_fd(file.as_raw_fd(), &path) else {
+            continue;
+        };
+        if crate::input_hub::linux_raw::is_steam_virtual_kbm(
+            probe.bustype,
+            probe.vendor,
+            probe.product,
+            &probe.label,
+        ) {
             continue;
         }
-        let has_ev = |ev: u8| {
-            ev_bits
-                .get(usize::from(ev / 8))
-                .is_some_and(|b| b & (1 << (ev % 8)) != 0)
-        };
-        let has_key = |code: u16| {
-            keys.get(usize::from(code / 8))
-                .is_some_and(|b| b & (1 << (code % 8)) != 0)
-        };
-        // Skip gamepads (BTN_SOUTH).
-        if has_key(BTN_SOUTH) {
-            continue;
-        }
-        let is_kb = has_ev(1) && has_key(30) && has_key(28); // KEY_A (30) + KEY_ENTER (28)
-        let is_mouse = has_ev(2) && has_key(0x110); // EV_REL (2) + BTN_LEFT (0x110)
-        if !is_kb && !is_mouse {
-            continue;
-        }
-        let mut id = [0u16; 4];
-        // SAFETY: `fd` is an open evdev descriptor and `id` matches `EVIOCGID` (8 bytes).
-        let id_rc = unsafe { libc::ioctl(fd, EVIOCGID, id.as_mut_ptr()) };
-        let (bustype, vendor, product) = if id_rc >= 0 {
-            (id[0], id[1], id[2])
-        } else {
-            (0, 0, 0)
-        };
-        let label = read_ioctl_str(fd, EVIOCGNAME);
-        if crate::input_hub::linux_raw::is_steam_virtual_kbm(bustype, vendor, product, &label) {
-            continue;
-        }
-        let phys = read_ioctl_str(fd, EVIOCGPHYS);
-        let uniq = read_ioctl_str(fd, EVIOCGUNIQ);
-        let key_seed = if !uniq.is_empty() {
-            uniq.as_str()
-        } else if !phys.is_empty() {
-            phys.as_str()
-        } else {
-            path.as_str()
-        };
-        let (kb_key, ms_key) =
-            crate::input_hub::linux_raw::kbm_device_keys(key_seed, is_kb, is_mouse);
+        let (kb_key, ms_key) = crate::input_hub::linux_raw::kbm_device_keys(
+            &probe.key_seed,
+            probe.is_kb,
+            probe.is_mouse,
+        );
         if let Some(key) = kb_key {
             out.push(KbmDeviceInfo {
                 key,
                 token: format!("kb:{key:016x}"),
                 kind: KbmKind::Keyboard,
-                label: if label.is_empty() {
+                label: if probe.label.is_empty() {
                     format!("Keyboard ({path})")
                 } else {
-                    label.clone()
+                    probe.label.clone()
                 },
-                badge: if phys.contains("usb") {
+                badge: if probe.phys.contains("usb") {
                     "USB".into()
                 } else {
                     "evdev".into()
@@ -288,12 +337,12 @@ fn enumerate_kbm_devices() -> Vec<KbmDeviceInfo> {
                 key: mkey,
                 token: format!("mouse:{mkey:016x}"),
                 kind: KbmKind::Mouse,
-                label: if label.is_empty() {
+                label: if probe.label.is_empty() {
                     format!("Mouse ({path})")
                 } else {
-                    label
+                    probe.label
                 },
-                badge: if phys.contains("usb") {
+                badge: if probe.phys.contains("usb") {
                     "USB".into()
                 } else {
                     "evdev".into()
@@ -306,19 +355,11 @@ fn enumerate_kbm_devices() -> Vec<KbmDeviceInfo> {
     out
 }
 
-#[derive(Default)]
-struct KbmListCache {
-    entries: Vec<KbmDeviceInfo>,
-    cached_gen: u64,
-    updated_at: Option<std::time::Instant>,
-    in_flight: bool,
-    wake: Option<Box<dyn FnOnce() + Send>>,
-}
-
 /// Enumerates physical keyboards and mice visible in `/dev/input/event*` for Input Stage
 /// without blocking the caller: returns the cached snapshot immediately and refreshes on
 /// a background thread when uninitialized, stale, or after an evdev hotplug event.
 pub fn list_kbm_devices_with_wake(wake: Option<Box<dyn FnOnce() + Send>>) -> Vec<KbmDeviceInfo> {
+    use crate::input_hub::routing::{KbmListCache, refresh_kbm_list_cache};
     static CACHE: std::sync::OnceLock<Mutex<KbmListCache>> = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(KbmListCache::default()));
     let cur_gen = crate::input_hub::linux_raw::hotplug_gen();
@@ -327,67 +368,14 @@ pub fn list_kbm_devices_with_wake(wake: Option<Box<dyn FnOnce() + Send>>) -> Vec
     } else {
         std::time::Duration::from_secs(4)
     };
-    let (mut out, spawn) = {
-        let mut guard = cache.lock();
-        let stale = guard
-            .updated_at
-            .is_none_or(|at| guard.cached_gen != cur_gen || at.elapsed() >= ttl);
-        let mut should_spawn = false;
-        if stale {
-            if wake.is_some() && guard.wake.is_none() {
-                guard.wake = wake;
-            }
-            if !guard.in_flight {
-                guard.in_flight = true;
-                should_spawn = true;
-            }
-        }
-        (guard.entries.clone(), should_spawn)
-    };
-    if spawn
-        && std::thread::Builder::new()
-            .name("peerparty-kbm-enum".into())
-            .spawn(move || {
-                let mut any_changed = false;
-                for attempt in 0..4 {
-                    let gen_before = crate::input_hub::linux_raw::hotplug_gen();
-                    let fresh = enumerate_kbm_devices();
-                    let gen_after = crate::input_hub::linux_raw::hotplug_gen();
-                    let (done, wake_cb) = {
-                        let mut guard = cache.lock();
-                        let changed = guard.entries != fresh || guard.updated_at.is_none();
-                        any_changed |= changed;
-                        guard.entries = fresh;
-                        guard.cached_gen = gen_before;
-                        guard.updated_at = Some(std::time::Instant::now());
-                        if gen_after != gen_before && attempt < 3 {
-                            (false, None)
-                        } else {
-                            guard.in_flight = false;
-                            let cb = if any_changed || gen_after != gen_before {
-                                guard.wake.take()
-                            } else {
-                                None
-                            };
-                            guard.wake = None;
-                            (true, cb)
-                        }
-                    };
-                    if done {
-                        if let Some(w) = wake_cb {
-                            w();
-                        }
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-            })
-            .is_err()
-    {
-        let mut guard = cache.lock();
-        guard.in_flight = false;
-        guard.wake = None;
-    }
+    let mut out = refresh_kbm_list_cache(
+        cache,
+        cur_gen,
+        ttl,
+        wake,
+        crate::input_hub::linux_raw::hotplug_gen,
+        enumerate_kbm_devices,
+    );
     for d in &mut out {
         let (active, last_activity) = crate::input_hub::linux_raw::activity_for(d.key);
         d.active = active;
@@ -403,23 +391,9 @@ pub fn list_kbm_devices() -> Vec<KbmDeviceInfo> {
 
 /// Opens every gamepad in `/dev/input` not read yet, each read on one of `threads`.
 pub(crate) fn scan(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>) {
-    let Ok(dir) = std::fs::read_dir("/dev/input") else {
-        return;
-    };
-    let mut paths: Vec<String> = dir
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with("event"))
-        .map(|e| e.path().to_string_lossy().into_owned())
-        .collect();
-    paths.sort_by(|a, b| {
-        super::event_node_num(a)
-            .cmp(&super::event_node_num(b))
-            .then_with(|| a.cmp(b))
-    });
-
     let mut physical = Vec::new();
     let mut virtual_xbox = Vec::new();
-    for path in paths {
+    for path in list_event_paths() {
         if threads.stopping() {
             return;
         }

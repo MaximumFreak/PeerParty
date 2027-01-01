@@ -2,7 +2,10 @@
 //! each one's multiplayer calls PeerParty's backend (watch/mod.rs). A loaded EasyAntiCheat or
 //! BattlEye module stops the process, as does an EOS Anti-Cheat session (eos.rs).
 
-#![deny(clippy::undocumented_unsafe_blocks)]
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
+)]
 
 // Shared infrastructure (re-exported from `peerparty_hook_rt` where extracted).
 pub(crate) use peerparty_hook_rt::{log, log_throttled, util};
@@ -12,6 +15,7 @@ mod host;
 mod https;
 mod hub;
 mod sdk_shim;
+mod service_types;
 mod sys;
 
 // The process: module watching, the host's pipe, the overlay, the LAN engine.
@@ -62,6 +66,7 @@ mod steam;
 mod ubisoft;
 mod ugs;
 mod xboxlive;
+// new_sdk:hook-mod-end
 
 #[cfg(test)]
 mod untrusted_tests;
@@ -77,27 +82,31 @@ use std::panic::AssertUnwindSafe;
 
 use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 
-/// Registers the unified host capability adapter into `peerparty_hook_rt` (idempotent).
+/// Registers the unified host capability adapter and static hub tables (idempotent).
 pub(crate) fn register_host_services() {
     peerparty_hook_rt::host::set_host(&host::HookHost);
+    hub::init_tables();
 }
 
 /// Pins the hook DLL in process memory so an unexpected `FreeLibrary` can never unmap
 /// active detours while game threads are executing through them.
-fn pin_self() {
+///
+/// Returns `true` when `GetModuleHandleExW` succeeded.
+fn pin_self() -> bool {
     use windows_sys::Win32::Foundation::HMODULE;
     use windows_sys::Win32::System::LibraryLoader::{
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW,
     };
     let mut pinned: HMODULE = std::ptr::null_mut();
     // SAFETY: `DllMain` is a valid code address inside this module and `pinned` is a valid local out-pointer.
-    unsafe {
+    let ok = unsafe {
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
             DllMain as *const () as *const u16,
             &mut pinned,
-        );
-    }
+        )
+    };
+    ok != 0
 }
 
 /// DLL entry point invoked by the Windows loader on process attach.
@@ -111,12 +120,17 @@ pub extern "system" fn DllMain(
         // LoadLibrary of the hook runs on the game's main thread, under the
         // loader lock, before the entry point. Keep going even if init panics
         // so a bug here doesn't fail the load with an empty error.
-        pin_self();
-        // Before any lock of core's traced mutexes is taken: what a wait on one finds goes to the log
-        // (`deadlock: ...` for a cycle or a lock held twice, `lock: ...` for a gone holder or a long wait).
-        peerparty_core::sync::set_reporter(|text| log!("{text}"));
-        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| watch::init(module)));
-        loaded();
+        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let pinned_ok = pin_self();
+            // Before any lock of core's traced mutexes is taken: what a wait on one finds goes to the log
+            // (`deadlock: ...` for a cycle or a lock held twice, `lock: ...` for a gone holder or a long wait).
+            peerparty_core::sync::set_reporter(|text| log!("{text}"));
+            watch::init(module);
+            if !pinned_ok {
+                log!("hook: GetModuleHandleExW failed to pin hook DLL in process memory");
+            }
+            loaded();
+        }));
     }
     1
 }
@@ -130,7 +144,35 @@ fn loaded() {
     };
     // SAFETY: `GetCurrentProcessId` has no preconditions and always succeeds.
     let pid = unsafe { GetCurrentProcessId() };
-    let name = crate::sys::win::wide(&format!("Local\\peerparty-loaded-{pid}"));
+    // Format `Local\peerparty-loaded-{pid}\0` into a stack buffer to avoid heap allocation
+    // while running under the Windows loader lock.
+    let mut name = [0u16; 64];
+    let mut pos = 0usize;
+    for &b in b"Local\\peerparty-loaded-" {
+        if let Some(slot) = name.get_mut(pos) {
+            *slot = u16::from(b);
+            pos += 1;
+        }
+    }
+    let mut digits = [0u8; 10];
+    let mut d = digits.len();
+    let mut n = pid;
+    loop {
+        d -= 1;
+        if let Some(slot) = digits.get_mut(d) {
+            *slot = b'0' + (n % 10) as u8;
+        }
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    for &b in digits.get(d..).unwrap_or(&[]) {
+        if let Some(slot) = name.get_mut(pos) {
+            *slot = u16::from(b);
+            pos += 1;
+        }
+    }
     // SAFETY: `name` is NUL-terminated UTF-16 and lives for the duration of the call.
     let e = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
     if !e.is_null() {

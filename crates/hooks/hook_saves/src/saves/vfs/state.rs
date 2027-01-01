@@ -85,6 +85,10 @@ fn init_noted_registry() -> traced::Mutex<HashSet<String>> {
     traced::Mutex::new("saves.vfs.noted_registry", HashSet::new())
 }
 
+fn init_whiteouts_io() -> traced::Mutex<()> {
+    traced::Mutex::new("saves.vfs.whiteouts_io", ())
+}
+
 /// Process-global save VFS routing, copy-up, whiteout, and discovery state.
 ///
 /// # Lock ordering
@@ -93,12 +97,15 @@ fn init_noted_registry() -> traced::Mutex<HashSet<String>> {
 /// sets never contend on a lock or risk loader-lock recursion:
 /// 1. `crate::saves::state::STATE.copying` -> `seeded` / `own` / `whiteouts` (in `first_use`
 ///    and `game_dir_route`, serializing initial seeding and copy-up).
-/// 2. `noted_game_dir` (write) -> `noted_registry` (only in `load_noted`).
-/// 3. `state`, `own`, `whiteouts`, `noted` — independent locks, never nested with each
+/// 2. `whiteouts_io` -> `whiteouts` (read-only snapshot in `save_whiteouts`, dropped before
+///    `write_whole` runs under `whiteouts_io` and `Busy`).
+/// 3. `noted_game_dir` (write) -> `noted_registry` (only in `load_noted`).
+/// 4. `state`, `own`, `whiteouts`, `noted` — independent locks, never nested with each
 ///    other. Write guards update their paired `*_any` / `vfs_active` atomic with `Release`
 ///    before releasing the write lock.
 ///
-/// Never hold any VFS lock across Win32 file/registry I/O that could re-enter hooks.
+/// Never hold any VFS lock (other than `whiteouts_io` in `save_whiteouts`, which runs under
+/// `Busy`) across Win32 file/registry I/O that could re-enter hooks.
 pub(super) struct VfsState {
     pub(super) state: RwLock<Option<Arc<State>>>,
     pub(super) vfs_active: AtomicBool,
@@ -110,6 +117,9 @@ pub(super) struct VfsState {
     pub(super) own_any: AtomicBool,
     pub(super) whiteouts: LazyLock<RwLock<HashSet<String>>>,
     pub(super) whiteouts_any: AtomicBool,
+    /// Serializes `save_whiteouts` snapshot + `write_whole` so an older snapshot cannot
+    /// overwrite a newer one.
+    pub(super) whiteouts_io: LazyLock<traced::Mutex<()>>,
     /// Player 1's lines noted this run (`discovered.txt` holds them all).
     pub(super) noted: LazyLock<traced::Mutex<HashSet<Discovered>>>,
     pub(super) listing_gap: AtomicBool,
@@ -132,6 +142,7 @@ impl VfsState {
             own_any: AtomicBool::new(false),
             whiteouts: LazyLock::new(RwLock::default),
             whiteouts_any: AtomicBool::new(false),
+            whiteouts_io: LazyLock::new(init_whiteouts_io),
             noted: LazyLock::new(init_noted),
             listing_gap: AtomicBool::new(false),
             noted_game_dir: LazyLock::new(RwLock::default),
@@ -170,14 +181,13 @@ pub(super) unsafe fn with_full_path_raw<R>(w: *const u16, f: impl FnOnce(&str) -
     if n == 0 {
         return None;
     }
-    if n < stack.len() {
-        let slice = &stack[..n];
+    if let Some(slice) = stack.get(..n) {
         if slice.iter().all(|c| *c <= 0x7f) {
             let mut ascii = [0u8; 1024];
             for (dst, src) in ascii.iter_mut().zip(slice) {
                 *dst = *src as u8;
             }
-            if let Ok(s) = std::str::from_utf8(&ascii[..n]) {
+            if let Some(s) = ascii.get(..n).and_then(|b| std::str::from_utf8(b).ok()) {
                 return Some(f(s));
             }
         }
@@ -196,8 +206,10 @@ pub(super) unsafe fn with_full_path_raw<R>(w: *const u16, f: impl FnOnce(&str) -
         if m == 0 || m > 1 << 16 {
             return None;
         }
-        if m < buf.len() {
-            let s = String::from_utf16_lossy(&buf[..m]);
+        if let Some(slice) = buf.get(..m)
+            && m < buf.len()
+        {
+            let s = String::from_utf16_lossy(slice);
             return Some(f(&s));
         }
         buf.resize(m + 1, 0);

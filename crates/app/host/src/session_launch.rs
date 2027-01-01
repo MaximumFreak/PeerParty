@@ -23,12 +23,6 @@ pub type PendingSpawner = Box<
     ) -> Result<SessionLaunch, SessionSpawnError>,
 >;
 
-/// Whether controller seats are opened ahead of a first press: always with several
-/// players, and for one alone only when it has several ports to seat them in.
-pub(super) fn seats_held_open(players: usize, profiles: &[InstanceInputs]) -> bool {
-    players > 1 || profiles.iter().any(|p| p.pads.len() > 1)
-}
-
 /// Pre-launch scanned controller hub and seat layout built before starting copy 0,
 /// so every pre-created `InputBlock` carries its real pre-seated pad (including its
 /// correlated `&IG_` `hid_key`) or cloaked standby anchor before instruction 0.
@@ -53,7 +47,7 @@ impl PrewarmedInput {
             let pads = input.pads();
             pads.set_pins(pins);
             pads.set_explicit_pads(explicit);
-            if seats_held_open(profiles.len(), &profiles) {
+            if crate::session_input::seats_held_open(profiles.len(), &profiles) {
                 pads.set_open(open);
             }
             pads.scan_initial(Duration::from_millis(300));

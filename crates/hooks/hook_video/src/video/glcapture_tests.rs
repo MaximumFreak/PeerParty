@@ -19,104 +19,58 @@ struct Pfd {
     masks: [u32; 3],
 }
 
+fn assert_shared_frame_blue_top_magenta_mid(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    w: u32,
+    h: u32,
+    top_msg: &str,
+    mid_msg: &str,
+) {
+    let (other_raw, octx_raw) = capture::private_device(None).unwrap();
+    // SAFETY: `private_device` returns owned `ID3D11Device` and `ID3D11DeviceContext` pointers.
+    let other = unsafe { ComPtr::<ID3D11Device>::from_raw(other_raw) }.unwrap();
+    // SAFETY: `octx_raw` is an owned `ID3D11DeviceContext` pointer from `private_device`.
+    let octx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(octx_raw) }.unwrap();
+    let dev1 = other.query::<com::ID3D11Device1>().unwrap();
+    let tex =
+        com::D3d11Device1Ext::open_shared_texture_2d(&dev1, handle).expect("OpenSharedResource1");
+    let px =
+        super::super::super::d3d11::read_pixels(other.as_raw(), octx.as_raw(), tex.as_raw(), w, h);
+    assert_eq!(px[(w / 2) as usize] & 0x00ff_ffff, 0x0000ff, "{top_msg}");
+    assert_eq!(
+        px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff,
+        0xff00ff,
+        "{mid_msg}"
+    );
+}
+
 /// A hidden window's OpenGL back buffer cleared magenta, copied as a `SwapBuffers`
 /// copies it (skipped where the driver can't share textures with Direct3D): it arrives
 /// in the published slot's Direct3D 11 texture, top row first.
 #[test]
 fn opengl_frames_reach_a_d3d11_device() {
     let _turn = capture::tests::scoped_capture_test();
-    let win = com::HiddenWindow::new().unwrap();
-    // SAFETY: `win.0` is a valid hidden window handle owned for the duration of the test.
-    let dc = unsafe { windows_sys::Win32::Graphics::Gdi::GetDC(win.0) } as usize;
-    let gdi = com::load("gdi32.dll");
-    type Choose = unsafe extern "system" fn(usize, *const Pfd) -> i32;
-    type SetFormat = unsafe extern "system" fn(usize, i32, *const Pfd) -> i32;
-    // SAFETY: `ChoosePixelFormat` matches `Choose`.
-    let choose: Choose =
-        unsafe { std::mem::transmute(com::proc(gdi, c"ChoosePixelFormat").unwrap()) };
-    // SAFETY: `SetPixelFormat` matches `SetFormat`.
-    let set: SetFormat = unsafe { std::mem::transmute(com::proc(gdi, c"SetPixelFormat").unwrap()) };
-    let mut pfd = Pfd {
-        size: std::mem::size_of::<Pfd>() as u16,
-        version: 1,
-        flags: 0x4 | 0x20 | 0x1,
-        pixel_type: 0,
-        color_bits: 32,
-        ..Default::default()
-    };
-    pfd.rest[14] = 24; // depth bits
-    // SAFETY: `dc` is a live window DC and `pfd` is initialized.
-    let format = unsafe { choose(dc, &pfd) };
-    // SAFETY: `format` is checked positive and `pfd` is initialized.
-    assert!(format > 0 && unsafe { set(dc, format, &pfd) } != 0);
-    let gl = com::load("opengl32.dll");
-    type Create = unsafe extern "system" fn(usize) -> usize;
-    type MakeCurrent = unsafe extern "system" fn(usize, usize) -> i32;
-    type Delete = unsafe extern "system" fn(usize) -> i32;
-    // SAFETY: `wglCreateContext`, `wglMakeCurrent`, and `wglDeleteContext` match their typedefs.
-    let create: Create =
-        unsafe { std::mem::transmute(com::proc(gl, c"wglCreateContext").unwrap()) };
-    // SAFETY: `wglMakeCurrent` matches `MakeCurrent`.
-    let make_current: MakeCurrent =
-        unsafe { std::mem::transmute(com::proc(gl, c"wglMakeCurrent").unwrap()) };
-    // SAFETY: `wglDeleteContext` matches `Delete`.
-    let delete_ctx: Delete =
-        unsafe { std::mem::transmute(com::proc(gl, c"wglDeleteContext").unwrap()) };
-    // SAFETY: `dc` has a valid pixel format set above.
-    let game = unsafe { create(dc) };
-    // SAFETY: `game` is checked non-zero before calling `wglMakeCurrent`.
-    let made_current = game != 0 && unsafe { make_current(dc, game) } != 0;
-    if !made_current {
+    let Some((win, dc, game)) = gl_window(0) else {
         eprintln!("no usable WGL context: skipped");
-        if game != 0 {
-            // SAFETY: `game` is non-zero and not current on any thread.
-            unsafe { delete_ctx(game) };
-        }
-        // SAFETY: `dc` was obtained from `GetDC(win.0)`.
-        unsafe { windows_sys::Win32::Graphics::Gdi::ReleaseDC(win.0, dc as _) };
         return;
-    }
+    };
+    type Delete = unsafe extern "system" fn(usize) -> i32;
+    // SAFETY: `wglDeleteContext` matches `Delete`.
+    let delete_ctx: Delete = unsafe {
+        std::mem::transmute(com::proc(com::load("opengl32.dll"), c"wglDeleteContext").unwrap())
+    };
     if super::fns().is_none() {
         eprintln!("no WGL_NV_DX_interop2: skipped");
         // SAFETY: Releases the test WGL context and DC created above.
         unsafe {
-            make_current(0, 0);
+            make_current()(0, 0);
             delete_ctx(game);
             windows_sys::Win32::Graphics::Gdi::ReleaseDC(win.0, dc as _);
         }
         return;
     }
-    type ClearColor = unsafe extern "system" fn(f32, f32, f32, f32);
-    type Clear = unsafe extern "system" fn(u32);
-    type Scissor = unsafe extern "system" fn(i32, i32, i32, i32);
-    type Enable = unsafe extern "system" fn(u32);
-    type Finish = unsafe extern "system" fn();
-    // SAFETY: OpenGL exports match their corresponding typedefs.
-    let clear_color: ClearColor =
-        unsafe { std::mem::transmute(com::proc(gl, c"glClearColor").unwrap()) };
-    // SAFETY: `glClear` matches `Clear`.
-    let clear: Clear = unsafe { std::mem::transmute(com::proc(gl, c"glClear").unwrap()) };
-    // SAFETY: `glScissor` matches `Scissor`.
-    let scissor: Scissor = unsafe { std::mem::transmute(com::proc(gl, c"glScissor").unwrap()) };
-    // SAFETY: `glEnable` matches `Enable`.
-    let enable: Enable = unsafe { std::mem::transmute(com::proc(gl, c"glEnable").unwrap()) };
-    // SAFETY: `glDisable` matches `Enable`.
-    let disable: Enable = unsafe { std::mem::transmute(com::proc(gl, c"glDisable").unwrap()) };
-    // SAFETY: `glFinish` matches `Finish`.
-    let finish: Finish = unsafe { std::mem::transmute(com::proc(gl, c"glFinish").unwrap()) };
     let (w, h) = (64u32, 64u32);
-    // SAFETY: The test WGL context is current on this thread.
-    unsafe {
-        clear_color(1.0, 0.0, 1.0, 1.0);
-        clear(0x4000);
-        // The top quarter (OpenGL's rows count from the bottom) blue.
-        enable(0x0C11);
-        scissor(0, 48, 64, 16);
-        clear_color(0.0, 0.0, 1.0, 1.0);
-        clear(0x4000);
-        disable(0x0C11);
-        finish();
-    }
+    paint(w as i32, h as i32);
     let (_map, name) = capture::tests::session_ring();
     capture::configure(true, Some(&name), None);
     copy_only(dc);
@@ -130,27 +84,15 @@ fn opengl_frames_reach_a_d3d11_device() {
         .expect("a capture");
     let ring = cap.ring.as_ref().unwrap();
     assert_eq!((ring.width, ring.height), (w, h), "the client area's size");
-    let (other_raw, octx_raw) = capture::private_device(None).unwrap();
-    // SAFETY: `private_device` returns owned `ID3D11Device` and `ID3D11DeviceContext` pointers.
-    let other = unsafe { ComPtr::<ID3D11Device>::from_raw(other_raw) }.unwrap();
-    // SAFETY: `octx_raw` is an owned `ID3D11DeviceContext` pointer from `private_device`.
-    let octx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(octx_raw) }.unwrap();
-    let dev1 = other.query::<com::ID3D11Device1>().unwrap();
-    let tex = com::D3d11Device1Ext::open_shared_texture_2d(&dev1, ring.handle(p.slot))
-        .expect("OpenSharedResource1");
-    let px =
-        super::super::super::d3d11::read_pixels(other.as_raw(), octx.as_raw(), tex.as_raw(), w, h);
-    assert_eq!(
-        px[(w / 2) as usize] & 0x00ff_ffff,
-        0x0000ff,
-        "the top row is the top: blue"
-    );
-    assert_eq!(
-        px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff,
-        0xff00ff,
-        "magenta below"
-    );
+    let handle = ring.handle(p.slot);
     drop(all);
+    assert_shared_frame_blue_top_magenta_mid(
+        handle,
+        w,
+        h,
+        "the top row is the top: blue",
+        "magenta below",
+    );
     capture::configure(false, None, None);
 
     // Asked for pixels: read back, a frame later, into the pixel file, top row first.
@@ -181,7 +123,7 @@ fn opengl_frames_reach_a_d3d11_device() {
     capture::configure(false, None, None);
     // SAFETY: Releases the test WGL context and DC created above.
     unsafe {
-        make_current(0, 0);
+        make_current()(0, 0);
         delete_ctx(game);
         windows_sys::Win32::Graphics::Gdi::ReleaseDC(win.0, dc as _);
     }
@@ -360,25 +302,12 @@ fn multisampled_opengl_frames_are_resolved_first() {
     );
     let handle = cap.ring.as_ref().unwrap().handle(p.slot);
     drop(all);
-    let (other_raw, octx_raw) = capture::private_device(None).unwrap();
-    // SAFETY: `private_device` returns owned `ID3D11Device` and `ID3D11DeviceContext` pointers.
-    let other = unsafe { ComPtr::<ID3D11Device>::from_raw(other_raw) }.unwrap();
-    // SAFETY: `octx_raw` is an owned `ID3D11DeviceContext` pointer from `private_device`.
-    let octx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(octx_raw) }.unwrap();
-    let dev1 = other.query::<com::ID3D11Device1>().unwrap();
-    let tex =
-        com::D3d11Device1Ext::open_shared_texture_2d(&dev1, handle).expect("OpenSharedResource1");
-    let px =
-        super::super::super::d3d11::read_pixels(other.as_raw(), octx.as_raw(), tex.as_raw(), w, h);
-    assert_eq!(
-        px[(w / 2) as usize] & 0x00ff_ffff,
-        0x0000ff,
-        "the top row is the top: blue"
-    );
-    assert_eq!(
-        px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff,
-        0xff00ff,
-        "magenta below"
+    assert_shared_frame_blue_top_magenta_mid(
+        handle,
+        w,
+        h,
+        "the top row is the top: blue",
+        "magenta below",
     );
     capture::configure(false, None, None);
     // SAFETY: Clears the current WGL context on this thread.
@@ -479,25 +408,12 @@ fn opengl_staging_fallback_reaches_a_d3d11_device() {
     );
     let handle = ring.handle(p.slot);
     drop(all);
-    let (other_raw, octx_raw) = capture::private_device(None).unwrap();
-    // SAFETY: `private_device` returns owned `ID3D11Device` and `ID3D11DeviceContext` pointers.
-    let other = unsafe { ComPtr::<ID3D11Device>::from_raw(other_raw) }.unwrap();
-    // SAFETY: `octx_raw` is an owned `ID3D11DeviceContext` pointer from `private_device`.
-    let octx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(octx_raw) }.unwrap();
-    let dev1 = other.query::<com::ID3D11Device1>().unwrap();
-    let tex =
-        com::D3d11Device1Ext::open_shared_texture_2d(&dev1, handle).expect("OpenSharedResource1");
-    let px =
-        super::super::super::d3d11::read_pixels(other.as_raw(), octx.as_raw(), tex.as_raw(), w, h);
-    assert_eq!(
-        px[(w / 2) as usize] & 0x00ff_ffff,
-        0x0000ff,
-        "staging top row is blue"
-    );
-    assert_eq!(
-        px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff,
-        0xff00ff,
-        "staging bottom is magenta"
+    assert_shared_frame_blue_top_magenta_mid(
+        handle,
+        w,
+        h,
+        "staging top row is blue",
+        "staging bottom is magenta",
     );
     capture::configure(false, None, None);
     // SAFETY: Clears the current WGL context on this thread.

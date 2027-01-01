@@ -126,33 +126,42 @@ pub(super) fn install(device: &ComPtr<ID3D11Device>) -> bool {
     let raw = device.as_raw();
     if !SRV_HOOK.is_armed() {
         let addr = com::hook_slot(raw, 7);
-        let _ = SRV_HOOK.try_arm_at(
-            addr,
-            detour_create_srv as CreateSrvFn,
-            "present",
-            "ID3D11Device::CreateShaderResourceView",
-            true,
-        );
+        // SAFETY: `addr` was resolved from `ID3D11Device` vtable slot 7 (`CreateShaderResourceView`).
+        let _ = unsafe {
+            SRV_HOOK.try_arm_at(
+                addr,
+                detour_create_srv as CreateSrvFn,
+                "present",
+                "ID3D11Device::CreateShaderResourceView",
+                true,
+            )
+        };
     }
     if !UAV_HOOK.is_armed() {
         let addr = com::hook_slot(raw, 8);
-        let _ = UAV_HOOK.try_arm_at(
-            addr,
-            detour_create_uav as CreateUavFn,
-            "present",
-            "ID3D11Device::CreateUnorderedAccessView",
-            true,
-        );
+        // SAFETY: `addr` was resolved from `ID3D11Device` vtable slot 8 (`CreateUnorderedAccessView`).
+        let _ = unsafe {
+            UAV_HOOK.try_arm_at(
+                addr,
+                detour_create_uav as CreateUavFn,
+                "present",
+                "ID3D11Device::CreateUnorderedAccessView",
+                true,
+            )
+        };
     }
     if !RTV_HOOK.is_armed() {
         let addr = com::hook_slot(raw, 9);
-        let _ = RTV_HOOK.try_arm_at(
-            addr,
-            detour_create_rtv as CreateRtvFn,
-            "present",
-            "ID3D11Device::CreateRenderTargetView",
-            true,
-        );
+        // SAFETY: `addr` was resolved from `ID3D11Device` vtable slot 9 (`CreateRenderTargetView`).
+        let _ = unsafe {
+            RTV_HOOK.try_arm_at(
+                addr,
+                detour_create_rtv as CreateRtvFn,
+                "present",
+                "ID3D11Device::CreateRenderTargetView",
+                true,
+            )
+        };
     }
     let ok = hooks_installed();
     if !ok {

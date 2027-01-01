@@ -37,7 +37,7 @@ from linux_probe.vk_abi import (
 
 
 def make_proc_loader(getter: Any, label: str) -> Any:
-    def load(handle: ctypes.c_void_p | None, name: bytes, restype: object, argtypes: list[object]):
+    def load(handle: ctypes.c_void_p | None, name: bytes, restype: Any, argtypes: list[Any]):
         addr = getter(handle, name)
         if not addr:
             fail(f"{label} failed for {name.decode()}")

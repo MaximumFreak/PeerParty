@@ -2,21 +2,22 @@
 //! keyboard/mouse hooks, and multi-instance Raw Input / SHM routing modularized from `app`.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
-#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
+)]
 
 #[cfg(windows)]
 pub mod input;
 pub mod input_hub;
 pub mod linux_pads;
 pub mod pad;
+mod pad_common;
+/// Shared gamepad types and button bitmasks used by `pad` and `wgi_pads`.
+pub use pad::types as pad_types;
 pub mod stage;
 pub mod steamdeck_hid;
-#[cfg(windows)]
-pub mod wake;
 pub mod wgi_pads;
-
-#[cfg(windows)]
-pub use wake::WakeHandle;
 
 /// Input event captured while the overlay or shell UI is active.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -16,10 +16,9 @@ pub fn allocate_pic(
   origin: *const (),
 ) -> Result<alloc::ExecutableMemory> {
   // Allocate memory close to the origin
-  pool.allocate(origin, emitter.len()).map(|mut memory| {
-    // Generate code for the obtained address
-    let code = emitter.emit(memory.as_ptr() as *const _);
-    memory.copy_from_slice(code.as_slice());
-    memory
-  })
+  let mut memory = pool.allocate(origin, emitter.len())?;
+  // Generate code for the obtained address
+  let code = emitter.try_emit(memory.as_ptr() as *const _)?;
+  memory.copy_from_slice(code.as_slice());
+  Ok(memory)
 }

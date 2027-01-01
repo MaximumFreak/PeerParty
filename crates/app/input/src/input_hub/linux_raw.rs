@@ -14,7 +14,7 @@
 use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
 
 use super::RawEvent;
-use crate::linux_pads::{EV_KEY, EV_SYN, Event, SYN_DROPPED, SYN_REPORT};
+use crate::pad_common::{EV_KEY, EV_SYN, Event, SYN_DROPPED, SYN_REPORT};
 
 pub(crate) const EV_REL: u16 = 0x02;
 pub(crate) const REL_X: u16 = 0x00;

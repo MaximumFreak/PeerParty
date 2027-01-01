@@ -154,9 +154,11 @@ fn me() -> Option<peerparty_core::PeerId> {
 const MAX_NAME_BYTES: usize = 64;
 
 fn name_of(peer: peerparty_core::PeerId) -> String {
-    let name = lan()
-        .and_then(|l| l.peer_name(peer))
-        .unwrap_or_else(|| format!("Player {}", &peer.hex()[..6]));
+    let name = lan().and_then(|l| l.peer_name(peer)).unwrap_or_else(|| {
+        let hex = peer.hex();
+        let short = hex.get(..6).unwrap_or(&hex);
+        format!("Player {short}")
+    });
     super::clamp(&name, MAX_NAME_BYTES).to_string()
 }
 
@@ -401,6 +403,34 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// Builds and hands out an `ExternalAccountInfo` into `out`.
+///
+/// # Safety
+/// Caller must ensure `out` is non-null and writable.
+unsafe fn write_external_account_info(
+    peer: peerparty_core::PeerId,
+    account_id: &str,
+    account_id_type: i32,
+    out: *mut usize,
+) -> i32 {
+    let mut keep = Vec::new();
+    let info = abi::ExternalAccountInfo {
+        ApiVersion: abi::CONNECT_EXTERNALACCOUNTINFO_API,
+        ProductUserId: ids::puid(peer),
+        DisplayName: owned_str(&mut keep, &name_of(peer)),
+        AccountId: owned_str(&mut keep, account_id),
+        AccountIdType: account_id_type,
+        LastLoginTime: -1,
+    };
+    let p = hand_out(info, keep);
+    if p == 0 {
+        return LIMIT_EXCEEDED;
+    }
+    // SAFETY: Caller guarantees `out` is non-null and writable.
+    unsafe { *out = p };
+    SUCCESS
+}
+
 crate::sys::ffi::ffi_fn! {
     /// One "external account" per player: the LAN identity, shown by its name.
     unsafe extern "system" fn connect_copy_user_info(
@@ -417,23 +447,9 @@ crate::sys::ffi::ffi_fn! {
         let Some(peer) = ids::peer_of_puid(unsafe { (*o).TargetUserId }) else {
             return INVALID_USER;
         };
-        let mut keep = Vec::new();
-        let info = abi::ExternalAccountInfo {
-            ApiVersion: abi::CONNECT_EXTERNALACCOUNTINFO_API,
-            ProductUserId: ids::puid(peer),
-            DisplayName: owned_str(&mut keep, &name_of(peer)),
-            AccountId: owned_str(&mut keep, &peer.hex()),
-            // EOS_EAT_EPIC
-            AccountIdType: 0,
-            LastLoginTime: -1,
-        };
-        let p = hand_out(info, keep);
-        if p == 0 {
-            return LIMIT_EXCEEDED;
-        }
+        // EOS_EAT_EPIC
         // SAFETY: `out` was checked non-null above.
-        unsafe { *out = p };
-        SUCCESS
+        unsafe { write_external_account_info(peer, &peer.hex(), 0, out) }
     }
 }
 
@@ -554,22 +570,8 @@ crate::sys::ffi::ffi_fn! {
         let Some(ext) = external_id(peer, kind) else {
             return NOT_FOUND;
         };
-        let mut keep = Vec::new();
-        let info = abi::ExternalAccountInfo {
-            ApiVersion: abi::CONNECT_EXTERNALACCOUNTINFO_API,
-            ProductUserId: ids::puid(peer),
-            DisplayName: owned_str(&mut keep, &name_of(peer)),
-            AccountId: owned_str(&mut keep, &ext),
-            AccountIdType: kind,
-            LastLoginTime: -1,
-        };
-        let p = hand_out(info, keep);
-        if p == 0 {
-            return LIMIT_EXCEEDED;
-        }
         // SAFETY: `out` was checked non-null above.
-        unsafe { *out = p };
-        SUCCESS
+        unsafe { write_external_account_info(peer, &ext, kind, out) }
     }
 }
 
@@ -606,22 +608,8 @@ crate::sys::ffi::ffi_fn! {
         } else {
             return NOT_FOUND;
         };
-        let mut keep = Vec::new();
-        let info = abi::ExternalAccountInfo {
-            ApiVersion: abi::CONNECT_EXTERNALACCOUNTINFO_API,
-            ProductUserId: ids::puid(peer),
-            DisplayName: owned_str(&mut keep, &name_of(peer)),
-            AccountId: owned_str(&mut keep, &ext),
-            AccountIdType: kind,
-            LastLoginTime: -1,
-        };
-        let p = hand_out(info, keep);
-        if p == 0 {
-            return LIMIT_EXCEEDED;
-        }
         // SAFETY: `out` was checked non-null above.
-        unsafe { *out = p };
-        SUCCESS
+        unsafe { write_external_account_info(peer, &ext, kind, out) }
     }
 }
 

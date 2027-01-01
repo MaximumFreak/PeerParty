@@ -83,9 +83,13 @@ impl Lan {
         } = opts;
         // Pre-encode reliable channel data outside `state.lock()` in a single buffer so
         // the critical section only stamps the sequence number and enqueues a shared Arc.
+        // Cap pre-encoding at `PUBLIC_FRAME_MAX` so oversized sends to `Trust::Public`
+        // peers or unopen channels don't allocate multi-MB buffers before `frame_max()`
+        // and `ChanState::Open` checks.
         let mut pre_encoded = if reliable
             && peer != self.inner.me
-            && data.len().saturating_add(socket.len()).saturating_add(64) <= crate::wire::MAX_FRAME
+            && data.len().saturating_add(socket.len()).saturating_add(64)
+                <= crate::mesh::PUBLIC_FRAME_MAX
         {
             Some(crate::wire::encode_numbered_chan_data_unnumbered(
                 socket, channel, reliable, data,
@@ -217,23 +221,25 @@ impl Lan {
                 return SendResult::Dropped;
             }
         }
+        let hold_or_reason = |chan: &mut Chan| {
+            if !allow_delayed {
+                Some("not sent: the channel isn't open yet")
+            } else if !chan.hold(
+                channel,
+                reliable,
+                data,
+                DELAYED_MAX_PACKETS,
+                DELAYED_MAX_BYTES,
+            ) {
+                Some("not sent: the channel isn't open yet and its hold buffer is full")
+            } else {
+                None
+            }
+        };
         match s.chans.get_mut(by(&(peer, socket))) {
             Some(chan) => {
                 if chan.state != ChanState::Open {
-                    let why = if !allow_delayed {
-                        Some("not sent: the channel isn't open yet")
-                    } else if !chan.hold(
-                        channel,
-                        reliable,
-                        data,
-                        DELAYED_MAX_PACKETS,
-                        DELAYED_MAX_BYTES,
-                    ) {
-                        Some("not sent: the channel isn't open yet and its hold buffer is full")
-                    } else {
-                        None
-                    };
-                    if let Some(why) = why {
+                    if let Some(why) = hold_or_reason(chan) {
                         drop(s);
                         self.inner.note_drop(peer, socket, why);
                         return SendResult::Dropped;
@@ -248,19 +254,7 @@ impl Lan {
                     return SendResult::NoChannel;
                 }
                 let mut chan = Chan::new(ChanState::Pending, socket);
-                let why = if !allow_delayed {
-                    Some("not sent: the channel isn't open yet")
-                } else if !chan.hold(
-                    channel,
-                    reliable,
-                    data,
-                    DELAYED_MAX_PACKETS,
-                    DELAYED_MAX_BYTES,
-                ) {
-                    Some("not sent: the channel isn't open yet and its hold buffer is full")
-                } else {
-                    None
-                };
+                let why = hold_or_reason(&mut chan);
                 if why.is_none() {
                     chan.traffic.note_sent(data.len());
                 }

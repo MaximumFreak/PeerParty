@@ -571,6 +571,7 @@ fn waitable_timeout_sets_stall_cooldown_and_previous_preserves_pending_fence() {
 #[test]
 fn device_lost_hr_and_stop_reading_owned_unpins_non_preview_rings() {
     assert!(is_device_lost_hr(0x887A_0005_u32 as i32));
+    assert!(is_device_lost_hr(0x887A_0006_u32 as i32));
     assert!(is_device_lost_hr(0x887A_0007_u32 as i32));
     assert!(!is_device_lost_hr(0));
     assert!(!is_device_lost_hr(DXGI_STATUS_OCCLUDED));

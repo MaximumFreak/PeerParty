@@ -14,7 +14,7 @@ use crate::util::encoding::{random_text, uuid};
 use crate::util::json::Json;
 
 use super::auth::{
-    DEFAULT_GAME_SHARD_ID, discriminator_of, local_identity, player_id_of, resolve_display_name,
+    DEFAULT_GAME_SHARD_ID, discriminator_of, local_identity, resolve_display_name, social_id_of,
 };
 use super::{GAME_NS, INVITE_SOCK, PARTY_NS, hub as ws};
 
@@ -168,7 +168,7 @@ impl PartyRec {
             }
         }
         if !l.members.is_empty() {
-            let live_ids: Vec<String> = l.members.iter().map(|m| player_id_of(m.id)).collect();
+            let live_ids: Vec<String> = l.members.iter().map(|m| social_id_of(m.id)).collect();
             players.retain(|p| live_ids.contains(&p.player_id));
             for (m, pid) in l.members.iter().zip(live_ids) {
                 if players.len() >= MAX_PARTY_PLAYERS {
@@ -302,7 +302,7 @@ impl GameInstanceRec {
             .and_then(|s| s.parse::<u16>().ok())
             .unwrap_or(DEFAULT_GAME_PORT);
         let ext = attr_str(l, "pragma_ext").unwrap_or_else(|| "{}".to_string());
-        let mut players: Vec<String> = l.members.iter().map(|m| player_id_of(m.id)).collect();
+        let mut players: Vec<String> = l.members.iter().map(|m| social_id_of(m.id)).collect();
         if !host_player_id.is_empty() && !players.contains(&host_player_id) {
             players.push(host_player_id.clone());
         }

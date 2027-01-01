@@ -2,7 +2,7 @@
 //! XWayland game window demotion, Steam window minimization, and stacking reclaim.
 
 use std::ffi::{CStr, c_int, c_long, c_uint, c_ulong};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use super::common::{is_peer_xid, is_session_pid, lock};
 use super::ffi::{
@@ -19,10 +19,7 @@ pub(super) use super::gamescope_types::{
 /// shortcut appid is present in the upper 32 bits of `SteamGameId`.
 pub(super) const GAMESCOPE_NON_STEAM_GAME_ID: u32 = 769;
 
-/// Decodes the 32-bit `STEAM_GAME` X11 cardinal from `SteamAppId` / `SteamGameId`.
-/// Handles normal 32-bit Steam AppIDs as well as 64-bit `CGameID` values for Non-Steam
-/// shortcuts (`type == 2`, where the 32-bit shortcut AppID sits in the upper 32 bits
-/// rather than the low 32 bits `0x0200_0000`).
+/// Decodes the 32-bit `STEAM_GAME` cardinal from `SteamAppId` / `SteamGameId` (including Non-Steam shortcuts).
 pub(super) fn gamescope_steam_game_id(
     steam_app_id: Option<&str>,
     steam_game_id: Option<&str>,
@@ -56,12 +53,7 @@ pub(super) fn gamescope_steam_game_id(
     Some(GAMESCOPE_NON_STEAM_GAME_ID)
 }
 
-/// Resolves the `STEAM_GAME` X11 cardinal for the compositor window.
-///
-/// Under Gamescope (SteamOS Game Mode), prefers the live `GAMESCOPE_FOCUSED_APP` cardinal
-/// read from the X11 root window so Gamescope unambiguously treats PeerParty's compositor
-/// as the primary focused app window (never an `EXTERNAL_OVERLAY`), falling back to
-/// `SteamAppId` / `SteamGameId` and finally `GAMESCOPE_NON_STEAM_GAME_ID` (`769`).
+/// Resolves the `STEAM_GAME` cardinal (prefers live `GAMESCOPE_FOCUSED_APP` under Gamescope).
 pub(super) fn resolve_gamescope_steam_game_id(
     focused_app: Option<u32>,
     steam_app_id: Option<&str>,
@@ -78,22 +70,16 @@ pub(super) fn resolve_gamescope_steam_game_id(
     }
 }
 
-/// Cached `STEAM_GAME` cardinal for the PeerParty launcher window captured before yielding
-/// focus to a child session, so restoring focus after teardown cannot be clobbered by a
-/// transient `GAMESCOPE_FOCUSED_APP` value.
+/// Cached `STEAM_GAME` cardinal captured before yielding focus to a child session.
 static LAUNCHER_STEAM_GAME: AtomicU32 = AtomicU32::new(0);
 
-/// Parses `PEERPARTY_LAUNCHER_PID` passed from the PeerParty UI launcher to child session
-/// processes so the compositor only hands focus back to an explicit launcher parent.
+/// Parses `PEERPARTY_LAUNCHER_PID` passed from the launcher to child session processes.
 pub(super) fn parse_host_pid(raw: Option<&str>) -> Option<u32> {
     raw.and_then(|s| s.trim().parse::<u32>().ok())
         .filter(|&p| p > 1)
 }
 
-/// Returns the `STEAM_GAME` X11 cardinal for PeerParty's launcher window under Gamescope:
-/// `0` while a child session owns the display (demoting the still-mapped launcher behind
-/// the compositor or solo game without unmapping it), or the cached / resolved app ID when
-/// active.
+/// Returns the `STEAM_GAME` cardinal for the launcher under Gamescope (`0` while inactive).
 pub(super) fn gamescope_app_steam_game_cardinal(
     active: bool,
     cached_app: u32,
@@ -263,10 +249,7 @@ pub(super) unsafe fn set_gamescope_pid_window_focus(
     updated
 }
 
-/// Yields (`active = false`) or restores (`active = true`) Gamescope focus on the current
-/// launcher process's X11 window without unmapping it. Keeping the launcher mapped avoids
-/// Gamescope dropping back to Steam Gaming Mode (or winit/eframe stalling on an unmapped
-/// root viewport) when a child session closes.
+/// Yields (`false`) or restores (`true`) Gamescope focus on the launcher window without unmapping.
 pub fn set_gamescope_app_focus(active: bool) -> usize {
     if !peerparty_rt::linux_display::in_gamescope() {
         return 0;
@@ -315,14 +298,15 @@ pub fn set_gamescope_app_focus(active: bool) -> usize {
 }
 
 static GAMESCOPE_STEAM_OVERLAY: AtomicBool = AtomicBool::new(false);
-static GAMESCOPE_OVERLAY_WATCHER: std::sync::Once = std::sync::Once::new();
+static GAMESCOPE_OVERLAY_WATCHER: AtomicBool = AtomicBool::new(false);
+static GAMESCOPE_OVERLAY_RETRY_SECS: AtomicU64 = AtomicU64::new(0);
+fn gs_secs() -> u64 {
+    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    T0.get_or_init(std::time::Instant::now).elapsed().as_secs()
+}
 
-/// Pure predicate: whether Gamescope's root focus properties indicate that Steam's system
-/// UI (Steam button menu, Quick Access `...` menu, Steam OSK, or Steam Home/Library)
-/// currently holds input focus over PeerParty.
-///
-/// Fails open (`false`) when `GAMESCOPE_FOCUSED_APP` is absent or zero so input is never
-/// wedged on nested or non-Steam Gamescope setups.
+/// Whether Gamescope root focus properties indicate Steam's system UI currently holds focus.
+/// Fails open (`false`) when `GAMESCOPE_FOCUSED_APP` is absent or zero.
 pub(super) fn gamescope_steam_overlay_state(
     focused_app: Option<u32>,
     focused_app_gfx: Option<u32>,
@@ -344,33 +328,49 @@ pub(super) fn gamescope_steam_overlay_state(
     focused_app_gfx.is_some_and(|gfx| gfx != 0 && gfx != GAMESCOPE_NON_STEAM_GAME_ID)
 }
 
-/// Returns true under Gamescope (SteamOS Game Mode) while Steam's own UI (Steam menu,
-/// Quick Access `...` menu, Steam OSK, or Steam Home) owns input focus. Lazily starts a
-/// zero-CPU `PropertyNotify` watcher on Gamescope's control X11 root window (`:0`,
-/// falling back to the current `DISPLAY`) on first call.
+/// True under Gamescope while Steam's UI owns focus. Lazily starts a `PropertyNotify`
+/// watcher on Gamescope's control root window (`:0`, falling back to `DISPLAY`).
 pub fn gamescope_steam_overlay_active() -> bool {
     if !peerparty_rt::linux_display::in_gamescope() {
         return false;
     }
-    GAMESCOPE_OVERLAY_WATCHER.call_once(|| {
-        let _ = std::thread::Builder::new()
-            .name("peerparty-gs-focus".into())
-            .spawn(watch_gamescope_overlay);
-    });
+    let now = gs_secs();
+    if now >= GAMESCOPE_OVERLAY_RETRY_SECS.load(Ordering::Acquire)
+        && GAMESCOPE_OVERLAY_WATCHER
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        && (now < GAMESCOPE_OVERLAY_RETRY_SECS.load(Ordering::Acquire)
+            || std::thread::Builder::new()
+                .name("peerparty-gs-focus".into())
+                .spawn(watch_gamescope_overlay)
+                .is_err())
+    {
+        GAMESCOPE_OVERLAY_RETRY_SECS.fetch_max(now.saturating_add(15), Ordering::Release);
+        GAMESCOPE_OVERLAY_WATCHER.store(false, Ordering::Release);
+    }
     GAMESCOPE_STEAM_OVERLAY.load(Ordering::Acquire)
 }
 
 fn watch_gamescope_overlay() {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            if self.0 {
+                GAMESCOPE_OVERLAY_RETRY_SECS
+                    .fetch_max(gs_secs().saturating_add(15), Ordering::Release);
+                GAMESCOPE_OVERLAY_WATCHER.store(false, Ordering::Release);
+            }
+        }
+    }
+    let mut reset = Reset(false);
     let Some(x) = X::get() else { return };
     ensure_nonfatal_x11_errors(x);
     let Some(conn_fn) = x.connection_number else {
         return;
     };
+    reset.0 = true;
 
-    // In SteamOS Game Mode, Gamescope runs Steam on DISPLAY=:0 (where it publishes
-    // GAMESCOPE_FOCUSED_APP / GAMESCOPE_FOCUSED_APP_GFX / GAMESCOPE_FOCUSED_WINDOW on the
-    // root window) and games/non-Steam apps on DISPLAY=:1. Probe :0 first, then fall back
-    // to the current DISPLAY for single-Xwayland Gamescope setups.
+    // Probe DISPLAY=:0 (SteamOS Game Mode control root) first, then current DISPLAY.
     let cur_display = std::env::var("DISPLAY").ok();
     let candidates: &[Option<&CStr>] = if cur_display.as_deref() != Some(":0") {
         &[Some(c":0"), None]
@@ -504,6 +504,19 @@ fn watch_gamescope_overlay() {
     unsafe { (x.close)(dpy) };
 }
 
+/// Returns `true` when an XWayland window should be demoted below PeerParty's native
+/// Wayland compositor windows. Strictly scoped to tracked PeerParty session PIDs so
+/// unrelated Wine/Proton windows on the desktop are never pushed behind other apps.
+pub(super) fn should_demote_xwayland_window(
+    is_peer: bool,
+    is_self: bool,
+    is_steam: bool,
+    is_session: bool,
+    viewable: bool,
+) -> bool {
+    !is_peer && !is_self && !is_steam && is_session && viewable
+}
+
 /// Pushes viewable Proton/Wine XWayland child game windows below PeerParty's native
 /// Wayland compositor windows on Plasma/GNOME Wayland (setting `_NET_WM_STATE_BELOW`,
 /// `_NET_WM_STATE_SKIP_TASKBAR`, `_NET_WM_STATE_SKIP_PAGER`, and lowering them in X11
@@ -514,8 +527,6 @@ pub fn demote_xwayland_game_windows() -> usize {
             // SAFETY: `dpy` is valid and `name` is a static NUL-terminated C string.
             unsafe { (x.intern)(dpy, name.as_ptr(), 0) }
         };
-        let wine_style = a(c"_WINE_HWND_STYLE");
-        let wine_exstyle = a(c"_WINE_HWND_EXSTYLE");
         let net_wm_pid = a(c"_NET_WM_PID");
         let net_wm_state = a(c"_NET_WM_STATE");
         let below = a(c"_NET_WM_STATE_BELOW");
@@ -527,18 +538,18 @@ pub fn demote_xwayland_game_windows() -> usize {
             with_root_children(x, dpy, root_win, |slice| {
                 let mut demoted = 0usize;
                 for &child in slice {
-                    if child == 0 || is_peer_xid(child) {
+                    if child == 0 {
                         continue;
                     }
                     let pid = window_net_wm_pid(x, dpy, child, net_wm_pid);
-                    if pid == Some(self_pid) || pid.is_some_and(is_steam_process) {
-                        continue;
-                    }
-                    let has_wine = read_cardinal_property_raw(x, dpy, child, wine_style).is_some()
-                        || read_cardinal_property_raw(x, dpy, child, wine_exstyle).is_some();
+                    let is_peer = is_peer_xid(child);
+                    let is_self = pid == Some(self_pid);
+                    let is_steam = pid.is_some_and(is_steam_process);
                     let is_session = pid.is_some_and(is_session_pid);
-                    if (!has_wine && !is_session) || viewable_window_attrs(x, dpy, child).is_none()
-                    {
+                    let viewable = viewable_window_attrs(x, dpy, child).is_some();
+                    if !should_demote_xwayland_window(
+                        is_peer, is_self, is_steam, is_session, viewable,
+                    ) {
                         continue;
                     }
                     if net_wm_state != 0 {

@@ -34,6 +34,7 @@
 //! it's offered and its saved settings (saves/screen_learn.rs).
 
 mod fit;
+mod fit_model;
 mod output;
 mod state;
 mod swapchain;
@@ -42,11 +43,10 @@ mod tests;
 
 use crate::sys::detour::DetourSlot;
 
-pub(super) use fit::{
-    cancel_pending_resize, has_pending_resize, note_pane_resized, note_swapchain_present,
-};
+pub(super) use fit::{has_pending_resize, note_pane_resized, note_swapchain_present};
 pub(crate) use fit::{note_presented, note_requested};
 pub use output::ModeDesc;
+pub(super) use state::cancel_pending_resize;
 pub(crate) use state::frame_window_size;
 pub use state::{exclusive_wanted, keep_windowed, told};
 pub(super) use state::{
@@ -56,7 +56,9 @@ pub(super) use swapchain::keep_flags;
 pub use swapchain::{FullscreenDesc, install_dxgi};
 
 #[cfg(test)]
-pub(crate) use fit::{Stretch, SwapchainAction, SwapchainFit, stretch_decision};
+pub(crate) use fit::{Stretch, SwapchainAction, stretch_decision};
+#[cfg(test)]
+pub(crate) use fit_model::SwapchainFit;
 #[cfg(test)]
 pub use output::{ModeDesc1, pane_display_modes, pane_display_modes1};
 #[cfg(test)]

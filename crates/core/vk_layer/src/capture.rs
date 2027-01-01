@@ -22,7 +22,7 @@ use crate::vk;
 
 #[path = "capture_alloc.rs"]
 mod alloc;
-pub(crate) use alloc::allocate_dmabuf_slot_set;
+pub(crate) use alloc::allocate_dmabuf_slots_with_fallback;
 
 /// Producer-side physical device identity and exportable DRM format modifiers queried once
 /// at `vkCreateDevice`.
@@ -313,7 +313,7 @@ pub(crate) fn poll_sync_fd_signaled(fd: RawFd) -> bool {
     })
 }
 
-unsafe fn create_capture_cmd_pool(
+pub(crate) unsafe fn create_capture_cmd_pool(
     device: vk::VkDevice,
     funcs: &CaptureFuncs,
     queue_family: u32,
@@ -468,36 +468,18 @@ impl SwapchainCapture {
         };
 
         // Try negotiated tiled/compressed modifiers first; fall back to linear seamlessly.
-        let built = if !negotiated.is_empty() {
-            // SAFETY: Caller guarantees `device`, `funcs`, and `mem_props` are valid.
-            unsafe {
-                allocate_dmabuf_slot_set(
-                    device,
-                    funcs,
-                    mem_props,
-                    &spec,
-                    can_drm_mod,
-                    use_fence_fd,
-                    &negotiated,
-                )
-            }
-        } else {
-            None
-        }
-        .or_else(|| {
-            // SAFETY: Caller guarantees `device`, `funcs`, and `mem_props` are valid.
-            unsafe {
-                allocate_dmabuf_slot_set(
-                    device,
-                    funcs,
-                    mem_props,
-                    &spec,
-                    can_drm_mod,
-                    use_fence_fd,
-                    &[],
-                )
-            }
-        });
+        // SAFETY: Caller guarantees `device`, `funcs`, and `mem_props` are valid.
+        let built = unsafe {
+            allocate_dmabuf_slots_with_fallback(
+                device,
+                funcs,
+                mem_props,
+                &spec,
+                can_drm_mod,
+                use_fence_fd,
+                &negotiated,
+            )
+        };
 
         let Some((res_slots, export_fds, surface_modifier, surface_plane_count, surface_planes)) =
             built
@@ -587,6 +569,40 @@ impl SwapchainCapture {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_slot_host_busy(&self, slot_idx: usize) -> bool {
+        self.slots.get(slot_idx).is_some_and(|s| s.host_busy)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dummy_for_test(generation: u32) -> Self {
+        let slots = (0..SLOTS)
+            .map(|i| CaptureSlot {
+                image: (i + 1) as vk::VkImage,
+                memory: (i + 10) as vk::VkDeviceMemory,
+                cmd: (0x1000 + i) as vk::VkCommandBuffer,
+                done_semaphore: (i + 20) as vk::VkSemaphore,
+                export_fence: (i + 30) as vk::VkFence,
+                sync: SlotSync::Ready,
+                host_busy: false,
+            })
+            .collect();
+        Self {
+            generation,
+            width: 64,
+            height: 64,
+            capture_vk_format: 44,
+            queue_family: 0,
+            can_drm_mod: false,
+            negotiated_with_caps: true,
+            pending_linear_rebuild: false,
+            has_external_fence_fd: false,
+            cmd_pool: 0,
+            slots,
+            seq: 0,
+        }
+    }
+
     pub(crate) fn on_release(&mut self, slot: u8) {
         if let Some(slot) = self.slots.get_mut(usize::from(slot)) {
             slot.host_busy = false;
@@ -628,24 +644,6 @@ impl SwapchainCapture {
             slot.cmd = cmd;
         }
         Ok(retired)
-    }
-
-    /// Ensures `cmd_pool` and every slot's `VkCommandBuffer` belong to `queue_family`.
-    ///
-    /// On a queue-family switch, returns `Ok(Some(old_pool))` so the caller can drain GPU
-    /// work and destroy the retired pool outside `DeviceState::inner` under
-    /// `DeviceState::with_all_queues_locked`. Returns `Err(())` if pool or command-buffer
-    /// allocation fails (leaving existing state intact).
-    unsafe fn ensure_queue_family(
-        &mut self,
-        device: vk::VkDevice,
-        funcs: &CaptureFuncs,
-        queue_family: u32,
-    ) -> Result<Option<vk::VkCommandPool>, ()> {
-        // SAFETY: Caller guarantees `device` and `funcs` are valid.
-        self.ensure_queue_family_with(queue_family, |qf, count| unsafe {
-            create_capture_cmd_pool(device, funcs, qf, count)
-        })
     }
 
     /// Records and submits a GPU-only copy of `params.swapchain_image` into the next
@@ -697,9 +695,12 @@ impl SwapchainCapture {
             }
         }
 
+        // Ensures `cmd_pool` and slot command buffers belong to `queue_family`; any retired
+        // pool is returned to the caller to destroy outside `DeviceState::inner`.
         // SAFETY: Caller guarantees `device` and `funcs` are valid.
-        let Ok(retired_pool) = (unsafe { self.ensure_queue_family(device, funcs, queue_family) })
-        else {
+        let Ok(retired_pool) = self.ensure_queue_family_with(queue_family, |qf, count| unsafe {
+            create_capture_cmd_pool(device, funcs, qf, count)
+        }) else {
             return (None, PresentAction::Keep, None);
         };
 

@@ -48,9 +48,11 @@ pub fn action(world: &World, id_action: &str) -> Reply {
     };
     let mut s = Session::from_lobby(&l);
     s.short_code = Some(code.clone());
-    let mut edited = l.clone();
+    let mut edited = l;
     edited.attrs = s.to_attrs();
-    if let Err(r) = told(lan, &l.id, Why::Other, || apply(lan, &l.id, &edited)) {
+    if let Err(r) = told(lan, &edited.id, Why::Other, || {
+        apply(lan, &edited.id, &edited)
+    }) {
         return r;
     }
     Reply::ok(Json::obj(vec![("short_code", Json::str(code))]))
@@ -76,7 +78,7 @@ pub fn browser_set(world: &World, id: &str, body: &Json, merge: bool) -> Reply {
         return not_owner();
     }
     let mut s = Session::from_lobby(&l);
-    let old = s.browser.clone().unwrap_or(Json::Null);
+    let old = s.browser.take().unwrap_or(Json::Null);
     let mut custom: Vec<(String, Json)> = if merge {
         old.get("custom_data").as_obj().to_vec()
     } else {
@@ -106,9 +108,11 @@ pub fn browser_set(world: &World, id: &str, body: &Json, merge: bool) -> Reply {
         ("created_timestamp", ts),
     ]));
     s.browser = Some(browser.clone());
-    let mut edited = l.clone();
+    let mut edited = l;
     edited.attrs = s.to_attrs();
-    if let Err(r) = told(lan, &l.id, Why::Other, || apply(lan, &l.id, &edited)) {
+    if let Err(r) = told(lan, &edited.id, Why::Other, || {
+        apply(lan, &edited.id, &edited)
+    }) {
         return r;
     }
     Reply::ok(browser)

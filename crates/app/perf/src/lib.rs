@@ -8,7 +8,10 @@
 //! and optional `libnvidia-ml.so.1`.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
-#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
+)]
 
 pub mod hud;
 #[cfg(any(unix, test))]
@@ -26,7 +29,11 @@ mod tests;
 mod types;
 mod worker;
 
-pub use affinity::*;
+#[cfg(windows)]
+pub use affinity::disable_background_throttling;
+#[cfg(unix)]
+pub use affinity::{apply_cpu_affinity_pid, format_proton_cpu_topology, slot_cpu_partition};
+pub use affinity::{apply_cpu_balance_live_pids, apply_priority_boost_live_pids};
 pub use diag::{DiagContext, IssueKind, IssueSeverity, PerfFix, PerfIssue, diagnose_issues};
 pub use monitor::PerfMonitor;
 #[cfg(test)]

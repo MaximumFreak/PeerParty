@@ -9,11 +9,12 @@ use peerparty_rt::store::{self, GameOptions, Settings};
 use peerparty_sys::firewall;
 
 use super::super::{
-    App, Category, PendingStart, Session, SteamOsInstall, View, settings, theme, welcome,
+    App, Category, PendingStart, Session, SteamOsInstall, settings, theme, welcome,
 };
 use super::{PreviewUpdateBackend, SteamOsTestBackend, noop_backend, sample};
 use crate::IdleShellUi;
 use crate::backend::{AppBackend, SessionBackend};
+use crate::types::ShellTab;
 
 #[test]
 fn window_renders() {
@@ -61,11 +62,11 @@ fn window_renders() {
         ),
         (
             "together",
-            Box::new(|a: &mut App| a.open_view(View::Players, false)),
+            Box::new(|a: &mut App| a.open_view(ShellTab::Players, false)),
         ),
         (
             "settings",
-            Box::new(|a: &mut App| a.open_view(View::Settings, false)),
+            Box::new(|a: &mut App| a.open_view(ShellTab::Settings, false)),
         ),
         (
             "settings-overlay",
@@ -74,7 +75,7 @@ fn window_renders() {
         (
             "welcome",
             Box::new(|a: &mut App| {
-                a.views.current = View::Library;
+                a.views.current = ShellTab::Library;
                 a.modals.welcome = Some(welcome::Welcome::new(&a.settings.prefs, &*a.backend));
             }),
         ),
@@ -212,7 +213,7 @@ fn window_renders() {
                 move |a: &mut App| {
                     a.sessions.sessions.clear();
                     a.lib.selected = None;
-                    a.open_view(View::Settings, false);
+                    a.open_view(ShellTab::Settings, false);
                     a.views.settings_tab = settings::Tab::About;
                     backend.show_update.store(true, Ordering::Relaxed);
                 }
@@ -221,7 +222,7 @@ fn window_renders() {
         (
             "settings-help",
             Box::new(|a: &mut App| {
-                a.open_view(View::Settings, false);
+                a.open_view(ShellTab::Settings, false);
                 a.views.settings_tab = settings::Tab::Help;
             }),
         ),
@@ -393,8 +394,8 @@ fn steamos_prompt_state_and_ui_renders() {
     let mut frame = eframe::Frame::_new_kittest();
     let mut t = 0.0;
     for (name, view) in [
-        ("steamos-prompt", View::Library),
-        ("steamos-settings", View::Settings),
+        ("steamos-prompt", ShellTab::Library),
+        ("steamos-settings", ShellTab::Settings),
     ] {
         {
             let app = shell.desktop_mut();

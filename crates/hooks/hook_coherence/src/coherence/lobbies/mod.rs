@@ -7,9 +7,10 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Attr, Lobby, PeerId, Permission, Query, Value};
+use peerparty_core::{Lobby, PeerId, Permission, Query};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::util::baas::{attr_string, bounded_fifo_insert, pub_attr};
 use crate::util::encoding::{random_text, uuid};
 use crate::util::json::Json;
 use crate::util::time::unix_now as unix_secs;
@@ -222,16 +223,14 @@ struct LobbiesState {
 
 impl LobbiesState {
     fn insert_lobby(&mut self, id: String, rec: LobbyRec) {
-        if !self.lobbies.contains_key(&id) {
-            while self.lobbies.len() >= MAX_LOBBIES {
-                let Some(oldest) = self.lobby_order.pop_front() else {
-                    break;
-                };
-                self.lobbies.remove(&oldest);
-            }
-            self.lobby_order.push_back(id.clone());
-        }
-        self.lobbies.insert(id, rec);
+        bounded_fifo_insert(
+            &mut self.lobbies,
+            &mut self.lobby_order,
+            id,
+            rec,
+            MAX_LOBBIES,
+            false,
+        );
     }
 
     fn remove_lobby(&mut self, id: &str) -> Option<LobbyRec> {
@@ -261,7 +260,7 @@ pub fn local_lobby_ids() -> Vec<String> {
 
 /// Error returned when synchronizing a Coherence lobby with LAN discovery.
 #[derive(Debug, Clone)]
-enum LobbySyncError {
+pub(super) enum LobbySyncError {
     /// Updating the backing LAN lobby failed.
     Update(String),
     /// Creating the backing LAN lobby failed.
@@ -295,16 +294,8 @@ fn publish_lobby_to_lan(rec: &mut LobbyRec) -> Result<(), LobbySyncError> {
         Permission::Public
     };
     lob.attrs = vec![
-        Attr {
-            key: "coh_lobby".to_string(),
-            value: Value::Str(rec.to_json(true).to_string()),
-            public: true,
-        },
-        Attr {
-            key: "coh_code".to_string(),
-            value: Value::Str(rec.join_code.clone()),
-            public: true,
-        },
+        pub_attr("coh_lobby", &rec.to_json(true).to_string()),
+        pub_attr("coh_code", &rec.join_code),
     ];
     if let Some(existing_id) = rec.lan_lobby_id.as_deref() {
         if lan.is_owner(existing_id)
@@ -325,12 +316,30 @@ fn publish_lobby_to_lan(rec: &mut LobbyRec) -> Result<(), LobbySyncError> {
     Ok(())
 }
 
+fn apply_lan_lobby_id(
+    lobbies: &mut HashMap<String, LobbyRec>,
+    lobby_id: &str,
+    new_lan_id: Option<String>,
+) {
+    if let Some(lan_id) = new_lan_id
+        && let Some(lobby) = lobbies.get_mut(lobby_id)
+    {
+        lobby.lan_lobby_id = Some(lan_id);
+    }
+}
+
+pub(super) fn publish_and_sync_lan_id(snap: &mut LobbyRec) -> Result<(), LobbySyncError> {
+    let prev_lan_id = snap.lan_lobby_id.clone();
+    publish_lobby_to_lan(snap)?;
+    if snap.lan_lobby_id != prev_lan_id && snap.lan_lobby_id.is_some() {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
+        apply_lan_lobby_id(&mut st.lobbies, &snap.id, snap.lan_lobby_id.clone());
+    }
+    Ok(())
+}
+
 fn lobby_from_lan(lobby: &Lobby) -> Option<LobbyRec> {
-    let raw = lobby
-        .attrs
-        .iter()
-        .find(|a| a.key == "coh_lobby")
-        .map(|a| a.value.text())?;
+    let raw = attr_string(lobby, "coh_lobby")?;
     let j = Json::parse(&raw)?;
     let id = j.get_str("id")?.to_string();
     let players: Vec<LobbyPlayerRec> = j
@@ -513,7 +522,7 @@ fn resolve_lobby_field(lobby: &LobbyRec, key: &str) -> Option<Json> {
                     .iter()
                     .find(|(is_owner, _, _)| *is_owner)
                     .map(|(_, n, _)| *n)
-                    .unwrap_or(vals[0].1),
+                    .unwrap_or_else(|| vals.first().map(|(_, n, _)| *n).unwrap_or(0)),
                 _ => vals
                     .iter()
                     .fold(0i64, |acc, (_, n, _)| acc.saturating_add(*n)),
@@ -770,24 +779,34 @@ fn join_lobby_internal(lobby_id: &str, req: &Json) -> (u16, String) {
         let mut snapshot = lobby.clone();
         drop(st);
         let resp = snapshot.to_json(true).to_string();
+        let mut joined_lan_id: Option<String> = None;
         if let Some(lan) = crate::net::lan_if_started()
             && let Some(lan_id) = snapshot.lan_lobby_id.as_deref()
             && !lan.is_owner(lan_id)
             && lan.lobby(lan_id).is_none()
-            && let Err(err) = lan.join_by_id(LOBBY_NS, lan_id)
-            && !matches!(err, peerparty_core::LobbyError::AlreadyIn)
         {
-            lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
-                .insert_lobby(prev.id.clone(), prev);
-            return (
-                500,
-                error_json(
-                    "ERR_LAN_SYNC_FAILED",
-                    &LobbySyncError::Join(format!("{err:?}")).to_string(),
-                ),
-            );
+            match lan.join_by_id(LOBBY_NS, lan_id) {
+                Ok(_) => joined_lan_id = Some(lan_id.to_string()),
+                Err(peerparty_core::LobbyError::AlreadyIn) => {}
+                Err(err) => {
+                    lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
+                        .insert_lobby(prev.id.clone(), prev);
+                    return (
+                        500,
+                        error_json(
+                            "ERR_LAN_SYNC_FAILED",
+                            &LobbySyncError::Join(format!("{err:?}")).to_string(),
+                        ),
+                    );
+                }
+            }
         }
-        if let Err(err) = publish_lobby_to_lan(&mut snapshot) {
+        if let Err(err) = publish_and_sync_lan_id(&mut snapshot) {
+            if let Some(lan_id) = joined_lan_id
+                && let Some(lan) = crate::net::lan_if_started()
+            {
+                let _ = lan.leave(&lan_id);
+            }
             lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
                 .insert_lobby(prev.id.clone(), prev);
             return (500, error_json("ERR_LAN_SYNC_FAILED", &err.to_string()));

@@ -1,6 +1,11 @@
 use super::messages::*;
 use super::sockets::*;
+use super::state::{
+    INVALID_PARAM, INVALID_STATE, LIMIT_EXCEEDED, MAX_LANES, NO_CONNECTION, OK, SEND_RELIABLE,
+    info_of, read_create_opts,
+};
 use super::tests::serial_gns;
+use super::types::{ConfigValue, IpAddr, identity_steam_id};
 use super::utils_lan::*;
 use super::*;
 
@@ -598,4 +603,96 @@ fn flush_bounds_reentrant_callbacks_and_skips_closed_handles() {
             .pending
             .is_empty()
     );
+}
+
+#[test]
+fn allocate_message_supports_zero_and_sized_buffers_and_runs_free_data() {
+    use std::sync::atomic::AtomicUsize;
+
+    let _g = serial_gns();
+    assert!(allocate_message(-1).is_null());
+    assert!(allocate_message(MAX_ALLOCATE_MESSAGE + 1).is_null());
+
+    let (mut a, mut b) = (0u32, 0u32);
+    assert!(
+        // SAFETY: Test passes valid local out-parameters and null identities.
+        unsafe { create_socket_pair(0, &mut a, &mut b, true, std::ptr::null(), std::ptr::null()) }
+            != 0
+    );
+
+    // 1. cb == 0: caller supplies its own buffer and m_pfnFreeData callback.
+    static FREE_COUNT: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn custom_free(m: *mut Message) {
+        if !m.is_null() {
+            FREE_COUNT.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    FREE_COUNT.store(0, Ordering::Relaxed);
+
+    let m0 = allocate_message(0);
+    assert!(!m0.is_null());
+    let mut payload0 = *b"hello-zero";
+    // SAFETY: `m0` was returned by `allocate_message(0)` and is exclusively owned here.
+    unsafe {
+        assert!((*m0).data.is_null());
+        assert_eq!((*m0).size, 0);
+        assert_eq!((*m0).lane, 0);
+        assert!((*m0).free_data.is_none());
+        assert!((*m0).release.is_some());
+        (*m0).conn = a;
+        (*m0).data = payload0.as_mut_ptr();
+        (*m0).size = payload0.len() as i32;
+        (*m0).flags = SEND_RELIABLE;
+        (*m0).free_data = Some(custom_free);
+    }
+
+    // 2. cb > 0: allocator provides zeroed buffer and non-null m_pfnFreeData.
+    let m1 = allocate_message(5);
+    assert!(!m1.is_null());
+    // SAFETY: `m1` was returned by `allocate_message(5)` with a 5-byte zeroed buffer.
+    unsafe {
+        assert!(!(*m1).data.is_null());
+        assert_eq!((*m1).size, 5);
+        assert_eq!((*m1).lane, 0);
+        assert!((*m1).free_data.is_some());
+        assert!((*m1).release.is_some());
+        let buf = std::slice::from_raw_parts_mut((*m1).data, 5);
+        assert_eq!(buf, &[0u8; 5]);
+        buf.copy_from_slice(b"sized");
+        (*m1).conn = a;
+        (*m1).flags = SEND_RELIABLE;
+    }
+
+    // 3. Null entry in SendMessages writes -INVALID_PARAM to out.
+    let msgs: [*mut Message; 3] = [m0, std::ptr::null_mut(), m1];
+    let mut results = [0i64; 3];
+    send_many(3, msgs.as_ptr(), results.as_mut_ptr(), true);
+    assert!(results[0] > 0);
+    assert_eq!(results[1], -(INVALID_PARAM as i64));
+    assert!(results[2] > results[0]);
+    assert_eq!(FREE_COUNT.load(Ordering::Relaxed), 1);
+
+    let mut out = [std::ptr::null_mut::<Message>(); 4];
+    assert_eq!(receive_conn(b, out.as_mut_ptr(), 4), 2);
+    // SAFETY: `receive_conn` populated `out[0..2]` with valid owned `Message` pointers.
+    unsafe {
+        let r0 = &*out[0];
+        let r1 = &*out[1];
+        assert_eq!(
+            std::slice::from_raw_parts(r0.data, r0.size as usize),
+            b"hello-zero"
+        );
+        assert_eq!(
+            std::slice::from_raw_parts(r1.data, r1.size as usize),
+            b"sized"
+        );
+        (r0.release.unwrap())(out[0]);
+        (r1.release.unwrap())(out[1]);
+    }
+
+    let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+    close_conn(&mut s, a, 0, "done");
+    close_conn(&mut s, b, 0, "done");
+    drop(s);
+    flush();
 }

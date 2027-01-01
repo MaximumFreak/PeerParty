@@ -1,9 +1,9 @@
 name: Sign Release Assets
-description: Combines per-artifact SHA-256 digests into SHA256SUMS and signs assets and SHA256SUMS with keyless Cosign.
+description: Verifies pre-generated SHA256SUMS (or generates it if absent) and signs assets and SHA256SUMS with keyless Cosign.
 
 inputs:
   assets-dir:
-    description: Directory containing peerparty.exe, PeerParty-Linux-SteamOS.AppImage, and their .sha256 files.
+    description: Directory containing release binaries, SBOMs, THIRD-PARTY-NOTICES.md, binary .sha256 files, and optional pre-generated SHA256SUMS.
     required: false
     default: release-assets
 
@@ -12,23 +12,67 @@ runs:
   steps:
     - name: Install Cosign
       uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      with:
+        cosign-release: v3.1.5
 
-    - name: Generate SHA256SUMS and sign assets with Cosign (keyless)
+    - name: Verify SHA256SUMS and sign assets with Cosign (keyless)
       shell: bash
       env:
         ASSETS_DIR: ${{ inputs.assets-dir }}
       run: |
         set -euo pipefail
-        cat \
-          "${ASSETS_DIR}/peerparty.exe.sha256" \
-          "${ASSETS_DIR}/PeerParty-Linux-SteamOS.AppImage.sha256" \
-          > "${ASSETS_DIR}/SHA256SUMS"
-        cosign sign-blob --yes \
-          --bundle "${ASSETS_DIR}/peerparty.exe.bundle" \
-          "${ASSETS_DIR}/peerparty.exe"
-        cosign sign-blob --yes \
-          --bundle "${ASSETS_DIR}/PeerParty-Linux-SteamOS.AppImage.bundle" \
-          "${ASSETS_DIR}/PeerParty-Linux-SteamOS.AppImage"
-        cosign sign-blob --yes \
-          --bundle "${ASSETS_DIR}/SHA256SUMS.bundle" \
-          "${ASSETS_DIR}/SHA256SUMS"
+        if [ -f "${ASSETS_DIR}/SHA256SUMS" ]; then
+          (
+            cd "${ASSETS_DIR}"
+            sha256sum -c SHA256SUMS
+          )
+        else
+          cat \
+            "${ASSETS_DIR}/peerparty.exe.sha256" \
+            "${ASSETS_DIR}/PeerParty-Linux-SteamOS.AppImage.sha256" \
+            > "${ASSETS_DIR}/SHA256SUMS"
+          (
+            cd "${ASSETS_DIR}"
+            sha256sum \
+              peerparty-windows-sbom.cdx.json \
+              peerparty-linux-sbom.cdx.json \
+              THIRD-PARTY-NOTICES.md
+          ) >> "${ASSETS_DIR}/SHA256SUMS"
+        fi
+        for asset in \
+          "${ASSETS_DIR}/peerparty.exe" \
+          "${ASSETS_DIR}/PeerParty-Linux-SteamOS.AppImage" \
+          "${ASSETS_DIR}/peerparty-windows-sbom.cdx.json" \
+          "${ASSETS_DIR}/peerparty-linux-sbom.cdx.json" \
+          "${ASSETS_DIR}/THIRD-PARTY-NOTICES.md" \
+          "${ASSETS_DIR}/SHA256SUMS"; do
+          cosign sign-blob --yes \
+            --bundle "${asset}.bundle" \
+            "$asset"
+        done
+
+    - name: Verify Cosign blob signatures (self-check)
+      shell: bash
+      env:
+        ASSETS_DIR: ${{ inputs.assets-dir }}
+      run: |
+        set -euo pipefail
+        if [ -z "${GITHUB_WORKFLOW_REF:-}" ]; then
+          echo "GITHUB_WORKFLOW_REF is not set; cannot determine OIDC certificate identity" >&2
+          exit 1
+        fi
+        IDENTITY="https://github.com/${GITHUB_WORKFLOW_REF}"
+        ISSUER="https://token.actions.githubusercontent.com"
+        for asset in \
+          "${ASSETS_DIR}/peerparty.exe" \
+          "${ASSETS_DIR}/PeerParty-Linux-SteamOS.AppImage" \
+          "${ASSETS_DIR}/peerparty-windows-sbom.cdx.json" \
+          "${ASSETS_DIR}/peerparty-linux-sbom.cdx.json" \
+          "${ASSETS_DIR}/THIRD-PARTY-NOTICES.md" \
+          "${ASSETS_DIR}/SHA256SUMS"; do
+          cosign verify-blob \
+            --bundle "${asset}.bundle" \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer "$ISSUER" \
+            "$asset"
+        done

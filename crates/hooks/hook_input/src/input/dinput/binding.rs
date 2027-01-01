@@ -63,8 +63,7 @@ pub(super) fn bound_port(
         guard.entries.clear();
     }
     // Single-pad fast path: preserves exact live-input re-learning when 1 pad is seated.
-    if ports.len() == 1 {
-        let (port, pad, own_down) = ports[0];
+    if let &[(port, pad, own_down)] = ports {
         let learnt = own_down > 0 && own_down == real_down;
         match guard.entries.first().copied() {
             Some((d, _, true)) => return (d == this).then_some(pad),
@@ -73,7 +72,9 @@ pub(super) fn bound_port(
                 log!(
                     "input: DirectInput joystick {this:#x} carries this copy's controller (its buttons went down with the controller's)"
                 );
-                guard.entries[0] = (d, port, true);
+                if let Some(first) = guard.entries.first_mut() {
+                    *first = (d, port, true);
+                }
                 return Some(pad);
             }
             _ => {
@@ -150,7 +151,11 @@ pub(super) fn joystick(d: &Dev, snap: &InputSnapshot, real_down: u32) -> Joy {
         (raw_vp.xinput_slot.is_none() && own_hid_read(raw_vp.hid_key))
             || (raw_vp.hid_key != 0 && has_other_own_joystick_for_key(d.this, raw_vp.hid_key))
     });
-    match bound_port(d.this, &eligible[..eligible_len], real_down) {
+    match bound_port(
+        d.this,
+        eligible.get(..eligible_len).unwrap_or(&[]),
+        real_down,
+    ) {
         Some(pad) => Joy::Pad(pad),
         None => Joy::Rest,
     }
@@ -163,16 +168,16 @@ fn collect_eligible(
     let mut eligible = [(0usize, VirtualPad::default(), 0u32); MAX_PADS_PER_INSTANCE];
     let mut len = 0usize;
     for port in 0..snap.effective_pad_count() {
-        if len >= eligible.len() {
+        let Some(slot) = eligible.get_mut(len) else {
             break;
-        }
+        };
         if let Some(raw_vp) = snap.pad_at(port).filter(|p| p.connected) {
             if skip_port(raw_vp) {
                 continue;
             }
             if let Some(pad) = own_pad_at(snap, port) {
                 let own_down = (pad.xinput_buttons() & BTN_MASK).count_ones();
-                eligible[len] = (port, pad, own_down);
+                *slot = (port, pad, own_down);
                 len += 1;
             }
         }

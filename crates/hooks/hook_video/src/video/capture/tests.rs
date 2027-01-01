@@ -1,7 +1,4 @@
-use peerparty_base::com::ComPtr;
-use peerparty_base::com::d3d11::{
-    ID3D11Device, ID3D11Device5, ID3D11DeviceContext, Texture2dDesc as D3d11Texture2dDesc,
-};
+use peerparty_base::com::d3d11::{ID3D11Device5, Texture2dDesc as D3d11Texture2dDesc};
 use peerparty_base::sync::traced::Mutex;
 use std::sync::atomic::Ordering;
 
@@ -26,10 +23,6 @@ mod test_harness;
 pub(crate) use test_harness::{
     MappedRing, OwnedHandle, create_dxgi_factory1, create_warp_d3d11, create_warp_d3d12_device,
 };
-
-fn warp() -> (ComPtr<ID3D11Device>, ComPtr<ID3D11DeviceContext>) {
-    create_warp_d3d11()
-}
 
 /// The tests that link to a ring block take turns (the link is one per process).
 static SERIAL: Mutex<()> = Mutex::new("video.capture.serial", ());
@@ -187,7 +180,7 @@ fn d3d11_frames_reach_another_device() {
     let (_map, name) = session_ring();
     configure(true, Some(&name), None);
     assert!(enabled());
-    let (device, ctx) = warp();
+    let (device, ctx) = create_warp_d3d11();
     let (w, h) = (32u32, 16u32);
     let desc = D3d11Texture2dDesc {
         width: w,
@@ -218,7 +211,7 @@ fn d3d11_frames_reach_another_device() {
     assert_eq!((p.generation, p.slot, p.ready), (ring.generation, 0, 1));
 
     // The session's side: a second device opens the texture and fence by handle.
-    let (other, octx) = warp();
+    let (other, octx) = create_warp_d3d11();
     let dev1 = other.query::<ID3D11Device1>().unwrap();
     let tex = dev1
         .open_shared_texture(ring.handles[p.slot])
@@ -285,7 +278,7 @@ fn d3d11_frames_are_read_back_into_pixels() {
     configure_as(true, Some(&ring), None, None, true);
     assert!(pixels());
     assert!(pixel_dir().is_some_and(|d| !d.is_empty()));
-    let (device, ctx) = warp();
+    let (device, ctx) = create_warp_d3d11();
     let (w, h) = (32u32, 16u32);
     let desc = D3d11Texture2dDesc {
         width: w,
@@ -380,7 +373,7 @@ fn d3d12_frames_reach_a_d3d11_device() {
     let p = with_ring(|r| r.published()).flatten().expect("published");
     assert_eq!((p.generation, p.slot, p.ready), (cap.generation, 0, 1));
 
-    let (other, octx) = warp();
+    let (other, octx) = create_warp_d3d11();
     let dev1 = other.query::<ID3D11Device1>().unwrap();
     let tex = dev1
         .open_shared_texture(cap.handles[p.slot])

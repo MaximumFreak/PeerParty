@@ -380,12 +380,15 @@ where
     // through the original trampoline the instant the inline patch goes live.
     slot.patched_addr.store(addr, Ordering::Release);
     // SAFETY: Enabling the detour while other threads are frozen at `addr`.
-    if crate::sys::hook::frozen(addr, || unsafe { detour.enable() }).is_ok() {
-        crate::sys::lock(&HOOKS.patched).push(addr);
-        1
-    } else {
-        slot.patched_addr.store(0, Ordering::Release);
-        0
+    match crate::sys::hook::try_frozen(addr, || unsafe { detour.enable() }) {
+        Ok(Ok(())) => {
+            crate::sys::lock(&HOOKS.patched).push(addr);
+            1
+        }
+        Ok(Err(_)) | Err(_) => {
+            slot.patched_addr.store(0, Ordering::Release);
+            0
+        }
     }
 }
 
@@ -476,7 +479,13 @@ pub(super) fn patch_exports(m: windows_sys::Win32::Foundation::HMODULE) {
         // Pre-allocate before freeze so no heap allocation happens while threads are paused.
         let mut results: Vec<bool> = Vec::with_capacity(pending.len());
         {
-            let _guard = crate::sys::hook::freeze(&addrs);
+            let Ok(_guard) = crate::sys::hook::try_freeze(&addrs) else {
+                for p in &pending {
+                    p.patched_addr.store(0, Ordering::Release);
+                }
+                log!("present: timed out freezing threads to patch Vulkan exports");
+                return 0;
+            };
             for p in &pending {
                 // SAFETY: `p.hook` is a live prepared `GenericDetour<T>` and threads are frozen.
                 results.push(unsafe { (p.enable)(p.hook) }.is_ok());

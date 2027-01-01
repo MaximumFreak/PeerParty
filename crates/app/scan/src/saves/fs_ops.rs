@@ -8,6 +8,8 @@ use peerparty_rt::store::atomic_write;
 
 /// A player's saves bigger than this aren't copied.
 pub const MAX_COPY: u64 = 1 << 30;
+/// Maximum directory recursion depth when walking save trees.
+const MAX_SAVE_DEPTH: usize = 32;
 
 /// Error returned by save-management operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +68,10 @@ pub(super) struct Manifest {
 
 impl Manifest {
     pub(super) fn read(dir: &Path) -> Option<Manifest> {
-        serde_json::from_str(&std::fs::read_to_string(dir.join(layout::MANIFEST)).ok()?).ok()
+        let text =
+            crate::read_to_string_bounded(&dir.join(layout::MANIFEST), crate::MAX_SCAN_FILE_BYTES)
+                .ok()?;
+        serde_json::from_str(&text).ok()
     }
 
     pub(super) fn write(&self, dir: &Path) {
@@ -190,17 +195,24 @@ pub(super) fn seed_entries(fs: &Path) -> Vec<(Zone, String)> {
         let base = fs.join(zone.dir_name());
         // Down to the seed depth (the game's folder in the zone); in the game's own
         // folder, each file.
-        fn walk(base: &Path, p: &Path, zone: Zone, out: &mut Vec<(Zone, String)>) {
+        fn walk(base: &Path, p: &Path, zone: Zone, depth: usize, out: &mut Vec<(Zone, String)>) {
+            if depth >= MAX_SAVE_DEPTH {
+                return;
+            }
             for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
                 let path = e.path();
                 if is_staging_copy(&path) {
+                    continue;
+                }
+                let Ok(t) = e.file_type() else { continue };
+                if t.is_symlink() || is_junction(&path) {
                     continue;
                 }
                 let rel = path
                     .strip_prefix(base)
                     .map(|r| r.to_string_lossy().replace('/', "\\"))
                     .unwrap_or_default();
-                let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+                let is_dir = t.is_dir();
                 let deep_enough = if zone == Zone::GameDir {
                     !is_dir
                 } else {
@@ -209,11 +221,11 @@ pub(super) fn seed_entries(fs: &Path) -> Vec<(Zone, String)> {
                 if deep_enough || !is_dir {
                     out.push((zone, rel));
                 } else {
-                    walk(base, &path, zone, out);
+                    walk(base, &path, zone, depth + 1, out);
                 }
             }
         }
-        walk(&base, &base, zone, &mut out);
+        walk(&base, &base, zone, 0, &mut out);
     }
     out
 }
@@ -254,7 +266,17 @@ pub(super) fn copy_tree(
     budget: &mut u64,
     what: &str,
 ) -> Result<usize, SaveError> {
-    if is_staging_copy(from) {
+    copy_tree_inner(from, to, budget, what, 0)
+}
+
+fn copy_tree_inner(
+    from: &Path,
+    to: &Path,
+    budget: &mut u64,
+    what: &str,
+    depth: usize,
+) -> Result<usize, SaveError> {
+    if depth > MAX_SAVE_DEPTH || is_staging_copy(from) {
         return Ok(0);
     }
     let meta = std::fs::symlink_metadata(from).map_err(|e| io("reading", from, e))?;
@@ -268,7 +290,7 @@ pub(super) fn copy_tree(
             .map_err(|e| io("reading", from, e))?
             .flatten()
         {
-            n += copy_tree(&e.path(), &to.join(e.file_name()), budget, what)?;
+            n += copy_tree_inner(&e.path(), &to.join(e.file_name()), budget, what, depth + 1)?;
         }
         return Ok(n);
     }
@@ -319,14 +341,30 @@ pub(super) fn rename_tokens(
     from: &[String],
     to: &[String],
 ) -> Result<usize, SaveError> {
+    rename_tokens_inner(dir, from, to, 0)
+}
+
+fn rename_tokens_inner(
+    dir: &Path,
+    from: &[String],
+    to: &[String],
+    depth: usize,
+) -> Result<usize, SaveError> {
+    if depth >= MAX_SAVE_DEPTH {
+        return Ok(0);
+    }
     let mut n = 0;
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Ok(0);
     };
     for e in entries.flatten() {
         let path = e.path();
-        if e.file_type().is_ok_and(|t| t.is_dir()) {
-            n += rename_tokens(&path, from, to)?;
+        let Ok(t) = e.file_type() else { continue };
+        if t.is_symlink() || is_junction(&path) {
+            continue;
+        }
+        if t.is_dir() {
+            n += rename_tokens_inner(&path, from, to, depth + 1)?;
         }
         let os_name = e.file_name();
         let name = os_name.to_string_lossy();

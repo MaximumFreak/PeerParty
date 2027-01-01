@@ -13,6 +13,31 @@ def _write_result(dir_path, role, res):
         fh.write(res)
 
 
+def put_file(dir_path, name, text):
+    p = os.path.join(dir_path, name)
+    with open(p + ".tmp", "w") as fh:
+        fh.write(text)
+    os.replace(p + ".tmp", p)
+
+
+def read_file(dir_path, name):
+    p = os.path.join(dir_path, name)
+    if not os.path.exists(p):
+        return None
+    with open(p) as fh:
+        return fh.read()
+
+
+def wait_for(pred, secs=30, interval=0.3):
+    end = time.time() + secs
+    while time.time() < end:
+        got = pred()
+        if got:
+            return got
+        time.sleep(interval)
+    return None
+
+
 class Harness:
     def __init__(self, dir_path=None, role=None, *, encoding="utf-8"):
         self.dir = dir_path if dir_path is not None else os.environ["PPTEST_DIR"]

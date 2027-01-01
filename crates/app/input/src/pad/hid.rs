@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(windows)]
+use crate::pad_common::style_of;
 use peerparty_base::sync::Mutex;
 #[cfg(windows)]
 use std::collections::HashSet;
@@ -14,7 +16,6 @@ mod hid_parse;
 use hid_parse::Ranges;
 pub use hid_parse::friendly_name_for;
 pub(super) use hid_parse::from_xinput;
-pub(crate) use hid_parse::style_of;
 #[cfg(test)]
 pub(super) use hid_parse::{Range, hat_in, pulled_by, shared_triggers, stick};
 #[cfg(any(windows, test))]

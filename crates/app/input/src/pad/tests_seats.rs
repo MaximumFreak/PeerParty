@@ -529,3 +529,17 @@ fn closed_pinned_seat_releases_controller_to_claim_remaining_seats() {
     poll(&mut pads);
     assert_eq!(names(&pads), [None, Some("XInput slot 0".into())]);
 }
+
+#[test]
+fn swap_swaps_explicit_pads_alongside_seats_and_pins() {
+    let (_g, mut pads) = fake_session();
+    pads.seats = vec![Some(Seat::XInput(0)), Some(Seat::XInput(1))];
+    pads.pins = vec![Some(DevicePin::XInput(0)), Some(DevicePin::XInput(1))];
+    pads.explicit_pads = vec![true, false];
+    pads.swap(0, 1);
+    assert_eq!(pads.explicit_pads, vec![false, true]);
+    assert_eq!(
+        pads.pins,
+        vec![Some(DevicePin::XInput(1)), Some(DevicePin::XInput(0))]
+    );
+}

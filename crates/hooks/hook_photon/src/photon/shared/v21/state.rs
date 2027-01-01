@@ -36,24 +36,31 @@ impl Obj {
     ) -> Obj {
         let n = w::STRUCT_DATA + data;
         let mut words = vec![0; n];
-        words[w::ID] = id as i32;
-        words[w::COUNTS] = n as i32;
-        words[w::TYPE] = ty.0;
-        words[w::TYPE + 1] = ty.1;
-        words[w::FLAGS] = f::STRUCT;
-        words[w::STATE_AUTHORITY] = authority;
+        let set = |w: &mut [i32], idx: usize, val: i32| {
+            if let Some(slot) = w.get_mut(idx) {
+                *slot = val;
+            }
+        };
+        set(&mut words, w::ID, id as i32);
+        set(&mut words, w::COUNTS, n as i32);
+        set(&mut words, w::TYPE, ty.0);
+        set(&mut words, w::TYPE + 1, ty.1);
+        set(&mut words, w::FLAGS, f::STRUCT);
+        set(&mut words, w::STATE_AUTHORITY, authority);
         Obj::new(words, tick)
     }
     pub(super) fn authority(&self) -> i32 {
-        self.words[w::STATE_AUTHORITY]
+        self.words.get(w::STATE_AUTHORITY).copied().unwrap_or(NONE)
     }
     pub(super) fn flags(&self) -> i32 {
-        self.words[w::FLAGS]
+        self.words.get(w::FLAGS).copied().unwrap_or(0)
     }
     pub(super) fn set(&mut self, i: usize, v: i32, tick: i32) {
-        if i < self.words.len() && self.words[i] != v {
-            self.words[i] = v;
-            self.changed[i] = tick;
+        if let (Some(word), Some(changed)) = (self.words.get_mut(i), self.changed.get_mut(i))
+            && *word != v
+        {
+            *word = v;
+            *changed = tick;
         }
     }
     pub(super) fn set_authority(&mut self, raw: i32, tick: i32) {
@@ -95,13 +102,12 @@ pub(super) fn write_object(
             continue;
         }
         let changed = if i == w::POSITION {
-            o.changed[i..(i + 3).min(n)]
-                .iter()
-                .copied()
-                .max()
+            o.changed
+                .get(i..(i + 3).min(n))
+                .and_then(|s| s.iter().copied().max())
                 .unwrap_or(0)
         } else {
-            o.changed[i]
+            o.changed.get(i).copied().unwrap_or(0)
         };
         if changed <= since {
             continue;
@@ -119,9 +125,9 @@ pub(super) fn write_object(
                 put_ivar(b, o.words.get(i + k).copied().unwrap_or(0));
             }
         } else if i == w::ROTATION {
-            b.extend_from_slice(&(o.words[i] as u32).to_le_bytes());
+            b.extend_from_slice(&(o.words.get(i).copied().unwrap_or(0) as u32).to_le_bytes());
         } else {
-            put_ivar(b, o.words[i]);
+            put_ivar(b, o.words.get(i).copied().unwrap_or(0));
         }
         p = i;
     }
@@ -286,10 +292,11 @@ impl Conn {
                     ..Header::default()
                 };
                 let mut p = h.bytes().to_vec();
-                p.extend_from_slice(
-                    &body[(k * wire::MTU_DATA).min(body.len())
-                        ..((k + 1) * wire::MTU_DATA).min(body.len())],
-                );
+                let start = (k * wire::MTU_DATA).min(body.len());
+                let end = ((k + 1) * wire::MTU_DATA).min(body.len());
+                if let Some(chunk) = body.get(start..end) {
+                    p.extend_from_slice(chunk);
+                }
                 p
             })
             .collect();
@@ -302,12 +309,20 @@ impl Conn {
             return;
         }
         self.send_seq = self.send_seq.wrapping_add(1);
-        p[4..6].copy_from_slice(&self.send_seq.to_le_bytes());
-        p[6..8].copy_from_slice(&self.recv_seq.to_le_bytes());
-        p[8..16].copy_from_slice(&self.recv_mask.to_le_bytes());
+        if let Some(dst) = p.get_mut(4..6) {
+            dst.copy_from_slice(&self.send_seq.to_le_bytes());
+        }
+        if let Some(dst) = p.get_mut(6..8) {
+            dst.copy_from_slice(&self.recv_seq.to_le_bytes());
+        }
+        if let Some(dst) = p.get_mut(8..16) {
+            dst.copy_from_slice(&self.recv_mask.to_le_bytes());
+        }
         self.acks_dirty = false;
-        let channel = p[2];
-        let Ok(group_bytes) = p[16..20].try_into() else {
+        let Some(channel) = p.get(2).copied() else {
+            return;
+        };
+        let Some(group_bytes) = p.get(16..20).and_then(|b| b.try_into().ok()) else {
             return;
         };
         let group = u32::from_le_bytes(group_bytes);

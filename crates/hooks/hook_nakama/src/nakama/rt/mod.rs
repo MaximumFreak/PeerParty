@@ -14,7 +14,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Lobby, Permission, Query};
+use peerparty_core::{Attr, Lobby, Member, PeerId, Permission, Query, Value};
 
 use crate::https::Request;
 use crate::net::Front;
@@ -57,6 +57,58 @@ const OUT_QUEUE_CAP: usize = 256;
 
 enum Out {
     Text(String),
+}
+
+pub(super) fn reply_with(cid: Option<&str>, field: Option<(&str, Json)>) -> String {
+    let mut pairs = Vec::with_capacity(2);
+    if let Some(c) = cid {
+        pairs.push(("cid", Json::str(c)));
+    }
+    if let Some((k, v)) = field {
+        pairs.push((k, v));
+    }
+    Json::obj(pairs).to_string()
+}
+
+pub(super) fn error_reply(cid: Option<&str>, code: i64, message: &str) -> String {
+    reply_with(
+        cid,
+        Some((
+            "error",
+            Json::obj(vec![
+                ("code", Json::int(code)),
+                ("message", Json::str(message)),
+            ]),
+        )),
+    )
+}
+
+pub(super) fn make_lobby(
+    id: String,
+    ns: &'static str,
+    owner: PeerId,
+    max_members: u32,
+    permission: Permission,
+    label: &str,
+) -> Lobby {
+    let mut lobby = Lobby::new(ns);
+    lobby.id = id;
+    lobby.owner = owner;
+    lobby.max_members = max_members;
+    lobby.permission = permission;
+    lobby.join_by_id = true;
+    lobby.members.push(Member {
+        id: owner,
+        attrs: Vec::new(),
+    });
+    if !label.is_empty() {
+        lobby.attrs.push(Attr {
+            key: "label".into(),
+            value: Value::Str(label.into()),
+            public: true,
+        });
+    }
+    lobby
 }
 
 fn try_send_out(tx: &SyncSender<Out>, msg: Out) {
@@ -275,77 +327,75 @@ fn pump_loop() {
     }
 }
 
-/// REST `GET /v2/match` — returns active LAN matches (plus triggers a fresh LAN search).
-pub fn list_matches_rest() -> (u16, String) {
+fn list_lobbies_rest(
+    ns: &'static str,
+    cache: &Mutex<Vec<Lobby>>,
+    lock_name: &'static str,
+    out_key: &'static str,
+    empty_body: &str,
+    project: impl Fn(&Lobby, &str) -> Json,
+) -> (u16, String) {
     ensure_pump();
     let Some(lan) = crate::net::lan() else {
-        return (200, r#"{"matches":[]}"#.to_string());
+        return (200, empty_body.to_string());
     };
-    let sid = lan.search(Query::new(MATCH_NS));
-    register_search(sid, MATCH_NS);
+    let sid = lan.search(Query::new(ns));
+    register_search(sid, ns);
 
     let mut seen = HashSet::new();
-    let mut matches = Vec::new();
-    let my_lobbies = lan.my_lobbies(MATCH_NS);
-    let cached = lock_ordered(
-        &state().known_matches,
-        LockLevel::SdkState,
-        "nakama.rt.matches",
-    )
-    .clone();
+    let mut items = Vec::new();
+    let my_lobbies = lan.my_lobbies(ns);
+    let cached = lock_ordered(cache, LockLevel::SdkState, lock_name).clone();
     for lobby in my_lobbies.into_iter().chain(cached) {
         if !seen.insert(lobby.id.clone()) {
             continue;
         }
         let label = lobby_attr_str(&lobby, "label").unwrap_or("");
-        matches.push(Json::obj(vec![
-            ("match_id", Json::str(&lobby.id)),
-            ("authoritative", Json::Bool(false)),
-            ("label", Json::str(label)),
-            ("size", Json::int(lobby.members.len() as i64)),
-            ("tick_rate", Json::int(0)),
-            ("handler_name", Json::str("")),
-        ]));
+        items.push(project(&lobby, label));
     }
     (
         200,
-        Json::obj(vec![("matches", Json::Arr(matches))]).to_string(),
+        Json::obj(vec![(out_key, Json::Arr(items))]).to_string(),
+    )
+}
+
+/// REST `GET /v2/match` — returns active LAN matches (plus triggers a fresh LAN search).
+pub fn list_matches_rest() -> (u16, String) {
+    list_lobbies_rest(
+        MATCH_NS,
+        &state().known_matches,
+        "nakama.rt.matches",
+        "matches",
+        r#"{"matches":[]}"#,
+        |lobby, label| {
+            Json::obj(vec![
+                ("match_id", Json::str(&lobby.id)),
+                ("authoritative", Json::Bool(false)),
+                ("label", Json::str(label)),
+                ("size", Json::int(lobby.members.len() as i64)),
+                ("tick_rate", Json::int(0)),
+                ("handler_name", Json::str("")),
+            ])
+        },
     )
 }
 
 /// REST `GET /v2/party` — returns active LAN parties (plus triggers a fresh LAN search).
 pub fn list_parties_rest() -> (u16, String) {
-    ensure_pump();
-    let Some(lan) = crate::net::lan() else {
-        return (200, r#"{"parties":[]}"#.to_string());
-    };
-    let sid = lan.search(Query::new(PARTY_NS));
-    register_search(sid, PARTY_NS);
-
-    let mut seen = HashSet::new();
-    let mut parties = Vec::new();
-    let my_lobbies = lan.my_lobbies(PARTY_NS);
-    let cached = lock_ordered(
+    list_lobbies_rest(
+        PARTY_NS,
         &state().known_parties,
-        LockLevel::SdkState,
         "nakama.rt.parties",
-    )
-    .clone();
-    for lobby in my_lobbies.into_iter().chain(cached) {
-        if !seen.insert(lobby.id.clone()) {
-            continue;
-        }
-        let label = lobby_attr_str(&lobby, "label").unwrap_or("");
-        parties.push(Json::obj(vec![
-            ("party_id", Json::str(&lobby.id)),
-            ("open", Json::Bool(lobby.permission == Permission::Public)),
-            ("max_size", Json::int(i64::from(lobby.max_members))),
-            ("label", Json::str(label)),
-        ]));
-    }
-    (
-        200,
-        Json::obj(vec![("parties", Json::Arr(parties))]).to_string(),
+        "parties",
+        r#"{"parties":[]}"#,
+        |lobby, label| {
+            Json::obj(vec![
+                ("party_id", Json::str(&lobby.id)),
+                ("open", Json::Bool(lobby.permission == Permission::Public)),
+                ("max_size", Json::int(i64::from(lobby.max_members))),
+                ("label", Json::str(label)),
+            ])
+        },
     )
 }
 

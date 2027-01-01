@@ -4,8 +4,6 @@ use super::*;
 pub(super) struct BitReader<'a> {
     data: &'a [u8],
     inner: crate::photon::fusion::BitReader<'a>,
-    pub(super) bit_pos: usize,
-    bit_len: usize,
 }
 
 impl<'a> BitReader<'a> {
@@ -13,19 +11,19 @@ impl<'a> BitReader<'a> {
         Self {
             data,
             inner: crate::photon::fusion::BitReader::new(data),
-            bit_pos: 0,
-            bit_len: data.len().saturating_mul(8),
         }
     }
 
+    pub(super) fn bit_pos(&self) -> usize {
+        self.inner.pos()
+    }
+
     pub(super) fn remaining(&self) -> usize {
-        self.bit_len.saturating_sub(self.bit_pos)
+        self.inner.left()
     }
 
     pub(super) fn read_bits(&mut self, count: usize) -> Option<u64> {
-        let val = self.inner.bits(count)?;
-        self.bit_pos = self.inner.pos();
-        Some(val)
+        self.inner.bits(count)
     }
 
     pub(super) fn read_bool(&mut self) -> Option<bool> {
@@ -116,13 +114,13 @@ impl<'a> BitReader<'a> {
         start_bit: usize,
         bit_count: usize,
     ) -> Option<(Vec<u8>, usize)> {
-        if start_bit.saturating_add(bit_count) > self.bit_len {
+        if start_bit.saturating_add(bit_count) > self.data.len().saturating_mul(8) {
             return None;
         }
         let mut w = BitWriter::new();
         for i in 0..bit_count {
             let idx = start_bit + i;
-            let bit = (self.data[idx / 8] >> (idx % 8)) & 1;
+            let bit = self.data.get(idx / 8).map_or(0, |b| (b >> (idx % 8)) & 1);
             w.write_bool(bit != 0);
         }
         let bits = w.inner.bit_len();
@@ -179,7 +177,7 @@ impl BitWriter {
                 self.write_bool(true);
                 let len = bytes.len().min(u16::MAX as usize);
                 self.write_u16(len as u16);
-                for &b in &bytes[..len] {
+                for &b in bytes.iter().take(len) {
                     self.write_u8(b);
                 }
             }
@@ -193,7 +191,7 @@ impl BitWriter {
                 self.write_bool(true);
                 let len = slice.len().min(u16::MAX as usize);
                 self.write_u16(len as u16);
-                for &v in &slice[..len] {
+                for &v in slice.iter().take(len) {
                     self.write_i32(v);
                 }
             }
@@ -208,7 +206,7 @@ impl BitWriter {
                 let bytes = text.as_bytes();
                 let len = bytes.len().min(MAX_STR_BYTES);
                 self.write_u16(len as u16);
-                for &b in &bytes[..len] {
+                for &b in bytes.iter().take(len) {
                     self.write_u8(b);
                 }
             }
@@ -231,7 +229,7 @@ impl BitWriter {
     pub(super) fn write_raw_bits(&mut self, bits: &[u8], bit_len: usize) {
         let clamped = bit_len.min(bits.len().saturating_mul(8));
         for idx in 0..clamped {
-            let b = (bits[idx / 8] >> (idx % 8)) & 1;
+            let b = bits.get(idx / 8).map_or(0, |x| (x >> (idx % 8)) & 1);
             self.write_bool(b != 0);
         }
     }
@@ -540,8 +538,8 @@ pub(super) fn encode_verified_tick_v3(
             && !data.is_empty()
         {
             w.write_bool(true);
-            if data.len() >= input_fixed_size {
-                w.write_raw_bytes(&data[..input_fixed_size]);
+            if let Some(head) = data.get(..input_fixed_size) {
+                w.write_raw_bytes(head);
             } else {
                 w.write_raw_bytes(data);
                 for _ in 0..(input_fixed_size - data.len()) {
@@ -594,7 +592,7 @@ pub(super) fn read_session_config(
     r: &mut BitReader<'_>,
     protocol_version: &str,
 ) -> Option<SessionConfigBits> {
-    let start_bit = r.bit_pos;
+    let start_bit = r.bit_pos();
     let is_null = r.read_bool()?;
     if is_null {
         return Some((SessionTiming::default(), None));
@@ -654,7 +652,7 @@ pub(super) fn read_session_config(
         let _extra_flag = r.read_bool()?;
     }
 
-    let bit_len = r.bit_pos.saturating_sub(start_bit);
+    let bit_len = r.bit_pos().saturating_sub(start_bit);
     let raw = r.peek_bits_slice(start_bit, bit_len)?;
     Some((timing, Some(raw)))
 }

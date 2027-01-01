@@ -61,8 +61,8 @@ pub(super) unsafe fn read_filters(
         return Vec::new();
     }
     let cut = |b: &[u8]| {
-        String::from_utf8_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())])
-            .into_owned()
+        let end = b.iter().position(|c| *c == 0).unwrap_or(b.len());
+        String::from_utf8_lossy(b.get(..end).unwrap_or(b)).into_owned()
     };
     (0..n.min(64) as usize)
         .map(|i| {
@@ -497,7 +497,11 @@ pub fn on_event(ev: &Event) {
                         for a in l.attrs.iter().filter(|a| a.key.starts_with("r:")) {
                             calls.push((
                                 g(),
-                                Call::Rule(q.response, a.key[2..].to_string(), a.value.text()),
+                                Call::Rule(
+                                    q.response,
+                                    a.key.strip_prefix("r:").unwrap_or(&a.key).to_string(),
+                                    a.value.text(),
+                                ),
                             ));
                         }
                     }

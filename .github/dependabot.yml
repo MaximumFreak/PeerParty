@@ -1,28 +1,83 @@
+# Manual update ownership (not managed by Dependabot):
+# - rust-toolchain.toml: Rust stable channel (keep in sync with Cargo.toml,
+#   fuzz/Cargo.toml, and .github/ci/Dockerfile.linux via ci_checks.py).
+# - .github/tool-versions.toml: pinned CI tool versions and SHA-256 digests
+#   (keep in sync with workflows, actions, and Dockerfile.linux via ci_checks.py).
 version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions-updates:
+        update-types:
+          - "minor"
+          - "patch"
     commit-message:
       prefix: "ci"
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      cargo-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
     commit-message:
       prefix: "deps"
   - package-ecosystem: "cargo"
     directory: "/fuzz"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     allow:
       - dependency-name: "libfuzzer-sys"
+    groups:
+      fuzz-deps:
+        patterns:
+          - "*"
     commit-message:
       prefix: "deps"
   - package-ecosystem: "docker"
     directory: "/.github/ci"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      ci-docker:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "ci"
+  - package-ecosystem: "docker"
+    directory: "/.devcontainer"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      devcontainer-docker:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "ci"
+  - package-ecosystem: "pip"
+    directory: "/.github"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      ci-python:
+        patterns:
+          - "*"
     commit-message:
       prefix: "ci"

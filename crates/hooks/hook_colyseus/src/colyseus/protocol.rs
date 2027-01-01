@@ -88,35 +88,31 @@ pub fn error_json(code: i32, message: &str) -> String {
 /// Encodes a Colyseus `JOIN_ROOM` server frame:
 /// `[JOIN_ROOM][u8 len][reconnection_token][u8 len][serializer_id]`.
 pub fn encode_join_room(reconnection_token: &str, serializer_id: &str) -> Vec<u8> {
-    let tok_len = crate::sys::ffi::truncate_utf8(reconnection_token, 255).len();
-    let ser_len = crate::sys::ffi::truncate_utf8(serializer_id, 255).len();
-    let mut out = Vec::with_capacity(3 + tok_len + ser_len);
+    let tok = crate::sys::ffi::truncate_utf8(reconnection_token, 255).as_bytes();
+    let ser = crate::sys::ffi::truncate_utf8(serializer_id, 255).as_bytes();
+    let mut out = Vec::with_capacity(3 + tok.len() + ser.len());
     out.push(JOIN_ROOM);
-    out.push(tok_len as u8);
-    out.extend_from_slice(&reconnection_token.as_bytes()[..tok_len]);
-    out.push(ser_len as u8);
-    out.extend_from_slice(&serializer_id.as_bytes()[..ser_len]);
+    out.push(tok.len() as u8);
+    out.extend_from_slice(tok);
+    out.push(ser.len() as u8);
+    out.extend_from_slice(ser);
     out
 }
 
 /// Decodes a Colyseus `JOIN_ROOM` server frame into `(reconnection_token, serializer_id)`.
 pub fn decode_join_room(frame: &[u8]) -> Option<(String, String)> {
-    if frame.len() < 3 || frame[0] != JOIN_ROOM {
+    if frame.first() != Some(&JOIN_ROOM) {
         return None;
     }
-    let tok_len = frame[1] as usize;
+    let tok_len = *frame.get(1)? as usize;
     let tok_end = 2usize.checked_add(tok_len)?;
-    if frame.len() <= tok_end {
-        return None;
-    }
-    let tok = std::str::from_utf8(&frame[2..tok_end]).ok()?.to_string();
-    let ser_len = frame[tok_end] as usize;
+    let tok = std::str::from_utf8(frame.get(2..tok_end)?)
+        .ok()?
+        .to_string();
+    let ser_len = *frame.get(tok_end)? as usize;
     let ser_start = tok_end.checked_add(1)?;
     let ser_end = ser_start.checked_add(ser_len)?;
-    if frame.len() < ser_end {
-        return None;
-    }
-    let ser = std::str::from_utf8(&frame[ser_start..ser_end])
+    let ser = std::str::from_utf8(frame.get(ser_start..ser_end)?)
         .ok()?
         .to_string();
     Some((tok, ser))
@@ -167,7 +163,7 @@ fn encode_msgpack_str(out: &mut Vec<u8>, s: &str) {
         let len = b.len().min(u32::MAX as usize);
         out.push(0xDB);
         out.extend_from_slice(&(len as u32).to_be_bytes());
-        out.extend_from_slice(&b[..len]);
+        out.extend_from_slice(b.get(..len).unwrap_or(b));
         return;
     }
     out.extend_from_slice(b);
@@ -212,26 +208,24 @@ pub fn parse_client_frame(data: &[u8]) -> Option<ClientFrame<'_>> {
 /// Encodes a LAN relay envelope carrying `(room_id, raw_colyseus_frame)`.
 /// Format: `[u16 LE room_id_len][room_id UTF-8][raw_colyseus_frame]`.
 pub fn encode_lan_relay(room_id: &str, frame: &[u8]) -> Vec<u8> {
-    let rid_len = crate::sys::ffi::truncate_utf8(room_id, u16::MAX as usize).len();
-    let mut out = Vec::with_capacity(2 + rid_len + frame.len());
-    out.extend_from_slice(&(rid_len as u16).to_le_bytes());
-    out.extend_from_slice(&room_id.as_bytes()[..rid_len]);
+    let rid = crate::sys::ffi::truncate_utf8(room_id, u16::MAX as usize).as_bytes();
+    let mut out = Vec::with_capacity(2 + rid.len() + frame.len());
+    out.extend_from_slice(&(rid.len() as u16).to_le_bytes());
+    out.extend_from_slice(rid);
     out.extend_from_slice(frame);
     out
 }
 
 /// Decodes a LAN relay envelope into `(room_id, raw_colyseus_frame)`.
 pub fn decode_lan_relay(data: &[u8]) -> Option<(&str, &[u8])> {
-    if data.len() < 3 {
+    let (hdr, rest) = data.split_first_chunk::<2>()?;
+    let rid_len = u16::from_le_bytes(*hdr) as usize;
+    if rid_len == 0 || rest.len() <= rid_len {
         return None;
     }
-    let rid_len = u16::from_le_bytes([data[0], data[1]]) as usize;
-    let end = 2usize.checked_add(rid_len)?;
-    if data.len() <= end || rid_len == 0 {
-        return None;
-    }
-    let room_id = std::str::from_utf8(&data[2..end]).ok()?;
-    Some((room_id, &data[end..]))
+    let (rid_bytes, frame) = rest.split_at_checked(rid_len)?;
+    let room_id = std::str::from_utf8(rid_bytes).ok()?;
+    Some((room_id, frame))
 }
 
 #[cfg(test)]

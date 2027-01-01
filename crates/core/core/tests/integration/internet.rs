@@ -49,27 +49,8 @@ fn receive(lan: &Lan, chan: u8, secs: u64) -> Packet {
 
 /// Opens channel "game" from b to a and returns once both sides have it.
 fn open_channel(a: &Lan, ea: &mut Vec<Event>, b: &Lan, eb: &mut Vec<Event>) {
-    assert_eq!(
-        b.send(
-            a.me(),
-            "game",
-            1,
-            b"hello",
-            peerparty_core::SendOpts::RELIABLE,
-        ),
-        SendResult::Held
-    );
-    wait(a, ea, 20, |e| {
-        *e == Event::ChanRequest {
-            peer: b.me(),
-            socket: "game".into(),
-        }
-    });
-    a.accept(b.me(), "game");
-    wait(a, ea, 20, |e| matches!(e, Event::ChanOpen { .. }));
-    wait(b, eb, 20, |e| matches!(e, Event::ChanOpen { .. }));
-    let p = receive(a, 1, 20);
-    assert_eq!((p.data.as_slice(), p.peer), (&b"hello"[..], b.me()));
+    let peer = crate::common::open_channel(a, ea, b, eb, 20);
+    assert_eq!(peer, b.me());
 }
 
 #[test]
@@ -175,7 +156,7 @@ fn two_copies_meet_over_the_tunnel_lobby_and_talk() {
     // The address games are told for an internet peer is a stand-in (198.18.0.0/15),
     // never its internet address, and stays the same.
     let ip = b.peer_ip(a.me()).unwrap();
-    assert_eq!(ip, inet::redact::stand_in(&a.me().0));
+    assert_eq!(ip, peerparty_core::redact::stand_in(&a.me().0));
     assert!(
         matches!(ip, std::net::IpAddr::V4(v) if v.octets()[0] == 198 && (v.octets()[1] & 0xfe) == 18),
         "{ip}"

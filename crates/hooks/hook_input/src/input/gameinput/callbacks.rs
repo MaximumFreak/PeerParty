@@ -15,7 +15,7 @@ use super::abi::{
 use super::device::{
     all_own_known, controller_has_input, device_is_controller, gamepad_matches, gamepad_state,
     is_own_device, learn_own, note_seen_device, own_for_seat, own_kbm_device, own_pad, own_pad_at,
-    pad_active, pad_to_gamepad_state,
+    pad_active, pad_to_gamepad_state, replay_device_callbacks,
 };
 use super::reading::{relay, relay_v0};
 use super::rumble::{call_current, hook_rumble};
@@ -31,7 +31,10 @@ crate::sys::ffi::ffi_fn! {
         current_status: u32,
         previous_status: u32,
     ) {
-        // SAFETY: `relay_ptr` is the live `Arc<DeviceRelay>` raw pointer passed to `RegisterDeviceCallback`.
+        if relay_ptr == 0 {
+            return;
+        }
+        // SAFETY: `relay_ptr` is non-null and is the live `Arc<DeviceRelay>` raw pointer passed to `RegisterDeviceCallback`.
         let r = unsafe { &*(relay_ptr as *const DeviceRelay) };
         let _guard = InFlight::enter(r);
         let _ = r.token.compare_exchange(0, token, Ordering::AcqRel, Ordering::Acquire);
@@ -76,7 +79,8 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: Forwards disconnected event for this copy's own controller.
                 unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
                 if let Some((dev_ref, _)) = removed {
-                    release(dev_ref);
+                    // SAFETY: `dev_ref` is a live AddRef'd `IGameInputDevice` removed from `r.announced`.
+                    unsafe { release(dev_ref) };
                 }
             }
         } else if connected {
@@ -93,7 +97,8 @@ crate::sys::ffi::ffi_fn! {
         } else if let Some((dev_ref, _)) = r.take_announced(dev_id) {
             // SAFETY: Forwards disconnect for a previously announced controller.
             unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
-            release(dev_ref);
+            // SAFETY: `dev_ref` is a live AddRef'd `IGameInputDevice` removed from `r.announced`.
+            unsafe { release(dev_ref) };
         }
     }
 }
@@ -105,7 +110,10 @@ crate::sys::ffi::ffi_fn! {
         device_event: u32,
         device: usize,
     ) {
-        // SAFETY: `relay_ptr` is the live `Arc<DeviceRelay>` raw pointer passed to `RegisterDeviceCallback` (v4).
+        if relay_ptr == 0 {
+            return;
+        }
+        // SAFETY: `relay_ptr` is non-null and is the live `Arc<DeviceRelay>` raw pointer passed to `RegisterDeviceCallback` (v4).
         let r = unsafe { &*(relay_ptr as *const DeviceRelay) };
         let _guard = InFlight::enter(r);
         let _ = r.token.compare_exchange(0, token, Ordering::AcqRel, Ordering::Acquire);
@@ -164,12 +172,14 @@ crate::sys::ffi::ffi_fn! {
                     // SAFETY: Forwards v4 disconnected event for this copy's own controller.
                     unsafe { f(token, r.context, device_event, device) };
                     if let Some((dev_ref, _)) = removed {
-                        release(dev_ref);
+                        // SAFETY: `dev_ref` is a live AddRef'd `IGameInputDevice` removed from `r.announced`.
+                        unsafe { release(dev_ref) };
                     }
                 } else if let Some((dev_ref, _)) = r.take_announced(dev_id) {
                     // SAFETY: Forwards v4 disconnect for a previously announced controller.
                     unsafe { f(token, r.context, device_event, device) };
-                    release(dev_ref);
+                    // SAFETY: `dev_ref` is a live AddRef'd `IGameInputDevice` removed from `r.announced`.
+                    unsafe { release(dev_ref) };
                 }
             }
             _ => {
@@ -181,113 +191,6 @@ crate::sys::ffi::ffi_fn! {
                 }
             }
         }
-    }
-}
-
-/// Replays connected/disconnected notifications for all active device callbacks once
-/// `own_id` is learnt (or after a seat swap).
-pub(super) fn replay_device_callbacks(own_id: usize) {
-    let own_seen = {
-        let seen = STATE.seen_devices.lock();
-        seen.iter().find(|s| s.id == own_id).map(|s| {
-            // SAFETY: `s.device` is retained inside `STATE.seen_devices` while the lock is held.
-            unsafe { add_ref(s.device) };
-            (s.device, s.timestamp, s.status)
-        })
-    };
-    let relays: Vec<Arc<DeviceRelay>> = STATE
-        .device_relays
-        .lock()
-        .iter()
-        .map(|(_, a)| a.clone())
-        .collect();
-    for r in relays {
-        if r.stopped.load(Ordering::Acquire) || !held_kind(r.kind) {
-            continue;
-        }
-        let _guard = InFlight::enter(&r);
-        if r.stopped.load(Ordering::Acquire) {
-            continue;
-        }
-        let token = r.token.load(Ordering::Acquire);
-        if token == 0 {
-            continue;
-        }
-        // Disconnect any previously announced controller that is no longer this copy's own.
-        let stale: Vec<(usize, usize, u32)> = {
-            let mut ann = r.announced.lock();
-            let mut out = Vec::new();
-            let mut k = 0;
-            while k < ann.len() {
-                if ann[k].0 != own_id && !is_own_device(ann[k].0) {
-                    out.push(ann.swap_remove(k));
-                } else {
-                    k += 1;
-                }
-            }
-            out
-        };
-        for (old_id, old_dev, old_status) in stale {
-            if r.is_v4 {
-                // SAFETY: `r.is_v4` guarantees `r.callback` has the `DeviceCallbackV4` signature.
-                let f: DeviceCallbackV4 = unsafe { std::mem::transmute(r.callback) };
-                log!(
-                    "input: GameInput v4 controller {old_id:#x} disconnected from device callback (seat switched to {own_id:#x})"
-                );
-                // SAFETY: `old_dev` is still AddRef'd until `release(old_dev)` below.
-                unsafe { f(token, r.context, DEVICE_EVENT_DISCONNECTED, old_dev) };
-            } else if r.status_filter & DEVICE_CONNECTED != 0 {
-                // SAFETY: `!r.is_v4` guarantees `r.callback` has the `DeviceCallback` signature.
-                let f: DeviceCallback = unsafe { std::mem::transmute(r.callback) };
-                log!(
-                    "input: GameInput controller {old_id:#x} disconnected from device callback (seat switched to {own_id:#x})"
-                );
-                // SAFETY: `old_dev` is still AddRef'd until `release(old_dev)` below.
-                unsafe {
-                    f(
-                        token,
-                        r.context,
-                        old_dev,
-                        0,
-                        old_status & !DEVICE_CONNECTED,
-                        old_status,
-                    );
-                }
-            }
-            release(old_dev);
-        }
-        // Announce this copy's own controller if it is connected and not yet announced.
-        if let Some((own_dev, ts, status)) = own_seen
-            && !r.stopped.load(Ordering::Acquire)
-            && r.record_announced(own_id, own_dev, status)
-        {
-            log!(
-                "input: GameInput controller {own_id:#x} announced to device callback (token {token:#x})"
-            );
-            if r.is_v4 {
-                // SAFETY: `r.is_v4` guarantees `r.callback` has the `DeviceCallbackV4` signature.
-                let f: DeviceCallbackV4 = unsafe { std::mem::transmute(r.callback) };
-                // SAFETY: `own_dev` is AddRef'd for this function and inside `r.announced`.
-                unsafe { f(token, r.context, DEVICE_EVENT_CONNECTED, own_dev) };
-            } else {
-                // SAFETY: `!r.is_v4` guarantees `r.callback` has the `DeviceCallback` signature.
-                let f: DeviceCallback = unsafe { std::mem::transmute(r.callback) };
-                // SAFETY: `own_dev` is AddRef'd for this function and inside `r.announced`.
-                unsafe {
-                    f(
-                        token,
-                        r.context,
-                        own_dev,
-                        ts,
-                        status,
-                        status & !DEVICE_CONNECTED,
-                    );
-                }
-            }
-        }
-    }
-    if let Some((own_dev, _, _)) = own_seen {
-        release(own_dev);
     }
 }
 
@@ -360,6 +263,10 @@ fn probe_loop() {
                             seen.iter()
                                 .filter(|s| !is_own_device(s.id))
                                 .map(|s| {
+                                    // Keep `add_ref` inside `STATE.seen_devices`: moving it outside the
+                                    // lock risks a UAF if `note_seen_device` disconnects and releases
+                                    // the entry concurrently. COM `IUnknown::AddRef` is an atomic
+                                    // refcount increment that must not re-enter `STATE.seen_devices`.
                                     // SAFETY: `s.device` is live while held inside `STATE.seen_devices`.
                                     unsafe { add_ref(s.device) };
                                     (s.id, s.device)
@@ -379,7 +286,8 @@ fn probe_loop() {
                             {
                                 let got = gamepad_state(reading);
                                 let non_gamepad = got.is_none() && controller_has_input(reading);
-                                release(reading);
+                                // SAFETY: `reading` is a live `IGameInputReading` returned by `call_current`.
+                                unsafe { release(reading) };
                                 if let Some(got) = got {
                                     if let Some(idx) =
                                         wanted.iter().position(|(_, w)| gamepad_matches(w, &got))
@@ -405,7 +313,8 @@ fn probe_loop() {
                             learned.push((port, dev_id, want.buttons != 0));
                         }
                         for (_, dev_ptr) in devs {
-                            release(dev_ptr);
+                            // SAFETY: `dev_ptr` was AddRef'd while collecting `devs`.
+                            unsafe { release(dev_ptr) };
                         }
                         drop(_guard);
                         if !learned.is_empty() {
@@ -521,7 +430,7 @@ fn register_v0(
     callback: usize,
     token: *mut u64,
 ) -> i32 {
-    let Some(h) = DETOURS.register_v0.hooks[i].get() else {
+    let Some(h) = DETOURS.register_v0.hooks.get(i).and_then(|s| s.get()) else {
         return NOT_FOUND;
     };
     register_reading(
@@ -561,7 +470,7 @@ fn register(
     callback: usize,
     token: *mut u64,
 ) -> i32 {
-    let Some(h) = DETOURS.register.hooks[i].get() else {
+    let Some(h) = DETOURS.register.hooks.get(i).and_then(|s| s.get()) else {
         return NOT_FOUND;
     };
     register_reading(
@@ -703,7 +612,7 @@ fn register_device(
     callback: usize,
     token: *mut u64,
 ) -> i32 {
-    let Some(h) = DETOURS.register_device.hooks[i].get() else {
+    let Some(h) = DETOURS.register_device.hooks.get(i).and_then(|s| s.get()) else {
         return NOT_FOUND;
     };
     register_device_common(
@@ -759,7 +668,12 @@ fn register_device_v4(
     callback: usize,
     token: *mut u64,
 ) -> i32 {
-    let Some(h) = DETOURS.register_device_v4.hooks[i].get() else {
+    let Some(h) = DETOURS
+        .register_device_v4
+        .hooks
+        .get(i)
+        .and_then(|s| s.get())
+    else {
         return NOT_FOUND;
     };
     register_device_common(
@@ -806,7 +720,7 @@ fn stop_device_relay(token: u64) {
 
 fn stop_callback(i: usize, this: usize, token: u64) {
     stop_device_relay(token);
-    if let Some(h) = DETOURS.stop_callback.hooks[i].get() {
+    if let Some(h) = DETOURS.stop_callback.hooks.get(i).and_then(|s| s.get()) {
         // SAFETY: Forwards `StopCallback` to the real method.
         unsafe { h.call(this, token) };
     }
@@ -824,7 +738,7 @@ pub(super) fn unregister_v0_detours() -> [UnregisterV0; 2] {
 }
 
 fn unregister_v0(i: usize, this: usize, token: u64, timeout: u64) -> bool {
-    let Some(h) = DETOURS.unregister_v0.hooks[i].get() else {
+    let Some(h) = DETOURS.unregister_v0.hooks.get(i).and_then(|s| s.get()) else {
         return false;
     };
     // SAFETY: Forwards `UnregisterCallback` (v0) to the real method.
@@ -836,7 +750,7 @@ pub(super) fn unregister_detours() -> [Unregister; 8] {
 }
 
 fn unregister(i: usize, this: usize, token: u64) -> bool {
-    let Some(h) = DETOURS.unregister.hooks[i].get() else {
+    let Some(h) = DETOURS.unregister.hooks.get(i).and_then(|s| s.get()) else {
         return false;
     };
     // SAFETY: Forwards `UnregisterCallback` to the real method.

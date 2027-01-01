@@ -2,9 +2,9 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, CornerRadius, RichText, Sense, Stroke, vec2};
 
-use super::chrome::take_panel_focus;
-use super::players_rows::{draw_warn_card, peer_detail};
+use super::players_rows::{draw_warn_card, peer_detail, photon_room_label};
 use super::players_types::{LocalPlayerRowArgs, PeerRowArgs};
+use super::state::take_panel_focus;
 use super::{ShellAction, ShellSessionView, ShellUi};
 use peerparty_input::pad;
 use peerparty_rt::store::Prefs;
@@ -224,7 +224,7 @@ impl ShellUi {
                                     self.confirm_close = None;
                                 } else {
                                     self.confirm_close = Some(super::CloseConfirm {
-                                        focus: widgets::nav_mode(),
+                                        focus: widgets::nav_mode(ui.ctx()),
                                         btn_id: None,
                                     });
                                 }
@@ -275,16 +275,7 @@ impl ShellUi {
                         } else if let Some(l) =
                             game.lobby.as_ref().filter(|l| l.kind == "photon.room")
                         {
-                            if l.max > 0 {
-                                t!(
-                                    "overlay.in_room_max",
-                                    code = l.id,
-                                    n = l.members.len(),
-                                    max = l.max
-                                )
-                            } else {
-                                t!("overlay.in_room", code = l.id, n = l.members.len())
-                            }
+                            photon_room_label(l)
                         } else {
                             t!("shell.players_sub").to_string()
                         };
@@ -497,16 +488,7 @@ impl ShellUi {
                 }
             })
             .collect();
-        let base_title = if l.max > 0 {
-            t!(
-                "overlay.in_room_max",
-                code = l.id,
-                n = l.members.len(),
-                max = l.max
-            )
-        } else {
-            t!("overlay.in_room", code = l.id, n = l.members.len())
-        };
+        let base_title = photon_room_label(l);
         let title = if total_players > 1 {
             format!("P{} · {base_title}", ci + 1)
         } else {

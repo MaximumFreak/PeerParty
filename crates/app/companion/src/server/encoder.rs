@@ -227,6 +227,7 @@ impl SessionEncoder {
                     self.codec = ActiveCodec::DeltaTiles;
                     self.fmp4 = None;
                     self.codec_changed = true;
+                    self.tiles.reset_history();
                 }
             }
             if let Some(mf) = self.mf.as_mut() {

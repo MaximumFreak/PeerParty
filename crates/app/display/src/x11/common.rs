@@ -20,18 +20,6 @@ pub(super) fn is_peer_xid(win: Window) -> bool {
     win != 0 && lock(&PEER_XIDS).contains(&win)
 }
 
-/// Parses the parent PID (`ppid`, field 4) from a Linux `/proc/<pid>/stat` line, handling
-/// process names that contain spaces or parentheses.
-pub(super) fn parse_proc_ppid(stat: &str) -> Option<u32> {
-    let after_comm = stat.rsplit_once(')')?.1;
-    after_comm
-        .split_whitespace()
-        .nth(1)?
-        .parse::<u32>()
-        .ok()
-        .filter(|&p| p > 0)
-}
-
 /// Returns true if `pid` matches `session_pids` directly or via up to 16 parent-process hops
 /// (handling Steam Linux Runtime / Proton / Wine launcher -> game process trees).
 pub(super) fn pid_in_session_tree(
@@ -74,6 +62,6 @@ pub(super) fn is_session_pid(pid: u32) -> bool {
         std::fs::read_to_string(format!("/proc/{p}/stat"))
             .ok()
             .as_deref()
-            .and_then(parse_proc_ppid)
+            .and_then(peerparty_rt::os::linux::parse_proc_ppid)
     })
 }

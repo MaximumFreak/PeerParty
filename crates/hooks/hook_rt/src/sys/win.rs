@@ -33,6 +33,35 @@ impl Drop for PinnedModule {
     }
 }
 
+/// Pins the loaded module containing `addr` (incrementing its reference count) so another
+/// thread cannot unmap it with `FreeLibrary` while the caller probes or reads module-backed
+/// memory. Returns `None` when `addr` does not belong to a loaded module, or when the caller
+/// is executing inside the OS loader lock (where modules cannot unload and `FreeLibrary` on
+/// drop is forbidden).
+#[cfg(windows)]
+pub fn pin_module_at(addr: usize) -> Option<PinnedModule> {
+    if addr < 0x1_0000 || crate::sys::watch_in_loader() {
+        return None;
+    }
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleHandleExW,
+    };
+    let mut m = std::ptr::null_mut();
+    // SAFETY: `GetModuleHandleExW` with `FROM_ADDRESS` (without `UNCHANGED_REFCOUNT`)
+    // increments the owning module's refcount on success; `PinnedModule` releases it on drop.
+    let ok = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            addr as *const u16,
+            &mut m,
+        )
+    };
+    if ok == 0 || m.is_null() {
+        return None;
+    }
+    Some(PinnedModule(m))
+}
+
 /// The base of the module that holds `addr` (0 when none does). The module's reference
 /// count is left alone.
 pub fn module_of(addr: usize) -> usize {
@@ -124,6 +153,10 @@ fn can_exec(protect: u32) -> bool {
 }
 
 /// Whether `p` points into executable memory.
+///
+/// Point-in-time probe: callers reading or patching module-backed memory outside the loader
+/// lock or a thread-freeze should hold a `PinnedModule` from `pin_module_at` first to
+/// prevent concurrent `FreeLibrary` unmaps between query and access.
 pub fn executable(p: usize) -> bool {
     #[cfg(windows)]
     {
@@ -141,6 +174,9 @@ pub fn executable(p: usize) -> bool {
 }
 
 /// Where the readable region `p` is in ends.
+///
+/// Point-in-time probe: callers reading module-backed memory outside the loader lock or a
+/// thread-freeze should hold a `PinnedModule` from `pin_module_at` first.
 pub fn readable_end(p: usize) -> Option<usize> {
     #[cfg(windows)]
     {
@@ -202,6 +238,9 @@ fn span_allows(p: usize, len: usize, ok: fn(u32) -> bool) -> bool {
 }
 
 /// Whether `len` bytes from `p` can be read (across regions).
+///
+/// Point-in-time probe: callers reading module-backed memory outside the loader lock or a
+/// thread-freeze should hold a `PinnedModule` from `pin_module_at` first.
 pub fn readable(p: usize, len: usize) -> bool {
     #[cfg(windows)]
     {
@@ -376,6 +415,8 @@ mod tests {
         let code = wide as fn(&str) -> Vec<u16> as usize;
         assert_ne!(module_of(code), 0);
         assert_eq!(module_of(0x1000), 0);
+        assert!(pin_module_at(code).is_some());
+        assert!(pin_module_at(0x1000).is_none());
         // SAFETY: `wide("kernel32.dll")` is a NUL-terminated UTF-16 module name.
         let k32 = unsafe {
             windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(

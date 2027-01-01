@@ -2,8 +2,6 @@
 
 use std::sync::atomic::Ordering;
 
-use retour::GenericDetour;
-
 use super::abi::{
     CLSID_DIRECTINPUT8, Create, CreateDevice, CreateInstance, CreateLegacy, DIERR_DEVICENOTREG,
     DataFormat, DevCreateEffect, DevGetData, DevGetState, DevRelease, DevSendCommand,
@@ -17,10 +15,11 @@ use super::device_hooks::{
 };
 use super::state::{DETOURS, Dev, Kind, STATE, allow_standby_guid, dev, probe_dev};
 use crate::input::{
-    GLOBALS, Policy, arm, arm_detour, device, hook_slot, hook_target, module, proc_addr, release,
-    slot, topology,
+    GLOBALS, Policy, arm, arm_detour, device, module, proc_addr, release, slot, topology,
 };
 use crate::log;
+use crate::sys::com::{resolve_hook_slot as hook_slot, resolve_hook_target as hook_target};
+use crate::sys::detour::DetourSlot;
 use peerparty_protocol::input_shm::InputSnapshot;
 
 /// dinput8.dll or dinput.dll is there (loaded, or at the hooks' install): its creation
@@ -146,9 +145,9 @@ fn hook_existing() -> usize {
         let made = match real_create_device(di) {
             // SAFETY: `target_di` matches `h`'s unwrapped `CreateDevice` implementation (either
             // `di` itself or its inner COM object) and outlives this synchronous call.
-            Some((target_di, h)) => unsafe {
-                h.call(target_di, &GUID_SYS_KEYBOARD, &mut dev_ptr, 0)
-            },
+            Some((target_di, h)) => h.call_or(E_FAIL, |d| unsafe {
+                d.call(target_di, &GUID_SYS_KEYBOARD, &mut dev_ptr, 0)
+            }),
             // SAFETY: Slot 3 of `IDirectInput8` matches `CreateDevice`.
             None => unsafe {
                 std::mem::transmute::<usize, CreateDevice>(slot(di, 3))(
@@ -161,9 +160,11 @@ fn hook_existing() -> usize {
         };
         if made >= 0 && dev_ptr != 0 {
             device_vtables.push(device_vtable_slots(dev_ptr));
-            release(dev_ptr);
+            // SAFETY: `dev_ptr` is a live `IDirectInputDevice` returned by `CreateDevice`.
+            unsafe { release(dev_ptr) };
         }
-        release(di);
+        // SAFETY: `di` is a live `IDirectInput` COM interface pointer.
+        unsafe { release(di) };
     }
     drop(_com);
     // Keep external COM calls outside `detour::batch` so `addrs` slots are not published
@@ -183,40 +184,42 @@ fn hook_existing() -> usize {
 
 /// The `(effective_this, hook)` of `di`'s interface's `CreateDevice` (its `call` is the
 /// real one), once hooked.
-fn real_create_device(di: usize) -> Option<(usize, &'static GenericDetour<CreateDevice>)> {
-    let (target_di, at) = hook_target(di, 3);
+fn real_create_device(di: usize) -> Option<(usize, &'static DetourSlot<CreateDevice>)> {
+    // SAFETY: `di` is a live `IDirectInput` COM object with vtable slot 3 (`CreateDevice`).
+    let (target_di, at) = unsafe { hook_target(di, 3) };
     let i = DETOURS
         .create_device
         .addrs
         .lock()
         .iter()
         .position(|a| *a == at)?;
-    Some((target_di, DETOURS.create_device.hooks[i].get()?))
+    let slot = DETOURS.create_device.hooks.get(i)?;
+    slot.is_armed().then_some((target_di, slot))
 }
 
 fn input_vtable_slots(di: usize) -> [usize; 2] {
-    [hook_slot(di, 3), hook_slot(di, 4)]
+    // SAFETY: `di` is a live `IDirectInput` COM object with vtable slots 3 and 4.
+    unsafe { [hook_slot(di, 3), hook_slot(di, 4)] }
 }
 
 fn device_vtable_slots(dev_ptr: usize) -> [usize; 8] {
-    [
-        hook_slot(dev_ptr, 2),
-        hook_slot(dev_ptr, 6),
-        hook_slot(dev_ptr, 9),
-        hook_slot(dev_ptr, 10),
-        hook_slot(dev_ptr, 11),
-        hook_slot(dev_ptr, 13),
-        hook_slot(dev_ptr, 18),
-        hook_slot(dev_ptr, 22),
-    ]
+    // SAFETY: `dev_ptr` is a live `IDirectInputDevice` COM object with at least 23 vtable slots.
+    unsafe {
+        [
+            hook_slot(dev_ptr, 2),
+            hook_slot(dev_ptr, 6),
+            hook_slot(dev_ptr, 9),
+            hook_slot(dev_ptr, 10),
+            hook_slot(dev_ptr, 11),
+            hook_slot(dev_ptr, 13),
+            hook_slot(dev_ptr, 18),
+            hook_slot(dev_ptr, 22),
+        ]
+    }
 }
 
 /// `IDirectInput8A/W` (and `IDirectInputA/W` / `IDirectInput7A/W`): CreateDevice is slot 3,
 /// EnumDevices slot 4.
-fn hook_input_object(di: usize) -> usize {
-    hook_input_slots(input_vtable_slots(di))
-}
-
 fn hook_input_slots(v: [usize; 2]) -> usize {
     arm(
         &DETOURS.create_device,
@@ -234,10 +237,6 @@ fn hook_input_slots(v: [usize; 2]) -> usize {
 /// `IDirectInputDevice8A/W` (and legacy `IDirectInputDevice`): Release 2, SetProperty 6,
 /// GetDeviceState 9, GetDeviceData 10, SetDataFormat 11, SetCooperativeLevel 13,
 /// CreateEffect 18, SendForceFeedbackCommand 22.
-fn hook_device_object(dev_ptr: usize) -> usize {
-    hook_device_slots(device_vtable_slots(dev_ptr))
-}
-
 fn hook_device_slots(v: [usize; 8]) -> usize {
     arm(
         &DETOURS.dev_release,
@@ -287,7 +286,7 @@ fn finish_create_di(hr: i32, out: *mut usize, label: &str, suffix: &str) -> i32 
         // SAFETY: `out` is non-null and the real DirectInput creation call succeeded.
         let di = unsafe { *out };
         if di != 0 {
-            let n = hook_input_object(di);
+            let n = hook_input_slots(input_vtable_slots(di));
             if n > 0 {
                 log!("input: {label}: {n} {suffix}");
             }
@@ -323,10 +322,11 @@ crate::sys::ffi::ffi_fn! {
         {
             // SAFETY: `out` is non-null and holds a live `IClassFactory` pointer.
             let factory = unsafe { *out };
-            // IClassFactory::CreateInstance is slot 3.
+            // SAFETY: `factory` is a live `IClassFactory` pointer with slot 3 (`CreateInstance`).
+            let create_slot = unsafe { hook_slot(factory, 3) };
             arm_detour(
                 &DETOURS.class_create,
-                hook_slot(factory, 3),
+                create_slot,
                 create_instance as CreateInstance,
                 "dinput8 IClassFactory::CreateInstance",
             );
@@ -496,11 +496,12 @@ fn hidden_from_copy(ctx: &EnumCtx, guid: *const [u8; 16]) -> bool {
     let mut d = 0usize;
     // SAFETY: `target_di` matches `real`'s unwrapped `CreateDevice` implementation (either `ctx.di`
     // itself or its inner COM object) and `guid` is valid for the duration of `enum_one`.
-    if unsafe { real.call(target_di, guid, &mut d, 0) } < 0 || d == 0 {
+    if real.call_or(E_FAIL, |h| unsafe { h.call(target_di, guid, &mut d, 0) }) < 0 || d == 0 {
         return false;
     }
     let info = probe_dev(d);
-    release(d);
+    // SAFETY: `d` is a live `IDirectInputDevice` returned by `CreateDevice`.
+    unsafe { release(d) };
     if info.kind != Kind::Joystick {
         return false;
     }
@@ -520,7 +521,7 @@ fn hidden_from_copy(ctx: &EnumCtx, guid: *const [u8; 16]) -> bool {
 }
 
 fn enum_devices(i: usize, this: usize, kind: u32, cb: usize, rf: usize, flags: u32) -> i32 {
-    let Some(h) = DETOURS.enum_devices.hooks[i].get() else {
+    let Some(h) = DETOURS.enum_devices.hooks.get(i).and_then(|s| s.get()) else {
         return E_FAIL;
     };
     if cb == 0 || !matches!(topology(), Policy::Virtual(_)) {
@@ -565,7 +566,7 @@ fn create_device(
     out: *mut usize,
     outer: usize,
 ) -> i32 {
-    let Some(h) = DETOURS.create_device.hooks[i].get() else {
+    let Some(h) = DETOURS.create_device.hooks.get(i).and_then(|s| s.get()) else {
         return E_FAIL;
     };
     // SAFETY: Forwards the caller's `CreateDevice` arguments to the real method.
@@ -576,7 +577,7 @@ fn create_device(
     }
     // SAFETY: Checked `out` is non-null and holds a non-zero live device pointer.
     let made = unsafe { *out };
-    let n = hook_device_object(made);
+    let n = hook_device_slots(device_vtable_slots(made));
     if n > 0 {
         log!("input: DirectInput device made: {n} of its methods hooked");
     }
@@ -626,7 +627,8 @@ fn create_device(
                 hid.vid,
                 hid.pid
             );
-            release(made);
+            // SAFETY: `made` is a live `IDirectInputDevice` returned by `CreateDevice`.
+            unsafe { release(made) };
             // SAFETY: `out` is non-null and writable; clearing it after releasing `made`.
             unsafe { *out = 0 };
             return DIERR_DEVICENOTREG;

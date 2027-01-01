@@ -1,6 +1,16 @@
 use super::state::HOOKS as VLAN_HOOKS;
 use super::state::*;
 
+static IN_LOADER: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
+
+pub(crate) fn register_in_loader(f: fn() -> bool) {
+    if IN_LOADER.set(f).is_err() {
+        crate::log!(
+            "warning: net::vlan::register_in_loader called more than once; ignoring duplicate"
+        );
+    }
+}
+
 /// Returns `(base, end)` of `peerparty_hook.dll` in memory (cached once).
 fn hook_image_range() -> (usize, usize) {
     *RUNTIME.hook_range.get_or_init(|| {
@@ -47,7 +57,7 @@ fn is_system_net_module(addr: usize) -> bool {
     let mut buf = [0u16; 260];
     // SAFETY: `m` is a valid module handle (non-null, unchanged refcount while executing) and `buf` is 260 `u16`s.
     let len = unsafe { GetModuleFileNameW(m, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    let name = String::from_utf16_lossy(&buf[..len]).to_ascii_lowercase();
+    let name = String::from_utf16_lossy(buf.get(..len).unwrap_or(&buf)).to_ascii_lowercase();
     let file = name.rsplit('\\').next().unwrap_or(&name);
     let is_net = matches!(
         file,
@@ -98,7 +108,7 @@ pub(crate) fn caller_is_peerparty() -> bool {
         )
     } as usize;
     let start = 1.min(n);
-    for &f in &frames[start..n] {
+    for &f in frames.get(start..n).unwrap_or(&[]) {
         let a = f as usize;
         if a == 0 {
             return false;
@@ -120,20 +130,30 @@ pub(super) fn public_synthetic_hostname(peer: &PeerId) -> Option<String> {
     if crate::config::HookConfig::global().net.public != Some(true) {
         return None;
     }
-    let raw = std::env::var(peerparty_protocol::env::PUBLIC_NAME)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("player-{}", &peer.hex()[..6]));
-    let clean: String = raw
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-        .take(24)
-        .collect();
-    Some(if clean.is_empty() {
-        format!("player-{}", &peer.hex()[..6])
-    } else {
-        clean
-    })
+    if let Ok(raw) = std::env::var(peerparty_protocol::env::PUBLIC_NAME)
+        && !raw.trim().is_empty()
+    {
+        let clean: String = raw
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .take(24)
+            .collect();
+        if !clean.is_empty() {
+            return Some(clean);
+        }
+    }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(13);
+    out.push_str("player-");
+    for &b in peer.0.iter().take(3) {
+        if let Some(&hi) = HEX.get((b >> 4) as usize) {
+            out.push(hi as char);
+        }
+        if let Some(&lo) = HEX.get((b & 0x0f) as usize) {
+            out.push(lo as char);
+        }
+    }
+    Some(out)
 }
 
 pub(super) fn real_hostname() -> String {
@@ -148,7 +168,7 @@ pub(super) fn real_hostname() -> String {
         )
     };
     if ok != 0 && len > 0 {
-        String::from_utf16_lossy(&buf[..len as usize])
+        String::from_utf16_lossy(buf.get(..len as usize).unwrap_or(&buf))
     } else {
         String::new()
     }
@@ -160,7 +180,7 @@ pub(super) fn real_interfaces(st: &State) -> (&[Ipv4Addr], &[Ipv4Addr]) {
     if let Some((ips, subs)) = st.real_ifaces.get() {
         return (ips, subs);
     }
-    if crate::watch::in_loader() {
+    if IN_LOADER.get().is_some_and(|f| f()) {
         return (&[], &[]);
     }
     let (ips, subs) = st.real_ifaces.get_or_init(|| {

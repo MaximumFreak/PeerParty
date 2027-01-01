@@ -134,19 +134,20 @@ pub(super) struct Header {
 
 impl Header {
     pub(super) fn read(b: &[u8]) -> Option<Header> {
-        if b.len() < wire::HEADER || b[0] != wire::V2 {
+        let (&[v, kind, channel, _, s0, s1, a0, a1], rest) = b.split_first_chunk::<8>()?;
+        if b.len() < wire::HEADER || v != wire::V2 {
             return None;
         }
         let u32_at = |at: usize| -> Option<u32> {
             let bytes: [u8; 4] = b.get(at..at.checked_add(4)?)?.try_into().ok()?;
             Some(u32::from_le_bytes(bytes))
         };
-        let mask = u64::from_le_bytes(b.get(8..16)?.try_into().ok()?);
+        let mask = u64::from_le_bytes(rest.get(..8)?.try_into().ok()?);
         Some(Header {
-            kind: b[1],
-            channel: b[2],
-            seq: u16::from_le_bytes([b[4], b[5]]),
-            ack: u16::from_le_bytes([b[6], b[7]]),
+            kind,
+            channel,
+            seq: u16::from_le_bytes([s0, s1]),
+            ack: u16::from_le_bytes([a0, a1]),
             mask,
             group: u32_at(16)?,
             index: u32_at(20)?,

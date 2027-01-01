@@ -440,7 +440,10 @@ impl Api {
     }
 
     fn state(self) -> &'static AtomicU8 {
-        &VIDEO.install_state[self as usize]
+        match VIDEO.install_state.get(self as usize) {
+            Some(s) => s,
+            None => &VIDEO.install_state[0],
+        }
     }
 
     /// Installs its hooks unless they're in or already tried: Some(hooked) when this call
@@ -451,7 +454,7 @@ impl Api {
             return None;
         }
         let _reentry = TryInstallGuard::enter(self)?;
-        let _guard = crate::sys::lock(&VIDEO.install_locks[self as usize]);
+        let _guard = crate::sys::lock(VIDEO.install_locks.get(self as usize)?);
         if self.state().load(Ordering::Acquire) != NOT_TRIED {
             return None;
         }
@@ -641,7 +644,10 @@ fn ensure_vulkan_capture_exports() {
     let Some(_reentry) = TryInstallGuard::enter(Api::Vulkan) else {
         return;
     };
-    let _guard = crate::sys::lock(&VIDEO.install_locks[Api::Vulkan as usize]);
+    let Some(lock) = VIDEO.install_locks.get(Api::Vulkan as usize) else {
+        return;
+    };
+    let _guard = crate::sys::lock(lock);
     if Api::Vulkan.state().load(Ordering::Acquire) == HOOKED {
         vulkan::loaded();
     }
@@ -654,6 +660,13 @@ pub fn window_destroyed(hwnd: usize) {
     forget_higher_layer(hwnd);
     if !skipped() {
         let _ = dxgi::window_destroyed(hwnd);
+    }
+}
+
+/// Clears cached module handles when a watched DLL unloads.
+pub fn module_unloaded(base: usize) {
+    if !skipped() {
+        d3d9::module_unloaded(base);
     }
 }
 
@@ -674,7 +687,10 @@ pub fn attach_split_screen() {
     let Some(_reentry) = TryInstallGuard::enter(Api::D3d9) else {
         return;
     };
-    let _guard = crate::sys::lock(&VIDEO.install_locks[Api::D3d9 as usize]);
+    let Some(lock) = VIDEO.install_locks.get(Api::D3d9 as usize) else {
+        return;
+    };
+    let _guard = crate::sys::lock(lock);
     if Api::D3d9.state().load(Ordering::Acquire) == HOOKED {
         d3d9::install_split_hooks();
     }
@@ -739,6 +755,23 @@ fn ensure_hooks() {
         line += &format!("; {} hooked if the game loads it", later.join(", "));
     }
     log!("{line}");
+}
+
+thread_local! {
+    /// Inside the underlying DXGI `Present`/`Present1` call (excluding PeerParty's own
+    /// `on_present` overlay/capture submissions) so `d3d12.rs` only promotes the queue
+    /// DXGI itself submits on without forming a `d3d12 <-> dxgi` module cycle.
+    static IN_REAL_PRESENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread is currently inside the underlying DXGI `Present`/`Present1` call.
+pub(super) fn in_real_present() -> bool {
+    IN_REAL_PRESENT.with(|p| p.get())
+}
+
+/// Marks this thread as inside the underlying DXGI `Present`/`Present1` call until dropped.
+pub(super) fn enter_real_present() -> FlagGuard {
+    FlagGuard::enter(&IN_REAL_PRESENT)
 }
 
 #[cfg(test)]

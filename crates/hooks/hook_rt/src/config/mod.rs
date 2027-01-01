@@ -40,6 +40,9 @@ pub struct ProcessConfig {
     pub game_root: Option<String>,
     /// `PEERPARTY_FOLLOW`: follow the processes a launcher starts into the game.
     pub follow: bool,
+    /// `PEERPARTY_SHARE_OVERLAY`: child spawned under `Follow::Share`; run in
+    /// overlay-only mode while the parent wrapper keeps networking active.
+    pub share_overlay: bool,
     /// `PEERPARTY_IPC` (else `PEERPARTY_PIPE`): the launcher's pipe or socket.
     pub ipc: Option<String>,
     /// `PEERPARTY_SWAP=inline`: functions are swapped in place, not in import tables.
@@ -344,6 +347,7 @@ impl HookConfig {
                 exe: get(env::EXE),
                 game_root: get(env::GAME_ROOT),
                 follow: switch(env::FOLLOW) == Some(true),
+                share_overlay: switch(env::SHARE_OVERLAY) == Some(true),
                 ipc: text(env::IPC).or_else(|| text(env::PIPE)),
                 swap_inline: get(env::SWAP)
                     .is_some_and(|v| v.trim().eq_ignore_ascii_case("inline")),
@@ -939,5 +943,30 @@ mod tests {
         assert_eq!(c.net.room.as_deref(), Some("abcd-efgh"));
         assert_eq!(c.mode("photon"), SdkMode::Official);
         assert_eq!(c.mode("customsdk"), SdkMode::Auto);
+    }
+
+    #[test]
+    fn share_overlay_parses_as_bool_switch() {
+        assert!(
+            from(&[("PEERPARTY_SHARE_OVERLAY", "1")])
+                .process
+                .share_overlay
+        );
+        assert!(
+            from(&[("PEERPARTY_SHARE_OVERLAY", " true ")])
+                .process
+                .share_overlay
+        );
+        assert!(
+            !from(&[("PEERPARTY_SHARE_OVERLAY", "0")])
+                .process
+                .share_overlay
+        );
+        assert!(
+            !from(&[("PEERPARTY_SHARE_OVERLAY", "off")])
+                .process
+                .share_overlay
+        );
+        assert!(!from(&[]).process.share_overlay);
     }
 }

@@ -19,7 +19,7 @@ serde_json = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]
-peerparty_ui_kit = { path = "../ui_kit" }
+peerparty_base = { path = "../../core/base" }
 regex = { workspace = true }
 
 [lints]

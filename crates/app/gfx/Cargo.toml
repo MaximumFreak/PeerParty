@@ -15,7 +15,6 @@ peerparty_protocol = { path = "../../core/protocol" }
 peerparty_vk_proto = { path = "../../core/vk_proto" }
 
 [target.'cfg(windows)'.dependencies]
-peerparty_input = { path = "../input" }
 windows-sys = { workspace = true, features = [
     "Win32_Devices_Display",
     "Win32_Foundation",

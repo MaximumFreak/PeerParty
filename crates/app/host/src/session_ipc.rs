@@ -180,7 +180,7 @@ pub(super) fn handle_message(i: usize, msg: HookMsg, ctx: IpcMessageCtx<'_>) -> 
                             m.generation
                         )
                     };
-                    peerparty_rt::logging::note(inst.pid, &line);
+                    peerparty_rt::logging::note_for_slot(inst.pid, Some(inst.spec.slot), &line);
                 }
             }
             inst.surface.set(Some(s));
@@ -208,6 +208,31 @@ struct IpcStateCtx<'a> {
     prefs: &'a PrefsState,
 }
 
+/// Copies live network, room, peer, and invite state from `bridge` into `target`
+/// without overwriting the child game's UI/overlay/voice/foreign-overlay fields.
+fn merge_bridge_net_state(target: &mut ui::GameState, bridge: &ui::GameState) {
+    target.me.clone_from(&bridge.me);
+    target.me_id.clone_from(&bridge.me_id);
+    target.me_slot = bridge.me_slot;
+    target.me_ip.clone_from(&bridge.me_ip);
+    target.me_stand_in.clone_from(&bridge.me_stand_in);
+    target.official_servers = bridge.official_servers;
+    target.peers.clone_from(&bridge.peers);
+    target.lobby.clone_from(&bridge.lobby);
+    target.pending.clone_from(&bridge.pending);
+    target.can_invite = bridge.can_invite;
+    target.codes = bridge.codes;
+    target.invite_block.clone_from(&bridge.invite_block);
+    target.invite_note.clone_from(&bridge.invite_note);
+    target.sdks.clone_from(&bridge.sdks);
+    target.internet.clone_from(&bridge.internet);
+    target.internet_on = bridge.internet_on;
+    target.internet_configured = bridge.internet_configured;
+    target.lan_unreachable = bridge.lan_unreachable;
+    target.other_version = bridge.other_version;
+    target.newer_version = bridge.newer_version;
+}
+
 /// Processes copy `i`'s state snapshot: updates its overlay state and queues notifications
 /// for newly-arrived invites, peers, and unreachable LAN peers.
 fn handle_state(i: usize, state: &peerparty_protocol::Json, ctx: IpcStateCtx<'_>) -> IpcEffects {
@@ -221,8 +246,11 @@ fn handle_state(i: usize, state: &peerparty_protocol::Json, ctx: IpcStateCtx<'_>
         prefs,
     } = ctx;
     let mut effects = IpcEffects::default();
+    let is_bridge = state.get("bridge").as_bool().unwrap_or(false);
     // A starter program handed over to the game it started (pipe.rs): the overlay
-    // follows the process that's talking now.
+    // follows the process that's talking now. A bridge process sharing the overlay
+    // (`Follow::Share`) only feeds live network/peer state and must never pull
+    // `inst.pid`, focus, audio, or viewport back away from the rendered game.
     let pid = state
         .get("pid")
         .as_u64()
@@ -231,34 +259,50 @@ fn handle_state(i: usize, state: &peerparty_protocol::Json, ctx: IpcStateCtx<'_>
     let Some(inst) = instances.get_mut(i) else {
         return effects;
     };
-    let old_pid = inst.pid;
-    let handoff = inst.follow_pid(pid);
-    let connected = inst.first_state || handoff;
-    if handoff {
-        audio.get_mut().follow_pid(old_pid, pid);
-        if i == focus
-            && let Some(exe) = peerparty_rt::os::process_exe(pid)
-        {
-            firewall.watcher.set_exe(exe);
+    if is_bridge {
+        inst.bridge_active = true;
+    } else {
+        let old_pid = inst.pid;
+        let handoff = inst.follow_pid(pid);
+        let connected = inst.first_state || handoff;
+        if handoff {
+            audio.get_mut().follow_pid(old_pid, pid);
+            if i == focus
+                && let Some(exe) = peerparty_rt::os::process_exe(pid)
+            {
+                firewall.watcher.set_exe(exe);
+            }
         }
-    }
-    // Messages sent before the hook opened the pipe (during `run_session` start-up)
-    // are dropped while no client is attached, so send the copy's session setup and
-    // clear cached hotkeys now that its hook is talking.
-    if connected {
-        prefs.send_settings(inst);
-        if let Some(pane) = overlay.panes.get_mut(i) {
-            pane.sent_hotkeys = None;
-        }
-        if let Some(c) = compositor {
-            let ev = c.frame_event_for(i);
-            inst.send_instance();
-            inst.send_input_shm();
-            inst.send_capture(ev.as_deref());
-            effects.panes_stale = true;
+        // Messages sent before the hook opened the pipe (during `run_session` start-up)
+        // are dropped while no client is attached, so send the copy's session setup and
+        // clear cached hotkeys now that its hook is talking.
+        if connected {
+            prefs.send_settings(inst);
+            if let Some(pane) = overlay.panes.get_mut(i) {
+                pane.sent_hotkeys = None;
+            }
+            if let Some(c) = compositor {
+                let ev = c.frame_event_for(i);
+                inst.send_instance();
+                inst.send_input_shm();
+                inst.send_capture(ev.as_deref());
+                effects.panes_stale = true;
+            }
         }
     }
     let mut st = ui::GameState::from_json(&pipe::to_value(state));
+    if is_bridge {
+        let mut merged = (*inst.state).clone();
+        merge_bridge_net_state(&mut merged, &st);
+        st = merged;
+    } else if inst.bridge_active
+        && st.peers.is_empty()
+        && st.internet.is_empty()
+        && st.pending.is_empty()
+        && st.lobby.is_none()
+    {
+        merge_bridge_net_state(&mut st, &inst.state);
+    }
     // On Linux/Proton, each split-screen copy runs in its own WINEPREFIX so its hook
     // cannot see the other copies' identity files on disk (`this_pc` comes back false).
     // Mark any peer whose id matches another local copy managed by this session host.
@@ -283,10 +327,12 @@ fn handle_state(i: usize, state: &peerparty_protocol::Json, ctx: IpcStateCtx<'_>
         return effects;
     };
     let visible = pane.visible;
-    inst.ingame = state.get("present").as_str().is_some_and(|s| !s.is_empty());
-    inst.prefer_ingame = state.get("prefer_ingame").as_bool().unwrap_or(false);
-    if inst.ingame {
-        inst.unseen.reset();
+    if !is_bridge {
+        inst.ingame = state.get("present").as_str().is_some_and(|s| !s.is_empty());
+        inst.prefer_ingame = state.get("prefer_ingame").as_bool().unwrap_or(false);
+        if inst.ingame {
+            inst.unseen.reset();
+        }
     }
     // Notifications for what's new since the last state.
     if !inst.first_state && toasts && !visible {

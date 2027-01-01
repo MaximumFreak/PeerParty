@@ -6,63 +6,20 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use peerparty_protocol::frame_ring::SLOTS;
 use peerparty_vk_proto::vk_ffi::raw::BufferBarrier;
+use peerparty_vk_proto::vk_swapchain::{
+    CaptureCopyBarriers, ReadbackCopyBarriers, full_image_copy_2d, pick_round_robin_slot,
+};
 
 use super::{
     BeginInfo, D3D11_TEXTURE, D3D12_FENCE, Dedicated, Done, ExternalImage, Funcs, IGNORED,
-    ImageInfo, Import, ImportSemaphoreWin32, Job, MemAlloc, More, Pfn, PfnCmdCopyImage,
-    PfnCmdCopyImageToBuffer, PfnGetMemoryWin32HandleProperties, PfnImportSemaphoreWin32Handle,
-    PfnInvalidateMappedMemoryRanges, PfnWaitSemaphores, PresentInfo, SEMAPHORE_TYPE_TIMELINE,
-    STATE, SemaphoreTypeInfo, SubmitInfo, TRANSFER_DST, TRANSFER_SRC, TimelineSubmitInfo,
-    Win32Props, dxgi_color_space, made, pixel_format,
+    ImageInfo, Import, ImportImageDesc, ImportSemaphoreWin32, Job, MemAlloc, More, Pfn,
+    PfnCmdCopyImage, PfnCmdCopyImageToBuffer, PfnGetMemoryWin32HandleProperties,
+    PfnImportSemaphoreWin32Handle, PfnInvalidateMappedMemoryRanges, PfnWaitSemaphores, PresentInfo,
+    SEMAPHORE_TYPE_TIMELINE, STATE, SemaphoreTypeInfo, SubmitInfo, TRANSFER_DST, TRANSFER_SRC,
+    TimelineSubmitInfo, Win32Props, dxgi_color_space, made, pixel_format,
 };
 use crate::log;
 use crate::video::capture::{self, Kind};
-
-pub(super) struct SharedImageDesc {
-    pub handle: usize,
-    pub w: u32,
-    pub h: u32,
-    pub format: u32,
-}
-
-pub(in crate::video) struct ImportImageDesc<'a> {
-    pub handle: usize,
-    pub w: u32,
-    pub h: u32,
-    pub format: u32,
-    pub flags: u32,
-    pub usage: u32,
-    pub sharing: u32,
-    pub queue_families: &'a [u32],
-    pub view_formats: &'a [u32],
-}
-
-/// An image of `w x h` in `format` on the memory of the Direct3D 11 texture `handle`.
-pub(super) fn import(
-    fx: &Funcs,
-    more: &More,
-    dev: usize,
-    phys: usize,
-    desc: SharedImageDesc,
-) -> Option<(u64, u64)> {
-    import_image(
-        fx,
-        more,
-        dev,
-        phys,
-        ImportImageDesc {
-            handle: desc.handle,
-            w: desc.w,
-            h: desc.h,
-            format: desc.format,
-            flags: 0,
-            usage: 0x1 | 0x2,
-            sharing: 0,
-            queue_families: &[],
-            view_formats: &[],
-        },
-    )
-}
 
 /// Imports a shared Direct3D 11 texture NT `handle` into `dev` as a `VkImage` with the
 /// requested `flags`, `format`, `usage`, `sharing` mode, concurrent `queue_families`, and
@@ -284,8 +241,10 @@ pub(in crate::video) fn capture(
     if capture::pixels() {
         return read_back(queue, info, wait);
     }
-    // Pre-create the private D3D11 device outside `STATE.world` only when `ensure` needs one;
-    // on the steady-state `None` path, keep the lock and resolved handles into `capture_locked_with`.
+    // Hold `fence_wait_lock` across recording and `submit_on_queue` so `forget_device`
+    // cannot remove/destroy `Dev` between dropping `STATE.world` and submitting `cmd`.
+    let wait_lock = queue_fence_wait_lock(queue)?;
+    let wait_guard = crate::sys::lock(&wait_lock);
     let mut w = crate::sys::lock(&STATE.world);
     let (dev, family) = *w.queues.get(&queue)?;
     // SAFETY: `info.swap_count > 0` and `info.swaps` / `info.indices` are checked non-null.
@@ -332,10 +291,12 @@ pub(in crate::video) fn capture(
         let out = prepared.and_then(|(entry, submit_fn, outcome, busy)| {
             submit_copy(queue, info, wait, submit_fn, entry, outcome, busy)
         });
+        drop(wait_guard);
         drop(created_private);
         return out;
     };
     drop(w);
+    drop(wait_guard);
     let (pd, pctx) = super::private_device(luid)?;
     // SAFETY: `private_device` transfers newly created owned COM pointers.
     created_private = Some(unsafe {
@@ -389,25 +350,50 @@ enum SubmitOutcome {
     Readback(Done),
 }
 
+fn pick_free_entry(entries: &[super::Entry], next: &mut usize) -> Option<usize> {
+    let e = pick_round_robin_slot(entries.len(), *next, |i| {
+        entries
+            .get(i)
+            .is_some_and(|en| !en.gpu_pending && !en.busy.load(Ordering::Acquire))
+    })?;
+    *next = (e + 1) % entries.len();
+    Some(e)
+}
+
+fn clear_in_flight(in_flight: &[AtomicU32], slot: usize) {
+    if let Some(a) = in_flight.get(slot) {
+        a.store(0, Ordering::Release);
+    }
+}
+
 fn prepare_entry(
-    c: &mut super::VkCapture,
+    c: &super::VkCapture,
     dev: usize,
     e: usize,
     with_busy: bool,
-) -> (SubmitEntry, Option<Arc<AtomicBool>>) {
+) -> Option<(SubmitEntry, Option<Arc<AtomicBool>>)> {
+    let en = c.entries.get(e)?;
     let busy = with_busy.then(|| {
-        c.entries[e].busy.store(true, Ordering::Release);
-        c.entries[e].busy.clone()
+        en.busy.store(true, Ordering::Release);
+        en.busy.clone()
     });
-    let en = &c.entries[e];
-    let id = SubmitEntry {
-        dev,
-        e,
-        cmd: en.cmd,
-        fence: en.fence,
-        sem: en.sem,
-    };
-    (id, busy)
+    let (cmd, fence, sem) = (en.cmd, en.fence, en.sem);
+    Some((
+        SubmitEntry {
+            dev,
+            e,
+            cmd,
+            fence,
+            sem,
+        },
+        busy,
+    ))
+}
+
+fn queue_fence_wait_lock(queue: usize) -> Option<Arc<peerparty_base::sync::traced::Mutex<()>>> {
+    let w = crate::sys::lock(&STATE.world);
+    let &(dev, _) = w.queues.get(&queue)?;
+    w.devices.get(&dev).map(|d| Arc::clone(&d.fence_wait_lock))
 }
 
 fn capture_locked(
@@ -416,6 +402,8 @@ fn capture_locked(
     wait: Option<u64>,
     created_private: &mut PrivateDevicePair,
 ) -> Option<u64> {
+    let wait_lock = queue_fence_wait_lock(queue)?;
+    let _wait_guard = crate::sys::lock(&wait_lock);
     let (entry, submit_fn, outcome, busy) = {
         let mut w = crate::sys::lock(&STATE.world);
         let (dev, family) = *w.queues.get(&queue)?;
@@ -513,20 +501,18 @@ fn capture_locked_with(
     let slot = if content_sem.is_some() {
         ring.pick()?
     } else {
-        ring.pick_except(|s| c.in_flight[s].load(Ordering::Acquire) == generation)?
+        ring.pick_except(|s| {
+            c.in_flight
+                .get(s)
+                .is_some_and(|a| a.load(Ordering::Acquire) == generation)
+        })?
     };
-    let e =
-        peerparty_vk_proto::vk_swapchain::pick_round_robin_slot(c.entries.len(), c.next, |i| {
-            !c.entries[i].gpu_pending && !c.entries[i].busy.load(Ordering::Acquire)
-        })?;
-    c.next = (e + 1) % c.entries.len();
-    let (cmd, fence) = (c.entries[e].cmd, c.entries[e].fence);
-    let dst = c.images[slot].0;
+    let e = pick_free_entry(&c.entries, &mut c.next)?;
+    let (cmd, fence) = c.entries.get(e).map(|en| (en.cmd, en.fence))?;
+    let dst = c.images.get(slot)?.0;
     let more = c.more.as_ref()?;
-    let (before, after) =
-        peerparty_vk_proto::vk_swapchain::CaptureCopyBarriers::new(image, dst, family, true, false)
-            .to_raw();
-    let region = peerparty_vk_proto::vk_swapchain::full_image_copy_2d(sw, sh);
+    let (before, after) = CaptureCopyBarriers::new(image, dst, family, true, false).to_raw();
+    let region = full_image_copy_2d(sw, sh);
     // SAFETY: `cmd` is idle (reclaimed above) and `image`, `dst`, `fence`, barriers, and `region` are valid.
     unsafe {
         (fx.reset_fences)(dev, 1, &fence);
@@ -546,10 +532,12 @@ fn capture_locked_with(
     let submit_fn = fx.submit;
     // Reserve the entry before releasing `STATE.world`; non-timeline uses `busy` so
     // `reclaim_gpu` cannot reuse `cmd`/`fence` before the worker job is queued.
-    let (entry, busy) = prepare_entry(c, dev, e, content_sem.is_none());
+    let (entry, busy) = prepare_entry(c, dev, e, content_sem.is_none())?;
     let outcome = if let Some(content_sem) = content_sem {
         let ready = c.ring.as_mut()?.next_content_value();
-        c.entries[e].gpu_pending = true;
+        if let Some(en) = c.entries.get_mut(e) {
+            en.gpu_pending = true;
+        }
         SubmitOutcome::Timeline {
             generation,
             slot,
@@ -557,7 +545,9 @@ fn capture_locked_with(
             content_sem,
         }
     } else {
-        c.in_flight[slot].store(generation, Ordering::Release);
+        if let Some(a) = c.in_flight.get(slot) {
+            a.store(generation, Ordering::Release);
+        }
         SubmitOutcome::Publish {
             generation,
             slot,
@@ -636,7 +626,7 @@ fn submit_copy(
             slot, in_flight, ..
         } = &outcome
         {
-            in_flight[*slot].store(0, Ordering::Release);
+            clear_in_flight(in_flight.as_ref(), *slot);
         }
         if let Some(busy) = busy {
             busy.store(false, Ordering::Release);
@@ -656,40 +646,36 @@ fn submit_copy(
         }
         return None;
     }
-    if let SubmitOutcome::Timeline {
-        generation,
-        slot,
-        ready,
-        ..
-    } = outcome
-    {
-        capture::publish(generation, slot, ready);
-        return Some(id.sem);
-    }
-    let mut w = crate::sys::lock(&STATE.world);
-    let in_flight_ref = if let SubmitOutcome::Publish {
-        slot, in_flight, ..
-    } = &outcome
-    {
-        Some((*slot, Arc::clone(in_flight)))
-    } else {
-        None
+    let (in_flight_ref, pending) = match outcome {
+        SubmitOutcome::Timeline {
+            generation,
+            slot,
+            ready,
+            ..
+        } => {
+            capture::publish(generation, slot, ready);
+            return Some(id.sem);
+        }
+        SubmitOutcome::Publish {
+            generation,
+            slot,
+            in_flight,
+        } => (Some((slot, in_flight)), Ok((generation, slot))),
+        SubmitOutcome::Readback(done) => (None, Err(done)),
     };
+    let mut w = crate::sys::lock(&STATE.world);
     if let Some(c) = w.devices.get_mut(&id.dev).and_then(|d| d.capture.as_mut())
         && let Some(entry) = c.entries.get_mut(id.e)
         && (entry.cmd, entry.fence, entry.sem) == (id.cmd, id.fence, id.sem)
     {
         let busy = entry.busy.clone();
-        let done = match outcome {
-            SubmitOutcome::Publish {
-                generation, slot, ..
-            } => Done::Publish {
+        let done = match pending {
+            Ok((generation, slot)) => Done::Publish {
                 generation,
                 slot,
                 in_flight: c.in_flight.clone(),
             },
-            SubmitOutcome::Readback(done) => done,
-            SubmitOutcome::Timeline { .. } => unreachable!(),
+            Err(done) => done,
         };
         if c.tx.as_ref().is_none_or(|tx| {
             tx.send(Job {
@@ -701,10 +687,12 @@ fn submit_copy(
         }) {
             // The command buffer was already submitted to the GPU: mark it `gpu_pending` so
             // `reclaim_gpu` / `idle` wait for its fence before resetting or destroying it.
-            c.entries[id.e].busy.store(false, Ordering::Release);
-            c.entries[id.e].gpu_pending = true;
+            if let Some(en) = c.entries.get_mut(id.e) {
+                en.busy.store(false, Ordering::Release);
+                en.gpu_pending = true;
+            }
             if let Some((slot, _)) = in_flight_ref {
-                c.in_flight[slot].store(0, Ordering::Release);
+                clear_in_flight(c.in_flight.as_ref(), slot);
             }
         }
     } else {
@@ -712,7 +700,7 @@ fn submit_copy(
             busy.store(false, Ordering::Release);
         }
         if let Some((slot, in_flight)) = in_flight_ref {
-            in_flight[slot].store(0, Ordering::Release);
+            clear_in_flight(in_flight.as_ref(), slot);
         }
     }
     Some(id.sem)
@@ -838,6 +826,8 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         bypass_readback_for_dmabuf(queue);
         return None;
     }
+    let wait_lock = queue_fence_wait_lock(queue)?;
+    let _wait_guard = crate::sys::lock(&wait_lock);
     let (entry, done, busy, submit_fn) = {
         let mut w = crate::sys::lock(&STATE.world);
         let (dev, family) = *w.queues.get(&queue)?;
@@ -915,17 +905,11 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
             }
             None
         };
-        let e = peerparty_vk_proto::vk_swapchain::pick_round_robin_slot(
-            c.entries.len(),
-            c.next,
-            |i| !c.entries[i].gpu_pending && !c.entries[i].busy.load(Ordering::Acquire),
-        )?;
-        c.next = (e + 1) % c.entries.len();
-        let (cmd, fence) = (c.entries[e].cmd, c.entries[e].fence);
-        let (buffer, mem, bits, coherent) = r.buffers[e];
+        let e = pick_free_entry(&c.entries, &mut c.next)?;
+        let (cmd, fence) = c.entries.get(e).map(|en| (en.cmd, en.fence))?;
+        let (buffer, mem, bits, coherent) = r.buffers.get(e).copied()?;
         let more = c.more.as_ref()?;
-        let (before_bar, after_bar) =
-            peerparty_vk_proto::vk_swapchain::ReadbackCopyBarriers::new(image).to_raw();
+        let (before_bar, after_bar) = ReadbackCopyBarriers::new(image).to_raw();
         let buf_bar = BufferBarrier {
             s_type: 44,
             next: 0,
@@ -984,7 +968,7 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
             },
         };
         // Reserve via `busy` so `reclaim_gpu` cannot reuse `cmd`/`fence` before worker enqueue.
-        let (entry, busy) = prepare_entry(c, dev, e, true);
+        let (entry, busy) = prepare_entry(c, dev, e, true)?;
         (entry, done, busy, fx.submit)
     };
     submit_copy(

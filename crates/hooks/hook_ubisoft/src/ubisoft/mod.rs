@@ -128,34 +128,40 @@ pub(crate) fn sanitize_host_url(url: &str, lan_ip: Ipv4Addr) -> String {
     let bytes = url.as_bytes();
     let mut out = String::with_capacity(url.len());
     let mut pos = 0;
-    let mut changed = false;
     while pos < bytes.len() {
-        let Some(rel) = bytes[pos..]
+        let Some(rest_bytes) = bytes.get(pos..) else {
+            break;
+        };
+        let Some(rel) = rest_bytes
             .windows(NEEDLE.len())
             .position(|w| w.eq_ignore_ascii_case(NEEDLE))
         else {
-            out.push_str(&url[pos..]);
+            if let Some(tail) = url.get(pos..) {
+                out.push_str(tail);
+            }
             break;
         };
         let key_start = pos + rel;
         let val_start = key_start + NEEDLE.len();
-        out.push_str(&url[pos..val_start]);
-        let val_end = url[val_start..]
-            .find([';', '/', '?', '&'])
+        if let Some(prefix) = url.get(pos..val_start) {
+            out.push_str(prefix);
+        }
+        let val_end = url
+            .get(val_start..)
+            .and_then(|s| s.find([';', '/', '?', '&']))
             .map_or(url.len(), |off| val_start + off);
-        let addr_str = &url[val_start..val_end];
+        let addr_str = url.get(val_start..val_end).unwrap_or("");
         if let Ok(v4) = addr_str.parse::<Ipv4Addr>()
             && is_process_loopback(v4)
         {
             use std::fmt::Write;
             let _ = write!(out, "{lan_ip}");
-            changed = true;
         } else {
             out.push_str(addr_str);
         }
         pos = val_end;
     }
-    if changed { out } else { url.to_string() }
+    out
 }
 
 /// Whether `host` (with optional `:port`) is an Ubisoft multiplayer / Quazal / Storm host.

@@ -5,7 +5,7 @@
 `tests\run_all.ps1` runs everything that doesn't need a person at the keyboard:
 
 - `cargo test --workspace`: unit and loopback tests (hook, core, app), through
-  `cargo nextest run` when cargo-nextest is installed (see below). Some use the PC's own
+  `cargo nextest run --profile ci` when cargo-nextest is installed (see below). Some use the PC's own
   devices and skip themselves without them: GameInput, the Vulkan overlay pipeline (GPU),
   Windows' Voice Capture DSP (microphone).
 - A testexe build: the same optimizations as a release build, without link-time
@@ -62,19 +62,24 @@
 
 ### Faster builds and test runs (optional)
 
+- **CI-parity verifier (`tools/verify.py` / `just verify-agent`)**: for fast affected-crate
+  verification (hygiene, Python tool tests, `rustfmt`, `clippy`, doctests, and unit tests),
+  run `python3 tools/verify.py` or `just verify-agent` (`--changed --json --strict`). See
+  [CONTRIBUTING.md](../CONTRIBUTING.md#development--verification) for all flags.
 - **Skip embedded hook builds during unit tests**: `crates/app/app/build.rs` spawns a nested
   build of both x64 and x86 `peerparty_hook` DLLs whenever `crates/core/core/`, `crates/core/protocol/`, or
-  `crates/hooks/hook/` changes. App unit tests never inject, so run `just unit` or
-  `tests\unit.ps1` (which sets
-  `PEERPARTY_HOOKS=none` and uses `cargo-nextest` if installed, forwarding any extra
-  arguments like `tests\unit.ps1 -p peerparty_hook log::`) or set `PEERPARTY_HOOKS=none`
-  before `cargo test --workspace --locked`. `tests\run_all.ps1 -Only cargo` also sets
+  `crates/hooks/hook/` changes. App unit tests never inject, so run `just unit`,
+  `tests\unit.ps1` (Windows), or `tests/unit.sh` (Linux/Unix) (which set
+  `PEERPARTY_HOOKS=none` and use `cargo-nextest` if installed, forwarding any extra
+  arguments like `tests\unit.ps1 -p peerparty_hook log::` or `tests/unit.sh -p peerparty_core -- --nocapture`)
+  or set `PEERPARTY_HOOKS=none` before `cargo test --workspace --locked`. `tests\run_all.ps1 -Only cargo` also sets
   `PEERPARTY_HOOKS=none` and includes the 32-bit `core`/`hook` test pass.
 - **cargo-nextest** (`cargo install cargo-nextest`, or the binary from
-  https://get.nexte.st): `cargo nextest run --workspace` runs every test in a process of
+  https://get.nexte.st): `cargo nextest run --profile ci --workspace` runs every test in a process of
   its own, as many at once as there are cores, and stops one that hangs after five
   minutes in the default profile (60 s x 5) or two minutes in the CI profile (30 s x 4)
-  (`.config/nextest.toml`). `run_all.ps1` uses it when it's installed. Because
+  (`.config/nextest.toml`). CI and `tools/verify.py` cap `peerparty_core` concurrency with
+  `--test-threads 6` to avoid loopback/socket contention. `run_all.ps1` uses it when it's installed. Because
   `nextest` does not run doctests, CI (`.github/workflows/ci.yml`) and `tests/run_all.ps1`
   run `cargo test --doc --locked` separately for library crates.
 - **sccache** (`winget install Mozilla.sccache`, then `RUSTC_WRAPPER=sccache`): compiled
@@ -115,9 +120,13 @@ folder holding several):
 | `PPTEST_GALAXY_DLL` | A 64-bit `Galaxy64.dll` (SDK 1.144 or newer; the cargo test wants 1.152.11) |
 | `PPTEST_GALAXY_1152_6_DLL` | A 64-bit `Galaxy64.dll`, SDK 1.152.6 (cargo test only) |
 | `PPTEST_PHOTON_DIR` | A folder with `Photon3Unity3D.dll`, `PhotonRealtime.dll` and, if the game has it, `PhotonChat.dll` |
+| `PPTEST_PHOTON_V5_DIR` | A folder with `PhotonClient.dll` and `Photon.Realtime.dll` (Photon Realtime v5 test) |
 | `PPTEST_VIVOX_DIR` | A folder with a Unity game's 64-bit `VivoxNative.dll` and `vivoxsdk.dll` (its `Plugins\x86_64`) |
 | `PPTEST_STEAM_DLL`, `PPTEST_STEAM_APPID` | A `steam_api64.dll` or 32-bit `steam_api.dll` (any SDK with the flat API), and the app id of a game the signed-in Steam account owns |
+| `PPTEST_STEAM_OWN_DLL` | A `steam_api64.dll` (or 32-bit `steam_api.dll`) for `steam_own_id` and `steam_own_id_classic` tests (requires `PPTEST_STEAM_APPID` and the Steam client running) |
+| `PPTEST_STARTER_DLL` | A `steam_api64.dll` (or 32-bit `steam_api.dll`) for the `starter` and `starter_menu` handover tests (optional; defaults to copies in `%LOCALAPPDATA%\peerparty\test-dlls\steam_own_id`) |
 | `PPTEST_STEAM_LEGACY_DLL` | A `steam_api64.dll` from an older SDK, one that exports `SteamMatchmaking()` (with any files it reads kept beside it) |
+| `PPTEST_PYTHON32` | Path to a 32-bit Python executable for 32-bit SDK DLL tests (defaults to `py -3-32` or `uv python find cpython-windows-x86-none`) |
 | `PPTEST_LIBCURL` | A 64-bit libcurl DLL (Git for Windows has `mingw64\bin\libcurl-4.dll`; cargo test only) |
 | `PPTEST_SDK_DLLS`, `PPTEST_SDK_DLLS_X86` | `;`-separated SDK DLLs the cargo test maps and hooks without running (64-bit, 32-bit) |
 

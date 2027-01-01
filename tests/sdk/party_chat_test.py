@@ -43,7 +43,8 @@ log, check, finish = _H.log, _H.check, _H.finish
 
 
 def flag(name):
-    open(os.path.join(DIR, f"{ROLE}.{name}"), "w").close()
+    with open(os.path.join(DIR, f"{ROLE}.{name}"), "w"):
+        pass
 
 
 P, U32, U8, F32 = C.c_void_p, C.c_uint32, C.c_uint8, C.c_float
@@ -232,11 +233,12 @@ if ROLE == "A":
 else:
     path = os.path.join(DIR, "network.txt")
     wait(lambda: os.path.exists(path) and os.path.getsize(path) > 0, 30, "the network descriptor")
-    r = fn("PartyDeserializeNetworkDescriptor", C.c_char_p, P)(
-        open(path).read().strip().encode(), C.byref(desc)
-    )
+    with open(path) as fh:
+        desc_text = fh.read().strip().encode()
+    r = fn("PartyDeserializeNetworkDescriptor", C.c_char_p, P)(desc_text, C.byref(desc))
     check("PartyDeserializeNetworkDescriptor", r == 0, r)
-    INVITATION = open(os.path.join(DIR, "invitation.txt"), "rb").read()
+    with open(os.path.join(DIR, "invitation.txt"), "rb") as fh:
+        INVITATION = fh.read()
 CONNECT = fn("PartyConnectToNetwork", P, P, P, C.POINTER(P))
 # A copy started under load may not have met the network's owner yet when it joins: the
 # join then times out (NetworkNoLongerExists) and, as a game would, B tries again.

@@ -305,8 +305,8 @@ pub(super) fn probe_dev(this: usize) -> Dev {
             .path
             .iter()
             .position(|c| *c == 0)
-            .unwrap_or(p.path.len() - 1);
-        let path = &p.path[..=n];
+            .unwrap_or(p.path.len().saturating_sub(1));
+        let path = p.path.get(..=n).unwrap_or(&p.path);
         (device::of_path(path), device::is_xinput_path(path))
     } else {
         (None, false)

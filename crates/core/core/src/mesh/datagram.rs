@@ -4,16 +4,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::conn::Conn;
 use super::sink::{ChanDataItem, Sink};
-#[cfg(any(test, feature = "test-util"))]
-use super::types::datagram_head;
 use super::types::{
-    CAP_SEQ, DGRAM_HEADER, DGRAM_MSG, DGRAM_PING, DGRAM_PONG, DGRAM_SEQ, SEQ_HEADER, caps_body,
-    datagram,
+    CAP_SEQ, DGRAM_MSG, DGRAM_PING, DGRAM_PONG, DGRAM_SEQ, SEQ_HEADER, caps_body, datagram,
 };
 use crate::id::PeerId;
-#[cfg(any(test, feature = "test-util"))]
-use crate::wire::Msg;
-use crate::wire::VERSION;
+pub(super) use crate::inet::dgram_wire::parse_datagram;
 
 /// Maximum datagrams processed per wake on the `peerparty-udp` thread (1 blocking
 /// `recv_from` + up to `UDP_RECV_BATCH - 1` drained via `recv_batch_nonblocking`).
@@ -76,39 +71,6 @@ pub(super) fn parse_caps(body: &[u8]) -> Option<(u8, u32, Option<u32>)> {
     Some((caps, epoch, echo))
 }
 
-/// A channel message as one datagram, built in one buffer: sequenced (with our `epoch`
-/// and a sequence number of 0 for `set_seq` to fill in once it is sent) or plain.
-#[cfg(any(test, feature = "test-util"))]
-pub(crate) fn unreliable_datagram(from: PeerId, epoch: Option<u32>, msg: &Msg) -> Vec<u8> {
-    let kind = if epoch.is_some() {
-        DGRAM_SEQ
-    } else {
-        DGRAM_MSG
-    };
-    let mut d = datagram_head(kind, from, SEQ_HEADER + 256);
-    if let Some(epoch) = epoch {
-        d.extend_from_slice(&epoch.to_le_bytes());
-        d.extend_from_slice(&0u32.to_le_bytes());
-    }
-    msg.encode_onto(d)
-}
-
-/// Whether `d` is one of our datagrams and says `peer` sent it.
-pub(crate) fn datagram_is_from(d: &[u8], peer: PeerId) -> bool {
-    parse_datagram(d).is_some_and(|(_, id, _)| id == peer)
-}
-
-/// (kind, sender, body) of one of our datagrams.
-pub(super) fn parse_datagram(d: &[u8]) -> Option<(u8, PeerId, &[u8])> {
-    let (head, body) = d.split_at_checked(DGRAM_HEADER)?;
-    if head.get(..2) != Some(b"PP") || head.get(2..4) != Some(&VERSION.to_le_bytes()) {
-        return None;
-    }
-    let kind = *head.get(4)?;
-    let id = PeerId(head.get(5..21)?.try_into().ok()?);
-    Some((kind, id, body))
-}
-
 pub(super) struct IncomingDgram<'a> {
     pub(super) kind: u8,
     pub(super) peer: PeerId,
@@ -155,7 +117,10 @@ pub(super) fn handle_datagram_into<'a>(
                 conn.set_udp(Some(from));
             }
             let echo = parse_caps(body).map(|(_, epoch, _)| {
-                conn.seq_in.lock().set_epoch(epoch);
+                let mut seq_in = conn.seq_in.lock();
+                if !conn.udp_ok.load(Ordering::Acquire) || seq_in.epoch().is_none() {
+                    seq_in.set_epoch(epoch);
+                }
                 epoch
             });
             // An older copy pings with an empty body and gets an empty pong

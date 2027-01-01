@@ -43,8 +43,8 @@ use std::time::{Duration, Instant};
 
 pub use registry::current_thread_id;
 use registry::{
-    Holder, MAX_CYCLE, ThreadSnap, UNKNOWN, Wait, cycle, fmt_duration, fnv, place, registry,
-    snap_thread, who,
+    HAS_SLEEPERS, Holder, MAX_CYCLE, OWNER_MASK, ThreadSnap, UNKNOWN, Wait, cycle, fmt_duration,
+    fnv, place, registry, snap_thread, who,
 };
 
 use super::primitives::Condvar;
@@ -69,10 +69,6 @@ const SPIN_POLLS: u32 = 32;
 const SPIN_ONLY: u32 = 8;
 const FIRST_SLEEP: Duration = Duration::from_micros(50);
 const MAX_SLEEP: Duration = Duration::from_millis(2);
-/// High bit packed into `Mutex::owner` when at least one waiter is entering/in `sleep()`.
-const HAS_SLEEPERS: u64 = 1u64 << 63;
-/// Mask for the 63-bit holder thread id stored in `Mutex::owner`.
-const OWNER_MASK: u64 = !HAS_SLEEPERS;
 
 static REPORTER: OnceLock<fn(&str)> = OnceLock::new();
 
@@ -514,6 +510,10 @@ impl<T> Deref for MutexGuard<'_, T> {
     fn deref(&self) -> &T {
         match &self.inner {
             Some(g) => g,
+            #[expect(
+                clippy::unreachable,
+                reason = "guard inner is only None transiently inside wait_with"
+            )]
             None => unreachable!("a guard is empty only inside wait_with"),
         }
     }
@@ -523,6 +523,10 @@ impl<T> DerefMut for MutexGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
         match &mut self.inner {
             Some(g) => g,
+            #[expect(
+                clippy::unreachable,
+                reason = "guard inner is only None transiently inside wait_with"
+            )]
             None => unreachable!("a guard is empty only inside wait_with"),
         }
     }
@@ -544,6 +548,10 @@ impl<T> Drop for MutexGuard<'_, T> {
 }
 
 impl<'a, T> MutexGuard<'a, T> {
+    #[expect(
+        clippy::unreachable,
+        reason = "guard inner is only None transiently inside condvar wait"
+    )]
     fn wait_with<R>(
         mut self,
         site: &'static Location<'static>,

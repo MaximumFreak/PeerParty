@@ -16,12 +16,18 @@ fn composite_canvas_into_monitor_rgba(
     pane_y: i32,
     blend: bool,
 ) {
+    let Some(src_len) = canvas.w.checked_mul(canvas.h) else {
+        return;
+    };
+    let Some(dst_len) = mon_w.checked_mul(mon_h).and_then(|n| n.checked_mul(4)) else {
+        return;
+    };
     if mon_w == 0
         || mon_h == 0
         || canvas.w == 0
         || canvas.h == 0
-        || canvas.px.len() != canvas.w * canvas.h
-        || dst.len() < mon_w * mon_h * 4
+        || canvas.px.len() != src_len
+        || dst.len() < dst_len
     {
         return;
     }

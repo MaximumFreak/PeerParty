@@ -12,7 +12,9 @@ fuzz_target!(|data: &[u8]| {
 
     // 3. Constant-time comparison.
     let mid = data.len() / 2;
-    let _ = tls::constant_time_eq(&data[..mid], &data[mid..]);
+    if let Some((lhs, rhs)) = data.split_at_checked(mid) {
+        let _ = tls::constant_time_eq(lhs, rhs);
+    }
 
     // 4. Encrypted record layer parsers using fuzz-supplied 32-byte traffic secret.
     if let Some((secret_slice, rest)) = data.split_at_checked(32) {
@@ -31,6 +33,8 @@ fuzz_target!(|data: &[u8]| {
 
         let label_end = rest.len().min(32);
         let mut out = [0u8; 32];
-        let _ = tls::fuzz_hkdf_expand_label(&secret, &rest[..label_end], rest, &mut out);
+        if let Some(label) = rest.get(..label_end) {
+            let _ = tls::fuzz_hkdf_expand_label(&secret, label, rest, &mut out);
+        }
     }
 });

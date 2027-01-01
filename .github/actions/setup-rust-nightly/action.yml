@@ -1,0 +1,63 @@
+name: Setup Rust (Nightly)
+description: Restore, install, and optionally cache a pinned nightly Rust toolchain with shared components.
+
+inputs:
+  toolchain:
+    description: Pinned nightly toolchain name (e.g. nightly-2026-12-01).
+    required: true
+  component:
+    description: Optional comma-separated rustup components to install (e.g. clippy,miri,rust-src).
+    required: false
+    default: ""
+  check-component:
+    description: Optional substring to check in `rustup component list --installed` to skip installation.
+    required: false
+    default: ""
+  add-rust-src:
+    description: When 'true', runs `rustup +<toolchain> component add rust-src` after install.
+    required: false
+    default: "false"
+  cache-path:
+    description: Optional cache path override (defaults to ~/.rustup/toolchains/<toolchain>*).
+    required: false
+    default: ""
+  cache-key-prefix:
+    description: Cache key prefix for the nightly toolchain archive.
+    required: false
+    default: "rustup-nightly-v2"
+  save-if:
+    description: Set to 'true' to save the toolchain cache on a miss.
+    required: false
+    default: "false"
+
+outputs:
+  cache-hit:
+    description: Whether the nightly toolchain cache was restored cleanly.
+    value: ${{ steps.toolchain_cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Restore pinned nightly toolchain
+      id: toolchain_cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.cache-path || format('~/.rustup/toolchains/{0}*', inputs.toolchain) }}
+        key: ${{ inputs.cache-key-prefix }}-${{ runner.os }}-${{ inputs.toolchain }}
+
+    - name: Install pinned nightly toolchain
+      if: steps.toolchain_cache.outputs.cache-hit != 'true'
+      uses: ./.github/actions/install-rustup-nightly
+      with:
+        toolchain: ${{ inputs.toolchain }}
+        component: ${{ inputs.component }}
+        check-component: ${{ inputs.check-component }}
+        add-rust-src: ${{ inputs.add-rust-src }}
+
+    - name: Save pinned nightly toolchain
+      if: inputs.save-if == 'true' && steps.toolchain_cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.cache-path || format('~/.rustup/toolchains/{0}*', inputs.toolchain) }}
+        key: ${{ inputs.cache-key-prefix }}-${{ runner.os }}-${{ inputs.toolchain }}

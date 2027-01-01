@@ -173,10 +173,14 @@ impl LayoutStudio {
         self.slots = slots.clone();
         self.initial = slots;
         self.selected = focus.min(self.slots.len().saturating_sub(1));
-        self.active_monitor = self
-            .slots
-            .get(self.selected)
-            .map_or(0, |s| usize::from(s.monitor));
+        let mon_cap = self
+            .last_info
+            .as_ref()
+            .map(|i| i.monitor_count.max(1).saturating_sub(1));
+        self.active_monitor = self.slots.get(self.selected).map_or(0, |s| {
+            let m = usize::from(s.monitor);
+            mon_cap.map_or(m, |cap| m.min(cap))
+        });
         self.drag = None;
         self.kbm.pointer_down = false;
         self.kbm.alt_down =
@@ -407,5 +411,37 @@ impl LayoutStudio {
 impl Default for LayoutStudio {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use peerparty_protocol::session::NormRect;
+
+    #[test]
+    fn open_clamps_active_monitor_when_last_info_knows_monitor_count() {
+        let mut studio = LayoutStudio::new();
+        studio.last_info = Some(StudioInfo {
+            players: Vec::new(),
+            screen: (1280, 720),
+            monitor_count: 2,
+            keyboard: None,
+            zoomed: None,
+            sync: crate::types::StudioSync::default(),
+            pictures: Vec::new(),
+        });
+        let slots = vec![PaneSlot {
+            monitor: 5,
+            ..PaneSlot::new(NormRect::clamped(0, 0, 10_000, 10_000))
+        }];
+        let bounds = ScreenRect {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 720,
+        };
+        studio.open(slots, 0, bounds, 1.0, StudioPad::default());
+        assert_eq!(studio.active_monitor, 1);
     }
 }

@@ -7,18 +7,7 @@
 //! screen: it's always in front, its "window" is the screen, and the overlay is drawn
 //! inside the game's frames only (`DRAWS_OVER_GAMES` is false).
 
-/// An area on screen, in pixels (right and bottom exclusive).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rect {
-    /// Left edge X coordinate in pixels.
-    pub left: i32,
-    /// Top edge Y coordinate in pixels.
-    pub top: i32,
-    /// Exclusive right edge X coordinate in pixels.
-    pub right: i32,
-    /// Exclusive bottom edge Y coordinate in pixels.
-    pub bottom: i32,
-}
+pub use crate::rect::Rect;
 
 /// Who has the foreground: a process, whether its window is a console's or a standard
 /// Win32 dialog box (`#32770`), or nothing (`none`: a Windows prompt has the screen).

@@ -150,7 +150,13 @@ impl Handles {
                     OPT_SSL_CTX_FUNCTION,
                 ]
                 .into_iter()
-                .map(|o| (o, ours(o, pin)))
+                .map(|o| {
+                    let v = match o {
+                        OPT_PINNEDPUBLICKEY => Value::Text(Some(pin.to_owned())),
+                        _ => Value::Num(0),
+                    };
+                    (o, v)
+                })
                 .collect()
             }
             (true, false) => {
@@ -186,13 +192,6 @@ impl Handles {
 
     pub fn is_ours(&self, h: usize) -> bool {
         self.map.get(&h).is_some_and(|x| x.ours)
-    }
-}
-
-fn ours(option: u32, pin: &CStr) -> Value {
-    match option {
-        OPT_PINNEDPUBLICKEY => Value::Text(Some(pin.to_owned())),
-        _ => Value::Num(0),
     }
 }
 

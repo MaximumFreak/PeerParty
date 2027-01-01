@@ -1,0 +1,71 @@
+name: Check binary sizes
+description: Summarize artifact byte sizes in GITHUB_STEP_SUMMARY and fail if any exceeds its budget.
+
+inputs:
+  title:
+    description: Markdown heading for the summary table.
+    required: true
+  entries:
+    description: Newline-separated "label|path|max_bytes" entries to check.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Summarize and enforce binary size budgets
+      shell: bash
+      env:
+        TITLE: ${{ inputs.title }}
+        ENTRIES: ${{ inputs.entries }}
+      run: |
+        set -euo pipefail
+        PY="python3"
+        if ! command -v python3 >/dev/null 2>&1 || ! python3 -c "import sys" >/dev/null 2>&1; then
+          PY="python"
+        fi
+        "$PY" - << 'EOF'
+        import os
+        import pathlib
+        import sys
+
+        title = os.environ["TITLE"]
+        raw_entries = os.environ["ENTRIES"].splitlines()
+
+        lines = [f"### {title}", "", "| Artifact | Bytes | MiB | Budget MiB |", "| --- | ---: | ---: | ---: |"]
+        failures = []
+        checked = 0
+
+        for raw in raw_entries:
+            entry = raw.strip()
+            if not entry:
+                continue
+            parts = entry.split("|", 2)
+            if len(parts) != 3:
+                sys.exit(f"Invalid entry format (expected label|path|max_bytes): {entry!r}")
+            label, path_str, max_bytes_str = (p.strip() for p in parts)
+            max_bytes = int(max_bytes_str)
+            budget_mib = max_bytes / (1024 * 1024)
+            p = pathlib.Path(path_str)
+            checked += 1
+            if p.is_file():
+                size = p.stat().st_size
+                mib = size / (1024 * 1024)
+                lines.append(f"| `{label}` | {size} | {mib:.2f} | {budget_mib:.2f} |")
+                if size > max_bytes:
+                    failures.append(f"{label} exceeded budget: {size} > {max_bytes} bytes ({mib:.2f} > {budget_mib:.2f} MiB)")
+            else:
+                lines.append(f"| `{label}` | _(not found)_ | - | {budget_mib:.2f} |")
+                failures.append(f"{label} not found at {p}")
+
+        if checked == 0:
+            sys.exit("No binary size entries configured")
+
+        text = "\n".join(lines) + "\n"
+        print(text)
+        summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary_path:
+            with open(summary_path, "a", encoding="utf-8") as fh:
+                fh.write(text)
+        if failures:
+            sys.exit("Binary size budget exceeded:\n" + "\n".join(failures))
+        EOF

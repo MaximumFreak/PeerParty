@@ -1,5 +1,6 @@
 //! Games where a player types the host's IP address: their socket calls to a peer's
-//! stand-in address (198.18.x.y, shown in the overlay's Internet page) are redirected
+//! stand-in address (10.240.x.y by default, or 198.18.x.y on overlap fallback, shown
+//! in the overlay's Internet page) are redirected
 //! through the forwarder (peerparty_core::fwd), so they work with internet players.
 //! PeerParty's own servers on another PC (Photon's) are reached the same way, LAN or
 //! not, so their host's firewall never has to let a player in: the forwarder runs in
@@ -13,7 +14,7 @@
 //! recvfrom and WSARecvFrom. An overlapped WSARecvFrom that completes later has its
 //! sender fixed when the game learns it finished, however it asks: its completion
 //! routine, GetQueuedCompletionStatus(Ex), WSAGetOverlappedResult,
-//! GetOverlappedResult(Ex) (padblock's detours, shared), a thread-pool IO object's
+//! GetOverlappedResult(Ex) (overlapped.rs detours, shared), a thread-pool IO object's
 //! callback (CreateThreadpoolIo) or BindIoCompletionCallback's. The last two are wrapped
 //! for socket and pipe handles only (GetFileType says "pipe" for both).
 //! `PEERPARTY_SKIP=ipfwd` turns it off.
@@ -84,6 +85,20 @@ pub fn active() -> bool {
     STATE.fwd().is_some()
 }
 
+/// Returns the hooked process's currently open listening game ports as `(tcp, port)`
+/// pairs (empty if the forwarder is not active).
+pub fn listening_ports() -> Vec<(bool, u16)> {
+    STATE.fwd().map_or_else(Vec::new, |f| f.listening_ports())
+}
+
+/// Whether `10.240.0.0/12` is actively used for internet stand-in or virtual LAN
+/// addresses (queries the live `Forwarder` when started, otherwise probes local adapters).
+pub(crate) fn routes_vlan_ip() -> bool {
+    STATE
+        .fwd()
+        .map_or_else(fwd::default_rfc1918_stand_in, |f| f.routes_vlan_ip())
+}
+
 /// The internet peer behind a client a server in this process sees at `addr`: a
 /// stand-in (a rewritten datagram sender), one of our UDP aliases, or the loopback end
 /// of a stream we opened to the game.
@@ -94,7 +109,7 @@ pub fn forwarded_peer(addr: std::net::SocketAddr) -> Option<peerparty_core::Peer
         std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped(),
     };
     if let Some(v4) = mapped
-        && fwd::is_routable(v4)
+        && f.is_routable_ip(v4)
     {
         return f.peer_at(v4);
     }
@@ -241,7 +256,9 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     }
     n += hook_completion_and_waits(exports);
     // GetOverlappedResult(Ex): shared dispatcher in `overlapped` notifies both ipfwd and input::hid.
-    n += crate::overlapped::install();
+    if let Some(hooks) = HOST_HOOKS.get() {
+        n += (hooks.install_overlapped)();
+    }
     if n > 0 && ipfwd_on {
         spawn_forwarder();
     }
@@ -385,8 +402,13 @@ fn spawn_forwarder() {
                 crate::net::vlan::sync_forwarder(&f);
             }
             f.ensure_pump();
+            let range = if f.routes_vlan_ip() {
+                "10.240.x.y"
+            } else {
+                "198.18.x.y"
+            };
             if STATE.set_fwd(f).is_ok() {
-                log!("ipfwd: on; games that ask for an IP reach internet players at their 198.18.x.y address (overlay: Internet), and other PCs' Photon servers are reached over PeerParty");
+                log!("ipfwd: on; games that ask for an IP reach internet players at their {range} address (overlay: Internet), and other PCs' Photon servers are reached over PeerParty");
             }
             STATE.set_starting(false);
         })
@@ -406,13 +428,28 @@ const STARTER_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(30)
 /// hands the game to a program it started never starts one: it would take this PC's
 /// first player slot (its name, its saves), and the game would be the second player,
 /// "Name (2)". Whatever starts it first meanwhile (a game SDK) is used.
+pub(crate) struct IpfwdHostHooks {
+    pub install_overlapped: fn() -> usize,
+    pub ipc_handed_over: fn() -> bool,
+}
+
+static HOST_HOOKS: std::sync::OnceLock<IpfwdHostHooks> = std::sync::OnceLock::new();
+
+pub(crate) fn register_host_hooks(hooks: IpfwdHostHooks) {
+    if HOST_HOOKS.set(hooks).is_err() {
+        crate::log!(
+            "warning: net::ipfwd::register_host_hooks called more than once; ignoring duplicate"
+        );
+    }
+}
+
 fn lan_once_the_game() -> Option<&'static peerparty_core::Lan> {
     let since = std::time::Instant::now();
     loop {
         if let Some(l) = crate::net::lan_if_started() {
             return Some(l);
         }
-        if crate::ipc::handed_over() {
+        if HOST_HOOKS.get().is_some_and(|h| (h.ipc_handed_over)()) {
             log!("ipfwd: a program this one started is the game; no LAN in this one");
             return None;
         }
@@ -450,7 +487,7 @@ pub fn event(ev: &Event) {
         let name = lan.peer_name(*peer).unwrap_or_default();
         log!(
             "ipfwd: {name} is at {} for games that ask for an IP",
-            Forwarder::address_of(*peer)
+            f.display_address_of(*peer)
         );
     }
 }

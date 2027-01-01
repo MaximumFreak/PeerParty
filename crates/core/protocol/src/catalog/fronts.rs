@@ -216,6 +216,14 @@ pub enum NamePattern {
     EndsWith(&'static str),
 }
 
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    s.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(prefix.as_bytes()))
+        .then(|| s.get(prefix.len()..))
+        .flatten()
+}
+
 impl NamePattern {
     fn matches(self, name: &str) -> bool {
         match self {
@@ -227,10 +235,7 @@ impl NamePattern {
                         .windows(s.len())
                         .any(|w| w.eq_ignore_ascii_case(s.as_bytes()))
             }
-            NamePattern::StartsWith(s) => name
-                .as_bytes()
-                .get(..s.len())
-                .is_some_and(|p| p.eq_ignore_ascii_case(s.as_bytes())),
+            NamePattern::StartsWith(s) => strip_prefix_ci(name, s).is_some(),
             NamePattern::EndsWith(s) => {
                 let n = name.as_bytes();
                 n.len()
@@ -330,20 +335,9 @@ pub fn is_anticheat_name(file: &str) -> bool {
 /// Whether a named Win32 kernel sync object identifies an active anti-cheat runtime
 /// (case-insensitive after stripping an optional `Global\` or `Local\` namespace prefix).
 pub fn is_anticheat_sync_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    let bare = if bytes
-        .get(..7)
-        .is_some_and(|p| p.eq_ignore_ascii_case(b"global\\"))
-    {
-        &name[7..]
-    } else if bytes
-        .get(..6)
-        .is_some_and(|p| p.eq_ignore_ascii_case(b"local\\"))
-    {
-        &name[6..]
-    } else {
-        name
-    };
+    let bare = strip_prefix_ci(name, "global\\")
+        .or_else(|| strip_prefix_ci(name, "local\\"))
+        .unwrap_or(name);
     ANTICHEAT_SYNC_PATTERNS.iter().any(|p| p.matches(bare))
 }
 

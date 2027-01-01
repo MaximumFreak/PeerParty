@@ -48,10 +48,9 @@ fn point_on_monitors(x: f32, y: f32, mons: &[peerparty_host::MonitorBounds], sca
     let px = px as i32;
     let py = py as i32;
     mons.iter().any(|m| {
-        px >= m.x
-            && py >= m.y
-            && px < m.x.saturating_add(m.width as i32)
-            && py < m.y.saturating_add(m.height as i32)
+        let w = i32::try_from(m.width).unwrap_or(i32::MAX);
+        let h = i32::try_from(m.height).unwrap_or(i32::MAX);
+        px >= m.x && py >= m.y && px < m.x.saturating_add(w) && py < m.y.saturating_add(h)
     })
 }
 
@@ -128,10 +127,12 @@ pub fn first_instance(after_update: bool) -> bool {
 /// process holds it, None when it can't be tried.
 fn lock(path: &Path) -> Option<bool> {
     use std::os::fd::IntoRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
     let f = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(path)
         .ok()?;
     let fd = f.into_raw_fd();
@@ -314,6 +315,43 @@ fn desktop_entry_text(exe: &Path) -> String {
     )
 }
 
+/// Atomically writes `bytes` to `path` via a unique sibling temp file created with
+/// `O_NOFOLLOW` and mode `0o644`, removing the temp file on any write/rename error.
+fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let pid = std::process::id();
+    let mut attempts = 0u32;
+    let (tmp_path, mut file) = loop {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{name}.tmp.{pid}.{seq}"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .mode(0o644)
+            .open(&candidate)
+        {
+            Ok(f) => break (candidate, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempts < 16 => {
+                attempts += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let res = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let res = res.and_then(|()| std::fs::rename(&tmp_path, path));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    res
+}
+
 /// Installs or updates the hicolor PNG icon and `peerparty.desktop` inside `data_home`.
 /// Returns `true` if either file was created or updated.
 fn install_desktop_entry_in(data_home: &Path, exe: &Path) -> bool {
@@ -323,7 +361,7 @@ fn install_desktop_entry_in(data_home: &Path, exe: &Path) -> bool {
     let icon_path = icon_dir.join("peerparty.png");
     if std::fs::read(&icon_path).ok().as_deref() != Some(ICON_PNG)
         && std::fs::create_dir_all(&icon_dir).is_ok()
-        && std::fs::write(&icon_path, ICON_PNG).is_ok()
+        && write_file_atomic(&icon_path, ICON_PNG).is_ok()
     {
         changed = true;
     }
@@ -343,10 +381,8 @@ fn install_desktop_entry_in(data_home: &Path, exe: &Path) -> bool {
         let desired = desktop_entry_text(exe);
         if existing.as_deref() != Some(desired.as_str())
             && std::fs::create_dir_all(&apps_dir).is_ok()
-            && std::fs::write(&desktop_path, &desired).is_ok()
+            && write_file_atomic(&desktop_path, desired.as_bytes()).is_ok()
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&desktop_path, std::fs::Permissions::from_mode(0o644));
             changed = true;
         }
     }

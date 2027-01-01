@@ -160,8 +160,11 @@ fn apply_operation(st: &mut PlayerDataState, payload: &Json) {
             .get_str("operation")
             .is_some_and(|op| op.eq_ignore_ascii_case("delete"))
     {
-        st.entities.remove(entity_name.trim());
-        st.version += 1;
+        if let Some(ekey) = sanitize_key(entity_name)
+            && st.entities.remove(&ekey).is_some()
+        {
+            st.version += 1;
+        }
         return;
     }
 
@@ -200,10 +203,12 @@ fn apply_operation(st: &mut PlayerDataState, payload: &Json) {
     if let (Some(k), Some(v)) = (payload.get_str("key"), payload.get_str("value"))
         && let Some(ckey) = sanitize_key(k)
         && (comps.len() < MAX_COMPONENTS_PER_ENTITY || comps.contains_key(&ckey))
-        && v.len() <= MAX_VALUE_LEN
     {
-        comps.insert(ckey, Json::str(v).to_string());
-        mutated = true;
+        let serialized = Json::str(v).to_string();
+        if serialized.len() <= MAX_VALUE_LEN {
+            comps.insert(ckey, serialized);
+            mutated = true;
+        }
     }
 
     if mutated {
@@ -397,5 +402,29 @@ mod tests {
             "pragma.storage.persist",
         );
         assert_eq!(after, prev);
+    }
+
+    #[test]
+    fn delete_missing_does_not_bump_version_and_escape_expansion_is_bounded() {
+        let mut st = PlayerDataState {
+            loaded: true,
+            version: 5,
+            entities: BTreeMap::new(),
+        };
+        let del_missing = Json::obj(vec![
+            ("entityName", Json::str("does_not_exist")),
+            ("delete", Json::Bool(true)),
+        ]);
+        apply_operation(&mut st, &del_missing);
+        assert_eq!(st.version, 5);
+
+        let quotes = "\"".repeat(MAX_VALUE_LEN);
+        let too_big_after_escape = Json::obj(vec![
+            ("entityName", Json::str("ent")),
+            ("key", Json::str("k")),
+            ("value", Json::str(quotes)),
+        ]);
+        apply_operation(&mut st, &too_big_after_escape);
+        assert_eq!(st.version, 5);
     }
 }

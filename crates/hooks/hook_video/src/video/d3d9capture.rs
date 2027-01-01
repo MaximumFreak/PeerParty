@@ -364,15 +364,20 @@ impl D3d9Capture {
         let mut order = [0usize; 4];
         let mut count = 0usize;
         for (i, copy) in self.copies.iter().take(order.len()).enumerate() {
-            if copy.pending {
-                order[count] = i;
+            if let (true, Some(slot)) = (copy.pending, order.get_mut(count)) {
+                *slot = i;
                 count += 1;
             }
         }
-        order[..count].sort_by_key(|&i| self.copies[i].order);
+        let Some(active) = order.get_mut(..count) else {
+            return;
+        };
+        active.sort_by_key(|&i| self.copies.get(i).map_or(u64::MAX, |c| c.order));
         let (w, h) = self.size;
-        for &i in &order[..count] {
-            let c = &self.copies[i];
+        for &i in active.iter() {
+            let Some(c) = self.copies.get(i) else {
+                continue;
+            };
             // IDirect3DQuery9::GetData (7) with D3DGETDATA_FLUSH (1): S_OK once the GPU is
             // past it, flushing any queued command buffer under DXVK/Wine so readback slots
             // never stall pending.
@@ -383,7 +388,9 @@ impl D3d9Capture {
                 (Way::On12 { .. }, _) => true,
                 (Way::Shared { ring, .. }, InFlightOther::Shared(tex11)) => match ring.pick() {
                     Some(slot) => {
-                        ring.ctx.copy_resource(&ring.textures[slot], tex11);
+                        if let Some(dst) = ring.textures.get(slot) {
+                            ring.ctx.copy_resource(dst, tex11);
+                        }
                         ring.finish(slot);
                         true
                     }
@@ -412,7 +419,9 @@ impl D3d9Capture {
             if !taken {
                 break;
             }
-            self.copies[i].pending = false;
+            if let Some(c) = self.copies.get_mut(i) {
+                c.pending = false;
+            }
         }
     }
 
@@ -426,7 +435,7 @@ impl D3d9Capture {
 
     /// Starts copying `back` (the back buffer about to be presented), if a copy is free.
     fn start(&mut self, back: &ComPtr<IDirect3DSurface9>) {
-        let Some(i) = self.copies.iter().position(|c| !c.pending) else {
+        let Some(c) = self.copies.iter_mut().find(|c| !c.pending) else {
             return;
         };
         let (w, h) = self.size;
@@ -440,7 +449,6 @@ impl D3d9Capture {
         {
             return;
         }
-        let c = &self.copies[i];
         // StretchRect (34): the whole surface, converted (and resolved), no filtering.
         if self.device.stretch_rect(back, &c.target, 0) < 0 {
             return;
@@ -455,7 +463,6 @@ impl D3d9Capture {
         c.query.issue(1);
         c.query.get_data(None, 1);
         self.next_order += 1;
-        let c = &mut self.copies[i];
         c.pending = true;
         c.order = self.next_order;
     }
@@ -498,71 +505,15 @@ fn shared_copy(
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CaptureKey {
-    device: usize,
-    size: (u32, u32),
-    pixels: bool,
-    epoch: u64,
-}
+#[path = "d3d9capture_slot.rs"]
+mod d3d9capture_slot;
+use d3d9capture_slot::{CaptureKey, CaptureSlot};
 
-impl CaptureKey {
-    fn matches_capture(self, c: &D3d9Capture) -> bool {
-        c.device.as_raw() == self.device
-            && c.size == self.size
-            && c.pixels == self.pixels
-            && c.epoch == self.epoch
-    }
-}
-
-/// Active Direct3D 9 capture pipeline paired with the last failed `(device, size, pixels,
-/// epoch)` key so a failed configuration isn't retried every frame.
-struct CaptureSlot {
-    active: Option<D3d9Capture>,
-    failed_for: Option<CaptureKey>,
-    seq: u64,
-    in_use: bool,
-}
-
-impl CaptureSlot {
-    const fn new() -> Self {
-        Self {
-            active: None,
-            failed_for: None,
-            seq: 0,
-            in_use: false,
-        }
-    }
-
-    fn invalidate_if_stale(&mut self, key: CaptureKey) -> Option<D3d9Capture> {
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|c| !key.matches_capture(c))
-        {
-            self.active.take()
-        } else {
-            None
-        }
-    }
-
-    fn is_failed(&self, key: CaptureKey) -> bool {
-        self.failed_for == Some(key)
-    }
-
-    fn mark_failed(&mut self, key: CaptureKey) {
-        self.failed_for = Some(key);
-    }
-
-    fn clear_active_gen(&mut self) -> Option<D3d9Capture> {
-        self.failed_for = None;
-        self.seq = self.seq.wrapping_add(1);
-        self.active.take()
-    }
-
-    fn clear_active(&mut self) -> Option<D3d9Capture> {
-        self.clear_active_gen()
-    }
+fn key_matches_capture(key: CaptureKey, c: &D3d9Capture) -> bool {
+    c.device.as_raw() == key.device
+        && c.size == key.size
+        && c.pixels == key.pixels
+        && c.epoch == key.epoch
 }
 
 /// Armed Direct3D 9 entry-point detours (`DetourSlot`, write-once during `redirect`,
@@ -586,12 +537,16 @@ impl D3d9CaptureHooks {
 /// Lock discipline: `slot` (`video.d3d9.capture`) is a leaf `traced::Mutex` released before
 /// `D3d9Capture::new` (`private_device`), `collect`/`start` (`CpuFrames::deliver`), and drops.
 struct D3d9CaptureState {
-    slot: peerparty_base::sync::traced::Mutex<CaptureSlot>,
+    slot: peerparty_base::sync::traced::Mutex<CaptureSlot<D3d9Capture>>,
+    slot_cv: peerparty_base::sync::Condvar,
     /// Handle of system `d3d9.dll` for looking up `Direct3DCreate9On12`.
     system_d3d9: AtomicUsize,
     /// Where DXVK's d3d9.dll is, and the game's own d3d9.dll (set by `redirect`).
     dxvk_path: OnceLock<(std::path::PathBuf, usize)>,
     dxvk: OnceLock<Option<(usize, usize)>>,
+    /// Number of threads currently inside `redirect()`, closing the window before
+    /// `HOOKS.create9`/`create9ex` become armed so `ensure_hooks()` does not race in.
+    redirecting: AtomicUsize,
     early_done: AtomicBool,
     told_on12_missing: AtomicBool,
     told_on12_active: AtomicBool,
@@ -605,9 +560,11 @@ impl D3d9CaptureState {
                 "video.d3d9.capture",
                 CaptureSlot::new(),
             ),
+            slot_cv: peerparty_base::sync::Condvar::new(),
             system_d3d9: AtomicUsize::new(0),
             dxvk_path: OnceLock::new(),
             dxvk: OnceLock::new(),
+            redirecting: AtomicUsize::new(0),
             early_done: AtomicBool::new(false),
             told_on12_missing: AtomicBool::new(false),
             told_on12_active: AtomicBool::new(false),
@@ -643,10 +600,10 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
     };
     let (stale, need_new) = {
         let mut slot = crate::sys::lock(&STATE.slot);
-        if slot.in_use {
+        if slot.in_use_by.is_some() {
             return;
         }
-        let stale = slot.invalidate_if_stale(key);
+        let stale = slot.invalidate_if_stale(key, key_matches_capture);
         let need_new = slot.active.is_none() && d.width > 0 && d.height > 0;
         if need_new && slot.is_failed(key) {
             drop(slot);
@@ -662,10 +619,10 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
         .flatten();
     let (taken, removed, drop_after, log_fail) = {
         let mut slot = crate::sys::lock(&STATE.slot);
-        if slot.in_use {
+        if slot.in_use_by.is_some() {
             (None, None, (None, created), false)
         } else {
-            let stale2 = slot.invalidate_if_stale(key);
+            let stale2 = slot.invalidate_if_stale(key, key_matches_capture);
             let mut raced = None;
             let mut log_fail = false;
             if need_new {
@@ -687,8 +644,9 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
             {
                 (None, slot.clear_active_gen(), (stale2, raced), log_fail)
             } else {
+                let me = std::thread::current().id();
                 let t = slot.active.take().map(|c| {
-                    slot.in_use = true;
+                    slot.in_use_by = Some(me);
                     (c, slot.seq)
                 });
                 (t, None, (stale2, raced), log_fail)
@@ -712,7 +670,7 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
         }
         return;
     }
-    if let Some((mut c, seq)) = taken {
+    if let Some((c, seq)) = taken {
         struct InUseGuard {
             seq: u64,
             armed: bool,
@@ -721,25 +679,29 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
             fn finish(mut self, c: D3d9Capture) {
                 self.armed = false;
                 let mut slot = crate::sys::lock(&STATE.slot);
-                slot.in_use = false;
                 if slot.seq == self.seq && slot.active.is_none() {
                     slot.active = Some(c);
+                    slot.in_use_by = None;
                     drop(slot);
                 } else {
                     drop(slot);
-                    drop(c);
+                    drop(c); // Drop resources before waking Reset waiters.
+                    crate::sys::lock(&STATE.slot).in_use_by = None;
                 }
+                STATE.slot_cv.notify_all();
             }
         }
         impl Drop for InUseGuard {
             fn drop(&mut self) {
                 if self.armed {
-                    crate::sys::lock(&STATE.slot).in_use = false;
+                    crate::sys::lock(&STATE.slot).in_use_by = None;
+                    STATE.slot_cv.notify_all();
                 }
             }
         }
-
+        // Declare guard before c so unwinding drops c before clearing in_use_by.
         let guard = InUseGuard { seq, armed: true };
+        let mut c = c;
         if matches!(c.way, Way::On12 { .. }) {
             c.capture_on12(&back);
         } else {
@@ -750,15 +712,27 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
     }
 }
 
-/// Before Reset: default-pool surfaces must go.
+/// Before Reset: default-pool surfaces must go. Waits (bounded) for an in-flight
+/// `capture_swap` on another thread to drop its capture first.
 pub(super) fn release_all() {
-    let _removed = crate::sys::lock(&STATE.slot).clear_active();
+    let me = std::thread::current().id();
+    let mut slot = crate::sys::lock(&STATE.slot);
+    let removed = slot.clear_active_gen();
+    if slot.in_use_by.is_some_and(|owner| owner != me) {
+        let (g, _) =
+            slot.wait_timeout_while(&STATE.slot_cv, std::time::Duration::from_secs(1), |s| {
+                s.in_use_by.is_some_and(|owner| owner != me)
+            });
+        slot = g;
+    }
+    drop(slot);
+    drop(removed);
 }
 
 /// The device's frames go through Vulkan underneath (DXVK) and are copied there: this
 /// side's copy goes, or the session would get two sets.
 pub(super) fn lower_layer_took_over() {
-    let removed = crate::sys::lock(&STATE.slot).clear_active();
+    let removed = crate::sys::lock(&STATE.slot).clear_active_gen();
     if removed.is_some() {
         drop(removed);
         log!(
@@ -771,75 +745,37 @@ pub(super) fn lower_layer_took_over() {
 
 type Create9 = unsafe extern "system" fn(u32) -> usize;
 type Create9Ex = unsafe extern "system" fn(u32, *mut usize) -> i32;
-type Create9On12 = unsafe extern "system" fn(u32, *const D3d9On12Args, u32) -> usize;
-
-/// `D3D9ON12_ARGS` (`d3d9on12.h`).
-#[repr(C)]
-struct D3d9On12Args {
-    enable_9on12: i32,
-    d3d12_device: usize,
-    queues: [usize; 2],
-    num_queues: u32,
-    node_mask: u32,
-}
-
-/// Whether plain `Direct3DCreate9` should be upgraded to Windows' built-in Direct3D 9On12
-/// for zero-copy GPU capture in split screen.
-fn want_d3d9on12() -> bool {
-    !crate::sys::wine::is_wine()
-        && !super::super::capture::pixels()
-        && STATE.dxvk_path.get().is_none()
-        && peerparty_protocol::env::env_bool(peerparty_protocol::env::D3D9ON12) != Some(false)
-}
-
-fn create9_on12(version: u32) -> usize {
-    if !want_d3d9on12() {
-        return 0;
-    }
-    let m = STATE.system_d3d9.load(Ordering::Acquire) as windows_sys::Win32::Foundation::HMODULE;
-    if m.is_null() {
-        return 0;
-    }
-    let Some(p) = com::proc(m, c"Direct3DCreate9On12") else {
-        if !STATE.told_on12_missing.swap(true, Ordering::Relaxed) {
-            log!(
-                "video: Direct3DCreate9On12 not exported by d3d9.dll; falling back to plain Direct3D 9"
-            );
-        }
-        return 0;
-    };
-    // SAFETY: `Direct3DCreate9On12` export from system `d3d9.dll` matches `Create9On12`.
-    let f: Create9On12 = unsafe { std::mem::transmute(p) };
-    let args = D3d9On12Args {
-        enable_9on12: 1,
-        d3d12_device: 0,
-        queues: [0, 0],
-        num_queues: 0,
-        node_mask: 0,
-    };
-    // SAFETY: `args` is a valid initialized `D3D9ON12_ARGS` struct of length 1 for the call.
-    let d3d = unsafe { f(version, &args, 1) };
-    if d3d != 0 {
-        if !STATE.told_on12_active.swap(true, Ordering::Relaxed) {
-            log!(
-                "video: plain Direct3D 9 uses Windows' built-in Direct3D 9On12 for zero-copy split-screen frames (set PEERPARTY_D3D9ON12=0 to disable)"
-            );
-        }
-    } else if !STATE.told_on12_failed.swap(true, Ordering::Relaxed) {
-        log!("video: Direct3DCreate9On12 returned NULL; falling back to plain Direct3D 9");
-    }
-    d3d
-}
 
 #[path = "d3d9capture_dxvk.rs"]
 mod d3d9capture_dxvk;
+#[path = "d3d9capture_redirect.rs"]
+mod d3d9capture_redirect;
 use d3d9capture_dxvk::{dxvk_dll, load_dxvk};
+pub(in crate::video) use d3d9capture_redirect::module_unloaded;
+#[cfg(test)]
+use d3d9capture_redirect::{Create9On12, D3d9On12Args};
+use d3d9capture_redirect::{RedirectingGuard, create9_on12};
 
 pub fn redirect(system: windows_sys::Win32::Foundation::HMODULE) -> bool {
     if !crate::window::compositor_capture() || STATE.early_done.load(Ordering::Acquire) {
         return false;
     }
+    let _redirecting = RedirectingGuard::enter();
     if HOOKS.create9.is_armed() || HOOKS.create9ex.is_armed() {
+        let new_base = system as usize;
+        let prev_base = STATE.system_d3d9.load(Ordering::Acquire);
+        if prev_base != new_base {
+            if prev_base == 0 {
+                log!(
+                    "video: d3d9.dll reloaded at {new_base:#x} after unload; early entry-point slots are write-once and cannot be re-armed"
+                );
+            } else {
+                log!(
+                    "video: d3d9.dll mapped at a different base ({prev_base:#x} -> {new_base:#x}); early entry-point slots are write-once and cannot be re-armed"
+                );
+            }
+            return false;
+        }
         return true;
     }
     STATE.system_d3d9.store(system as usize, Ordering::Release);
@@ -867,18 +803,28 @@ pub fn redirect(system: windows_sys::Win32::Foundation::HMODULE) -> bool {
     let a9ex = com::proc(system, c"Direct3DCreate9Ex");
     crate::sys::detour::batch(|| {
         if let Some(a) = a9 {
-            HOOKS
-                .create9
-                .try_arm_at(a, create9 as Create9, "video", "Direct3DCreate9", true);
+            // SAFETY: `a` is the `Direct3DCreate9` export matching `Create9`.
+            unsafe {
+                HOOKS.create9.try_arm_at_batched(
+                    a,
+                    create9 as Create9,
+                    "video",
+                    "Direct3DCreate9",
+                    true,
+                );
+            }
         }
         if let Some(a) = a9ex {
-            HOOKS.create9ex.try_arm_at(
-                a,
-                create9ex as Create9Ex,
-                "video",
-                "Direct3DCreate9Ex",
-                true,
-            );
+            // SAFETY: `a` is the `Direct3DCreate9Ex` export matching `Create9Ex`.
+            unsafe {
+                HOOKS.create9ex.try_arm_at_batched(
+                    a,
+                    create9ex as Create9Ex,
+                    "video",
+                    "Direct3DCreate9Ex",
+                    true,
+                );
+            }
         }
     });
     let n = usize::from(HOOKS.create9.get().is_some_and(|h| h.is_enabled()))
@@ -903,11 +849,27 @@ pub(super) fn mark_early_done() {
     STATE.early_done.store(true, Ordering::Release);
 }
 
-/// Whether early Direct3D 9 entry-point detours are armed and still waiting to install
-/// the full Direct3D 9 hooks synchronously on the game's first `Direct3DCreate9(Ex)` call.
+fn early_redirect_active(
+    redirecting: usize,
+    any_enabled: bool,
+    system_d3d9: usize,
+    early_done: bool,
+) -> bool {
+    (redirecting > 0 || (any_enabled && system_d3d9 != 0)) && !early_done
+}
+
+/// Whether early Direct3D 9 entry-point detours are enabled on the currently loaded
+/// `d3d9.dll` (or currently being armed) and still waiting to install the full Direct3D 9
+/// hooks synchronously on the game's first `Direct3DCreate9(Ex)` call.
 pub(in crate::video) fn has_early_redirect() -> bool {
-    (HOOKS.create9.is_armed() || HOOKS.create9ex.is_armed())
-        && !STATE.early_done.load(Ordering::Acquire)
+    let any_enabled = HOOKS.create9.get().is_some_and(|h| h.is_enabled())
+        || HOOKS.create9ex.get().is_some_and(|h| h.is_enabled());
+    early_redirect_active(
+        STATE.redirecting.load(Ordering::Acquire),
+        any_enabled,
+        STATE.system_d3d9.load(Ordering::Acquire),
+        STATE.early_done.load(Ordering::Acquire),
+    )
 }
 
 /// The game made its first Direct3D 9 object: the present, reset and device-creation

@@ -34,7 +34,7 @@ pub(super) fn norm_path(s: &str) -> String {
             }
             _ => return s,
         }
-    } else if s.len() >= 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' {
+    } else if matches!(s.as_bytes(), [a, b':', ..] if a.is_ascii_alphabetic()) {
         (
             s[..2].to_string(),
             s[2..].split('\\').filter(|c| !c.is_empty()).collect(),
@@ -113,8 +113,9 @@ pub(super) fn is_unreal_starter_dir(dir: &std::path::Path) -> bool {
                 files.flatten().any(|f| {
                     f.file_name()
                         .to_string_lossy()
-                        .to_ascii_lowercase()
-                        .ends_with("-shipping.exe")
+                        .as_bytes()
+                        .last_chunk::<13>()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(b"-shipping.exe"))
                 })
             })
         })
@@ -146,7 +147,7 @@ pub(super) fn detect_package_roots() -> Vec<String> {
         return Vec::new();
     }
     let used = (len as usize).saturating_sub(1).min(buf.len());
-    let Some(pkg) = norm_dir(&String::from_utf16_lossy(&buf[..used])) else {
+    let Some(pkg) = norm_dir(&String::from_utf16_lossy(buf.get(..used).unwrap_or(&buf))) else {
         return Vec::new();
     };
     let mut roots = vec![pkg];
@@ -246,7 +247,7 @@ pub(super) fn long_path_name(s: &str) -> Option<String> {
     if got == 0 || got >= buf.len() {
         return None;
     }
-    Some(String::from_utf16_lossy(&buf[..got]))
+    Some(String::from_utf16_lossy(buf.get(..got).unwrap_or(&buf)))
 }
 
 /// Normalizes a candidate temp folder and rejects paths too broad to treat as temp
@@ -258,10 +259,8 @@ pub(super) fn safe_temp_dir(
     userprofile: Option<&str>,
 ) -> Option<String> {
     let dir = norm_dir(path)?;
-    let is_deep_drive = dir.len() > 3
-        && dir.as_bytes()[0].is_ascii_alphabetic()
-        && dir.as_bytes()[1] == b':'
-        && dir.as_bytes()[2] == b'\\';
+    let is_deep_drive =
+        matches!(dir.as_bytes(), [a, b':', b'\\', _, ..] if a.is_ascii_alphabetic());
     let is_deep_unc = dir
         .strip_prefix(r"\\")
         .is_some_and(|rest| rest.split('\\').filter(|c| !c.is_empty()).count() >= 3);

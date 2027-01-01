@@ -106,6 +106,7 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
                 continue;
             } else if relay::is_relay(d) {
                 if relay_addr == Some(from)
+                    && d.get(3) != Some(&relay::OP_FORWARD)
                     && let Some(frame) = relay::decode(d)
                 {
                     match frame {
@@ -168,7 +169,7 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
                     if let Some(e) = x.external
                         && before != Some(e)
                     {
-                        disc.selves.insert(e);
+                        record_self(&mut disc.selves, e);
                     }
                 }
             }
@@ -264,7 +265,12 @@ pub(super) fn run(sh: &Arc<Shared>, acts: &mut ActBuf) {
                 }
             }
             Act::Log(s) => sh.log(&s),
-            Act::Ended(addr, up) => sh.push_ended(addr, up),
+            Act::Ended(addr, up) => {
+                if up {
+                    sh.clear_dup_rejections();
+                }
+                sh.push_ended(addr, up);
+            }
             Act::Heard(addr) => {
                 let now = Instant::now();
                 let mut d = sh.disc.lock();

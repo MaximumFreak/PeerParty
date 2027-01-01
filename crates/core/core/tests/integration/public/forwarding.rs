@@ -30,7 +30,7 @@ fn typed_ip_games_reach_a_public_player() {
     wait_all(&lans, &mut seen, 60, |s| {
         joined(&s[0], ib) && joined(&s[1], ia)
     });
-    let (sa, sb) = (Forwarder::address_of(ia), Forwarder::address_of(ib));
+    let sa = Forwarder::address_of(ia);
     let at = std::net::IpAddr::V4(sa);
     assert_eq!(b.peer_direct_ip(ia), None);
     assert_eq!(b.game_address(ia), Some(at));
@@ -92,7 +92,10 @@ fn typed_ip_games_reach_a_public_player() {
         }
         assert!(Instant::now() < deadline, "the datagram never arrived");
     };
-    assert_eq!(fa.udp_from(alias), Some(SocketAddrV4::new(sb, pb)));
+    assert_eq!(
+        fa.udp_from(alias),
+        Some(SocketAddrV4::new(fa.display_address_of(ib), pb))
+    );
     assert_eq!(fa.forwarded_peer(alias), Some(ib));
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {

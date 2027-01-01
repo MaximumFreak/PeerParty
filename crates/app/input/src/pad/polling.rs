@@ -88,12 +88,22 @@ impl Pads {
             {
                 self.hid_last_active = None;
             }
-            let mut sig = hid.len() as u64;
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(&hid.len(), &mut hasher);
             for h in hid.iter() {
-                sig = sig
-                    .wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                    .wrapping_add(Arc::as_ptr(&h.alive) as usize as u64);
+                std::hash::Hash::hash(
+                    &(
+                        Arc::as_ptr(&h.alive) as usize,
+                        h.vid,
+                        h.pid,
+                        h.path.as_str(),
+                        h.serial_key,
+                        h.inst_key,
+                    ),
+                    &mut hasher,
+                );
             }
+            let sig = std::hash::Hasher::finish(&hasher);
             if self.hid_meta_sig != sig || self.hid_meta.len() != hid.len() {
                 self.hid_meta.clear();
                 for h in hid.iter() {

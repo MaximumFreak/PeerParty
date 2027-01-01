@@ -7,11 +7,15 @@ use crate::log;
 
 use super::state::STATE;
 
-/// Copies what is newer under `from` to `to`. A link or junction inside the save is
-/// left out: following one would copy what `size_of_tree` didn't count (it doesn't
-/// follow them), and one pointing back up would never end. `from` itself is followed.
+/// Copies what is newer under `from` to `to`. A link or junction (including `from`
+/// itself) is left out: following one would copy what `size_of_tree` didn't count, and
+/// one pointing back up would never end.
 pub(super) fn copy_newer(from: &Path, to: &Path) -> std::io::Result<usize> {
-    let meta = std::fs::metadata(from)?;
+    let meta = std::fs::symlink_metadata(from)?;
+    if meta.file_type().is_symlink() {
+        log!("saves: {} is a link; not copied", from.display());
+        return Ok(0);
+    }
     if meta.is_dir() {
         std::fs::create_dir_all(to)?;
         let mut n = 0;
@@ -43,19 +47,14 @@ pub(super) fn copy_newer(from: &Path, to: &Path) -> std::io::Result<usize> {
     Ok(1)
 }
 
-/// Bytes under `p`, stopping once past `cap`. Follows `p` itself (matching `copy_newer`),
-/// while skipping symlinks/junctions encountered inside the tree.
+/// Bytes under `p`, stopping once past `cap`. Skips symlinks/junctions (including `p`
+/// itself), matching `copy_newer`.
 pub(super) fn size_of_tree(p: &Path, cap: u64) -> u64 {
-    fn walk(p: &Path, cap: u64, follow_root: bool) -> u64 {
-        let meta = if follow_root {
-            std::fs::metadata(p)
-        } else {
-            std::fs::symlink_metadata(p)
-        };
-        let Ok(meta) = meta else {
+    fn walk(p: &Path, cap: u64) -> u64 {
+        let Ok(meta) = std::fs::symlink_metadata(p) else {
             return 0;
         };
-        if !follow_root && meta.file_type().is_symlink() {
+        if meta.file_type().is_symlink() {
             return 0;
         }
         if !meta.is_dir() {
@@ -63,14 +62,14 @@ pub(super) fn size_of_tree(p: &Path, cap: u64) -> u64 {
         }
         let mut total = 0;
         for entry in std::fs::read_dir(p).into_iter().flatten().flatten() {
-            total += walk(&entry.path(), cap.saturating_sub(total), false);
+            total += walk(&entry.path(), cap.saturating_sub(total));
             if total > cap {
                 break;
             }
         }
         total
     }
-    walk(p, cap, true)
+    walk(p, cap)
 }
 
 /// Copies `from` to `to`, which doesn't exist: into a temporary name beside it first, so
@@ -100,17 +99,22 @@ fn stage_copy(from: &Path, to: &Path) -> std::io::Result<(PathBuf, usize)> {
     }
 }
 
-fn remove_staged(p: &Path) -> std::io::Result<()> {
+fn remove_entry(p: &Path, clear_readonly: bool) -> std::io::Result<()> {
     match std::fs::symlink_metadata(p) {
         Ok(m) if m.is_dir() => std::fs::remove_dir_all(p),
         // A link to a folder (a junction too) goes as a folder; what it points to stays.
         Ok(m) if m.is_symlink() && std::fs::metadata(p).is_ok_and(|t| t.is_dir()) => {
             std::fs::remove_dir(p)
         }
-        Ok(_) => remove_staged_file(p),
+        Ok(_) if clear_readonly => remove_staged_file(p),
+        Ok(_) => std::fs::remove_file(p),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }
+}
+
+fn remove_staged(p: &Path) -> std::io::Result<()> {
+    remove_entry(p, true)
 }
 
 #[expect(
@@ -145,25 +149,16 @@ const BACKUPS: usize = 3;
 /// first.
 fn backup_name(save: &Path, n: usize) -> PathBuf {
     let mut name = save.as_os_str().to_owned();
-    name.push(if n <= 1 {
-        ".peerparty-before".to_string()
+    if n <= 1 {
+        name.push(".peerparty-before");
     } else {
-        format!(".peerparty-before-{n}")
-    });
+        name.push(format!(".peerparty-before-{n}"));
+    }
     PathBuf::from(name)
 }
 
 pub(super) fn remove_any(p: &Path) -> std::io::Result<()> {
-    match std::fs::symlink_metadata(p) {
-        Ok(m) if m.is_dir() => std::fs::remove_dir_all(p),
-        // A link to a folder (a junction too) goes as a folder; what it points to stays.
-        Ok(m) if m.is_symlink() && std::fs::metadata(p).is_ok_and(|t| t.is_dir()) => {
-            std::fs::remove_dir(p)
-        }
-        Ok(_) => std::fs::remove_file(p),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    }
+    remove_entry(p, false)
 }
 
 /// `--copy-saves`: `to` becomes a copy of all of `from`. What was at `to` is moved
@@ -214,7 +209,8 @@ pub(super) fn replace(from: &Path, to: &Path) -> std::io::Result<(usize, Option<
 /// this game's save), not PeerParty's own peer board or identity slots (a copy's
 /// `.peer` file carries its hex peer id), and not under the temp folder.
 pub(super) fn worth_copying(root: &str, temp: Option<&str>) -> bool {
-    let lower = root.replace('/', "\\").to_ascii_lowercase();
+    let mut lower = root.replace('/', "\\");
+    lower.make_ascii_lowercase();
     if lower.starts_with(r"\\.\")
         || lower.starts_with(r"\\?\globalroot")
         || lower.starts_with(r"\\?\pipe\")
@@ -235,12 +231,17 @@ pub(super) fn worth_copying(root: &str, temp: Option<&str>) -> bool {
     }
     let temp = temp
         .map(|t| {
-            t.replace('/', "\\")
-                .trim_end_matches('\\')
-                .to_ascii_lowercase()
+            let mut s = t.replace('/', "\\");
+            s.make_ascii_lowercase();
+            s.truncate(s.trim_end_matches('\\').len());
+            s
         })
         .filter(|t| !t.is_empty());
-    !temp.is_some_and(|t| lower.starts_with(&format!("{t}\\")))
+    !temp.is_some_and(|t| {
+        lower
+            .strip_prefix(&t)
+            .is_some_and(|rest| rest.starts_with('\\'))
+    })
 }
 
 pub(super) fn is_empty_dir(p: &Path) -> bool {
@@ -314,5 +315,22 @@ mod tests {
         assert!(worth_copying("", None));
         assert!(worth_copying(r"C:\Games\SaveData", Some(r"C:\Temp")));
         assert!(!worth_copying(r"C:\Temp\sub\save", Some(r"C:\Temp\")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_newer_skips_root_symlink() {
+        let base = std::env::temp_dir().join(format!("peerparty-copy-sym-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let target = base.join("target.dat");
+        std::fs::write(&target, b"target-data").unwrap();
+        let link = base.join("link.dat");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let dest = base.join("dest.dat");
+        assert_eq!(copy_newer(&link, &dest).unwrap(), 0);
+        assert_eq!(size_of_tree(&link, u64::MAX), 0);
+        assert!(!dest.exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

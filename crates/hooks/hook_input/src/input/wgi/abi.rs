@@ -194,7 +194,8 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: `p.inner` is a live AddRef'd COM delegate pointer.
                 let probe = unsafe { query_interface_raw(p.inner, &IID_IAGILEOBJECT) };
                 if probe != 0 {
-                    release(probe);
+                    // SAFETY: `probe` is a live COM pointer returned by `query_interface_raw`.
+                    unsafe { release(probe) };
                     true
                 } else {
                     false
@@ -232,7 +233,8 @@ crate::sys::ffi::ffi_fn! {
         if prev == 1 {
             // SAFETY: Reference count hit zero; `this` was allocated via `Box::into_raw`.
             let boxed = unsafe { Box::from_raw(this) };
-            release(boxed.inner);
+            // SAFETY: `boxed.inner` is a live AddRef'd COM delegate owned by `EventProxy`.
+            unsafe { release(boxed.inner) };
             0
         } else {
             prev - 1
@@ -296,7 +298,8 @@ pub(super) unsafe fn get_weak_ref(obj: usize) -> usize {
     let mut weak = 0usize;
     // SAFETY: `src` is live and `&mut weak` is a valid writable out-pointer.
     let ok = unsafe { get_weak(src, &mut weak) } >= 0;
-    release(src);
+    // SAFETY: `src` is a live `IWeakReferenceSource` returned by `query_interface_raw`.
+    unsafe { release(src) };
     if ok { weak } else { 0 }
 }
 
@@ -315,7 +318,8 @@ pub(super) unsafe fn weak_ref_alive(weak: usize) -> bool {
     // SAFETY: `weak` is live and `&IID_IINSPECTABLE` / `&mut resolved` satisfy `Resolve`.
     let hr = unsafe { resolve(weak, &IID_IINSPECTABLE, &mut resolved) };
     if hr >= 0 && resolved != 0 {
-        release(resolved);
+        // SAFETY: `resolved` is a live COM pointer returned by `IWeakReference::Resolve`.
+        unsafe { release(resolved) };
         true
     } else {
         false
@@ -365,6 +369,7 @@ pub(super) unsafe fn first_of(statics: usize, getter: usize) -> Option<usize> {
     }
     // SAFETY: `view` was returned by the getter with a live reference.
     let item = unsafe { first_in_view(view) };
-    release(view);
+    // SAFETY: `view` is a live `IVectorView` returned by the getter.
+    unsafe { release(view) };
     item
 }

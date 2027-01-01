@@ -117,7 +117,10 @@ fn probe_version() -> Option<String> {
         let mut text = String::new();
         if !p.is_null() {
             for i in 0..64 {
-                if !crate::sys::read::readable(p as usize + i, 1) {
+                let Some(addr) = p.addr().checked_add(i) else {
+                    break;
+                };
+                if !crate::sys::read::readable(addr, 1) {
                     break;
                 }
                 // SAFETY: `readable` verified the byte at `p + i` is mapped and readable.
@@ -276,8 +279,12 @@ fn dos_file_name(path: &str) -> Option<String> {
         // SAFETY: Units `0..n` were read before the NUL terminator inside the returned heap buffer.
         let units = unsafe { std::slice::from_raw_parts(p, n) };
         let dos = String::from_utf16_lossy(units);
-        // SAFETY: Wine allocates `wine_get_dos_file_name`'s return buffer from the process heap.
-        unsafe { HeapFree(GetProcessHeap(), 0, p.cast()) };
+        // SAFETY: `GetProcessHeap` takes no arguments and returns null on failure.
+        let heap = unsafe { GetProcessHeap() };
+        if !heap.is_null() {
+            // SAFETY: Wine allocates `wine_get_dos_file_name`'s return buffer from the process heap.
+            unsafe { HeapFree(heap, 0, p.cast()) };
+        }
         (!dos.is_empty()).then_some(dos)
     }
     #[cfg(not(windows))]

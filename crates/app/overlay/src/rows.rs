@@ -242,6 +242,11 @@ impl Overlay {
         p.shown_ip().or_else(|| self.ip_to_type(p))
     }
 
+    /// Direct-connect `IP:port` (when a trusted listening port is published) or bare `IP`.
+    pub(super) fn peer_connect_addr(&self, p: &Peer) -> Option<String> {
+        self.peer_connect_ip(p).map(|ip| p.connect_addr(&ip))
+    }
+
     /// A player's line under their name: what they're doing, where they play from, their
     /// routable IP (if any), their ping over the internet, and a different version of the game.
     pub(super) fn peer_detail(&self, p: &Peer) -> String {
@@ -287,16 +292,22 @@ impl Overlay {
         };
         let (name, detail) = (p.name.clone(), self.peer_detail(p));
         let details = (Action::Profile(i), t!("overlay.details"));
+        let has_connect_addr = self.peer_connect_addr(p).is_some();
         let r = if p.server {
             // Join asks the game to join the server (the hook's steamgs.rs).
             let r = Row::action(name, detail, Action::Join(i), t!("overlay.join"));
+            let r = if has_connect_addr {
+                r.second(Action::CopyPeerIp(i), t!("overlay.copy_ip"))
+            } else {
+                r
+            };
             if p.public() {
                 r.third(details.0, details.1)
             } else {
                 r
             }
         } else if st.official_servers {
-            if self.peer_connect_ip(p).is_some() {
+            if has_connect_addr {
                 Row::action(name, detail, Action::CopyPeerIp(i), t!("overlay.copy_ip"))
                     .third(details.0, details.1)
             } else {
@@ -324,6 +335,8 @@ impl Overlay {
                 .third(details.0, details.1);
             if st.can_invite {
                 r.second(Action::Invite(i), t!("overlay.invite"))
+            } else if has_connect_addr {
+                r.second(Action::CopyPeerIp(i), t!("overlay.copy_ip"))
             } else {
                 r
             }

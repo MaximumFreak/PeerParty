@@ -15,6 +15,6 @@ Injected DLL (`peerparty_hook.dll`, x64 and x86) wiring `hook_rt` and all extrac
 - **Adding a layer:** Scaffold new BaaS hook crates with `python3 tools/new_sdk.py --name <slug> --display "<Name>" --wire` (or `just new-sdk <slug> "<Name>" --wire`; supports `--dry-run`) and keep `crates/core/protocol/src/catalog.rs`, `crates/core/protocol/src/env.rs`, `crates/hooks/hook/src/hub/mod.rs`, `crates/hooks/hook/src/watch/`, `crates/app/scan/src/compat.rs`, and `docs/design/front-ends/*.md` in sync.
 
 ## Verification
-- `cargo clippy --locked --no-deps --lib -p peerparty_hook -- -D warnings -D dead_code -D unused_imports`
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook --target i686-pc-windows-msvc -- -D warnings`
-- `cargo nextest run --locked -p peerparty_hook`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook -- -D warnings -D dead_code -D unused_imports`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook --target i686-pc-windows-msvc -- -D warnings -D dead_code -D unused_imports`
+- `cargo nextest run --profile ci --locked -p peerparty_hook`

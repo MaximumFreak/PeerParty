@@ -12,7 +12,7 @@ pub(super) fn call_current(gi: usize, kind: u32, device: usize, out: &mut usize)
     // SAFETY: `gi` is a live `IGameInput` pointer with `GetCurrentReading` at vtable slot 4.
     let addr = unsafe { *(*(gi as *const *const usize)).add(4) };
     let i = DETOURS.current.addrs.lock().iter().position(|a| *a == addr);
-    match i.and_then(|i| DETOURS.current.hooks[i].get()) {
+    match i.and_then(|i| DETOURS.current.hooks.get(i).and_then(|s| s.get())) {
         // SAFETY: Calls the real `GetCurrentReading` trampoline with valid stack out-pointer.
         Some(h) => unsafe { h.call(gi, kind, device, out) },
         // SAFETY: Slot 4 of `IGameInput` matches `Current`.
@@ -30,24 +30,30 @@ pub(super) fn hook_rumble(dev: usize) {
     let mut count = 0usize;
     // SAFETY: Queries `dev` for `IGameInputDevice` v0.
     if let Some(d) = unsafe { query(dev, &IID_DEVICE_V0) } {
-        // SAFETY: Slot 10 on v0 `IGameInputDevice` is `SetRumbleState`.
-        targets[count] = unsafe { *(*(d as *const *const usize)).add(10) };
-        count += 1;
-        release(d);
+        if let Some(slot) = targets.get_mut(count) {
+            // SAFETY: Slot 10 on v0 `IGameInputDevice` is `SetRumbleState`.
+            *slot = unsafe { *(*(d as *const *const usize)).add(10) };
+            count += 1;
+        }
+        // SAFETY: `d` is a live `IGameInputDevice` returned by `query`.
+        unsafe { release(d) };
     }
     // SAFETY: Queries `dev` for `IGameInputDevice` v4.
     if let Some(d) = unsafe { query(dev, &IID_DEVICE_V4) } {
-        // SAFETY: Slot 47 on v4 `IGameInputDevice` is `SetRumbleState`.
-        targets[count] = unsafe { *(*(d as *const *const usize)).add(47) };
-        count += 1;
-        release(d);
+        if let Some(slot) = targets.get_mut(count) {
+            // SAFETY: Slot 47 on v4 `IGameInputDevice` is `SetRumbleState`.
+            *slot = unsafe { *(*(d as *const *const usize)).add(47) };
+            count += 1;
+        }
+        // SAFETY: `d` is a live `IGameInputDevice` v4 returned by `query`.
+        unsafe { release(d) };
     }
     if count == 0 {
         return;
     }
     if !DETOURS.rumble_tried.swap(true, Ordering::Relaxed) {
         let mut armed = 0;
-        for &at in &targets[..count] {
+        for &at in targets.iter().take(count) {
             if at != 0 {
                 armed += arm(
                     &DETOURS.rumble,
@@ -73,7 +79,7 @@ pub(in crate::input) fn effective_rumble_params(params: *const u8, blocked: bool
 
 /// Rumble in split screen: another player's device keeps still.
 fn rumble(i: usize, this: usize, params: *const u8) {
-    let Some(h) = DETOURS.rumble.hooks[i].get() else {
+    let Some(h) = DETOURS.rumble.hooks.get(i).and_then(|s| s.get()) else {
         return;
     };
     if matches!(super::super::topology(), Policy::Virtual(_)) {

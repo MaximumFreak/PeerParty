@@ -6,6 +6,10 @@
     clippy::undocumented_unsafe_blocks,
     clippy::missing_safety_doc
 )]
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
+)]
 
 pub(crate) use peerparty_hook_rt::host::{net, saves};
 pub(crate) use peerparty_hook_rt::{log, log_gap, log_throttled, sys};
@@ -83,7 +87,7 @@ pub use input::{
     refuse_open_w, reset_transient_state, set_overlay_hotkeys, should_suppress_key_msg,
     steam_input_held, steam_input_visible, suppress_focus_click_buttons,
 };
-pub use peerparty_hook_rt::host::{HostServices as InputHost, set_host};
+pub use peerparty_hook_rt::host::set_host;
 
 /// Direct HID overlapped I/O callback bridge.
 pub mod hid {

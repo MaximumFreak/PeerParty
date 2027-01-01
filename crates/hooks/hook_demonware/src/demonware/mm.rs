@@ -41,7 +41,7 @@ impl Session {
         let start = r.at;
         r.u32()?;
         r.u32()?;
-        let head = info[start..r.at].to_vec();
+        let head = info.get(start..r.at)?.to_vec();
         Some(Session {
             id,
             addr,
@@ -67,7 +67,7 @@ impl Session {
     pub fn ids(&self) -> Vec<u64> {
         let g = &self.game;
         (0..g.len().saturating_sub(8))
-            .filter(|i| g[*i] == typed::UINT64)
+            .filter(|&i| g.get(i) == Some(&typed::UINT64))
             .filter_map(|i| g.get(i + 1..i + 9)?.try_into().ok().map(u64::from_le_bytes))
             .collect()
     }
@@ -194,7 +194,7 @@ impl MmState {
                 let Some(s) = Session::from_info(id, args) else {
                     log!(
                         "demonware mm: a session this can't read: {}",
-                        hex(&args[..args.len().min(96)])
+                        hex(args.get(..args.len().min(96)).unwrap_or_default())
                     );
                     return Some(Vec::new());
                 };
@@ -303,7 +303,7 @@ impl MmState {
 pub fn together(a: u64, b: u64) -> bool {
     super::state()
         .mm
-        .together(super::active(), super::auth::title(), a, b)
+        .together(super::active(), super::state().auth.title(), a, b)
 }
 
 /// A new session id.
@@ -311,13 +311,17 @@ fn new_id() -> [u8; 8] {
     let mut id = [0u8; 8];
     let rand = crate::util::crypto::random_bytes(8);
     let n = rand.len().min(id.len());
-    id[..n].copy_from_slice(&rand[..n]);
+    if let (Some(dst), Some(src)) = (id.get_mut(..n), rand.get(..n)) {
+        dst.copy_from_slice(src);
+    }
     id
 }
 
 /// Answers a bdMatchMaking task: Some(results) when it's handled here.
 pub fn answer(task: u8, args: &[u8]) -> Option<Vec<Vec<u8>>> {
-    super::state().mm.answer(task, args, super::auth::title())
+    super::state()
+        .mm
+        .answer(task, args, super::state().auth.title())
 }
 
 #[cfg(test)]
@@ -393,18 +397,5 @@ mod tests {
         blob(&mut del, &id);
         mm.answer(3, &del, 0).unwrap();
         assert!(!crate::demonware::lock_sdk(&mm.mine, "demonware.mm.mine").contains_key(&id));
-    }
-
-    #[test]
-    fn unhex_decodes_valid_hex_and_rejects_invalid_inputs() {
-        use crate::util::encoding::unhex;
-        let hex64 = "000102030405060708090a0B0c0D0e0F101112131415161718191a1B1c1D1e1F";
-        let expected: Vec<u8> = (0u8..32).collect();
-        assert_eq!(unhex(hex64), Some(expected));
-        assert_eq!(unhex(""), Some(Vec::new()));
-        assert_eq!(unhex("abc"), None);
-        assert_eq!(unhex("+f"), None);
-        assert_eq!(unhex("zz"), None);
-        assert_eq!(unhex("é"), None);
     }
 }

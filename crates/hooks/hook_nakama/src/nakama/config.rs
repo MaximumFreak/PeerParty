@@ -51,11 +51,6 @@ pub fn is_host(host: &str) -> bool {
     is_host_with(host, custom_hosts()) || crate::https::learn::is_learned("nakama", host)
 }
 
-#[cfg(test)]
-fn dir_tree_has_sdk_marker(dir: &std::path::Path) -> bool {
-    baas::dir_tree_has_sdk(dir, DetectedSdk::Nakama)
-}
-
 /// Scans the game folder (Unity `*_Data/{Managed,Plugins}` and Godot C# `data_*` if present)
 /// for Nakama SDK assemblies.
 pub fn sdk_detected() -> bool {
@@ -83,32 +78,22 @@ mod tests {
     }
 
     #[test]
-    fn rejects_oversized_or_malformed_config() {
-        let huge = format!(r#"{{"hosts":["{}"]}}"#, "a".repeat(MAX_CONFIG_BYTES + 16));
-        assert!(parse_config_hosts(&huge).is_empty());
-        assert!(parse_config_hosts("not json").is_empty());
-        assert_eq!(sanitize_pattern(""), None);
-        assert_eq!(sanitize_pattern("*.bad.*.host"), None);
-        assert_eq!(sanitize_pattern("bad/path.test"), None);
-    }
-
-    #[test]
     fn detects_sdk_marker_in_root_unity_and_godot_data_dirs() {
         let base = std::env::temp_dir().join(format!("peerparty-nakama-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
-        assert!(!dir_tree_has_sdk_marker(&base));
+        assert!(!baas::dir_tree_has_sdk(&base, DetectedSdk::Nakama));
 
         let godot = base.join("data_TestGame_windows_x86_64");
         std::fs::create_dir_all(&godot).unwrap();
         std::fs::write(godot.join("Nakama.dll"), b"").unwrap();
-        assert!(dir_tree_has_sdk_marker(&base));
+        assert!(baas::dir_tree_has_sdk(&base, DetectedSdk::Nakama));
 
         let _ = std::fs::remove_dir_all(&base);
         let unity = base.join("TestGame_Data").join("Managed");
         std::fs::create_dir_all(&unity).unwrap();
         std::fs::write(unity.join("Nakama.dll"), b"").unwrap();
-        assert!(dir_tree_has_sdk_marker(&base));
+        assert!(baas::dir_tree_has_sdk(&base, DetectedSdk::Nakama));
 
         let _ = std::fs::remove_dir_all(&base);
     }

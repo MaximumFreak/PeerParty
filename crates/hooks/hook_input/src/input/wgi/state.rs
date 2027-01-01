@@ -213,12 +213,14 @@ impl Rest {
 
     pub(super) fn saw(&mut self, v: f64) {
         let idx = Self::bin(v);
-        if self.bins[idx] == u16::MAX {
+        if self.bins.get(idx).copied() == Some(u16::MAX) {
             for x in &mut self.bins {
                 *x /= 2;
             }
         }
-        self.bins[idx] += 1;
+        if let Some(bin) = self.bins.get_mut(idx) {
+            *bin += 1;
+        }
     }
 
     pub(super) fn rest(&self) -> Option<f64> {
@@ -515,7 +517,8 @@ impl WgiState {
         super::super::lock_state(&self.stamps, "wgi::stamps").clear();
         super::super::lock_state(&self.axes, "wgi::axes").clear();
         self.rest.lock().clear();
-        self.raw_meta.clear(release);
+        // SAFETY: Cached `IWeakReference` pointers are live and owned by `raw_meta`.
+        self.raw_meta.clear(|p| unsafe { release(p) });
         self.counters.tried.store(0, Ordering::Relaxed);
     }
 

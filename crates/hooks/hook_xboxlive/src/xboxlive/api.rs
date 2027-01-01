@@ -288,11 +288,7 @@ fn person(p: &Player) -> Json {
 /// The longest prefix of `s` that fits `max` bytes of UTF-8 (XSAPI copies settings into
 /// fixed buffers: a legacy gamertag holds 15 bytes).
 fn fit(s: &str, max: usize) -> String {
-    let mut end = s.len().min(max);
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    s[..end].to_string()
+    s[..s.floor_char_boundary(max)].to_string()
 }
 
 /// XSAPI's profile settings.

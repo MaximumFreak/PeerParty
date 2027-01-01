@@ -13,7 +13,7 @@ MbedTLS), so this passes only if the hook lists PeerParty's certificate in the R
 this process sees. Set PPTEST_UNVERIFIED=1 to skip that check."""
 
 import base64, http.client, json, os, socket, ssl, struct, sys, time
-from _common import Harness
+from _common import Harness, put_file as _put_file, read_file as _read_file, wait_for
 
 DIR = os.environ["PPTEST_DIR"]
 ROLE = sys.argv[1]
@@ -53,19 +53,14 @@ RELAY, SOCIAL, WIRE = (
 
 def wait_file(name, secs=60):
     p = os.path.join(DIR, name)
-    end = time.time() + secs
-    while time.time() < end:
-        if os.path.exists(p):
-            time.sleep(0.1)
-            return open(p).read()
-        time.sleep(0.2)
-    return None
+    if wait_for(lambda: os.path.exists(p), secs=secs, interval=0.2) is None:
+        return None
+    time.sleep(0.1)
+    return _read_file(DIR, name)
 
 
 def put_file(name, text):
-    p = os.path.join(DIR, name)
-    open(p + ".tmp", "w").write(text)
-    os.replace(p + ".tmp", p)
+    _put_file(DIR, name, text)
 
 
 # ---- Wire: a minimal WebSocket client (RFC 6455) speaking Centrifuge JSON.
@@ -165,6 +160,17 @@ class Wire:
             self.read(min(1.0, end - time.time()))
         return None
 
+    def close(self):
+        if not getattr(self, "_closed", False) and hasattr(self, "s"):
+            self._closed = True
+            self.s.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+
 
 # ---- Relay: com.unity.transport's messages.
 SIG = struct.pack("<H", 29402)
@@ -263,75 +269,96 @@ if ROLE == "A":
     )
     st, toks = call(LOBBY, "POST", f"/v1/{LID}/tokens", [{"tokenType": "wireJoin"}])
     check("wire token", st == 200 and toks["wireJoin"]["uri"], (st, toks))
-    w = Wire()
-    check("wire websocket upgrade", " 101 " in w.status + " ", w.status)
-    r = w.command("connect", {"token": toks["wireJoin"]["tokenValue"], "subs": {}})
-    check("wire connect reply", r and "connect" in r, r)
-    r = w.command(
-        "subscribe", {"channel": toks["wireJoin"]["uri"], "token": toks["wireJoin"]["tokenValue"]}
-    )
-    check("wire subscribe reply", r and "subscribe" in r and "error" not in r, r)
+    with Wire() as w:
+        check("wire websocket upgrade", " 101 " in w.status + " ", w.status)
+        r = w.command("connect", {"token": toks["wireJoin"]["tokenValue"], "subs": {}})
+        check("wire connect reply", r and "connect" in r, r)
+        r = w.command(
+            "subscribe",
+            {"channel": toks["wireJoin"]["uri"], "token": toks["wireJoin"]["tokenValue"]},
+        )
+        check("wire subscribe reply", r and "subscribe" in r and "error" not in r, r)
 
-    st, al = call(RELAY, "POST", "/v1/allocate", {"maxConnections": 3})
-    check("relay allocate 201", st == 201, (st, al))
-    alloc = al["data"]["allocation"]
-    st, jc = call(RELAY, "POST", "/v1/joincode", {"allocationId": alloc["allocationId"]})
-    check("relay join code", st in (200, 201) and len(jc["data"]["joinCode"]) == 6, (st, jc))
-    rcode = jc["data"]["joinCode"]
-    st, up = call(
-        LOBBY, "POST", f"/v1/{LID}", {"data": {"relay": {"value": rcode, "visibility": "member"}}}
-    )
-    check(
-        "lobby update with the relay code", st == 200 and up["data"]["relay"]["value"] == rcode, st
-    )
+        st, al = call(RELAY, "POST", "/v1/allocate", {"maxConnections": 3})
+        check("relay allocate 201", st == 201, (st, al))
+        alloc = al["data"]["allocation"]
+        st, jc = call(RELAY, "POST", "/v1/joincode", {"allocationId": alloc["allocationId"]})
+        check("relay join code", st in (200, 201) and len(jc["data"]["joinCode"]) == 6, (st, jc))
+        rcode = jc["data"]["joinCode"]
+        st, up = call(
+            LOBBY,
+            "POST",
+            f"/v1/{LID}",
+            {"data": {"relay": {"value": rcode, "visibility": "member"}}},
+        )
+        check(
+            "lobby update with the relay code",
+            st == 200 and up["data"]["relay"]["value"] == rcode,
+            st,
+        )
 
-    my_id = base64.b64decode(alloc["allocationIdBytes"])
-    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    u.bind(("0.0.0.0", 0))
-    rhost = endpoint(alloc)
-    u.sendto(
-        bind_msg(base64.b64decode(alloc["connectionData"]), base64.b64decode(alloc["key"])), rhost
-    )
-    check("host bound to the relay", udp_wait(u, 1) is not None, rhost)
-    # A private lobby: no query lists it (not even the LAN search under it), its code
-    # still finds it.
-    st, priv = call(
-        LOBBY,
-        "POST",
-        "/v1/create",
-        {"name": "peerparty private", "maxPlayers": 2, "isPrivate": True, "player": {"id": PID}},
-    )
-    check("private lobby create 201", st == 201 and priv.get("isPrivate") is True, (st, priv))
-    put_file("pcode", priv.get("lobbyCode", ""))
-    put_file("code", CODE)
+        my_id = base64.b64decode(alloc["allocationIdBytes"])
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+            u.bind(("0.0.0.0", 0))
+            rhost = endpoint(alloc)
+            u.sendto(
+                bind_msg(base64.b64decode(alloc["connectionData"]), base64.b64decode(alloc["key"])),
+                rhost,
+            )
+            check("host bound to the relay", udp_wait(u, 1) is not None, rhost)
+            # A private lobby: no query lists it (not even the LAN search under it), its code
+            # still finds it.
+            st, priv = call(
+                LOBBY,
+                "POST",
+                "/v1/create",
+                {
+                    "name": "peerparty private",
+                    "maxPlayers": 2,
+                    "isPrivate": True,
+                    "player": {"id": PID},
+                },
+            )
+            check(
+                "private lobby create 201", st == 201 and priv.get("isPrivate") is True, (st, priv)
+            )
+            put_file("pcode", priv.get("lobbyCode", ""))
+            put_file("code", CODE)
 
-    def patches(ps):
-        return (ps.get("Patches") or ps.get("patches") or []) if isinstance(ps, dict) else []
+            def patches(ps):
+                return (
+                    (ps.get("Patches") or ps.get("patches") or []) if isinstance(ps, dict) else []
+                )
 
-    p = w.wait_patch(
-        lambda ps: any(
-            x.get("op") == "add" and x.get("path", "").startswith("/players/") for x in patches(ps)
-        ),
-        60,
-    )
-    check("wire: player joined patch", p is not None, json.dumps(p)[:300] if p else None)
+            p = w.wait_patch(
+                lambda ps: any(
+                    x.get("op") == "add" and x.get("path", "").startswith("/players/")
+                    for x in patches(ps)
+                ),
+                60,
+            )
+            check("wire: player joined patch", p is not None, json.dumps(p)[:300] if p else None)
 
-    # B's relay data, echoed back.
-    pkt = udp_wait(u, 10, 40)
-    ok = pkt is not None and pkt[36:38] == struct.pack(">H", len(pkt) - 38)
-    check("host got relayed data", ok and pkt[38:] == b"hello host", pkt[38:] if pkt else None)
-    if ok:
-        u.sendto(relay_msg(my_id, pkt[4:20], b"hello client"), rhost)
-    check("host got the client's disconnect", udp_wait(u, 9, 30) is not None)
+            # B's relay data, echoed back.
+            pkt = udp_wait(u, 10, 40)
+            ok = pkt is not None and pkt[36:38] == struct.pack(">H", len(pkt) - 38)
+            check(
+                "host got relayed data",
+                ok and pkt[38:] == b"hello host",
+                pkt[38:] if pkt else None,
+            )
+            if ok:
+                u.sendto(relay_msg(my_id, pkt[4:20], b"hello client"), rhost)
+            check("host got the client's disconnect", udp_wait(u, 9, 30) is not None)
 
-    p = w.wait_patch(
-        lambda ps: any(
-            x.get("op") == "remove" and x.get("path", "").startswith("/players/")
-            for x in patches(ps)
-        ),
-        40,
-    )
-    check("wire: player left patch", p is not None, json.dumps(p)[:300] if p else None)
+        p = w.wait_patch(
+            lambda ps: any(
+                x.get("op") == "remove" and x.get("path", "").startswith("/players/")
+                for x in patches(ps)
+            ),
+            40,
+        )
+        check("wire: player left patch", p is not None, json.dumps(p)[:300] if p else None)
     st, g = call(LOBBY, "GET", f"/v1/{LID}")
     check(
         "lobby back to one player",
@@ -433,27 +460,28 @@ else:
     my_id = base64.b64decode(alloc["allocationIdBytes"])
     host_data = base64.b64decode(alloc["hostConnectionData"])
     host_id = host_data[6:22]
-    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    u.bind(("0.0.0.0", 0))
-    rhost = endpoint(alloc)
-    u.sendto(
-        bind_msg(base64.b64decode(alloc["connectionData"]), base64.b64decode(alloc["key"])), rhost
-    )
-    check("client bound to the host's relay", udp_wait(u, 1) is not None, rhost)
-    u.sendto(connect_msg(my_id, host_data), rhost)
-    acc = udp_wait(u, 6)
-    check(
-        "relay accepted the connection",
-        acc is not None and acc[4:20] == host_id and acc[20:36] == my_id,
-    )
-    u.sendto(relay_msg(my_id, host_id, b"hello host"), rhost)
-    back = udp_wait(u, 10, 20)
-    check(
-        "client got the host's reply",
-        back is not None and back[38:] == b"hello client",
-        back[38:] if back else None,
-    )
-    u.sendto(disconnect_msg(my_id, host_id), rhost)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+        u.bind(("0.0.0.0", 0))
+        rhost = endpoint(alloc)
+        u.sendto(
+            bind_msg(base64.b64decode(alloc["connectionData"]), base64.b64decode(alloc["key"])),
+            rhost,
+        )
+        check("client bound to the host's relay", udp_wait(u, 1) is not None, rhost)
+        u.sendto(connect_msg(my_id, host_data), rhost)
+        acc = udp_wait(u, 6)
+        check(
+            "relay accepted the connection",
+            acc is not None and acc[4:20] == host_id and acc[20:36] == my_id,
+        )
+        u.sendto(relay_msg(my_id, host_id, b"hello host"), rhost)
+        back = udp_wait(u, 10, 20)
+        check(
+            "client got the host's reply",
+            back is not None and back[38:] == b"hello client",
+            back[38:] if back else None,
+        )
+        u.sendto(disconnect_msg(my_id, host_id), rhost)
     time.sleep(1)
     st, _ = call(LOBBY, "DELETE", f"/v1/{LID}/players/{PID}")
     check("leave 204", st == 204, st)

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
-use crate::pad::{
+use crate::pad_types::{
     BACK, DOWN, EAST, LB, LEFT, LSTICK, NORTH, RB, RIGHT, RSTICK, SOUTH, START, State, UP, WEST,
 };
 
@@ -93,6 +93,8 @@ pub fn stable_id(non_roamable_id: &str, vid: u16, pid: u16, ordinal: usize) -> u
 pub struct WgiPads {
     list: Arc<Mutex<Vec<WgiPad>>>,
     stop: Arc<AtomicBool>,
+    #[cfg(windows)]
+    wake: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -102,10 +104,11 @@ impl WgiPads {
     pub fn start() -> WgiPads {
         let list = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (l, s) = (list.clone(), stop.clone());
+        let wake = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let (l, s, w) = (list.clone(), stop.clone(), wake.clone());
         let thread = match std::thread::Builder::new()
             .name("peerparty-wgi-pads".into())
-            .spawn(move || win::run(l, s))
+            .spawn(move || win::run(l, s, w))
         {
             Ok(h) => Some(h),
             Err(e) => {
@@ -115,7 +118,12 @@ impl WgiPads {
                 None
             }
         };
-        WgiPads { list, stop, thread }
+        WgiPads {
+            list,
+            stop,
+            wake,
+            thread,
+        }
     }
 
     /// Starts a no-op reader on non-Windows targets.
@@ -134,6 +142,8 @@ impl WgiPads {
         WgiPads {
             list: Arc::new(Mutex::new(Vec::new())),
             stop: Arc::new(AtomicBool::new(false)),
+            #[cfg(windows)]
+            wake: Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
             thread: None,
         }
     }
@@ -153,6 +163,13 @@ impl WgiPads {
 impl Drop for WgiPads {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        #[cfg(windows)]
+        {
+            let (lock, cv) = &*self.wake;
+            let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+            *stopped = true;
+            cv.notify_all();
+        }
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -166,6 +183,7 @@ mod win {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
+    use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
     use windows_sys::Win32::System::LibraryLoader::{
         GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
     };
@@ -213,12 +231,24 @@ mod win {
     type RoGetFactory = unsafe extern "system" fn(usize, *const [u8; 16], *mut usize) -> i32;
 
     struct ComBase {
+        module: HMODULE,
         init: RoInit,
         uninit: RoUninit,
         create_string: WinCreateString,
         delete_string: WinDeleteString,
         raw_buffer: WinGetStringRawBuffer,
         factory: RoGetFactory,
+    }
+
+    impl Drop for ComBase {
+        fn drop(&mut self) {
+            if !self.module.is_null() {
+                // SAFETY: `self.module` is a live `combase.dll` handle uniquely owned by `ComBase`.
+                unsafe {
+                    FreeLibrary(self.module);
+                }
+            }
+        }
     }
 
     impl ComBase {
@@ -235,15 +265,29 @@ mod win {
             if m.is_null() {
                 return None;
             }
-            // SAFETY: `m` is a valid module handle from `LoadLibraryExW` and `name` is NUL-terminated.
-            let sym = |name: &std::ffi::CStr| unsafe { GetProcAddress(m, name.as_ptr().cast()) };
-            let init_p = sym(c"RoInitialize")?;
-            let uninit_p = sym(c"RoUninitialize")?;
-            let create_p = sym(c"WindowsCreateString")?;
-            let delete_p = sym(c"WindowsDeleteString")?;
-            let raw_buf_p = sym(c"WindowsGetStringRawBuffer")?;
-            let factory_p = sym(c"RoGetActivationFactory")?;
+            let load_syms = || {
+                let sym = |name: &std::ffi::CStr| {
+                    // SAFETY: `m` is a valid module handle from `LoadLibraryExW` and `name` is NUL-terminated.
+                    unsafe { GetProcAddress(m, name.as_ptr().cast()) }
+                };
+                let init_p = sym(c"RoInitialize")?;
+                let uninit_p = sym(c"RoUninitialize")?;
+                let create_p = sym(c"WindowsCreateString")?;
+                let delete_p = sym(c"WindowsDeleteString")?;
+                let raw_buf_p = sym(c"WindowsGetStringRawBuffer")?;
+                let factory_p = sym(c"RoGetActivationFactory")?;
+                Some((init_p, uninit_p, create_p, delete_p, raw_buf_p, factory_p))
+            };
+            let Some((init_p, uninit_p, create_p, delete_p, raw_buf_p, factory_p)) = load_syms()
+            else {
+                // SAFETY: `m` was loaded above and symbol lookup failed, so release the handle.
+                unsafe {
+                    FreeLibrary(m);
+                }
+                return None;
+            };
             Some(ComBase {
+                module: m,
                 // SAFETY: `RoInitialize` matches the `RoInit` ABI.
                 init: unsafe {
                     std::mem::transmute::<unsafe extern "system" fn() -> isize, RoInit>(init_p)
@@ -420,7 +464,11 @@ mod win {
         (vid, pid, non_roamable, display)
     }
 
-    pub(super) fn run(list: Arc<Mutex<Vec<WgiPad>>>, stop: Arc<AtomicBool>) {
+    pub(super) fn run(
+        list: Arc<Mutex<Vec<WgiPad>>>,
+        stop: Arc<AtomicBool>,
+        wake: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    ) {
         let Some(com) = ComBase::load() else { return };
         // RO_INIT_MULTITHREADED (1).
         // SAFETY: Initializes WinRT MTA on this dedicated thread; matched by `com.uninit` below.
@@ -546,7 +594,9 @@ mod win {
                 } else {
                     250
                 };
-                std::thread::sleep(Duration::from_millis(sleep_ms));
+                let (lock, cv) = &*wake;
+                let stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = cv.wait_timeout_while(stopped, Duration::from_millis(sleep_ms), |s| !*s);
             }
             // Drop cached COM refs while WinRT MTA is still initialized.
             drop(meta_cache);

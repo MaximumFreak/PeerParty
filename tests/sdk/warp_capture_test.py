@@ -43,8 +43,6 @@ from _win32_capture import (  # noqa: E402
     write_json_atomic,
 )
 
-NO_WINDOW = 0x08000000
-
 D3D_DRIVER_TYPE_WARP = 5
 D3D11_CREATE_DEVICE_BGRA_SUPPORT = 0x20
 D3D11_SDK_VERSION = 7
@@ -435,7 +433,6 @@ def run_capture_phase(label, virtual_swapchain):
         init_h=INIT_H,
         resize_w=RESIZE_W,
         resize_h=RESIZE_H,
-        frames_per_phase=FRAMES_PER_PHASE,
         expected_ring_fmt=expected_ring_fmt,
         virtual_log_needle="video: created zero-copy virtual DXGI swapchain (d3d11)",
         check_reports=check_d3d11_reports,

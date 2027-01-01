@@ -24,7 +24,7 @@ impl<N: ArrayLength<u8>> Thunkable for FixedThunk<N> {
 
 /// A closure that generates an unsafe thunk.
 pub struct UnsafeThunk {
-  callback: Box<dyn Fn(usize) -> Vec<u8>>,
+  callback: Box<dyn Fn(usize) -> crate::error::Result<Vec<u8>>>,
   size: usize,
 }
 
@@ -32,8 +32,11 @@ pub struct UnsafeThunk {
 /// generated data is the same size as `len()` (will panic otherwise when
 /// emitted).
 impl UnsafeThunk {
-  /// Constructs a new dynamic thunk with a closure.
-  pub unsafe fn new<T: Fn(usize) -> Vec<u8> + 'static>(callback: T, size: usize) -> Self {
+  /// Constructs a new dynamic thunk whose closure may fail during emission.
+  pub unsafe fn try_new<T: Fn(usize) -> crate::error::Result<Vec<u8>> + 'static>(
+    callback: T,
+    size: usize,
+  ) -> Self {
     UnsafeThunk {
       callback: Box::new(callback),
       size,
@@ -44,6 +47,11 @@ impl UnsafeThunk {
 impl Thunkable for UnsafeThunk {
   /// Generates a dynamic thunk, assumed to be PIC.
   fn generate(&self, address: usize) -> Vec<u8> {
+    (self.callback)(address).expect("thunk generation failed")
+  }
+
+  /// Generates a dynamic thunk, propagating any emission error.
+  fn try_generate(&self, address: usize) -> crate::error::Result<Vec<u8>> {
     (self.callback)(address)
   }
 

@@ -27,6 +27,7 @@
 mod bridge;
 pub mod code;
 mod config;
+pub(crate) mod dgram_wire;
 pub mod dht;
 mod disc;
 mod dispatch;
@@ -55,29 +56,45 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering}
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-/// Crate-level since they serve more than the internet layer; kept here too under their
-/// old paths (`inet::crypto`, `inet::redact`).
-pub use crate::{crypto, redact};
 pub use bridge::{DirectControl, DirectTunnel, DirectWriter, PipeReader};
 pub use code::RoomCode;
+pub(crate) use probe::lan_ipv4;
 pub use probe::{Probe, probe};
 pub use relay::RelayServer;
 pub use stun::Nat;
 
-use bridge::*;
-use disc::*;
-use probe::*;
-use session::*;
+use bridge::{Bridge, PushError, peer_hello, start_bridge};
+#[cfg(test)]
+use bridge::{PipeHalf, PipeWriter};
+#[cfg(test)]
+use disc::{CAND_STALE, PUNCH_DHT_FOR, PUNCH_RETRY_FOR};
+use disc::{
+    Cand, Disc, MAX_CANDS, PUNCH_FOR, RelayState, disc_loop, kick_blocked, load_nodes, record_self,
+    resolve, save_nodes,
+};
+use probe::portmap_loop;
+use session::{
+    ADVERT_EVERY, Act, ActBuf, BridgeState, Ctx, HEAD, MAGIC, Mode, PROTO, PeerInfo, Session,
+    SessionSlot, T_CONFIRM, T_COOKIE, T_DATA, T_INIT, TxBatch, on_packet_into,
+    on_packet_relayed_into, tick_sessions_into, usable_v6,
+};
+#[cfg(any(test, feature = "test-util"))]
+use session::{CONFIRM_AD, COOKIE_LEN, F_ACK, F_ADDRS6, F_DGRAM, F_PING, F_PONG, F_SEG, head};
+#[cfg(test)]
+use session::{MAX_ALT, addrs6_frame, frames, on_packet};
 
 use crate::hello::HelloRewriter;
 use crate::id::PeerId;
+use crate::{crypto, redact};
 pub use config::{Config, Host, PeerStatus, Status, Tunnel};
 use crypto::{Ephemeral, Keys, Replay};
 use dht::Dht;
 #[cfg(test)]
 use dispatch::RECV_BATCH;
 use dispatch::{recv_loop, recv6_loop, run, tick_loop};
-use guard::{AbuseGuard, ControlState, CookieJar, MappingUpdate};
+use guard::{
+    AbuseGuard, ControlState, CookieJar, DUP_COOLDOWN, MappingUpdate, PunchLogKind, REJECT_COOLDOWN,
+};
 use shared::{Naps, PubState, RoomSig, Shared, Workers, spawn};
 use stream::Stream;
 
@@ -364,6 +381,7 @@ impl Inet {
         let removed = p.blocked.remove(fp)?;
         let norm = public::normalize_fingerprint(fp).unwrap_or_default();
         let addrs = self.sh.abuse.lock().unblock_fingerprint(&norm);
+        self.sh.clear_dup_rejections();
         let now = Instant::now();
         if !addrs.is_empty() {
             let mut d = self.sh.disc.lock();

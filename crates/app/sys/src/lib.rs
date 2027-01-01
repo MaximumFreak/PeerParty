@@ -3,7 +3,10 @@
 //! Proton/Vulkan layer helpers, and release verification modularized from `app`.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
-#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
+)]
 
 pub mod anticheat;
 pub mod audio;
@@ -25,7 +28,6 @@ pub mod linux_vk_layer;
 pub mod pe_icon;
 pub mod qr;
 pub mod release;
-pub mod steamos_art;
 #[cfg(windows)]
 pub mod win_console;
 #[cfg(windows)]

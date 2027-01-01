@@ -25,6 +25,15 @@ class NewSdkTests(unittest.TestCase):
         for bad in ["", "Acme", "hook_acme", "123sdk", "acme-net", "../evil"]:
             with self.assertRaises(ValueError, msg=bad):
                 new_sdk.validate_slug(bad)
+        for kw in ["async", "crate", "fn", "gen", "match", "mod", "self", "type", "try", "yield"]:
+            with self.assertRaisesRegex(ValueError, "reserved keyword", msg=kw):
+                new_sdk.validate_slug(kw)
+
+    def test_validate_display_rejects_blank(self) -> None:
+        self.assertEqual(new_sdk.validate_display("  Acme SDK  "), "Acme SDK")
+        for bad in ["", "   ", "\t\n"]:
+            with self.assertRaisesRegex(ValueError, "display name", msg=repr(bad)):
+                new_sdk.validate_display(bad)
 
     def test_dry_run_writes_nothing_and_prints_checklist(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -106,6 +115,10 @@ class NewSdkTests(unittest.TestCase):
             self.assertIn("# `hook_acme_cloud` Subsystem Guide", agents_md)
             self.assertIn("## Key Modules", agents_md)
             self.assertIn("## Invariants", agents_md)
+            self.assertIn(
+                "#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable))]",
+                agents_md,
+            )
             self.assertIn("## Verification", agents_md)
 
             cargo = (crate / "Cargo.toml").read_text(encoding="utf-8")
@@ -120,7 +133,11 @@ class NewSdkTests(unittest.TestCase):
 
             lib_rs = (crate / "src/lib.rs").read_text(encoding="utf-8")
             self.assertIn("#![forbid(unsafe_code)]", lib_rs)
-            self.assertNotIn("#![deny(missing_docs)]", lib_rs)
+            self.assertIn(
+                "#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable))]",
+                lib_rs,
+            )
+            self.assertIn("#![deny(missing_docs)]", lib_rs)
             self.assertIn("peerparty_hook_rt::baas_hook_prelude!(log, sys, util);", lib_rs)
             self.assertIn("mod acme_cloud;", lib_rs)
             self.assertNotIn("\npub mod config;", lib_rs)
@@ -132,16 +149,26 @@ class NewSdkTests(unittest.TestCase):
             mod_rs = (crate / "src/acme_cloud/mod.rs").read_text(encoding="utf-8")
             self.assertIn('pub const SESSION_NS: &str = "acme_cloud.session";', mod_rs)
 
+            config_rs = (crate / "src/acme_cloud/config.rs").read_text(encoding="utf-8")
+            self.assertIn("peerparty_protocol::env::ACME_CLOUD_HOSTS", config_rs)
+
             http_rs = (crate / "src/acme_cloud/http.rs").read_text(encoding="utf-8")
             self.assertIn("Json::u64(", http_rs)
             self.assertNotIn("Json::num(", http_rs)
+            self.assertIn("lower.split('/').any(", http_rs)
+            self.assertNotIn('lower.contains(&format!("/', http_rs)
 
             state_rs = (crate / "src/acme_cloud/state.rs").read_text(encoding="utf-8")
             self.assertIn("peerparty_base::sync::traced::Mutex", state_rs)
             self.assertIn("lock_ordered(", state_rs)
+            self.assertIn("pub(crate) fn reset_for_test()", state_rs)
             self.assertNotIn("STATE.lock().map(", state_rs)
             self.assertNotIn("if let Ok(mut s) = STATE.lock()", state_rs)
             self.assertNotIn("std::sync::Mutex", state_rs)
+
+            tests_rs = (crate / "src/acme_cloud/tests.rs").read_text(encoding="utf-8")
+            self.assertIn("static TEST_LOCK: Mutex<()>", tests_rs)
+            self.assertIn("state::reset_for_test();", tests_rs)
 
             # Refuse overwriting existing files unless --force is passed.
             err_buf = io.StringIO()
@@ -216,7 +243,7 @@ class NewSdkTests(unittest.TestCase):
         hook_lib = root / "crates" / "hooks" / "hook" / "src" / "lib.rs"
         hook_lib.parent.mkdir(parents=True)
         hook_lib.write_text(
-            "// The SDK layers.\nmod alpha;\nmod omega;\n\nfn end() {}\n",
+            "// The SDK layers.\nmod alpha;\nmod omega;\n// new_sdk:hook-mod-end\n\nfn end() {}\n",
             encoding="utf-8",
         )
         env_rs = root / "crates" / "core" / "protocol" / "src" / "env.rs"
@@ -225,6 +252,8 @@ class NewSdkTests(unittest.TestCase):
             'pub const MODE_PREFIX: &str = "PEERPARTY_MODE_";\n'
             "/// Mode override for Alpha.\n"
             'pub const MODE_ALPHA: &str = "PEERPARTY_MODE_ALPHA";\n'
+            "/// Mode override for Omega.\n"
+            'pub const MODE_OMEGA: &str = "PEERPARTY_MODE_OMEGA";\n'
             "/// Mode override for Steam player ID handling.\n"
             'pub const MODE_STEAMID: &str = "PEERPARTY_MODE_STEAMID";\n',
             encoding="utf-8",
@@ -232,10 +261,12 @@ class NewSdkTests(unittest.TestCase):
         catalog_rs = root / "crates" / "core" / "protocol" / "src" / "catalog.rs"
         catalog_rs.write_text(
             "pub const SDKS: &[SdkEntry] = &[\n"
+            "    // new_sdk:sdk-entry-end\n"
             "    // Whether the game gets a SteamID of its own\n"
             '    SdkEntry { ..sdk("steamid", "Steam ID", env::MODE_STEAMID, AutoProbe::None) },\n'
             "];\n"
             "pub const LAYERS: &[LayerEntry] = &[\n"
+            "    // new_sdk:layer-entry-end\n"
             "    // The game's own SteamID for this PC\n"
             '    LayerEntry { on_game_page: false, ..service("steamown", false) },\n'
             "];\n",
@@ -250,6 +281,18 @@ class NewSdkTests(unittest.TestCase):
             "| `MODE_ALPHA` | `PEERPARTY_MODE_ALPHA` | Mode override for Alpha. |\n"
             "| `MODE_OMEGA` | `PEERPARTY_MODE_OMEGA` | Mode override for Omega. |\n"
             "| `MODE_STEAMID` | `PEERPARTY_MODE_STEAMID` | Mode override for Steam player ID handling. |\n",
+            encoding="utf-8",
+        )
+        wg_graph = root / "tools" / "workspace_graph" / "graph.py"
+        wg_graph.parent.mkdir(parents=True)
+        wg_graph.write_text(
+            "LINUX_HOOK_TEST_MEMBERS = frozenset(\n"
+            "    {\n"
+            '        "hook_rt",\n'
+            '        "hook_alpha",\n'
+            '        "hook_omega",\n'
+            "    }\n"
+            ")\n",
             encoding="utf-8",
         )
         agents_md = root / "AGENTS.md"
@@ -297,12 +340,16 @@ class NewSdkTests(unittest.TestCase):
             out = buf.getvalue()
             self.assertIn("Would wire: Cargo.toml", out)
             self.assertIn("Would wire: crates/hooks/hook/Cargo.toml", out)
-            self.assertIn("Would wire: crates/hooks/hook/src/lib.rs", out)
+            self.assertNotIn("Would wire: crates/hooks/hook/src/lib.rs", out)
+            self.assertIn("deferred by `--wire` until the shim exists", out)
             self.assertIn("Would wire: crates/core/protocol/src/env.rs", out)
             self.assertIn("Would wire: crates/core/protocol/src/catalog.rs", out)
+            self.assertIn("Would wire: tools/workspace_graph/graph.py", out)
             self.assertIn("Would wire: docs/env-vars.md", out)
             self.assertIn("Would wire: AGENTS.md", out)
             self.assertIn("Remaining domain-specific steps", out)
+            self.assertIn("`catalog-sync`", out)
+            self.assertIn("`cargo-machete`", out)
 
     def test_wire_applies_edits_and_is_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -324,19 +371,26 @@ class NewSdkTests(unittest.TestCase):
                 )
             self.assertEqual(rc, 0)
             payload = json.loads(buf.getvalue())
+            self.assertIs(payload["requires_manual_steps"], True)
             self.assertEqual(
                 payload["wired_files"],
                 [
                     "Cargo.toml",
                     "crates/hooks/hook/Cargo.toml",
-                    "crates/hooks/hook/src/lib.rs",
                     "crates/core/protocol/src/env.rs",
                     "crates/core/protocol/src/catalog.rs",
+                    "tools/workspace_graph/graph.py",
                     "docs/env-vars.md",
                     "AGENTS.md",
                     "docs/design.md",
                 ],
             )
+            graph_text = (root / "tools" / "workspace_graph" / "graph.py").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn('"hook_beta",', graph_text)
+            self.assertLess(graph_text.index('"hook_alpha"'), graph_text.index('"hook_beta"'))
+            self.assertLess(graph_text.index('"hook_beta"'), graph_text.index('"hook_omega"'))
             self.assertEqual(
                 (root / "Cargo.toml").read_text(encoding="utf-8"),
                 '[workspace]\nmembers = ["crates/hooks/hook_alpha", "crates/hooks/hook_beta", "crates/hooks/hook_omega", "crates/core/base"]\n',
@@ -345,17 +399,34 @@ class NewSdkTests(unittest.TestCase):
                 'peerparty_hook_beta = { path = "../hook_beta" }',
                 (root / "crates/hooks/hook/Cargo.toml").read_text(encoding="utf-8"),
             )
+            self.assertNotIn(
+                "mod beta;",
+                (root / "crates/hooks/hook/src/lib.rs").read_text(encoding="utf-8"),
+            )
+            # Once the shim file exists, re-running wire_workspace registers `mod beta;`.
+            (root / "crates/hooks/hook/src/beta.rs").write_text("// shim\n", encoding="utf-8")
+            self.assertEqual(
+                new_sdk.wire_workspace(root, "beta", "Beta SDK"),
+                ["crates/hooks/hook/src/lib.rs"],
+            )
             self.assertIn(
                 "mod alpha;\nmod beta;\nmod omega;",
                 (root / "crates/hooks/hook/src/lib.rs").read_text(encoding="utf-8"),
             )
+            env_rs_text = (root / "crates/core/protocol/src/env.rs").read_text(encoding="utf-8")
             self.assertIn(
-                'pub const MODE_BETA: &str = "PEERPARTY_MODE_BETA";',
-                (root / "crates/core/protocol/src/env.rs").read_text(encoding="utf-8"),
+                '/// Mode override for Beta SDK.\npub const MODE_BETA: &str = "PEERPARTY_MODE_BETA";',
+                env_rs_text,
             )
+            self.assertIn(
+                '/// Mode override for Omega.\npub const MODE_OMEGA: &str = "PEERPARTY_MODE_OMEGA";',
+                env_rs_text,
+            )
+            self.assertLess(env_rs_text.index("MODE_ALPHA"), env_rs_text.index("MODE_BETA"))
+            self.assertLess(env_rs_text.index("MODE_BETA"), env_rs_text.index("MODE_OMEGA"))
             cat_text = (root / "crates/core/protocol/src/catalog.rs").read_text(encoding="utf-8")
             self.assertIn('layer: Some("beta")', cat_text)
-            self.assertIn('..service("beta", true)', cat_text)
+            self.assertIn('..service("beta", false)', cat_text)
 
             env_doc = (root / "docs" / "env-vars.md").read_text(encoding="utf-8")
             self.assertIn(
@@ -517,7 +588,8 @@ class NewSdkTests(unittest.TestCase):
                     )
             self.assertEqual(rc, 0)
             payload = json.loads(buf.getvalue())
-            self.assertIn("docs/architecture-map.md:", payload["checklist"])
+            self.assertIn("docs/architecture-map.md", payload["wired_files"])
+            self.assertNotIn("docs/architecture-map.md:", payload["checklist"])
 
     def test_wire_warns_to_stderr_when_anchor_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -525,12 +597,271 @@ class NewSdkTests(unittest.TestCase):
             hook_lib = root / "crates" / "hooks" / "hook" / "src" / "lib.rs"
             hook_lib.parent.mkdir(parents=True)
             hook_lib.write_text("// No anchor comment here\n", encoding="utf-8")
+            (hook_lib.parent / "gamma.rs").write_text("// shim\n", encoding="utf-8")
             err_buf = io.StringIO()
             with contextlib.redirect_stderr(err_buf):
                 wired = new_sdk.wire_workspace(root, "gamma", "Gamma SDK")
             self.assertEqual(wired, [])
             self.assertIn("WARN: --wire skipped crates/hooks/hook/src/lib.rs", err_buf.getvalue())
-            self.assertIn("// The SDK layers.", err_buf.getvalue())
+            self.assertIn("// new_sdk:hook-mod-end", err_buf.getvalue())
+            self.assertIn(
+                "WARN: --wire skipped Cargo.toml: anchor not found (target file missing)",
+                err_buf.getvalue(),
+            )
+
+    def test_wire_finds_all_anchors_in_live_repo(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parent.parent
+        slug = "zzz_anchor_probe"
+        display = "ZZZ Anchor Probe"
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            wired = new_sdk.wire_workspace(repo_root, slug, display, dry_run=True)
+        self.assertEqual(err_buf.getvalue(), "", f"missing anchors: {err_buf.getvalue()}")
+        self.assertIn("crates/core/protocol/src/catalog.rs", wired)
+        hook_lib_text = (repo_root / "crates" / "hooks" / "hook" / "src" / "lib.rs").read_text(
+            encoding="utf-8"
+        )
+        self.assertIsNotNone(new_sdk._insert_hook_lib_mod(hook_lib_text, slug))
+
+    def test_scaffolded_crate_passes_indexing_slicing_policy(self) -> None:
+        import hygiene_check as hc
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = new_sdk.main(
+                    [
+                        "--name",
+                        "acme_lint",
+                        "--display",
+                        "Acme Lint",
+                        "--root",
+                        str(root),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            errs = hc.check_indexing_slicing_policy(root, ["crates/hooks/hook_acme_lint"])
+            self.assertEqual(errs, [], errs)
+
+    def test_json_mode_emits_errors_to_stdout_and_suppresses_stderr_warnings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            hook_lib = root / "crates" / "hooks" / "hook" / "src" / "lib.rs"
+            hook_lib.parent.mkdir(parents=True)
+            hook_lib.write_text("// no anchor\n", encoding="utf-8")
+            (hook_lib.parent / "delta.rs").write_text("// shim\n", encoding="utf-8")
+
+            # Missing anchor with --wire --json must not write plain text to stderr.
+            out_buf = io.StringIO()
+            err_buf = io.StringIO()
+            with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                rc = new_sdk.main(
+                    [
+                        "--name",
+                        "delta",
+                        "--display",
+                        "Delta SDK",
+                        "--root",
+                        str(root),
+                        "--wire",
+                        "--dry-run",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(err_buf.getvalue(), "")
+            payload = json.loads(out_buf.getvalue())
+            self.assertEqual(payload["wired_files"], [])
+            self.assertTrue(payload.get("warnings"), payload)
+            self.assertTrue(
+                any("crates/hooks/hook/src/lib.rs" in w for w in payload["warnings"]),
+                payload["warnings"],
+            )
+
+            # Whitespace-only --display emits JSON error to stdout.
+            bad_out = io.StringIO()
+            bad_err = io.StringIO()
+            with contextlib.redirect_stdout(bad_out), contextlib.redirect_stderr(bad_err):
+                rc_bad = new_sdk.main(
+                    [
+                        "--name",
+                        "delta",
+                        "--display",
+                        "   ",
+                        "--root",
+                        str(root),
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc_bad, 2)
+            self.assertEqual(bad_err.getvalue(), "")
+            self.assertIn("display name", json.loads(bad_out.getvalue())["error"])
+
+            # Missing required flags with --json emits JSON ErrorResult to stdout and exits 2.
+            miss_out = io.StringIO()
+            miss_err = io.StringIO()
+            with (
+                contextlib.redirect_stdout(miss_out),
+                contextlib.redirect_stderr(miss_err),
+                self.assertRaises(SystemExit) as miss_cm,
+            ):
+                new_sdk.main(["--json"])
+            self.assertEqual(miss_cm.exception.code, 2)
+            self.assertEqual(miss_err.getvalue(), "")
+            miss_payload = json.loads(miss_out.getvalue())
+            self.assertEqual(set(miss_payload.keys()), {"error"})
+            self.assertIn("required", miss_payload["error"])
+
+            # Unknown flag with --json emits JSON ErrorResult to stdout and exits 2.
+            unk_out = io.StringIO()
+            unk_err = io.StringIO()
+            with (
+                contextlib.redirect_stdout(unk_out),
+                contextlib.redirect_stderr(unk_err),
+                self.assertRaises(SystemExit) as unk_cm,
+            ):
+                new_sdk.main(["--name", "delta", "--display", "Delta", "--unknown-flag", "--json"])
+            self.assertEqual(unk_cm.exception.code, 2)
+            self.assertEqual(unk_err.getvalue(), "")
+            unk_payload = json.loads(unk_out.getvalue())
+            self.assertEqual(set(unk_payload.keys()), {"error"})
+            self.assertIn("unrecognized arguments", unk_payload["error"])
+
+    def test_scaffold_rolls_back_on_mid_loop_failure(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            existing_agents = root / "crates" / "hooks" / "hook_roll" / "AGENTS.md"
+            existing_agents.parent.mkdir(parents=True)
+            existing_agents.write_text("ORIGINAL\n", encoding="utf-8")
+
+            real_write_text = pathlib.Path.write_text
+            calls = 0
+
+            def failing_write(self_path, *args, **kwargs):
+                nonlocal calls
+                calls += 1
+                if calls == 3:
+                    raise OSError("disk full")
+                return real_write_text(self_path, *args, **kwargs)
+
+            with mock.patch.object(pathlib.Path, "write_text", failing_write):
+                with self.assertRaises(OSError):
+                    new_sdk.scaffold(root, "roll", "Roll SDK", force=True)
+
+            self.assertEqual(existing_agents.read_text(encoding="utf-8"), "ORIGINAL\n")
+            self.assertFalse((root / "crates" / "hooks" / "hook_roll" / "Cargo.toml").exists())
+
+    def test_wire_workspace_rolls_back_on_mid_loop_failure(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._make_wiring_repo(root)
+            orig_cargo = (root / "Cargo.toml").read_text(encoding="utf-8")
+            orig_hook_cargo = (root / "crates" / "hooks" / "hook" / "Cargo.toml").read_text(
+                encoding="utf-8"
+            )
+
+            real_write_text = pathlib.Path.write_text
+            calls = 0
+
+            def failing_write(self_path, *args, **kwargs):
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise OSError("simulated failure")
+                return real_write_text(self_path, *args, **kwargs)
+
+            with mock.patch.object(pathlib.Path, "write_text", failing_write):
+                with self.assertRaises(OSError):
+                    new_sdk.wire_workspace(root, "beta", "Beta SDK")
+
+            self.assertEqual((root / "Cargo.toml").read_text(encoding="utf-8"), orig_cargo)
+            self.assertEqual(
+                (root / "crates" / "hooks" / "hook" / "Cargo.toml").read_text(encoding="utf-8"),
+                orig_hook_cargo,
+            )
+
+    def test_main_wire_rolls_back_scaffold_when_wire_fails(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._make_wiring_repo(root)
+            orig_cargo = (root / "Cargo.toml").read_text(encoding="utf-8")
+            existing_agents = root / "crates" / "hooks" / "hook_joint" / "AGENTS.md"
+            existing_agents.parent.mkdir(parents=True)
+            existing_agents.write_text("ORIGINAL\n", encoding="utf-8")
+
+            def failing_wire(*args, **kwargs):
+                cargo = root / "Cargo.toml"
+                backups = kwargs.get("backups")
+                if backups is not None and cargo not in backups:
+                    backups[cargo] = cargo.read_bytes()
+                cargo.write_text("MODIFIED\n", encoding="utf-8")
+                raise OSError("wire boom")
+
+            err_buf = io.StringIO()
+            with (
+                mock.patch.object(new_sdk, "wire_workspace", side_effect=failing_wire),
+                contextlib.redirect_stderr(err_buf),
+            ):
+                rc = new_sdk.main(
+                    [
+                        "--name",
+                        "joint",
+                        "--display",
+                        "Joint SDK",
+                        "--root",
+                        str(root),
+                        "--wire",
+                        "--force",
+                    ]
+                )
+            self.assertEqual(rc, 2)
+            self.assertIn("wire boom", err_buf.getvalue())
+            self.assertEqual(existing_agents.read_text(encoding="utf-8"), "ORIGINAL\n")
+            self.assertFalse((root / "crates" / "hooks" / "hook_joint" / "Cargo.toml").exists())
+            self.assertEqual((root / "Cargo.toml").read_text(encoding="utf-8"), orig_cargo)
+
+            out_json = io.StringIO()
+            err_json = io.StringIO()
+            with (
+                mock.patch.object(new_sdk, "wire_workspace", side_effect=failing_wire),
+                contextlib.redirect_stdout(out_json),
+                contextlib.redirect_stderr(err_json),
+            ):
+                rc_json = new_sdk.main(
+                    [
+                        "--name",
+                        "joint",
+                        "--display",
+                        "Joint SDK",
+                        "--root",
+                        str(root),
+                        "--wire",
+                        "--force",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc_json, 2)
+            self.assertEqual(err_json.getvalue(), "")
+            self.assertEqual(json.loads(out_json.getvalue()), {"error": "wire boom"})
+            self.assertEqual(existing_agents.read_text(encoding="utf-8"), "ORIGINAL\n")
+            self.assertFalse((root / "crates" / "hooks" / "hook_joint" / "Cargo.toml").exists())
+            self.assertEqual((root / "Cargo.toml").read_text(encoding="utf-8"), orig_cargo)
+
+    def test_argv_requests_json_skips_option_values_and_stops_at_double_dash(self) -> None:
+        self.assertFalse(new_sdk._argv_requests_json(["--name", "demo", "--display", "--json"]))
+        self.assertFalse(new_sdk._argv_requests_json(["--name", "--json", "--display", "Demo"]))
+        self.assertFalse(new_sdk._argv_requests_json(["--root", "--json"]))
+        self.assertFalse(new_sdk._argv_requests_json(["--name", "demo", "--", "--json"]))
+        self.assertTrue(
+            new_sdk._argv_requests_json(["--name", "demo", "--display", "Demo", "--json"])
+        )
+        self.assertTrue(new_sdk._argv_requests_json(["--json", "--", "--display", "Demo"]))
 
 
 if __name__ == "__main__":

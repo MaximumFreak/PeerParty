@@ -92,7 +92,7 @@ fn write_all_vectored_3<W: Write>(
     let prefix_end = hdr_len.saturating_add(prefix.len());
     let mut off = 0usize;
     while off < prefix_end {
-        let res = if let Some(h_rest) = hdr.get(off..) {
+        let res = if let Some(h_rest) = hdr.get(off..).filter(|h| !h.is_empty()) {
             let bufs = [
                 IoSlice::new(h_rest),
                 IoSlice::new(prefix),
@@ -257,16 +257,11 @@ fn read_frame_inner<R: Read>(
             "fragmented websocket control frame",
         ));
     }
+    const MAX_INTERLEAVED_CONTROL_FRAMES: usize = 64;
     let mut fragments = 0usize;
+    let mut control_frames = 0usize;
     loop {
         apply_deadline(r, deadline, set_timeout)?;
-        fragments += 1;
-        if fragments > MAX_CONTINUATION_FRAMES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "too many websocket continuation frames",
-            ));
-        }
         let remaining = max_payload.saturating_sub(payload.len());
         // Control frames may be up to 125 bytes even when remaining message budget is smaller.
         let Some((c_fin, c_op, c_data)) =
@@ -278,6 +273,13 @@ fn read_frame_inner<R: Read>(
             ));
         };
         if c_op >= 0x8 {
+            control_frames += 1;
+            if control_frames > MAX_INTERLEAVED_CONTROL_FRAMES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "too many interleaved websocket control frames",
+                ));
+            }
             if !c_fin {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -299,6 +301,13 @@ fn read_frame_inner<R: Read>(
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "expected websocket continuation frame",
+            ));
+        }
+        fragments += 1;
+        if fragments > MAX_CONTINUATION_FRAMES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "too many websocket continuation frames",
             ));
         }
         if c_data.len() > remaining {
@@ -498,6 +507,39 @@ mod control_frame_tests {
         push_masked(&mut bad, 0x80, mask, b"x");
         let mut bad_cur = Cursor::new(bad);
         let err = read_frame(&mut bad_cur, 3).expect_err("oversized continuation must fail");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn interleaved_pings_do_not_consume_continuation_budget() {
+        let mask = [0x55u8, 0x66, 0x77, 0x88];
+        let mut wire = Vec::new();
+        push_masked(&mut wire, OP_BINARY, mask, b"ab");
+        // Send MAX_CONTINUATION_FRAMES interleaved pings (combined with continuations > 64).
+        for i in 0..MAX_CONTINUATION_FRAMES {
+            push_masked(&mut wire, 0x80 | OP_PING, mask, &[i as u8]);
+        }
+        push_masked(&mut wire, 0x00, mask, b"cd");
+        push_masked(&mut wire, 0x80, mask, b"ef");
+
+        let mut pings = 0usize;
+        let mut cur = Cursor::new(wire);
+        let frame = read_frame_with_ping(&mut cur, 64, |_| pings += 1)
+            .expect("fragmented message with interleaved pings should succeed")
+            .expect("frame");
+        assert_eq!(frame.opcode, OP_BINARY);
+        assert_eq!(frame.payload, b"abcdef");
+        assert_eq!(pings, MAX_CONTINUATION_FRAMES);
+
+        // Exceeding the separate interleaved control-frame cap must still fail.
+        let mut spam = Vec::new();
+        push_masked(&mut spam, OP_BINARY, mask, b"a");
+        for _ in 0..=MAX_CONTINUATION_FRAMES {
+            push_masked(&mut spam, 0x80 | OP_PING, mask, b"p");
+        }
+        push_masked(&mut spam, 0x80, mask, b"b");
+        let mut spam_cur = Cursor::new(spam);
+        let err = read_frame(&mut spam_cur, 64).expect_err("excessive interleaved pings must fail");
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 }

@@ -42,13 +42,16 @@ pub fn is_plugin_name(name: &str) -> bool {
 const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
 
 pub(crate) fn push_hex_spaced(out: &mut String, b: &[u8], limit: usize) {
-    let take = b.len().min(limit);
-    for (i, &byte) in b[..take].iter().enumerate() {
+    for (i, &byte) in b.iter().take(limit).enumerate() {
         if i > 0 {
             out.push(' ');
         }
-        out.push(HEX_LOWER[(byte >> 4) as usize] as char);
-        out.push(HEX_LOWER[(byte & 0x0f) as usize] as char);
+        if let Some(&hi) = HEX_LOWER.get((byte >> 4) as usize) {
+            out.push(hi as char);
+        }
+        if let Some(&lo) = HEX_LOWER.get((byte & 0x0f) as usize) {
+            out.push(lo as char);
+        }
     }
     if b.len() > limit {
         out.push_str(" ...");
@@ -160,7 +163,7 @@ impl<'a> BitReader<'a> {
         let mut v = 0u64;
         for i in 0..n {
             let p = self.pos + i;
-            if self.data[p / 8] >> (p % 8) & 1 != 0 {
+            if self.data.get(p / 8).is_some_and(|b| b >> (p % 8) & 1 != 0) {
                 v |= 1 << i;
             }
         }

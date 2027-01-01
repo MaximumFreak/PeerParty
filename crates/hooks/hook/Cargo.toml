@@ -48,6 +48,8 @@ peerparty_hook_xboxlive = { path = "../hook_xboxlive" }
 peerparty_protocol = { path = "../../core/protocol" }
 retour = { workspace = true }
 thiserror = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
@@ -78,7 +80,7 @@ winresource = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
-# Tests claim their ports from core's allocator (core/src/test_ports.rs).
+# Tests claim their ports from core's allocator (crates/core/core/src/test_ports.rs).
 peerparty_core = { path = "../../core/core", features = ["test-util"] }
 peerparty_hook_demonware = { path = "../hook_demonware", features = ["test-util"] }
 peerparty_hook_photon = { path = "../hook_photon", features = ["test-util"] }

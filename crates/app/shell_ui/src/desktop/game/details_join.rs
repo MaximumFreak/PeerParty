@@ -8,7 +8,8 @@ use eframe::egui::{self, Color32};
 
 use super::widgets::{icon_badge, join_row};
 use crate::backend::{GameEntry as Game, GameSource as Source, SteamIdLook};
-use crate::desktop::{Action, App, SteamIdState, View, together};
+use crate::desktop::{Action, App, SteamIdState, together};
+use crate::types::ShellTab;
 use peerparty_rt::store::{self, GameOptions};
 use peerparty_rt::t;
 use peerparty_ui_kit::icons::Icon;
@@ -123,13 +124,13 @@ impl App {
         actions: &mut Vec<Action>,
     ) {
         let fw = self.firewall_for(key);
-        let prefs = self.settings.prefs.clone();
+        let prefs = &self.settings.prefs;
         // Not "Windows will ask the first time": that's every game not yet played, and
         // players on one PC don't go through the firewall.
         let trouble = fw.as_ref().is_some_and(|(v, _)| v.blocked());
         if compact && !trouble {
-            if who_can_join_compact(ui, &prefs, &*self.backend) {
-                self.open_view(View::Players, false);
+            if who_can_join_compact(ui, prefs, &*self.backend) {
+                self.open_view(ShellTab::Players, false);
             }
             return;
         }
@@ -143,11 +144,11 @@ impl App {
             );
             ui.add_space(2.0);
             let (home_color, home_status) = match &fw {
-                Some((v, _)) if v.blocked() => (theme::WARN, t!("join.blocked").to_string()),
-                Some((v, _)) if !v.allowed => (theme::WARN, t!("join.not_allowed_yet").to_string()),
-                _ => (theme::GOOD, t!("join.always_on").to_string()),
+                Some((v, _)) if v.blocked() => (theme::WARN, t!("join.blocked")),
+                Some((v, _)) if !v.allowed => (theme::WARN, t!("join.not_allowed_yet")),
+                _ => (theme::GOOD, t!("join.always_on")),
             };
-            join_row(ui, Icon::Home, t!("join.home"), &home_status, home_color);
+            join_row(ui, Icon::Home, t!("join.home"), home_status, home_color);
             if let Some((v, exe)) = &fw
                 && (v.blocked() || !v.allowed)
             {
@@ -209,7 +210,7 @@ impl App {
             }
         });
         if open_together {
-            self.open_view(View::Players, false);
+            self.open_view(ShellTab::Players, false);
         }
     }
 }

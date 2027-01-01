@@ -262,10 +262,10 @@ fn procs_for(noted: &[Noted], kind: i32, thread: u32) -> ([usize; MAX_CALLED], u
         .rev()
         .filter(|x| x.kind == kind && (x.thread == thread || x.thread == 0))
     {
-        if n == MAX_CALLED {
+        let Some(slot) = out.get_mut(n) else {
             break;
-        }
-        out[n] = x.proc_;
+        };
+        *slot = x.proc_;
         n += 1;
     }
     (out, n)
@@ -414,7 +414,7 @@ fn call(kind: i32, w: usize, l: isize) -> bool {
         kind,
         thread,
     );
-    for &p in &procs[..n] {
+    for &p in procs.get(..n).unwrap_or(&[]) {
         // SAFETY: p was recorded from SetWindowsHookEx with HOOKPROC calling convention.
         let f: HookProc = unsafe { std::mem::transmute::<usize, HookProc>(p) };
         // SAFETY: Invoking the recorded hook procedure with matching HC_ACTION, wParam, and lParam.

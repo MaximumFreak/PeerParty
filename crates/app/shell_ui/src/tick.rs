@@ -639,7 +639,7 @@ impl ShellUi {
     fn sync_pad_and_embedded_state(&mut self) {
         self.studio.set_using_pad(self.input.last_nav_was_pad);
         widgets::set_pad_mode(&self.ctx, self.input.last_nav_was_pad);
-        if !widgets::nav_mode() || self.ctx.memory(|m| m.focused()).is_none() {
+        if !widgets::nav_mode(&self.ctx) || self.ctx.memory(|m| m.focused()).is_none() {
             widgets::reset_focus_scroll(&self.ctx);
         }
         let pad_mode = self.input.last_nav_was_pad;

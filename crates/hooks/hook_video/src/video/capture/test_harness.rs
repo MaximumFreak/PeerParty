@@ -1,6 +1,7 @@
 //! Shared WARP D3D11/D3D12 device setup and RAII Win32 handle/mapping guards for video tests.
 
-use peerparty_base::com::d3d11::{ID3D11Device, ID3D11DeviceContext, IDXGIFactory1};
+use peerparty_base::com::d3d11::{ID3D11Device, ID3D11DeviceContext};
+use peerparty_base::com::dxgi::IDXGIFactory1;
 use peerparty_base::com::{ComIid, ComPtr, Guid};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 

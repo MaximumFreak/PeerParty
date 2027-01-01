@@ -60,7 +60,10 @@ pub(super) fn deliver_bytes(
     let rewritten = peer_hello(filter, data, info.id, b.mesh.port(), name)?;
     let out = rewritten.as_deref().unwrap_or(data);
     if !out.is_empty() {
-        match b.in_pipe.push_slice(out, crate::mesh::SEND_QUEUE_MAX) {
+        match b
+            .in_pipe
+            .push_slice(out, crate::inet::dgram_wire::SEND_QUEUE_MAX)
+        {
             Ok(()) => {}
             Err(PushError::Full) => {
                 return Err(FrameError::SendQueueFull);
@@ -140,7 +143,7 @@ pub(in crate::inet) fn frames(
                 // player this session was proved to be, and no other.
                 if s.info
                     .as_ref()
-                    .is_none_or(|i| !crate::mesh::datagram_is_from(data, i.id))
+                    .is_none_or(|i| !crate::inet::dgram_wire::datagram_is_from(data, i.id))
                 {
                     continue;
                 }
@@ -193,14 +196,18 @@ pub(in crate::inet) fn frames(
                         .filter(|a| usable_v6(*a, cx.allow_private))
                         .take(MAX_ALT)
                         .collect();
-                    if new_alt != s.alt {
+                    let alt_changed = new_alt != s.alt;
+                    if alt_changed {
                         s.alt = new_alt;
                         s.alt_gen = s.alt_gen.wrapping_add(1);
                     }
                     if s.path != s.addr && !s.alt.contains(&s.path) {
                         s.set_path(s.addr);
                     }
-                    if s.path == s.addr && !s.alt.is_empty() {
+                    if s.path == s.addr
+                        && !s.alt.is_empty()
+                        && (alt_changed || s.probe_until.is_none())
+                    {
                         s.probe_until = Some(now + PROBE_FOR);
                         s.next_probe = now;
                     }

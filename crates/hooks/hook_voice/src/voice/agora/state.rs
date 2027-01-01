@@ -85,20 +85,20 @@ pub fn encode_hello(uid: u32, user_account: &str) -> Vec<u8> {
     out.push(wire::HELLO);
     out.extend_from_slice(&uid.to_le_bytes());
     out.push(acc_len as u8);
-    out.extend_from_slice(&acc[..acc_len]);
+    out.extend_from_slice(acc.get(..acc_len).unwrap_or(acc));
     out
 }
 
 pub fn decode_hello(payload: &[u8]) -> Option<(u32, String)> {
-    if payload.len() < 6 || payload[0] != wire::HELLO {
+    let (&tag, rest) = payload.split_first()?;
+    if tag != wire::HELLO {
         return None;
     }
-    let uid = u32::from_le_bytes([payload[1], payload[2], payload[3], payload[4]]);
-    let acc_len = usize::from(payload[5]);
-    if payload.len() < 6 + acc_len {
-        return None;
-    }
-    let acc = String::from_utf8_lossy(&payload[6..6 + acc_len]).into_owned();
+    let (&[b0, b1, b2, b3, acc_len_u8], tail) = rest.split_first_chunk::<5>()?;
+    let uid = u32::from_le_bytes([b0, b1, b2, b3]);
+    let acc_len = usize::from(acc_len_u8);
+    let acc_bytes = tail.get(..acc_len)?;
+    let acc = String::from_utf8_lossy(acc_bytes).into_owned();
     Some((uid, acc))
 }
 
@@ -111,15 +111,19 @@ pub fn encode_mute_audio(uid: u32, muted: bool) -> Vec<u8> {
 }
 
 pub fn decode_mute_audio(payload: &[u8]) -> Option<(u32, bool)> {
-    if payload.len() < 6 || payload[0] != wire::MUTE_AUDIO {
+    let (&tag, rest) = payload.split_first()?;
+    if tag != wire::MUTE_AUDIO {
         return None;
     }
-    let uid = u32::from_le_bytes([payload[1], payload[2], payload[3], payload[4]]);
-    Some((uid, payload[5] != 0))
+    let (&[b0, b1, b2, b3, muted], _) = rest.split_first_chunk::<5>()?;
+    let uid = u32::from_le_bytes([b0, b1, b2, b3]);
+    Some((uid, muted != 0))
 }
 
 pub fn encode_stream_msg(stream_id: i32, sent_ts: u64, data: &[u8]) -> Vec<u8> {
-    let capped = &data[..data.len().min(MAX_STREAM_MSG_LEN)];
+    let capped = data
+        .get(..data.len().min(MAX_STREAM_MSG_LEN))
+        .unwrap_or(data);
     let mut out = Vec::with_capacity(1 + 4 + 8 + capped.len());
     out.push(wire::STREAM_MSG);
     out.extend_from_slice(&stream_id.to_le_bytes());
@@ -129,21 +133,15 @@ pub fn encode_stream_msg(stream_id: i32, sent_ts: u64, data: &[u8]) -> Vec<u8> {
 }
 
 pub fn decode_stream_msg(payload: &[u8]) -> Option<(i32, u64, &[u8])> {
-    if payload.len() < 13 || payload[0] != wire::STREAM_MSG {
+    let (&tag, rest) = payload.split_first()?;
+    if tag != wire::STREAM_MSG {
         return None;
     }
-    let stream_id = i32::from_le_bytes([payload[1], payload[2], payload[3], payload[4]]);
-    let sent_ts = u64::from_le_bytes([
-        payload[5],
-        payload[6],
-        payload[7],
-        payload[8],
-        payload[9],
-        payload[10],
-        payload[11],
-        payload[12],
-    ]);
-    Some((stream_id, sent_ts, &payload[13..]))
+    let (&[s0, s1, s2, s3, t0, t1, t2, t3, t4, t5, t6, t7], body) =
+        rest.split_first_chunk::<12>()?;
+    let stream_id = i32::from_le_bytes([s0, s1, s2, s3]);
+    let sent_ts = u64::from_le_bytes([t0, t1, t2, t3, t4, t5, t6, t7]);
+    Some((stream_id, sent_ts, body))
 }
 
 #[derive(Clone, Copy, Debug)]

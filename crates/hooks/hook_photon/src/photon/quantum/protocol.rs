@@ -106,13 +106,15 @@ impl Plugin {
             let mut used = [false; MAX_SLOTS];
             for peer in self.peers.values() {
                 for &s in &peer.slots {
-                    if (0..MAX_SLOTS as i32).contains(&s) {
-                        used[s as usize] = true;
+                    if let Ok(idx) = usize::try_from(s)
+                        && let Some(slot) = used.get_mut(idx)
+                    {
+                        *slot = true;
                     }
                 }
             }
             let assigned: Vec<i32> = (0..MAX_SLOTS)
-                .filter(|&i| !used[i])
+                .filter(|&i| used.get(i) == Some(&false))
                 .take(req_count)
                 .map(|i| i as i32)
                 .collect();
@@ -429,7 +431,9 @@ impl Plugin {
                 });
                 return true;
             }
-            self.v3_slots[player_idx] = Some((sender, player_slot));
+            if let Some(slot) = self.v3_slots.get_mut(player_idx) {
+                *slot = Some((sender, player_slot));
+            }
             if let Some(peer) = self.peers.get_mut(&sender)
                 && !peer.slots.contains(&(player_idx as i32))
             {
@@ -491,7 +495,9 @@ impl Plugin {
             .iter()
             .position(|s| *s == Some((sender, player_slot)))
         {
-            self.v3_slots[player_idx] = None;
+            if let Some(slot) = self.v3_slots.get_mut(player_idx) {
+                *slot = None;
+            }
             let idx_i32 = player_idx as i32;
             if let Some(peer) = self.peers.get_mut(&sender) {
                 peer.slots.retain(|&s| s != idx_i32);

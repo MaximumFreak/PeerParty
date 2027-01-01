@@ -6,7 +6,8 @@ use eframe::egui::{self, RichText};
 
 pub use super::settings_help::sdk_name;
 use super::settings_help::{differs_from_recommended, overlay, reset_to_recommended, undo_reset};
-use super::{App, Category, View, first_focus};
+use super::{App, Category, first_focus};
+use crate::types::ShellTab;
 use peerparty_rt::store::sdk_modes;
 use peerparty_rt::t;
 use peerparty_ui_kit::icons::Icon;
@@ -462,7 +463,7 @@ impl App {
         }
         if show_hidden {
             self.lib.category = Category::Hidden;
-            self.open_view(View::Library, false);
+            self.open_view(ShellTab::Library, false);
         }
     }
 

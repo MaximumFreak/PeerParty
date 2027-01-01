@@ -32,7 +32,16 @@ use ops::{
 const MAX_LOBBIES: usize = 64;
 const MAX_MEMBERS_PER_LOBBY: usize = 64;
 const MAX_SIGNAL_BYTES: usize = 64 * 1024;
+const MAX_EXTRA_BYTES: usize = 16 * 1024;
 const SEARCH_TIMEOUT: Duration = Duration::from_millis(250);
+
+pub(super) fn bounded_json(v: &Json, max_bytes: usize) -> Json {
+    if matches!(v, Json::Null) || v.to_string().len() > max_bytes {
+        Json::obj(vec![])
+    } else {
+        v.clone()
+    }
+}
 
 #[derive(Clone)]
 struct LobbyMember {
@@ -144,6 +153,7 @@ fn lobby_from_lan(l: &Lobby) -> Option<LobbyRecord> {
     let state_str = attr_str(l, "bc_state").unwrap_or("ready").to_string();
     let settings = attr_str(l, "bc_settings")
         .and_then(Json::parse)
+        .map(|j| bounded_json(&j, MAX_EXTRA_BYTES))
         .unwrap_or_else(|| Json::obj(vec![]));
     let connect_host = attr_str(l, "bc_host").unwrap_or("127.0.0.1").to_string();
     let connect_port = attr_str(l, "bc_port")
@@ -162,7 +172,7 @@ fn lobby_from_lan(l: &Lobby) -> Option<LobbyRecord> {
                     name: m.get_str("name").unwrap_or("Player").to_string(),
                     team: m.get_str("team").unwrap_or("all").to_string(),
                     is_ready: m.get("isReady").as_bool().unwrap_or(false),
-                    extra: m.get("extra").clone(),
+                    extra: bounded_json(m.get("extra"), MAX_EXTRA_BYTES),
                 })
                 .collect()
         })
@@ -347,10 +357,7 @@ fn local_member_from_data(data: &Json) -> LobbyMember {
     )
     .to_string();
     let is_ready = data.get("isReady").as_bool().unwrap_or(false);
-    let extra = match data.get("extraJson") {
-        Json::Null => Json::obj(vec![]),
-        other => other.clone(),
-    };
+    let extra = bounded_json(data.get("extraJson"), MAX_EXTRA_BYTES);
     LobbyMember {
         profile_id: local_profile_id(),
         cx_id: local_cx_id(),

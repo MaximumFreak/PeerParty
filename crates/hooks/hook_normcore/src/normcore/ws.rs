@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use crate::https::Request;
 use crate::util::ws::{
-    FrameAction, OP_BINARY, OP_TEXT, handshake_response, serve_frames, write_text_frame,
+    FrameAction, OP_BINARY, OP_CLOSE, OP_TEXT, frame, handshake_response, serve_frames,
+    write_text_frame,
 };
 
 use super::hub::{self, MESSAGE_MAX};
@@ -45,16 +46,17 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, initial: Vec<
         );
         return;
     };
-    let host = req
-        .header("host")
-        .unwrap_or("normcore-matcher.normcore.io")
-        .to_string();
+    let host = req.header("host").unwrap_or("normcore-matcher.normcore.io");
     if stream.write_all(handshake.as_bytes()).is_err() || stream.flush().is_err() {
         return;
     }
     crate::log!("normcore ws: upgraded ({host}{})", req.path);
 
-    let (conn_id, rx) = hub::register_socket();
+    let Some((conn_id, _, rx)) = hub::register_socket() else {
+        let _ = stream.write_all(&frame(OP_CLOSE, &1013u16.to_be_bytes()));
+        let _ = stream.flush();
+        return;
+    };
 
     serve_frames(
         &mut stream,
@@ -65,7 +67,7 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, initial: Vec<
         |s, op, data| {
             if (op == OP_TEXT || op == OP_BINARY)
                 && let Ok(text) = std::str::from_utf8(data)
-                && let Some(reply) = handle_matcher_message(text, &host)
+                && let Some(reply) = handle_matcher_message(text, host)
                 && !write_text_frame(s, &reply)
             {
                 return FrameAction::Stop;
@@ -79,10 +81,10 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, initial: Vec<
 
 #[cfg(test)]
 mod tests {
-    use super::hub::{MAX_SOCKETS, OUT_QUEUE_CAP, broadcast_to_sockets};
+    use super::hub::{MAX_SOCKETS, OUT_QUEUE_CAP};
     use super::*;
     use crate::util::json::Json;
-    use crate::util::ws::{DuplexMock, OP_CLOSE, parse_frame};
+    use crate::util::ws::{DuplexMock, WsSocketRegistry, parse_frame};
     use std::sync::{Arc, mpsc};
 
     fn mock_stream(incoming: Vec<u8>) -> DuplexMock {
@@ -169,13 +171,13 @@ mod tests {
 
     #[test]
     fn broadcast_delivers_large_bursts_to_max_sockets_via_shared_arc() {
-        let mut senders = Vec::with_capacity(MAX_SOCKETS);
+        let reg = WsSocketRegistry::<Arc<str>>::new("normcore.ws.test", MAX_SOCKETS, OUT_QUEUE_CAP);
         let mut rxs = Vec::with_capacity(MAX_SOCKETS);
         for _ in 0..MAX_SOCKETS {
-            let (tx, rx) = mpsc::sync_channel(OUT_QUEUE_CAP);
-            senders.push(tx);
+            let (_id, _tx, rx) = reg.register().expect("under MAX_SOCKETS");
             rxs.push(rx);
         }
+        assert!(reg.register().is_none(), "must reject at MAX_SOCKETS");
 
         let room_msg = Json::obj(vec![
             ("event", Json::str("RoomUpdated")),
@@ -190,7 +192,7 @@ mod tests {
 
         for _ in 0..8 {
             for payload in &payloads {
-                broadcast_to_sockets(&senders, payload);
+                assert_eq!(reg.broadcast_pruning_counting_full(payload), 0);
                 let mut first: Option<Arc<str>> = None;
                 for rx in &rxs {
                     let msg = rx.try_recv().expect("expected broadcast message");
@@ -208,11 +210,10 @@ mod tests {
     #[test]
     fn broadcast_handles_dropped_clients_without_affecting_active_sockets() {
         let total = 8usize;
-        let mut senders = Vec::with_capacity(total);
+        let reg = WsSocketRegistry::<Arc<str>>::new("normcore.ws.test", MAX_SOCKETS, OUT_QUEUE_CAP);
         let mut active_rxs = Vec::with_capacity(total / 2);
         for idx in 0..total {
-            let (tx, rx) = mpsc::sync_channel(OUT_QUEUE_CAP);
-            senders.push(tx);
+            let (_id, _tx, rx) = reg.register().expect("under MAX_SOCKETS");
             if idx % 2 == 0 {
                 active_rxs.push(rx);
             } else {
@@ -222,7 +223,7 @@ mod tests {
 
         let payloads = ["c".repeat(4096), "d".repeat(65_536)];
         for payload in &payloads {
-            broadcast_to_sockets(&senders, payload);
+            assert_eq!(reg.broadcast_pruning_counting_full(payload), 0);
             let mut delivered = Vec::with_capacity(active_rxs.len());
             for rx in &active_rxs {
                 let msg = rx.try_recv().expect("active socket should receive msg");

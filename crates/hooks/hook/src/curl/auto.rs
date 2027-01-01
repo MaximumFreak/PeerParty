@@ -18,8 +18,7 @@
 //!    PeerParty-answered host, OpenSSL's real `preverify_ok` result (verified against
 //!    PeerParty's session Root CA + SAN) is returned without running the game's CA pin.
 //!
-//! External hosts are never modified: PeerParty's Root CA is not loaded into their
-//! `SSL_CTX`, and their original `SSL_CTX_set_verify` callback runs untouched.
+//! External hosts normally get their own `SSL_CTX` (`libcurl` creates a fresh one per connection) with the original `SSL_CTX_set_verify` callback untouched. A caller reusing one `SSL_CTX` across PeerParty and external hosts will inherit the loaded CA on that context.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -33,9 +32,7 @@ use crate::log;
 use crate::sys::detour::{Armed, DetourSlot};
 use crate::sys::pe;
 
-/// Auto-discovers statically-linked libcurl/OpenSSL in a non-system module when it
-/// contains `ossl_connect_step1` diagnostic strings. For packed executables whose code
-/// unpacks after startup, retries in the background for `RETRY_FOR`.
+/// Auto-discovers statically-linked libcurl/OpenSSL in a non-system module with `ossl_connect_step1` diagnostic strings, retrying in the background for `RETRY_FOR` on packed binaries.
 pub fn attach(base: usize, module: &str, full_path: &str) {
     let lower = full_path.to_ascii_lowercase();
     if lower.contains("\\windows\\") || lower.contains("peerparty_hook") {
@@ -256,9 +253,12 @@ struct Tracked {
     /// `CURLOPT_SSL_CTX_FUNCTION` (via `SSL_CTX_set_cert_verify_callback`).
     ssl_app_verify: HashMap<usize, (usize, usize)>,
     ssl_app_verify_order: VecDeque<usize>,
-    /// `ctx -> slot_addr` for any `SSL_CTX` whose `app_verify_callback` slot was observed.
-    ctx_app_verify: HashMap<usize, usize>,
+    /// `ctx -> (slot_addr, callback_addr)` for any `SSL_CTX` whose `app_verify_callback` slot was observed.
+    ctx_app_verify: HashMap<usize, (usize, usize)>,
     ctx_app_verify_order: VecDeque<usize>,
+    /// `SSL_CTX` pointers that already had PeerParty's session Root CA loaded (bounded).
+    ctx_ca_loaded: HashMap<usize, ()>,
+    ctx_ca_loaded_order: VecDeque<usize>,
     ssl_verify_cb: HashMap<usize, usize>,
     peerparty_ssls: HashSet<usize>,
     peerparty_ssls_order: VecDeque<usize>,
@@ -279,6 +279,10 @@ impl Tracked {
         self.peerparty_ssls_order.push_back(ssl);
         self.peerparty_ssls.insert(ssl);
     }
+}
+
+fn track_fifo<V>(map: &mut HashMap<usize, V>, order: &mut VecDeque<usize>, key: usize, val: V) {
+    crate::util::baas::bounded_fifo_insert(map, order, key, val, MAX_TRACKED, true);
 }
 
 struct OsslCopy {
@@ -446,7 +450,7 @@ crate::sys::ffi::ffi_fn! {
 }
 
 fn handle_set_verify(index: usize, ctx: usize, mode: i32, cb: usize) {
-    let Some(orig) = OSSL.copies[index].set_verify.get() else {
+    let Some(orig) = OSSL.copies.get(index).and_then(|c| c.set_verify.get()) else {
         return;
     };
     let mut effective_cb = cb;
@@ -454,6 +458,7 @@ fn handle_set_verify(index: usize, ctx: usize, mode: i32, cb: usize) {
         let mut t = crate::sys::lock(&OSSL.tracked);
         let our_cb = detour_verify_cb as *const () as usize;
         if cb != 0 && cb != our_cb {
+            t.ctx_ca_loaded.remove(&ctx);
             // Never clear existing ctx_verify_cb entries: their SSL_CTX still holds
             // detour_verify_cb, and dropping their callback would silently bypass pinning
             // on external hosts. When full, leave new contexts unwrapped instead.
@@ -466,16 +471,11 @@ fn handle_set_verify(index: usize, ctx: usize, mode: i32, cb: usize) {
             }
         } else if cb == 0 {
             t.ctx_verify_cb.remove(&ctx);
+            t.ctx_app_verify.remove(&ctx);
+            t.ctx_ca_loaded.remove(&ctx);
             if let Some(mask) = zero_word_mask(ctx) {
                 let t = &mut *t;
-                crate::util::baas::bounded_fifo_insert(
-                    &mut t.ctx_zero_mask,
-                    &mut t.ctx_zero_mask_order,
-                    ctx,
-                    mask,
-                    MAX_TRACKED,
-                    true,
-                );
+                track_fifo(&mut t.ctx_zero_mask, &mut t.ctx_zero_mask_order, ctx, mask);
             }
         }
     }
@@ -484,7 +484,11 @@ fn handle_set_verify(index: usize, ctx: usize, mode: i32, cb: usize) {
 }
 
 fn handle_ssl_new(index: usize, ctx: usize) -> usize {
-    let Some(orig) = OSSL.copies[index].ssl_new.get() else {
+    let Some((copy, orig)) = OSSL
+        .copies
+        .get(index)
+        .and_then(|c| Some((c, c.ssl_new.get()?)))
+    else {
         return 0;
     };
     // SAFETY: Forwarding `ctx` to the original `SSL_new`.
@@ -492,14 +496,7 @@ fn handle_ssl_new(index: usize, ctx: usize) -> usize {
     if ssl != 0 && ctx != 0 {
         let mut t = crate::sys::lock(&OSSL.tracked);
         let t = &mut *t;
-        crate::util::baas::bounded_fifo_insert(
-            &mut t.ssl_to_ctx,
-            &mut t.ssl_to_ctx_order,
-            ssl,
-            ctx,
-            MAX_TRACKED,
-            true,
-        );
+        track_fifo(&mut t.ssl_to_ctx, &mut t.ssl_to_ctx_order, ssl, ctx);
         if let Some(cb) = t.ctx_verify_cb.get(&ctx).copied() {
             // Never wipe ssl_verify_cb: live SSL handles on wrapped contexts rely on it
             // to invoke the game's callback for external hosts.
@@ -507,25 +504,22 @@ fn handle_ssl_new(index: usize, ctx: usize) -> usize {
         } else {
             t.ssl_verify_cb.remove(&ssl);
         }
-        if let Some(zero_mask) = t.ctx_zero_mask.remove(&ctx)
-            && let Some(ranges) = OSSL.copies[index].code_ranges.get()
-            && let Some(app_cb) = find_new_ctx_code_cb(ctx, zero_mask, ranges)
-        {
-            crate::util::baas::bounded_fifo_insert(
+        let app_cb = if let Some(zero_mask) = t.ctx_zero_mask.remove(&ctx) {
+            copy.code_ranges
+                .get()
+                .and_then(|r| find_new_ctx_code_cb(ctx, zero_mask, r))
+                .inspect(|&cb| {
+                    track_fifo(&mut t.ctx_app_verify, &mut t.ctx_app_verify_order, ctx, cb);
+                })
+        } else {
+            t.ctx_app_verify.get(&ctx).copied()
+        };
+        if let Some(app_cb) = app_cb {
+            track_fifo(
                 &mut t.ssl_app_verify,
                 &mut t.ssl_app_verify_order,
                 ssl,
                 app_cb,
-                MAX_TRACKED,
-                true,
-            );
-            crate::util::baas::bounded_fifo_insert(
-                &mut t.ctx_app_verify,
-                &mut t.ctx_app_verify_order,
-                ctx,
-                app_cb.0,
-                MAX_TRACKED,
-                true,
             );
         } else {
             t.ssl_app_verify.remove(&ssl);
@@ -543,7 +537,7 @@ fn handle_ssl_ctrl(index: usize, ssl: usize, cmd: i32, larg: isize, parg: usize)
     {
         maybe_trust_peerparty_ca(index, ssl, parg);
     }
-    let Some(orig) = OSSL.copies[index].ssl_ctrl.get() else {
+    let Some(orig) = OSSL.copies.get(index).and_then(|c| c.ssl_ctrl.get()) else {
         return 0;
     };
     // SAFETY: Forwarding caller arguments to the original `SSL_ctrl`.
@@ -551,7 +545,7 @@ fn handle_ssl_ctrl(index: usize, ssl: usize, cmd: i32, larg: isize, parg: usize)
 }
 
 fn handle_ssl_connect(index: usize, ssl: usize) -> i32 {
-    let Some(orig) = OSSL.copies[index].ssl_connect.get() else {
+    let Some(orig) = OSSL.copies.get(index).and_then(|c| c.ssl_connect.get()) else {
         return -1;
     };
     let (is_peerparty, game_cb, app_verify, ext_app_verify) = {
@@ -560,7 +554,7 @@ fn handle_ssl_connect(index: usize, ssl: usize) -> i32 {
         let ext = app.map(|a| a.0).or_else(|| {
             t.ssl_to_ctx
                 .get(&ssl)
-                .and_then(|ctx| t.ctx_app_verify.get(ctx).copied())
+                .and_then(|ctx| t.ctx_app_verify.get(ctx).map(|a| a.0))
         });
         (
             t.peerparty_ssls.contains(&ssl),
@@ -581,27 +575,32 @@ fn handle_ssl_connect(index: usize, ssl: usize) -> i32 {
 }
 
 fn maybe_trust_peerparty_ca(index: usize, ssl: usize, host_ptr: usize) {
-    let ctx = crate::sys::lock(&OSSL.tracked)
-        .ssl_to_ctx
-        .get(&ssl)
-        .copied();
-    let Some(ctx) = ctx else {
-        return;
+    let (ctx, already_loaded) = {
+        let t = crate::sys::lock(&OSSL.tracked);
+        let Some(ctx) = t.ssl_to_ctx.get(&ssl).copied() else {
+            return;
+        };
+        (ctx, t.ctx_ca_loaded.contains_key(&ctx))
     };
     let Some(host) = crate::sys::read::utf8(host_ptr, 512) else {
         return;
     };
     let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    if host.is_empty() || !crate::net::dns::answered_here(&host) {
+    if host.is_empty() || !super::hooks::answered_here(&host) {
         return;
     }
-    let load_addr = OSSL.copies[index]
-        .load_verify_locations
-        .load(Ordering::Acquire);
-    if load_addr == 0 {
+    if already_loaded {
+        let mut t = crate::sys::lock(&OSSL.tracked);
+        t.ssl_to_ctx.remove(&ssl);
+        t.insert_peerparty_ssl(ssl);
         return;
     }
-    let Some(pem_path) = crate::https::tls::session_ca_pem_path() else {
+    let copy = match OSSL.copies.get(index) {
+        Some(c) if c.load_verify_locations.load(Ordering::Acquire) != 0 => c,
+        _ => return,
+    };
+    let load_addr = copy.load_verify_locations.load(Ordering::Acquire);
+    let Some(pem_path) = super::hooks::session_ca_pem_path() else {
         return;
     };
     // SAFETY: `load_addr` is the discovered `SSL_CTX_load_verify_locations` address.
@@ -612,8 +611,10 @@ fn maybe_trust_peerparty_ca(index: usize, ssl: usize, host_ptr: usize) {
         let mut t = crate::sys::lock(&OSSL.tracked);
         t.ssl_to_ctx.remove(&ssl);
         t.insert_peerparty_ssl(ssl);
+        let t = &mut *t;
+        track_fifo(&mut t.ctx_ca_loaded, &mut t.ctx_ca_loaded_order, ctx, ());
     }
-    let label = OSSL.copies[index].label();
+    let label = copy.label();
     crate::log::throttled_key(("curl ossl ca", label, &host), 1, |_| {
         log!(
             "curl {label}: {host} is answered here; loaded PeerParty session Root CA into static OpenSSL context (rc={rc})"
@@ -645,7 +646,7 @@ fn pin_if_outside_loader(base: usize) -> Option<Option<crate::sys::win::PinnedMo
     if base < 0x1_0000 {
         return None;
     }
-    if crate::watch::in_loader() {
+    if super::hooks::in_loader() {
         return crate::sys::read::readable(base, 64).then_some(None);
     }
     let mut h = std::ptr::null_mut();
@@ -675,11 +676,14 @@ fn find_all_bytes(hay: &[u8], needle: &[u8]) -> Vec<usize> {
     let last = hay.len() - needle.len();
     let mut from = 0;
     while from <= last {
-        let Some(i) = hay[from..=last].iter().position(|&b| b == first) else {
+        let Some(i) = hay
+            .get(from..=last)
+            .and_then(|s| s.iter().position(|&b| b == first))
+        else {
             break;
         };
         let start = from + i;
-        if &hay[start..start + needle.len()] == needle {
+        if hay.get(start..start + needle.len()) == Some(needle) {
             out.push(start);
         }
         from = start + 1;
@@ -735,9 +739,11 @@ fn find_lea_in_slice(slice_va: usize, code: &[u8], targets: &[usize]) -> Option<
         return None;
     }
     for i in 0..=code.len() - 7 {
-        let b0 = code[i];
-        if (b0 == 0x48 || b0 == 0x4C) && code[i + 1] == 0x8D && (code[i + 2] & 0xC7) == 0x05 {
-            let disp = i32::from_le_bytes([code[i + 3], code[i + 4], code[i + 5], code[i + 6]]);
+        if let Some(&[b0, 0x8D, modrm, d0, d1, d2, d3]) = code.get(i..i + 7)
+            && (b0 == 0x48 || b0 == 0x4C)
+            && (modrm & 0xC7) == 0x05
+        {
+            let disp = i32::from_le_bytes([d0, d1, d2, d3]);
             let target = (slice_va + i + 7).wrapping_add_signed(disp as isize);
             if targets.contains(&target) {
                 return Some(slice_va + i);
@@ -774,8 +780,8 @@ fn last_call_before(
     let code = unsafe { std::slice::from_raw_parts(scan_start as *const u8, len) };
     let mut found = None;
     for i in 0..=code.len() - 5 {
-        if code[i] == 0xE8 {
-            let disp = i32::from_le_bytes([code[i + 1], code[i + 2], code[i + 3], code[i + 4]]);
+        if let Some(&[0xE8, d0, d1, d2, d3]) = code.get(i..i + 5) {
+            let disp = i32::from_le_bytes([d0, d1, d2, d3]);
             let target = (scan_start + i + 5).wrapping_add_signed(disp as isize);
             if in_code_ranges(target, code_ranges) && !(target >= func_start && target < func_end) {
                 found = Some(target);
@@ -805,14 +811,15 @@ fn find_ssl_connect_before(
     let code = unsafe { std::slice::from_raw_parts(scan_start as *const u8, scan_len) };
     let mut found = None;
     for i in 0..=code.len() - 8 {
-        if code[i] == 0xE8 {
-            let disp = i32::from_le_bytes([code[i + 1], code[i + 2], code[i + 3], code[i + 4]]);
+        if let Some(&[0xE8, d0, d1, d2, d3]) = code.get(i..i + 5) {
+            let disp = i32::from_le_bytes([d0, d1, d2, d3]);
             let target = (scan_start + i + 5).wrapping_add_signed(disp as isize);
-            if !in_code_ranges(target, code_ranges) || (target >= scan_start && target < lea_va) {
-                continue;
-            }
-            let after = &code[i + 5..(i + 20).min(code.len())];
-            if after.windows(3).any(|w| w == [0x83, 0xF8, 0x01]) {
+            if in_code_ranges(target, code_ranges)
+                && !(target >= scan_start && target < lea_va)
+                && code
+                    .get(i + 5..(i + 20).min(code.len()))
+                    .is_some_and(|a| a.windows(3).any(|w| w == [0x83, 0xF8, 0x01]))
+            {
                 found = Some(target);
             }
         }
@@ -937,7 +944,16 @@ pub fn install_ossl(base: usize, module: &str, late: bool) -> bool {
         log!("curl {module}: more than {OSSL_MAX} static OpenSSL modules; not hooked");
         return true;
     };
-    let copy = &OSSL.copies[i];
+    let (Some(copy), Some(&new_d), Some(&ctrl_d), Some(&conn_d), Some(&sv_d)) = (
+        OSSL.copies.get(i),
+        SSL_NEW_DETOURS.get(i),
+        SSL_CTRL_DETOURS.get(i),
+        SSL_CONNECT_DETOURS.get(i),
+        SET_VERIFY_DETOURS.get(i),
+    ) else {
+        crate::sys::lock(&OSSL.hooked_bases).retain(|&b| b != base);
+        return true;
+    };
     let _ = copy.module.set(module.to_string());
     // SAFETY: `base` is a loaded PE module base whose targets were just discovered.
     if let Ok(ranges) = unsafe { pe::code_ranges(base as *const u8) } {
@@ -945,36 +961,29 @@ pub fn install_ossl(base: usize, module: &str, late: bool) -> bool {
     }
     copy.load_verify_locations
         .store(t.load_verify_locations, Ordering::Release);
-    let new_ok = copy
-        .ssl_new
-        .try_arm_at(t.ssl_new, SSL_NEW_DETOURS[i], "curl", "SSL_new", late)
-        == Armed::Hooked;
-    let ctrl_ok =
-        copy.ssl_ctrl
-            .try_arm_at(t.ssl_ctrl, SSL_CTRL_DETOURS[i], "curl", "SSL_ctrl", late)
-            == Armed::Hooked;
-    // Only wrap SSL_CTX_set_verify if SSL_connect was also discovered and hooked, so
-    // non-PeerParty connections always have their game verify callback dispatched.
-    let (sv_ok, conn_ok) = if let (Some(sv), Some(conn)) = (t.set_verify, t.ssl_connect) {
-        let c =
-            copy.ssl_connect
-                .try_arm_at(conn, SSL_CONNECT_DETOURS[i], "curl", "SSL_connect", late)
-                == Armed::Hooked;
-        let s = if c {
-            copy.set_verify.try_arm_at(
-                sv,
-                SET_VERIFY_DETOURS[i],
-                "curl",
-                "SSL_CTX_set_verify",
-                late,
-            ) == Armed::Hooked
-        } else {
-            false
-        };
-        (s, c)
-    } else {
-        (false, false)
-    };
+    /// # Safety
+    /// Caller guarantees `at` is a discovered function entry matching `F`.
+    unsafe fn arm<F: retour::Function + Copy + Send>(
+        slot: &DetourSlot<F>,
+        at: usize,
+        d: F,
+        name: &str,
+        late: bool,
+    ) -> bool {
+        // SAFETY: Forwarded from caller's safety contract.
+        unsafe { slot.try_arm_at(at, d, "curl", name, late) == Armed::Hooked }
+    }
+    // SAFETY: `t.ssl_new` was discovered by signature match for `SSL_new`.
+    let new_ok = unsafe { arm(&copy.ssl_new, t.ssl_new, new_d, "SSL_new", late) };
+    // SAFETY: `t.ssl_ctrl` was discovered by signature match for `SSL_ctrl`.
+    let ctrl_ok = unsafe { arm(&copy.ssl_ctrl, t.ssl_ctrl, ctrl_d, "SSL_ctrl", late) };
+    let (mut sv_ok, mut conn_ok) = (false, false);
+    if let (Some(sv), Some(conn)) = (t.set_verify, t.ssl_connect) {
+        // SAFETY: `conn` was discovered by signature match for `SSL_connect`.
+        conn_ok = unsafe { arm(&copy.ssl_connect, conn, conn_d, "SSL_connect", late) };
+        // SAFETY: `sv` was discovered by signature match for `SSL_CTX_set_verify`.
+        sv_ok = conn_ok && unsafe { arm(&copy.set_verify, sv, sv_d, "SSL_CTX_set_verify", late) };
+    }
     log!(
         "curl {module}: static OpenSSL via ossl_connect_step1 +{:#x} (SSL_new +{:#x} ok={new_ok}, SSL_ctrl +{:#x} ok={ctrl_ok}, load_verify +{:#x}, set_verify ok={sv_ok}, SSL_connect ok={conn_ok})",
         t.step1 - base,

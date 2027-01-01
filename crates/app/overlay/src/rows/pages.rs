@@ -252,12 +252,23 @@ impl Overlay {
             );
         }
         if !p.with_me
-            && let Some(ip) = self.peer_connect_ip(p)
+            && let Some(addr) = self.peer_connect_addr(p)
         {
+            let detail = if p.ports.len() > 1
+                && let Some(summary) = p.ports_summary()
+            {
+                format!(
+                    "{} · {}",
+                    t!("overlay.peer_ip_detail"),
+                    t!("overlay.open_ports", ports = summary)
+                )
+            } else {
+                t!("overlay.peer_ip_detail").to_string()
+            };
             rows.push(
                 Row::action(
-                    t!("overlay.peer_ip", ip = ip),
-                    t!("overlay.peer_ip_detail"),
+                    t!("overlay.peer_ip", ip = addr),
+                    detail,
                     Action::CopyPeerIp(i),
                     t!("overlay.copy_ip"),
                 )
@@ -309,28 +320,18 @@ impl Overlay {
                     out.push(msg(HostMsg::Copy { text: l.id.clone() }));
                 }
             }
-            Action::CopyMyIp => {
-                if !st.me_ip.is_empty() {
-                    let ip = st.me_ip.clone();
-                    out.push(msg(HostMsg::Copy { text: ip.clone() }));
-                    self.notice = Some((
-                        t!("overlay.copied_ip", ip = ip),
-                        Instant::now() + std::time::Duration::from_secs(3),
-                    ));
-                }
-            }
-            Action::CopyMyStandIn => {
-                if !st.me_stand_in.is_empty() {
-                    let ip = st.me_stand_in.clone();
-                    out.push(msg(HostMsg::Copy { text: ip.clone() }));
-                    self.notice = Some((
-                        t!("overlay.copied_ip", ip = ip),
-                        Instant::now() + std::time::Duration::from_secs(3),
-                    ));
-                }
-            }
-            Action::CopyPeerIp(i) => {
-                if let Some(ip) = st.peers.get(i).and_then(|p| self.peer_connect_ip(p)) {
+            Action::CopyMyIp | Action::CopyMyStandIn | Action::CopyPeerIp(_) => {
+                let ip = match a {
+                    Action::CopyMyIp => (!st.me_ip.is_empty()).then(|| st.me_ip.clone()),
+                    Action::CopyMyStandIn => {
+                        (!st.me_stand_in.is_empty()).then(|| st.me_stand_in.clone())
+                    }
+                    Action::CopyPeerIp(i) => {
+                        st.peers.get(i).and_then(|p| self.peer_connect_addr(p))
+                    }
+                    _ => None,
+                };
+                if let Some(ip) = ip {
                     out.push(msg(HostMsg::Copy { text: ip.clone() }));
                     self.notice = Some((
                         t!("overlay.copied_ip", ip = ip),

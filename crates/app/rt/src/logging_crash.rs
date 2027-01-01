@@ -100,7 +100,7 @@ extern "C" fn handle_fatal_signal(sig: libc::c_int) {
             let path = LOG_PATH_BUF.0.get() as *const libc::c_char;
             let fd = libc::open(
                 path,
-                libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND,
+                libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND | libc::O_NOFOLLOW,
                 0o644 as libc::c_uint,
             );
             if fd >= 0 {

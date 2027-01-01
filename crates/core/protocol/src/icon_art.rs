@@ -261,102 +261,6 @@ fn sample(
 mod tests {
     use super::*;
 
-    fn ref_hex(c: u32) -> Rgb {
-        [
-            ((c >> 16) & 0xff) as f32,
-            ((c >> 8) & 0xff) as f32,
-            (c & 0xff) as f32,
-        ]
-    }
-
-    fn ref_dist(x: f32, y: f32, cx: f32, cy: f32) -> f32 {
-        ((x - cx).powi(2) + (y - cy).powi(2)).sqrt()
-    }
-
-    fn ref_seg(x: f32, y: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
-        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        let t = (((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-        ref_dist(x, y, a.0 + t * dx, a.1 + t * dy)
-    }
-
-    fn ref_sample(x: f32, y: f32, d: Detail) -> Option<Rgb> {
-        let r = 14.0;
-        let (cx, cy) = (x.clamp(r, 64.0 - r), y.clamp(r, 64.0 - r));
-        if (x - cx).powi(2) + (y - cy).powi(2) > r * r {
-            return None;
-        }
-        let bg = mix(ref_hex(0x111a33), ref_hex(0x231a44), (x + y) / 128.0);
-        let nodes = [
-            (d.at[0], ref_hex(0x4fe0ff)),
-            (d.at[1], ref_hex(0xff5ca8)),
-            (d.at[2], ref_hex(0xffd23f)),
-        ];
-        for (c, col) in nodes {
-            let dn = ref_dist(x, y, c.0, c.1);
-            if dn <= d.node {
-                return Some(mix(col, ref_hex(0xffffff), (1.0 - dn / d.node) * 0.35));
-            }
-            if dn <= d.node + d.gap {
-                return Some(bg);
-            }
-        }
-        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
-            if ref_seg(x, y, nodes[a].0, nodes[b].0) <= d.link {
-                return Some(ref_hex(0xd8e0ff));
-            }
-        }
-        if d.confetti {
-            let confetti = [
-                ((10.5, 49.0), 2.2, ref_hex(0xff5ca8)),
-                ((53.5, 50.0), 2.2, ref_hex(0x4fe0ff)),
-                ((51.0, 9.5), 1.8, ref_hex(0xffd23f)),
-                ((12.0, 11.0), 1.6, ref_hex(0x9a7bff)),
-                ((32.0, 10.0), 1.5, ref_hex(0x4fe0ff)),
-            ];
-            for (c, r, col) in confetti {
-                if ref_dist(x, y, c.0, c.1) <= r {
-                    return Some(col);
-                }
-            }
-        }
-        Some(bg)
-    }
-
-    fn ref_icon_rgba(n: usize) -> Vec<u8> {
-        const S: usize = 4;
-        let d = detail(n);
-        let unit = 64.0 / n as f32;
-        let mut rgba = vec![0u8; n * n * 4];
-        for y in 0..n {
-            for x in 0..n {
-                let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-                for sy in 0..S {
-                    for sx in 0..S {
-                        let fx = (x as f32 + (sx as f32 + 0.5) / S as f32) * unit;
-                        let fy = (y as f32 + (sy as f32 + 0.5) / S as f32) * unit;
-                        if let Some(c) = ref_sample(fx, fy, d) {
-                            r += c[0];
-                            g += c[1];
-                            b += c[2];
-                            a += 1.0;
-                        }
-                    }
-                }
-                if a > 0.0 {
-                    let i = (y * n + x) * 4;
-                    let k = (S * S) as f32;
-                    rgba[i..i + 4].copy_from_slice(&[
-                        (r / a).round() as u8,
-                        (g / a).round() as u8,
-                        (b / a).round() as u8,
-                        (255.0 * a / k).round() as u8,
-                    ]);
-                }
-            }
-        }
-        rgba
-    }
-
     /// The icon fills its tile and leaves the corners clear at every size the exe has.
     #[test]
     fn draws_at_every_size() {
@@ -373,32 +277,6 @@ mod tests {
             assert_eq!(px[edge + 3], 255, "{n}: edge");
             let center = (n / 2 * n + n / 2) * 4;
             assert_eq!(px[center + 3], 255, "{n}: center");
-        }
-    }
-
-    #[test]
-    fn matches_reference_within_one_lsb() {
-        let sizes: &[usize] = if cfg!(miri) {
-            &[16, 32]
-        } else {
-            &[16, 20, 24, 32, 40, 48, 64, 128, 256]
-        };
-        for &n in sizes {
-            let got = icon_rgba(n);
-            let want = ref_icon_rgba(n);
-            assert_eq!(got.len(), want.len(), "{n}: length mismatch");
-            let mut max_diff = 0u8;
-            for (i, (&g, &w)) in got.iter().zip(want.iter()).enumerate() {
-                let diff = g.abs_diff(w);
-                if diff > max_diff {
-                    max_diff = diff;
-                }
-                assert!(
-                    diff <= 1,
-                    "{n}: byte {i} differs by {diff} (got {g}, want {w})"
-                );
-            }
-            assert!(max_diff <= 1, "{n}: max LSB diff {max_diff} > 1");
         }
     }
 

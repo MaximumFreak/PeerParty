@@ -6,13 +6,11 @@ use std::path::{Path, PathBuf};
 
 use peerparty_core::{Event, Lan, Lobby, PeerId};
 use peerparty_protocol::ipc::{HookMsg, Notice};
-#[cfg(windows)]
-use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
 use super::facade::hub;
 use super::traits::{
-    ConfigHost, CrossSdkHost, HttpsHost, HubHost, InputStateHost, InviteHost, IpcHost, NetHost,
-    NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, SavesHost, TlsConn, WindowStateHost,
+    ConfigHost, HttpsHost, HubHost, InputStateHost, InviteHost, IpcHost, NetHost, NetIpfwdHost,
+    NetVlanHost, OverlayHost, ProcessHost, SavesHost, TlsConn, WindowStateHost,
 };
 use super::types::{Front, HostRpcError, InviteDecision, Request, Waits};
 use crate::sys::pe::Export;
@@ -71,8 +69,7 @@ impl HttpsHost for NoopHost {
         Err(HostRpcError::NoopHost)
     }
 
-    #[cfg(windows)]
-    fn tls_is_peerparty(&self, _: *const CERT_CONTEXT) -> bool {
+    fn tls_is_peerparty(&self, _: &[u8]) -> bool {
         false
     }
 
@@ -347,8 +344,12 @@ impl ProcessHost for NoopHost {
         0
     }
 
-    fn watch_stop(&self, _: &str) -> ! {
-        std::process::exit(1)
+    #[expect(
+        clippy::panic,
+        reason = "NoopHost is a test-only host; unwinding via panic avoids exiting the test runner"
+    )]
+    fn watch_stop(&self, what: &str) -> ! {
+        panic!("NoopHost::watch_stop called: {what}");
     }
 
     fn watch_in_loader(&self) -> bool {
@@ -416,64 +417,13 @@ impl InputStateHost for NoopHost {
     fn log_summary(&self) {}
 }
 
-impl CrossSdkHost for NoopHost {
-    fn curl_trace(&self) -> bool {
-        false
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    fn curl_xcurl_traced(&self) -> bool {
-        false
-    }
-
-    fn ugs_wanted(&self) -> bool {
-        false
-    }
-
-    fn demonware_active(&self) -> bool {
-        false
-    }
-
-    fn demonware_app_ticket(&self, _: u64, _: &[u8]) -> Vec<u8> {
-        Vec::new()
-    }
-
-    fn demonware_harvest_wanted(&self) -> bool {
-        false
-    }
-
-    fn demonware_note_lpc_write(&self, _: &str, _: bool) {}
-
-    fn playfab_lobby_address(&self, _: PeerId, _: u16) -> Option<String> {
-        None
-    }
-
-    fn playfab_entity_of(&self, peer: PeerId) -> String {
-        super::facade::sdk::fallback_playfab_entity_of(peer)
-    }
-
-    fn gfwl_active(&self) -> bool {
-        false
-    }
-
-    fn gfwl_peer_xuid(&self, peer: PeerId) -> u64 {
-        peerparty_protocol::saves::lan_gfwl_xuid(&peer.0)
-    }
-
-    fn steam_lan_steam_id(&self, peer: PeerId) -> u64 {
-        peerparty_protocol::saves::lan_steam_id(&peer.0)
-    }
-
-    fn eos_product_user_id(&self, peer: PeerId) -> String {
-        peer.hex()
-    }
-
-    fn xboxlive_learn(&self, _: u64) {}
-
-    fn xboxlive_my_xuid(&self) -> Option<u64> {
-        None
-    }
-
-    fn xboxlive_peer_of(&self, _: u64) -> Option<PeerId> {
-        None
+    #[test]
+    #[should_panic(expected = "NoopHost::watch_stop called: boom")]
+    fn watch_stop_panics_instead_of_exiting_process() {
+        NoopHost.watch_stop("boom");
     }
 }

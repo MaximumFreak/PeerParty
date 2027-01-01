@@ -27,8 +27,10 @@ pub(super) fn hid_key_from_non_roamable(vid: u16, pid: u16, non_roamable: &str) 
     }
     // Some drivers prefix with `{guid}\HID\...` or `USB\...`; locate an embedded `HID\` segment.
     let lower = trimmed.to_ascii_lowercase();
-    if let Some(at) = lower.find("hid\\").or_else(|| lower.find("hid#")) {
-        let tail = trimmed[at..].replace('\\', "#");
+    if let Some(at) = lower.find("hid\\").or_else(|| lower.find("hid#"))
+        && let Some(slice) = trimmed.get(at..)
+    {
+        let tail = slice.replace('\\', "#");
         if let Some(k) = peerparty_protocol::input_shm::hid_instance_key(vid, pid, &tail) {
             return k;
         }
@@ -45,7 +47,8 @@ fn raw_meta_of(raw: usize) -> Option<RawMeta> {
         |wr| unsafe { add_ref_raw(wr) },
         // SAFETY: `wr` is a live `IWeakReference` cached in `STATE.raw_meta`.
         |wr| unsafe { weak_ref_alive(wr) },
-        release,
+        // SAFETY: `wr` is a live `IWeakReference` cached in `STATE.raw_meta`.
+        |wr| unsafe { release(wr) },
         // SAFETY: `obj` is a live `IRawGameController` COM object pointer.
         |obj| unsafe { get_weak_ref(obj) },
         // SAFETY: `obj` is a live `IRawGameController` COM object pointer.
@@ -105,7 +108,8 @@ unsafe fn query_raw_meta(raw: usize) -> Option<RawMeta> {
                 unsafe { del_str(hs) };
             }
         }
-        release(raw2);
+        // SAFETY: `raw2` is a live `IRawGameController2` returned by `QueryInterface`.
+        unsafe { release(raw2) };
     }
     let wgi_id = if nrid.trim().is_empty() {
         0
@@ -131,7 +135,9 @@ fn record_rest_samples(rest: &mut Vec<(usize, Vec<Rest>)>, this: usize, now: &[f
         }
         None => return,
     };
-    let r = &mut rest[idx].1;
+    let Some((_, r)) = rest.get_mut(idx) else {
+        return;
+    };
     if r.len() == now.len() {
         for (r, v) in r.iter_mut().zip(now) {
             r.saw(*v);
@@ -274,11 +280,13 @@ crate::sys::ffi::ffi_fn! {
             // controller is polled every frame.
             let mut held = super::super::lock_state(&STATE.axes, "wgi::axes");
             let at = match held.iter().position(|(c, _)| *c == this) {
-                Some(i) if held[i].1.len() == now.len() => i,
+                Some(i) if held.get(i).is_some_and(|e| e.1.len() == now.len()) => i,
                 Some(i) => {
                     // Pointer reused for a controller with a different axis count: refresh
                     // the baseline instead of leaking live axes.
-                    held[i].1 = now.to_vec();
+                    if let Some(entry) = held.get_mut(i) {
+                        entry.1 = now.to_vec();
+                    }
                     i
                 }
                 None => {
@@ -291,14 +299,17 @@ crate::sys::ffi::ffi_fn! {
                     held.len() - 1
                 }
             };
-            let at_open = &held[at].1;
-            let rest = STATE.rest.lock();
-            let learnt = rest
-                .iter()
-                .find(|(c, r)| *c == this && r.len() == now.len())
-                .map(|(_, r)| r);
-            for (i, v) in now.iter_mut().enumerate() {
-                *v = held_axis(learnt.and_then(|r| r[i].rest()), at_open[i]);
+            if let Some((_, at_open)) = held.get(at) {
+                let rest = STATE.rest.lock();
+                let learnt = rest
+                    .iter()
+                    .find(|(c, r)| *c == this && r.len() == now.len())
+                    .map(|(_, r)| r);
+                for (i, v) in now.iter_mut().enumerate() {
+                    let known_rest = learnt.and_then(|r| r.get(i)).and_then(Rest::rest);
+                    let open_val = at_open.get(i).copied().unwrap_or(0.0);
+                    *v = held_axis(known_rest, open_val);
+                }
             }
         }
         hr

@@ -14,6 +14,6 @@ Virtual and blocked input layer inside the game process (XInput, DirectInput, Ra
 - **x64 & x86 parity:** Keep changes clean on both `x86_64-pc-windows-msvc` and `i686-pc-windows-msvc`.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_input -- -D warnings`
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_input --target i686-pc-windows-msvc -- -D warnings`
-- `cargo nextest run --locked -p peerparty_hook_input`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_input -- -D warnings -D dead_code -D unused_imports`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_input --target i686-pc-windows-msvc -- -D warnings -D dead_code -D unused_imports`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_input`

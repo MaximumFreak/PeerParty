@@ -4,15 +4,36 @@
 use peerparty_shell_ui::backend::{BackendError, LinuxHandoffRequest, SteamosInstallReport};
 
 pub(super) fn steamos_is_steamos() -> bool {
-    peerparty_steamos::is_steamos()
+    #[cfg(unix)]
+    {
+        peerparty_steamos::is_steamos()
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
 }
 
 pub(super) fn steamos_is_registered() -> bool {
-    peerparty_steamos::is_registered()
+    #[cfg(unix)]
+    {
+        peerparty_steamos::is_registered()
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
 }
 
 pub(super) fn steamos_build_id() -> String {
-    peerparty_steamos::current_build_id()
+    #[cfg(unix)]
+    {
+        peerparty_steamos::current_build_id()
+    }
+    #[cfg(not(unix))]
+    {
+        String::new()
+    }
 }
 
 pub(super) fn steamos_prompt_should_show(
@@ -21,35 +42,59 @@ pub(super) fn steamos_prompt_should_show(
     dismissed: bool,
     dismissed_ver: Option<&str>,
 ) -> bool {
-    let is_dismissed = peerparty_steamos::is_prompt_dismissed(
-        dismissed,
-        dismissed_ver,
-        &peerparty_steamos::current_build_id(),
-    );
-    peerparty_steamos::prompt_decision(on_steamos, registered, is_dismissed)
-        == peerparty_steamos::PromptDecision::Show
+    #[cfg(unix)]
+    {
+        let is_dismissed = peerparty_steamos::is_prompt_dismissed(
+            dismissed,
+            dismissed_ver,
+            &peerparty_steamos::current_build_id(),
+        );
+        peerparty_steamos::prompt_decision(on_steamos, registered, is_dismissed)
+            == peerparty_steamos::PromptDecision::Show
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (on_steamos, registered, dismissed, dismissed_ver);
+        false
+    }
 }
 
 pub(super) fn steamos_install_self() -> Result<SteamosInstallReport, BackendError> {
-    peerparty_steamos::install_self()
-        .map(|r| SteamosInstallReport {
-            registered: true,
-            profiles_updated: r.profiles_updated,
-            summary: r.install_dir.display().to_string(),
-        })
-        .map_err(|e| BackendError::Steamos(e.to_string()))
+    #[cfg(unix)]
+    {
+        peerparty_steamos::install_self()
+            .map(|r| SteamosInstallReport {
+                registered: true,
+                profiles_updated: r.profiles_updated,
+                summary: r.install_dir.display().to_string(),
+            })
+            .map_err(|e| BackendError::Steamos(e.to_string()))
+    }
+    #[cfg(not(unix))]
+    {
+        Err(BackendError::Steamos(
+            "SteamOS integration is only available on Linux.".into(),
+        ))
+    }
 }
 
 pub(super) fn steamos_sync_if_needed() -> Option<Result<String, BackendError>> {
-    peerparty_steamos::sync_installed_self_if_needed()
-        .map(|r| r.map_err(|e| BackendError::Steamos(e.to_string())))
+    #[cfg(unix)]
+    {
+        peerparty_steamos::sync_installed_self_if_needed()
+            .map(|r| r.map_err(|e| BackendError::Steamos(e.to_string())))
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
 }
 
 pub(super) fn steamos_should_open_osk(typing: bool, pad_mode: bool) -> bool {
     peerparty_rt::steamos::should_open_steam_keyboard(
         pad_mode,
         linux_in_gamescope(),
-        peerparty_steamos::is_steamos(),
+        steamos_is_steamos(),
         typing,
     )
 }
@@ -103,7 +148,7 @@ pub(super) fn linux_connected_drm_displays() -> Vec<peerparty_rt::display::Monit
                     height: d.height,
                     dpi: 96,
                 };
-                x = x.saturating_add(d.width as i32);
+                x = x.saturating_add(i32::try_from(d.width).unwrap_or(i32::MAX));
                 peerparty_host::MonitorInfo {
                     bounds: b,
                     name: label,

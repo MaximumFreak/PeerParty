@@ -8,7 +8,13 @@ use crate::log;
 use crate::sys::pe::Export;
 use crate::sys::win::LastErrorGuard;
 
-use super::{CERT_STORE_ADD_ALWAYS, CERT_STORE_PROV_MEMORY, RootCa, STATE, root_ca};
+use super::cache::root_ca;
+#[cfg(test)]
+pub(super) use super::types::MAKING;
+use super::types::{
+    CERT_STORE_ADD_ALWAYS, CERT_STORE_PROV_MEMORY, CERT_STORE_PROV_SYSTEM_W, RootCa, STATE,
+    enter_making_guard,
+};
 
 // ---- trust for Unity's own TLS: the game's view of the ROOT store ----
 //
@@ -24,40 +30,13 @@ use super::{CERT_STORE_ADD_ALWAYS, CERT_STORE_PROV_MEMORY, RootCa, STATE, root_c
 // learn.microsoft.com/windows/win32/api/wincrypt/nf-wincrypt-certaddstoretocollection).
 // Nothing is written to any store; other processes and other stores are untouched.
 
-pub(super) type OpenStoreFn = unsafe extern "system" fn(
-    *const u8,
-    u32,
-    usize,
-    u32,
-    *const core::ffi::c_void,
-) -> *mut core::ffi::c_void;
-
 pub(super) const CERT_STORE_PROV_SYSTEM_A: usize = 9;
-pub(super) const CERT_STORE_PROV_SYSTEM_W: usize = 10;
 const CERT_STORE_PROV_COLLECTION: usize = 11;
 const CERT_STORE_PROV_SYSTEM_REGISTRY_A: usize = 12;
 const CERT_STORE_PROV_SYSTEM_REGISTRY_W: usize = 13;
 const CERT_SYSTEM_STORE_RELOCATE_FLAG: u32 = 0x8000_0000;
 const CERT_STORE_DELETE_FLAG: u32 = 0x10;
 const CERT_PHYSICAL_STORE_ADD_ENABLE_FLAG: u32 = 0x1;
-
-thread_local! {
-    /// Set while this thread is in CertOpenStore or making the certificate: store opens
-    /// from inside those are crypt32's or ours, and pass through.
-    pub(super) static MAKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-pub(super) struct MakingGuard(bool);
-impl Drop for MakingGuard {
-    fn drop(&mut self) {
-        MAKING.with(|m| m.set(self.0));
-    }
-}
-
-pub(super) fn enter_making_guard() -> (MakingGuard, bool) {
-    let nested = MAKING.with(|m| m.replace(true));
-    (MakingGuard(nested), nested)
-}
 
 /// Notes crypt32's `CertOpenStore` without touching it.
 pub(crate) fn note_open_store(exports: &[Export]) -> bool {
@@ -80,11 +59,12 @@ pub(crate) fn arm_root_store() -> usize {
     let addr = STATE
         .open_store_target
         .load(std::sync::atomic::Ordering::Relaxed);
-    usize::from(
+    // SAFETY: `STATE.open_store_target` stores the resolved `CertOpenStore` export address.
+    usize::from(unsafe {
         STATE
             .open_store
-            .arm_at(addr, detour_open_store, "tls", "CertOpenStore"),
-    )
+            .arm_at(addr, detour_open_store, "tls", "CertOpenStore")
+    })
 }
 
 /// Whether a `CertOpenStore` call opens a system store named ROOT (any location).

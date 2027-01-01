@@ -43,8 +43,33 @@ impl SessionHost {
                 let b = c.monitors().get(mon).copied().unwrap_or_else(|| c.bounds());
                 self.overlay.gamebar.open(Some(to_rect(b)))
             } else {
-                let rects: Vec<Rect> = c.monitors().iter().copied().map(to_rect).collect();
-                gamebar_open_any(&mut self.overlay.gamebar, &rects)
+                #[cfg(windows)]
+                {
+                    let monitors = c.monitors();
+                    if monitors.len() <= 8 {
+                        let mut buf = [Rect {
+                            left: 0,
+                            top: 0,
+                            right: 0,
+                            bottom: 0,
+                        }; 8];
+                        let n = monitors.len();
+                        for (dst, src) in buf.iter_mut().zip(monitors.iter().copied()) {
+                            *dst = to_rect(src);
+                        }
+                        self.overlay.gamebar.open_any(buf.get(..n).unwrap_or(&[]))
+                    } else {
+                        let rects: Vec<Rect> = monitors.iter().copied().map(to_rect).collect();
+                        self.overlay.gamebar.open_any(&rects)
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    c.monitors()
+                        .iter()
+                        .copied()
+                        .any(|b| self.overlay.gamebar.open(Some(to_rect(b))))
+                }
             }
         } else {
             let rect = self.game_rect();
@@ -285,16 +310,5 @@ impl SessionHost {
         if let Some(c) = self.compositor.as_ref() {
             let _ = c.take_cursor_dirty();
         }
-    }
-}
-
-fn gamebar_open_any(gb: &mut crate::gamebar::GameBar, areas: &[Rect]) -> bool {
-    #[cfg(windows)]
-    {
-        gb.open_any(areas)
-    }
-    #[cfg(not(windows))]
-    {
-        areas.iter().copied().any(|r| gb.open(Some(r)))
     }
 }

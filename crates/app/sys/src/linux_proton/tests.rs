@@ -1,3 +1,6 @@
+use std::ffi::OsString;
+
+use super::common::join_library_paths;
 use super::slot::needs_container_staging;
 use super::*;
 

@@ -1,0 +1,33 @@
+name: Check Prebuilt Windows Hook DLLs
+description: Sets PEERPARTY_HOOK_DIR when prebuilt x64 and x86 hook DLLs exist, or requests i686 target fallback.
+
+inputs:
+  hook-dir:
+    description: Directory containing prebuilt peerparty_hook64.dll and peerparty_hook32.dll.
+    required: false
+    default: hook-dlls
+
+outputs:
+  need_i686:
+    description: Set to 'i686-pc-windows-msvc' when prebuilt hook DLLs are missing, otherwise empty.
+    value: ${{ steps.check.outputs.need_i686 }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check prebuilt hook DLLs
+      id: check
+      shell: pwsh
+      env:
+        HOOK_DIR: ${{ inputs.hook-dir }}
+      run: |
+        $haveHooks = (Test-Path "$env:HOOK_DIR/peerparty_hook64.dll") -and (Test-Path "$env:HOOK_DIR/peerparty_hook32.dll")
+        if ($haveHooks) {
+          $dir = (Resolve-Path $env:HOOK_DIR).Path
+          "PEERPARTY_HOOK_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "need_i686=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Using prebuilt hook DLLs from $dir"
+        } else {
+          "need_i686=i686-pc-windows-msvc" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Warning "Hook DLL cache miss at restore time; falling back to in-job hook compilation."
+        }

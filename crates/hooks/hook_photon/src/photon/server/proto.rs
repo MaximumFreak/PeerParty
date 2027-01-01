@@ -213,7 +213,8 @@ pub fn socket_index(role: Role, alt: bool) -> usize {
 }
 
 pub fn socket_role(index: usize) -> (Role, bool) {
-    (Role::ALL[index % 3], (3..TCP_BASE).contains(&index))
+    let role = Role::ALL.get(index % 3).copied().unwrap_or(Role::Name);
+    (role, (3..TCP_BASE).contains(&index))
 }
 
 /// Whether a socket index is a TCP one.
@@ -224,7 +225,10 @@ pub fn is_tcp(index: usize) -> bool {
 /// Region pings are 13 bytes, twelve 0x7D and a sequence byte, to be echoed back
 /// unchanged (the client's PingMono; photon-server answers the same way).
 pub fn is_region_ping(data: &[u8]) -> bool {
-    data.len() == 13 && data[..12].iter().all(|b| *b == 0x7D)
+    data.len() == 13
+        && data
+            .get(..12)
+            .is_some_and(|prefix| prefix.iter().all(|b| *b == 0x7D))
 }
 
 /// What the client gets in GetRegions: the usual Photon Cloud region codes, all

@@ -11,13 +11,6 @@
 use super::state_machine::Session;
 use crate::inet::*;
 
-#[path = "dispatch.rs"]
-mod dispatch;
-
-#[cfg(test)]
-pub(in crate::inet) use dispatch::on_packet;
-pub(in crate::inet) use dispatch::{on_packet_into, on_packet_relayed_into, tick_sessions_into};
-
 /// Per-session lock and stream-backpressure condvar. Stored behind `Arc<SessionSlot>` in
 /// `Shared::sessions` and directly on `DirectWriter` so stream writes, RX AEAD/stream
 /// handling, and per-session ticks only lock the session they touch.
@@ -284,10 +277,15 @@ impl<'a> SessionRegistry<'a> {
             } else if ss.len() >= self.sh.max_sessions {
                 None
             } else {
-                acts.push(Act::Log(format!(
-                    "{} is punching through to us",
-                    redact::RedactedAddr::new(from)
-                )));
+                if self
+                    .sh
+                    .allow_punch_log(from, PunchLogKind::InboundPunch, now)
+                {
+                    acts.push(Act::Log(format!(
+                        "{} is punching through to us",
+                        redact::RedactedAddr::new(from)
+                    )));
+                }
                 let mut sess = Session::new(from, self.sh.epoch(), now, true, self.sh.mode());
                 sess.set_relay_token(relay_token);
                 let new_slot = SessionSlot::new(sess);

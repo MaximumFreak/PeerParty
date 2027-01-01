@@ -24,7 +24,7 @@
 
 use peerparty_core::sync::traced::Mutex;
 use std::io::{BufReader, Read, Write};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
@@ -46,6 +46,7 @@ enum IpcPhase {
     Disconnected = 0,
     Connected = 1,
     HandedOver = 2,
+    Shared = 3,
 }
 
 impl IpcPhase {
@@ -53,6 +54,7 @@ impl IpcPhase {
         match v {
             1 => IpcPhase::Connected,
             2 => IpcPhase::HandedOver,
+            3 => IpcPhase::Shared,
             _ => IpcPhase::Disconnected,
         }
     }
@@ -74,6 +76,7 @@ struct IpcState {
     blocked: Mutex<Vec<(PeerId, String)>>,
     said: Mutex<Vec<&'static str>>,
     lan_ip_cache: Mutex<Option<(Instant, Option<std::net::Ipv4Addr>)>>,
+    ports_cache: Mutex<(Option<Instant>, String)>,
     seen_on_pc: Mutex<Vec<(peerparty_core::PeerId, bool)>>,
 }
 
@@ -86,6 +89,7 @@ impl IpcState {
             blocked: Mutex::new("ipc.blocked", Vec::new()),
             said: Mutex::new("ipc.said", Vec::new()),
             lan_ip_cache: Mutex::new("ipc.lan_ip_cache", None),
+            ports_cache: Mutex::new("ipc.ports_cache", (None, String::new())),
             seen_on_pc: Mutex::new("ipc.seen_on_pc", Vec::new()),
         }
     }
@@ -154,9 +158,25 @@ pub fn hand_over() {
     *out = None;
 }
 
-/// Whether this process has let the host go to a program it started.
+/// This bridge/wrapper process spawned the rendered game (`Follow::Share`): stop
+/// handling overlay commands here, but keep the `up` channel open so the writer
+/// thread continues forwarding live LAN/internet peer state (`bridge: true`) to
+/// the host overlay.
+pub fn share_with_child() {
+    let prev = IpcPhase::from_u8(STATE.phase.swap(IpcPhase::Shared as u8, Ordering::AcqRel));
+    if prev == IpcPhase::Connected {
+        log!(
+            "ipc: sharing host with the game this bridge started; keeping network state updates live"
+        );
+    }
+}
+
+/// Whether this process has let the host go (or shared it) with a program it started.
 pub fn handed_over() -> bool {
-    phase(Ordering::Relaxed) == IpcPhase::HandedOver
+    matches!(
+        phase(Ordering::Relaxed),
+        IpcPhase::HandedOver | IpcPhase::Shared
+    )
 }
 
 /// Sends one message to the host (dropped when there's none or the queue is full).
@@ -390,7 +410,10 @@ fn serve(up: Up, down: impl Read) {
     let mut reader = BufReader::new(down);
     let mut line = Vec::new();
     while read_line_capped(&mut reader, &mut line, MAX_HOST_LINE) {
-        if phase(Ordering::Relaxed) == IpcPhase::HandedOver {
+        if matches!(
+            phase(Ordering::Relaxed),
+            IpcPhase::HandedOver | IpcPhase::Shared
+        ) {
             return;
         }
         if let Some(msg) = std::str::from_utf8(&line).ok().and_then(Json::parse) {
@@ -403,7 +426,10 @@ fn serve(up: Up, down: impl Read) {
             }
         }
     }
-    if phase(Ordering::Relaxed) == IpcPhase::HandedOver {
+    if matches!(
+        phase(Ordering::Relaxed),
+        IpcPhase::HandedOver | IpcPhase::Shared
+    ) {
         return;
     }
     log!("ipc: the host went away");
@@ -423,7 +449,8 @@ fn writer(mut up: Up, rx: Receiver<String>) {
     let mut last_state = String::new();
     let mut last_sent: Option<Instant> = None;
     loop {
-        if phase(Ordering::Acquire) == IpcPhase::HandedOver {
+        let p = phase(Ordering::Acquire);
+        if p == IpcPhase::HandedOver {
             return;
         }
         match rx.recv_timeout(STATE_EVERY) {
@@ -438,7 +465,8 @@ fn writer(mut up: Up, rx: Receiver<String>) {
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
-        let mut state = std::panic::catch_unwind(state).unwrap_or_default();
+        let bridge = p == IpcPhase::Shared;
+        let mut state = std::panic::catch_unwind(|| state_with_role(bridge)).unwrap_or_default();
         if state.is_empty() {
             continue;
         }
@@ -454,15 +482,48 @@ fn writer(mut up: Up, rx: Receiver<String>) {
     }
 }
 
-fn peer_of(hex: &str) -> Option<PeerId> {
-    PeerId::from_hex(hex)
+const MAX_INVITE_WORKERS: usize = 4;
+
+struct WorkerSlot(&'static AtomicUsize);
+
+impl WorkerSlot {
+    fn try_acquire(counter: &'static AtomicUsize, max: usize) -> Option<Self> {
+        counter
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < max).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Self(counter))
+    }
+}
+
+impl Drop for WorkerSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 fn command(cmd: HostMsg) {
+    static ACTIVE_INVITE_WORKERS: AtomicUsize = AtomicUsize::new(0);
     match cmd {
         HostMsg::Invite { to } => {
-            let to = to.as_deref().and_then(peer_of);
-            std::thread::spawn(move || crate::invite::to(to));
+            let Some(slot) = WorkerSlot::try_acquire(&ACTIVE_INVITE_WORKERS, MAX_INVITE_WORKERS)
+            else {
+                log!(
+                    "ipc: dropping invite command; {MAX_INVITE_WORKERS} invite workers already running"
+                );
+                return;
+            };
+            let to = to.as_deref().and_then(PeerId::from_hex);
+            if let Err(err) = std::thread::Builder::new()
+                .name("peerparty-invite".into())
+                .spawn(move || {
+                    let _slot = slot;
+                    crate::invite::to(to);
+                })
+            {
+                log!("ipc: failed to spawn peerparty-invite thread: {err}");
+            }
         }
         HostMsg::Accept { id } => {
             crate::invite::accept(id);
@@ -474,8 +535,12 @@ fn command(cmd: HostMsg) {
         HostMsg::Copy { text } => {
             let valid = crate::invite::typing::clean_code(&text).or_else(|| {
                 let t = text.trim();
-                let ip: std::net::IpAddr = t.parse().ok()?;
-                peerparty_core::inet::redact::is_local(ip).then(|| ip.to_string())
+                if let Ok(ip) = t.parse::<std::net::IpAddr>() {
+                    return peerparty_core::redact::is_local(ip).then(|| ip.to_string());
+                }
+                let addr: std::net::SocketAddr = t.parse().ok()?;
+                (addr.port() != 0 && peerparty_core::redact::is_local(addr.ip()))
+                    .then(|| addr.to_string())
             });
             if let Some(text) = valid {
                 crate::invite::typing::set_clipboard(&text);
@@ -485,14 +550,14 @@ fn command(cmd: HostMsg) {
             crate::invite::decline(id);
         }
         HostMsg::Join { peer } => {
-            if let Some(p) = peer_of(&peer)
+            if let Some(p) = PeerId::from_hex(&peer)
                 && !crate::steam::gs::join_server(p)
             {
                 crate::invite::request_join(p);
             }
         }
         HostMsg::Block { peer } => {
-            if let Some(p) = peer_of(&peer)
+            if let Some(p) = PeerId::from_hex(&peer)
                 && let Some(lan) = crate::net::lan_if_started()
             {
                 match lan.block_peer(p) {
@@ -515,7 +580,7 @@ fn command(cmd: HostMsg) {
             log!("ipc: microphone {}", if on { "on" } else { "off" });
         }
         HostMsg::Mute { peer, on } => {
-            if let Some(p) = peer_of(&peer) {
+            if let Some(p) = PeerId::from_hex(&peer) {
                 crate::voice::set_player_muted(p, on);
                 log!(
                     "ipc: {p}'s voice {}",
@@ -525,7 +590,7 @@ fn command(cmd: HostMsg) {
         }
         // The overlay's Undo, for a player blocked from it in this run.
         HostMsg::Unblock { peer } => {
-            if let Some(p) = peer_of(&peer)
+            if let Some(p) = PeerId::from_hex(&peer)
                 && let Some(lan) = crate::net::lan_if_started()
             {
                 let fp = crate::sys::lock(&STATE.blocked)
@@ -610,6 +675,36 @@ fn command(cmd: HostMsg) {
 /// The overlay's internet switch: the room and public sessions on or off, live. Off
 /// keeps LAN players; it takes a moment (sessions say goodbye), so not on the pipe's thread.
 fn set_internet(value: &str) {
+    struct InternetQueue {
+        running: bool,
+        pending: Option<bool>,
+    }
+
+    struct InternetWorkerGuard {
+        armed: bool,
+    }
+
+    impl InternetWorkerGuard {
+        fn disarm(&mut self) {
+            self.armed = false;
+        }
+    }
+
+    impl Drop for InternetWorkerGuard {
+        fn drop(&mut self) {
+            if self.armed {
+                crate::sys::lock(&INTERNET_QUEUE).running = false;
+            }
+        }
+    }
+
+    static INTERNET_QUEUE: Mutex<InternetQueue> = Mutex::new(
+        "ipc.internet_queue",
+        InternetQueue {
+            running: false,
+            pending: None,
+        },
+    );
     let on = env::parse_bool(value) != Some(false);
     let Some(lan) = crate::net::lan_if_started() else {
         // Not started yet: it starts that way.
@@ -621,14 +716,40 @@ fn set_internet(value: &str) {
         return;
     };
     peerparty_core::choose_internet(on);
+    {
+        let mut q = crate::sys::lock(&INTERNET_QUEUE);
+        q.pending = Some(on);
+        if q.running {
+            log!(
+                "ipc: internet worker already running; queued latest state ({})",
+                if on { "on" } else { "off" }
+            );
+            return;
+        }
+        q.running = true;
+    }
+    let mut guard = InternetWorkerGuard { armed: true };
     if let Err(err) = std::thread::Builder::new()
         .name("peerparty-internet".into())
         .spawn(move || {
-            if lan.set_internet(on) {
-                log!(
-                    "ipc: internet play switched {}",
-                    if on { "on" } else { "off" }
-                );
+            loop {
+                let on = {
+                    let mut q = crate::sys::lock(&INTERNET_QUEUE);
+                    match q.pending.take() {
+                        Some(on) => on,
+                        None => {
+                            q.running = false;
+                            guard.disarm();
+                            return;
+                        }
+                    }
+                };
+                if lan.set_internet(on) {
+                    log!(
+                        "ipc: internet play switched {}",
+                        if on { "on" } else { "off" }
+                    );
+                }
             }
         })
     {
@@ -640,9 +761,11 @@ fn set_internet(value: &str) {
 mod ipc_state;
 
 pub(crate) use ipc_state::on_this_pc;
-use ipc_state::state;
+use ipc_state::state_with_role;
 #[cfg(test)]
-use ipc_state::{detect_foreign_overlays, probe_foreign_overlays, steam_overlay_env_active};
+use ipc_state::{
+    detect_foreign_overlays, probe_foreign_overlays, seen_on_pc_cached, steam_overlay_env_active,
+};
 
 #[cfg(test)]
 #[path = "ipc_tests.rs"]

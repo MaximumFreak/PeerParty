@@ -189,21 +189,22 @@ type BoundUdpSockets = (Vec<Option<UdpSocket>>, [[u16; 3]; 2]);
 fn bind_udp_sockets(opt: &Options) -> io::Result<BoundUdpSockets> {
     let mut sockets: Vec<Option<UdpSocket>> = Vec::new();
     let mut ports = [[0u16; 3]; 2];
-    for i in 0..6 {
-        let want = opt.ports[i / 3][i % 3];
-        match UdpSocket::bind(SocketAddr::new(opt.bind, want)) {
-            Ok(s) => {
-                ports[i / 3][i % 3] = s.local_addr()?.port();
-                sockets.push(Some(s));
-            }
-            Err(e) if i < 3 => {
-                return Err(io::Error::new(e.kind(), format!("UDP port {want}: {e}")));
-            }
-            Err(e) => {
-                (opt.log)(&format!(
-                    "photon: alternative UDP port {want} unavailable ({e}); skipping it"
-                ));
-                sockets.push(None);
+    for (group, (want_group, out_group)) in opt.ports.iter().zip(ports.iter_mut()).enumerate() {
+        for (&want, out_port) in want_group.iter().zip(out_group.iter_mut()) {
+            match UdpSocket::bind(SocketAddr::new(opt.bind, want)) {
+                Ok(s) => {
+                    *out_port = s.local_addr()?.port();
+                    sockets.push(Some(s));
+                }
+                Err(e) if group == 0 => {
+                    return Err(io::Error::new(e.kind(), format!("UDP port {want}: {e}")));
+                }
+                Err(e) => {
+                    (opt.log)(&format!(
+                        "photon: alternative UDP port {want} unavailable ({e}); skipping it"
+                    ));
+                    sockets.push(None);
+                }
             }
         }
     }
@@ -225,6 +226,85 @@ fn mark_own_udp_socket(sender: &UdpSocket) {
     let _ = sender;
 }
 
+/// Backoff tracker for blocking UDP `recv_from` loops with a read timeout.
+/// Sleeps 1 ms on non-timeout errors (such as Windows WSAECONNRESET after ICMP
+/// port-unreachable) or after consecutive immediate `WouldBlock` returns so a
+/// failed timeout or non-blocking socket cannot spin at 100% CPU.
+struct RecvBackoff {
+    fast_would_block: u32,
+}
+
+impl RecvBackoff {
+    fn new() -> Self {
+        Self {
+            fast_would_block: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.fast_would_block = 0;
+    }
+
+    fn on_err(&mut self, err: &io::Error, elapsed: Duration) {
+        if !matches!(
+            err.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        ) {
+            self.fast_would_block = 0;
+            thread::sleep(Duration::from_millis(1));
+        } else if err.kind() == io::ErrorKind::WouldBlock && elapsed < Duration::from_millis(1) {
+            self.fast_would_block = self.fast_would_block.saturating_add(1);
+            if self.fast_would_block >= 4 {
+                thread::sleep(Duration::from_millis(1));
+            }
+        } else {
+            self.fast_would_block = 0;
+        }
+    }
+}
+
+fn spawn_udp_reader_thread(
+    s: UdpSocket,
+    name: String,
+    allow: Arc<dyn Fn(SocketAddr) -> bool + Send + Sync>,
+    tx: mpsc::SyncSender<Input>,
+    stop: Arc<AtomicBool>,
+    threads: &mut Vec<thread::JoinHandle<()>>,
+    make_input: impl Fn(SocketAddr, Vec<u8>) -> Input + Send + 'static,
+) -> io::Result<()> {
+    let mut allowed = Allowed::new(allow);
+    threads.push(thread::Builder::new().name(name).spawn(move || {
+        let mut buf = vec![0u8; 65536];
+        let mut backoff = RecvBackoff::new();
+        while !stop.load(Ordering::Relaxed) {
+            let started = Instant::now();
+            match s.recv_from(&mut buf) {
+                Ok((_, from)) if !allowed.check(from) => {
+                    backoff.reset();
+                }
+                Ok((n, from)) => {
+                    backoff.reset();
+                    let Some(data) = buf.get(..n) else {
+                        continue;
+                    };
+                    if is_region_ping(data) {
+                        let _ = s.send_to(data, from);
+                    } else if matches!(
+                        tx.try_send(make_input(from, data.to_vec())),
+                        Err(mpsc::TrySendError::Disconnected(_))
+                    ) {
+                        break;
+                    }
+                }
+                // Timeouts, and Windows' WSAECONNRESET after an ICMP
+                // port-unreachable, are both just "nothing to read".
+                Err(e) => backoff.on_err(&e, started.elapsed()),
+            }
+        }
+    })?);
+    Ok(())
+}
+
 fn spawn_udp_readers(
     sockets: Vec<Option<UdpSocket>>,
     opt: &Options,
@@ -242,34 +322,15 @@ fn spawn_udp_readers(
         let sender = s.try_clone()?;
         mark_own_udp_socket(&sender);
         senders.push(Some(sender));
-        let (tx, stop) = (tx.clone(), stop.clone());
-        let mut allowed = Allowed::new(opt.allow.clone());
-        threads.push(
-            thread::Builder::new()
-                .name(format!("pp-photon-rx{i}"))
-                .spawn(move || {
-                    let mut buf = vec![0u8; 65536];
-                    while !stop.load(Ordering::Relaxed) {
-                        match s.recv_from(&mut buf) {
-                            Ok((_, from)) if !allowed.check(from) => {}
-                            Ok((n, from)) => {
-                                let data = &buf[..n];
-                                if is_region_ping(data) {
-                                    let _ = s.send_to(data, from);
-                                } else if matches!(
-                                    tx.try_send(Input::Udp(i, from, data.to_vec())),
-                                    Err(mpsc::TrySendError::Disconnected(_))
-                                ) {
-                                    break;
-                                }
-                            }
-                            // Timeouts, and Windows' WSAECONNRESET after an ICMP
-                            // port-unreachable, are both just "nothing to read".
-                            Err(_) => {}
-                        }
-                    }
-                })?,
-        );
+        spawn_udp_reader_thread(
+            s,
+            format!("pp-photon-rx{i}"),
+            opt.allow.clone(),
+            tx.clone(),
+            stop.clone(),
+            threads,
+            move |from, data| Input::Udp(i, from, data),
+        )?;
     }
     Ok(senders)
 }
@@ -284,36 +345,23 @@ fn spawn_aux_udp(
     let mut chat_udp_sender = None;
     match UdpSocket::bind(SocketAddr::new(opt.bind, CHAT_UDP_PORT)) {
         Ok(s) => {
-            let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
+            if let Err(e) = s.set_read_timeout(Some(Duration::from_millis(200))) {
+                (opt.log)(&format!(
+                    "photon: Chat UDP port {CHAT_UDP_PORT} set_read_timeout failed ({e})"
+                ));
+            }
             if let Ok(sender) = s.try_clone() {
                 mark_own_udp_socket(&sender);
                 chat_udp_sender = Some(sender);
-                let (tx, stop) = (tx.clone(), stop.clone());
-                let mut allowed = Allowed::new(opt.allow.clone());
-                threads.push(
-                    thread::Builder::new()
-                        .name("pp-photon-chat-udp".into())
-                        .spawn(move || {
-                            let mut buf = vec![0u8; 65536];
-                            while !stop.load(Ordering::Relaxed) {
-                                match s.recv_from(&mut buf) {
-                                    Ok((_, from)) if !allowed.check(from) => {}
-                                    Ok((n, from)) => {
-                                        let data = &buf[..n];
-                                        if is_region_ping(data) {
-                                            let _ = s.send_to(data, from);
-                                        } else if matches!(
-                                            tx.try_send(Input::ChatUdp(from, data.to_vec())),
-                                            Err(mpsc::TrySendError::Disconnected(_))
-                                        ) {
-                                            break;
-                                        }
-                                    }
-                                    Err(_) => {}
-                                }
-                            }
-                        })?,
-                );
+                spawn_udp_reader_thread(
+                    s,
+                    "pp-photon-chat-udp".into(),
+                    opt.allow.clone(),
+                    tx.clone(),
+                    stop.clone(),
+                    threads,
+                    Input::ChatUdp,
+                )?;
             }
         }
         Err(e) => {
@@ -324,21 +372,32 @@ fn spawn_aux_udp(
     }
     match UdpSocket::bind(SocketAddr::new(opt.bind, STUN_UDP_PORT)) {
         Ok(s) => {
-            let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
+            if let Err(e) = s.set_read_timeout(Some(Duration::from_millis(200))) {
+                (opt.log)(&format!(
+                    "photon: STUN UDP port {STUN_UDP_PORT} set_read_timeout failed ({e})"
+                ));
+            }
             let stop = stop.clone();
             let mut allowed = Allowed::new(opt.allow.clone());
             threads.push(thread::Builder::new().name("pp-photon-stun".into()).spawn(
                 move || {
                     let mut buf = [0u8; 2048];
+                    let mut backoff = RecvBackoff::new();
                     while !stop.load(Ordering::Relaxed) {
+                        let started = Instant::now();
                         match s.recv_from(&mut buf) {
-                            Ok((_, from)) if !allowed.check(from) => {}
+                            Ok((_, from)) if !allowed.check(from) => {
+                                backoff.reset();
+                            }
                             Ok((n, from)) => {
-                                if let Some(reply) = stun_binding_response(&buf[..n], from) {
+                                backoff.reset();
+                                if let Some(pkt) = buf.get(..n)
+                                    && let Some(reply) = stun_binding_response(pkt, from)
+                                {
                                     let _ = s.send_to(&reply, from);
                                 }
                             }
-                            Err(_) => {}
+                            Err(e) => backoff.on_err(&e, started.elapsed()),
                         }
                     }
                 },
@@ -384,8 +443,10 @@ where
                 continue;
             }
         };
-        if ports[r] == 0 {
-            ports[r] = l.local_addr()?.port();
+        if let Some(slot) = ports.get_mut(r)
+            && *slot == 0
+        {
+            *slot = l.local_addr()?.port();
         }
         l.set_nonblocking(true)?;
         let (tx, stop, active) = (ctx.tx.clone(), ctx.stop.clone(), ctx.active_conns.clone());
@@ -671,19 +732,29 @@ fn handle_input(
 }
 
 fn log_started(opt: &Options, ports: &[[u16; 3]; 2], tcp_ports: &[u16; 3], ws_ports: &[u16; 3]) {
-    let mut roles: Vec<String> = (0..6)
-        .filter(|i| ports[i / 3][i % 3] != 0)
-        .map(|i| format!("{} {}", socket_role(i).0.label(), ports[i / 3][i % 3]))
+    let mut roles: Vec<String> = ports
+        .iter()
+        .flatten()
+        .copied()
+        .enumerate()
+        .filter(|&(_, p)| p != 0)
+        .map(|(i, p)| format!("{} {p}", socket_role(i).0.label()))
         .collect();
     roles.extend(
-        (0..3)
-            .filter(|r| tcp_ports[*r] != 0)
-            .map(|r| format!("{} TCP {}", socket_role(r).0.label(), tcp_ports[r])),
+        tcp_ports
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(_, p)| p != 0)
+            .map(|(r, p)| format!("{} TCP {p}", socket_role(r).0.label())),
     );
     roles.extend(
-        (0..3)
-            .filter(|r| ws_ports[*r] != 0)
-            .map(|r| format!("{} WebSocket {}", socket_role(r).0.label(), ws_ports[r])),
+        ws_ports
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(_, p)| p != 0)
+            .map(|(r, p)| format!("{} WebSocket {p}", socket_role(r).0.label())),
     );
     (opt.log)(&format!(
         "photon: serving on {} ({})",
@@ -696,7 +767,9 @@ fn random_u32() -> u32 {
     let mut buf = [0u8; 4];
     let rand = crate::util::crypto::random_bytes(4);
     let n = rand.len().min(buf.len());
-    buf[..n].copy_from_slice(&rand[..n]);
+    if let (Some(dst), Some(src)) = (buf.get_mut(..n), rand.get(..n)) {
+        dst.copy_from_slice(src);
+    }
     u32::from_le_bytes(buf)
 }
 

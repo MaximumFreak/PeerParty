@@ -44,7 +44,7 @@ pub(crate) fn query_copy_stats(
     let (cpu, ram) = crate::win::query_process_cpu_ram(stat_pid);
     let thr = proc_threads.remove(&stat_pid).unwrap_or(0);
     (
-        Some(cpu),
+        cpu,
         ram,
         thr,
         gpu.process_gpu_pct(stat_pid),

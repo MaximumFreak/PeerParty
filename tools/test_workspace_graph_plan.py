@@ -196,6 +196,24 @@ class SyntheticWorkspaceTests(unittest.TestCase):
             self.assertEqual(g_fb.deps, g_std.deps)
             self.assertEqual(g_fb.deps["app"], frozenset({"dep"}))
 
+    def test_toml_fallback_members_quoted_bracket_and_comment(self) -> None:
+        from workspace_graph.toml_fallback import _fallback_parse_manifest
+
+        parsed = _fallback_parse_manifest(
+            textwrap.dedent(
+                """\
+                [workspace]
+                members = [
+                    "crates/a]b", # inline comment with ]
+                    "crates/c#d",
+                ] # trailing comment
+                """
+            )
+        )
+        ws = parsed.get("workspace")
+        assert isinstance(ws, dict)
+        self.assertEqual(ws.get("members"), ["crates/a]b", "crates/c#d"])
+
     def test_toml_fallback_edge_cases_and_crlf_invariance(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -326,7 +344,6 @@ class SyntheticWorkspaceTests(unittest.TestCase):
                 "tools/test_schemas.py",
                 "tools/hygiene/common.py",
                 "tools/hygiene_check.py",
-                "tools/workspace_graph/arch_map.py",
             ):
                 p_tool = wg.compute_ci_plan(
                     g_std,
@@ -341,6 +358,18 @@ class SyntheticWorkspaceTests(unittest.TestCase):
                 self.assertTrue(p_tool["run_tools_tests"], rel)
                 self.assertFalse(p_tool["run_fmt"], rel)
                 self.assertFalse(p_tool["run_deny"], rel)
+
+            for rel in (
+                "tools/workspace_graph/arch_map.py",
+                "tools/workspace_graph/cycles.py",
+            ):
+                p_full_tool = wg.compute_ci_plan(
+                    g_std,
+                    event_name="pull_request",
+                    changed_files=[rel],
+                    pr_labels=set(),
+                )
+                self.assertTrue(p_full_tool["run_all"], rel)
 
             p_dll = wg.compute_ci_plan(
                 g_std,
@@ -639,6 +668,26 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
         self.assertTrue(plan_wg["sanitizer_hook_rt"])
         self.assertFalse(plan_wg["coverage"])
 
+        for non_rust_path in (
+            "tools/hygiene_check.py",
+            "tools/test_verify_runner.py",
+            "tests/sdk/common.py",
+        ):
+            san_skip = wg.compute_sanitizer_plan(
+                self.graph,
+                event_name="pull_request",
+                changed_files=[non_rust_path],
+            )
+            self.assertFalse(san_skip["sanitizers"], non_rust_path)
+            self.assertFalse(san_skip["coverage"], non_rust_path)
+            miri_skip = wg.compute_miri_plan(
+                self.graph,
+                event_name="pull_request",
+                changed_files=[non_rust_path],
+            )
+            self.assertFalse(miri_skip["run_miri"], non_rust_path)
+            self.assertEqual(miri_skip["shards"], [], non_rust_path)
+
     def test_cli_sanitizer_plan_empty_changed_fails_safe(self) -> None:
         for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
             for env in ({}, {"CHANGED": ""}, {"CHANGED": "   \n\n  "}):
@@ -843,6 +892,22 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
         data = json.loads(buf_miri.getvalue())
         self.assertTrue(data["run_miri"])
         self.assertIn("vk_proto", data["shards"])
+
+        buf_miri_push = io.StringIO()
+        with (
+            mock.patch.dict(
+                os.environ,
+                {"EVENT_NAME": "push", "CHANGED": "crates/core/vk_proto/src/lib.rs\n"},
+                clear=False,
+            ),
+            contextlib.redirect_stdout(buf_miri_push),
+        ):
+            rc = wg.main(["miri-plan", "--dry-run"])
+        self.assertEqual(rc, 0)
+        push_data = json.loads(buf_miri_push.getvalue())
+        self.assertFalse(push_data["run_all"])
+        self.assertTrue(push_data["run_miri"])
+        self.assertEqual(push_data["shards"], ["vk_proto"])
 
 
 if __name__ == "__main__":

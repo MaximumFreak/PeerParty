@@ -26,11 +26,12 @@ pub(super) fn like(text: &str, pattern: &str) -> bool {
     }
     // Iterative wildcard match with backtracking on the last '%'.
     let (mut ti, mut pi, mut star, mut mark) = (0, 0, None, 0);
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '_' || p[pi] == t[ti]) {
+    while let Some(&tc) = t.get(ti) {
+        let pc = p.get(pi).copied();
+        if pc == Some('_') || pc == Some(tc) {
             ti += 1;
             pi += 1;
-        } else if pi < p.len() && p[pi] == '%' {
+        } else if pc == Some('%') {
             star = Some(pi);
             mark = ti;
             pi += 1;
@@ -42,7 +43,8 @@ pub(super) fn like(text: &str, pattern: &str) -> bool {
             return false;
         }
     }
-    p[pi..].iter().all(|c| *c == '%')
+    p.get(pi..)
+        .is_some_and(|rest| rest.iter().all(|c| *c == '%'))
 }
 
 pub(super) fn eval(e: &Expr, col: &dyn Fn(&str) -> V) -> V {

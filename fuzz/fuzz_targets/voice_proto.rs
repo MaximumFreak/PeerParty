@@ -12,8 +12,8 @@ fuzz_target!(|data: &[u8]| {
     }
     let mut opus = Opus::default();
     let _ = opus.decode(PeerId([1; 16]), data);
-    if let Some(chunk) = data.get(..4) {
-        let pan = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    if let Some(chunk) = data.first_chunk::<4>() {
+        let pan = f32::from_le_bytes(*chunk);
         let _ = pan_gains(pan);
     }
 });

@@ -79,14 +79,30 @@ fn curl_https_args(
     args
 }
 
-fn get_args(url: &str, accept: &str, max: usize) -> Result<Vec<String>, HttpError> {
+fn validate_https_url(url: &str) -> Result<(), HttpError> {
     if !url.starts_with("https://") {
         return Err(HttpError::OnlyHttps);
     }
+    if url
+        .chars()
+        .any(|c| c.is_ascii_control() || c.is_whitespace())
+    {
+        return Err(HttpError::InvalidUrl);
+    }
+    Ok(())
+}
+
+fn get_args(url: &str, accept: &str, max: usize) -> Result<Vec<String>, HttpError> {
+    validate_https_url(url)?;
     if accept.contains(['\0', '\r', '\n']) {
         return Err(HttpError::InvalidHeader);
     }
     Ok(curl_https_args(url, accept, max as u64, None, "30"))
+}
+
+fn kill_and_reap(child: &mut std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Performs an HTTPS GET request via `curl` and returns up to `max` response bytes.
@@ -99,10 +115,10 @@ pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, HttpError> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| os_err("curl", e))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| HttpError::Curl("curl stdout unavailable".into()))?;
+    let Some(stdout) = child.stdout.take() else {
+        kill_and_reap(&mut child);
+        return Err(HttpError::Curl("curl stdout unavailable".into()));
+    };
     let stderr = child.stderr.take();
     let cap = (max as u64).saturating_add(1);
     let (body_buf, err_buf, status) = std::thread::scope(|s| {
@@ -142,9 +158,7 @@ pub fn download_to_file(
     on_progress: &mut dyn FnMut(u64, Option<u64>),
     cancelled: &AtomicBool,
 ) -> Result<u64, HttpError> {
-    if !url.starts_with("https://") {
-        return Err(HttpError::OnlyHttps);
-    }
+    validate_https_url(url)?;
     let args = curl_https_args(url, "application/octet-stream", max, Some("15"), "600");
     let mut child = curl_cmd()
         .args(&args)
@@ -154,17 +168,11 @@ pub fn download_to_file(
         .spawn()
         .map_err(|e| os_err("curl", e))?;
 
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| HttpError::Curl("curl stdout unavailable".into()))?;
-    let stderr_handle = child.stderr.take().map(|se| {
-        std::thread::spawn(move || {
-            let mut err_buf = String::new();
-            let _ = se.take(4096).read_to_string(&mut err_buf);
-            err_buf
-        })
-    });
+    let Some(mut stdout) = child.stdout.take() else {
+        kill_and_reap(&mut child);
+        return Err(HttpError::Curl("curl stdout unavailable".into()));
+    };
+    let stderr = child.stderr.take();
     let file_res = {
         use std::os::unix::fs::OpenOptionsExt;
         std::fs::OpenOptions::new()
@@ -176,11 +184,8 @@ pub fn download_to_file(
     let file = match file_res {
         Ok(file) => file,
         Err(e) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            if let Some(h) = stderr_handle {
-                let _ = h.join();
-            }
+            kill_and_reap(&mut child);
+            drop(stderr);
             return Err(os_err("create", e));
         }
     };
@@ -197,64 +202,111 @@ pub fn download_to_file(
     let mut buf = vec![0u8; 64 * 1024];
     let mut downloaded = 0u64;
 
-    let abort_child =
-        |child: &mut std::process::Child,
-         stderr_handle: Option<std::thread::JoinHandle<String>>| {
-            let _ = child.kill();
-            let _ = child.wait();
-            if let Some(h) = stderr_handle {
-                let _ = h.join();
-            }
-        };
+    let pid = child.id();
+    // Keeps the watchdog from signaling a recycled PID after `child.wait()` reaps it.
+    let watchdog = (
+        peerparty_base::sync::Mutex::new(true),
+        peerparty_base::sync::Condvar::new(),
+    );
+    let stop_watchdog = || {
+        let mut alive = watchdog.0.lock();
+        *alive = false;
+        watchdog.1.notify_all();
+    };
+    let abort_child = |child: &mut std::process::Child| {
+        stop_watchdog();
+        kill_and_reap(child);
+    };
 
-    loop {
-        if cancelled.load(Ordering::Relaxed) {
-            drop(writer);
-            abort_child(&mut child, stderr_handle);
-            return Err(HttpError::Cancelled);
-        }
-        let n = match stdout.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => {
+    let (result, err_buf) = std::thread::scope(|s| {
+        let stderr_h = stderr.map(|se| {
+            s.spawn(move || {
+                let mut err_buf = String::new();
+                let _ = se.take(4096).read_to_string(&mut err_buf);
+                err_buf
+            })
+        });
+        let watchdog_h = s.spawn(|| {
+            let mut alive = watchdog.0.lock();
+            while *alive {
+                if cancelled.load(Ordering::Relaxed) {
+                    // SAFETY: `*alive` is `true` while holding `watchdog.0`, so `child`
+                    // has not been reaped yet and `pid` cannot have been recycled.
+                    unsafe {
+                        libc::kill(pid as libc::pid_t, libc::SIGKILL);
+                    }
+                    break;
+                }
+                let (next, _) = watchdog
+                    .1
+                    .wait_timeout(alive, std::time::Duration::from_millis(50));
+                alive = next;
+            }
+        });
+
+        let dl_res: Result<Option<u64>, HttpError> = (|| {
+            loop {
+                if cancelled.load(Ordering::Relaxed) {
+                    drop(writer);
+                    abort_child(&mut child);
+                    return Err(HttpError::Cancelled);
+                }
+                let n = match stdout.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        drop(writer);
+                        abort_child(&mut child);
+                        return Err(os_err("read", e));
+                    }
+                };
+                downloaded += n as u64;
+                if downloaded > max {
+                    drop(writer);
+                    abort_child(&mut child);
+                    return Err(HttpError::DownloadTooLarge);
+                }
+                let Some(chunk) = buf.get(..n) else {
+                    break;
+                };
+                if let Err(e) = writer.write_all(chunk) {
+                    drop(writer);
+                    abort_child(&mut child);
+                    return Err(os_err("write", e));
+                }
+                on_progress(downloaded, None);
+            }
+
+            if let Err(e) = writer.flush() {
                 drop(writer);
-                abort_child(&mut child, stderr_handle);
-                return Err(os_err("read", e));
+                abort_child(&mut child);
+                return Err(os_err("flush", e));
             }
-        };
-        downloaded += n as u64;
-        if downloaded > max {
             drop(writer);
-            abort_child(&mut child, stderr_handle);
-            return Err(HttpError::DownloadTooLarge);
+            stop_watchdog();
+            let status = child.wait().map_err(|e| os_err("curl wait", e))?;
+            if cancelled.load(Ordering::Relaxed) {
+                return Err(HttpError::Cancelled);
+            }
+            if !status.success() {
+                return Ok(None);
+            }
+            Ok(Some(downloaded))
+        })();
+        stop_watchdog();
+        let _ = watchdog_h.join();
+        let err_buf = stderr_h.and_then(|h| h.join().ok()).unwrap_or_default();
+        (dl_res, err_buf)
+    });
+    match result {
+        Ok(None) => Err(HttpError::Curl(curl_error(&err_buf))),
+        Ok(Some(bytes)) => {
+            partial_guard.1 = false;
+            Ok(bytes)
         }
-        let Some(chunk) = buf.get(..n) else {
-            break;
-        };
-        if let Err(e) = writer.write_all(chunk) {
-            drop(writer);
-            abort_child(&mut child, stderr_handle);
-            return Err(os_err("write", e));
-        }
-        on_progress(downloaded, None);
+        Err(e) => Err(e),
     }
-
-    if let Err(e) = writer.flush() {
-        drop(writer);
-        abort_child(&mut child, stderr_handle);
-        return Err(os_err("flush", e));
-    }
-    drop(writer);
-    let status = child.wait().map_err(|e| os_err("curl wait", e))?;
-    let err_buf = stderr_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    if !status.success() {
-        return Err(HttpError::Curl(curl_error(&err_buf)));
-    }
-    partial_guard.1 = false;
-    Ok(downloaded)
 }
 
 #[cfg(any(unix, test))]
@@ -292,9 +344,7 @@ pub fn post(
 
     static SEQ: AtomicU64 = AtomicU64::new(0);
 
-    if !url.starts_with("https://") {
-        return Err(HttpError::OnlyHttps);
-    }
+    validate_https_url(url)?;
     let cfg_text = format_curl_headers(headers)?;
 
     // Put headers (including any Authorization bearer token) in a 0600 temp config file
@@ -348,10 +398,11 @@ pub fn post(
         .spawn()
         .map_err(|e| os_err("curl", e))?;
     let stdin = child.stdin.take();
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| HttpError::Curl("curl stdout unavailable".into()))?;
+    let Some(stdout) = child.stdout.take() else {
+        drop(stdin);
+        kill_and_reap(&mut child);
+        return Err(HttpError::Curl("curl stdout unavailable".into()));
+    };
     let stderr = child.stderr.take();
     let cap = (max as u64).saturating_add(1);
     let (write_err, body_buf, err_buf, status) = std::thread::scope(|s| {

@@ -123,3 +123,31 @@ fn blob_path_for_handles_flat_nested_percent_special_and_empty_keys() {
     let too_long = "x".repeat(241);
     assert_eq!(name(&too_long), None);
 }
+
+#[test]
+fn stats_reject_overlong_object_id_keys_and_snapshot() {
+    let long_obj = "o".repeat(MAX_STAT_KEY_LEN + 1);
+    let (code, _) = handle_stats(
+        "POST",
+        &format!("/object/stats/{long_obj}/client"),
+        r#"{"set":{"k":"v"}}"#,
+    );
+    assert_eq!(code, 400);
+
+    let obj = "client.public.player.99999";
+    let long_key = "k".repeat(MAX_STAT_KEY_LEN + 1);
+    let (code, _) = handle_stats(
+        "POST",
+        &format!("/object/stats/{obj}/client"),
+        &format!(r#"{{"set":{{"{long_key}":"v","ok":"1"}}}}"#),
+    );
+    assert_eq!(code, 200);
+    let (_, body) = handle_stats("GET", &format!("/object/stats/{obj}/client"), "");
+    let stats = Json::parse(&body).expect("json");
+    assert_eq!(stats.get("stats").get_str("ok"), Some("1"));
+    assert_eq!(stats.get("stats").get_str(&long_key), None);
+
+    let huge = "x".repeat(MAX_SAVE_BLOB_BYTES + 1);
+    let err = write_stats_snapshot(u64::MAX, &huge).expect_err("oversized snapshot rejected");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+}

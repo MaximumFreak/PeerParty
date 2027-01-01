@@ -129,16 +129,15 @@ fn publish_room_to_lan(room: &RoomRecord) -> Option<String> {
 
 /// Queries LAN peers for published Colyseus rooms.
 ///
-/// Must be called *without* holding `colyseus.rooms` so `ws::register_search_waiter`
-/// (which acquires `colyseus.ws` at `LockLevel::SdkState`) never nests locks at the
+/// Must be called *without* holding `colyseus.rooms` so `search::register_search_waiter`
+/// (which acquires `colyseus.ws.search` at `LockLevel::SdkState`) never nests locks at the
 /// same rank or holds `colyseus.rooms` across the search timeout.
 fn fetch_remote_rooms() -> Vec<Lobby> {
     let Some(lan) = crate::net::lan_if_started() else {
         return Vec::new();
     };
-    super::ws::ensure_pump();
     let sid = lan.search(Query::new(ROOM_NS));
-    let waiter = super::ws::register_search_waiter(sid);
+    let waiter = super::search::register_search_waiter(sid);
     waiter
         .recv_timeout(Duration::from_millis(250))
         .unwrap_or_default()
@@ -500,6 +499,20 @@ pub fn handle_matchmake(method: &str, clean_path: &str, body: &str) -> (u16, Str
         ((200, seat_reservation_json(room, &sid, &tok)), lan_id)
     };
 
+    let publish_and_record = |created: &RoomRecord, room_id: &str| {
+        if let Some(lan_id) = publish_room_to_lan(created) {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
+            if let Some(r) = st.rooms.get_mut(room_id) {
+                r.lan_lobby_id = Some(lan_id);
+            } else {
+                drop(st);
+                if let Some(lan) = crate::net::lan_if_started() {
+                    let _ = lan.leave(&lan_id);
+                }
+            }
+        }
+    };
+
     match action {
         "create" => {
             let created = match create_room_locked(&mut st, &target, &req) {
@@ -513,17 +526,7 @@ pub fn handle_matchmake(method: &str, clean_path: &str, body: &str) -> (u16, Str
                 (500, error_json(ERR_MATCHMAKE_UNHANDLED, "room missing")),
             );
             drop(st);
-            if let Some(lan_id) = publish_room_to_lan(&created) {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
-                if let Some(r) = st.rooms.get_mut(&room_id) {
-                    r.lan_lobby_id = Some(lan_id);
-                } else {
-                    drop(st);
-                    if let Some(lan) = crate::net::lan_if_started() {
-                        let _ = lan.leave(&lan_id);
-                    }
-                }
-            }
+            publish_and_record(&created, &room_id);
             resp
         }
         "joinOrCreate" => {
@@ -544,17 +547,7 @@ pub fn handle_matchmake(method: &str, clean_path: &str, body: &str) -> (u16, Str
             );
             drop(st);
             if let Some(created) = created_for_lan {
-                if let Some(lan_id) = publish_room_to_lan(&created) {
-                    let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
-                    if let Some(r) = st.rooms.get_mut(&room_id) {
-                        r.lan_lobby_id = Some(lan_id);
-                    } else {
-                        drop(st);
-                        if let Some(lan) = crate::net::lan_if_started() {
-                            let _ = lan.leave(&lan_id);
-                        }
-                    }
-                }
+                publish_and_record(&created, &room_id);
             } else if resp.0 == 200 {
                 join_lan_room(existing_lan_id.as_deref());
             }

@@ -19,5 +19,5 @@ Low-level primitives shared across hooks, app crates, and the LAN engine (`peerp
 - **Test isolation:** Use feature `test-util` (`force_loopback_for_test`) instead of mutating process-wide env vars in parallel tests.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_base -- -D warnings`
-- `cargo nextest run --locked -p peerparty_base`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_base -- -D warnings -D dead_code -D unused_imports`
+- `cargo nextest run --profile ci --locked -p peerparty_base`

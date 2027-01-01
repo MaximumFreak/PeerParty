@@ -94,13 +94,10 @@ impl AbrController {
     /// Updates the quality preset and immediately clamps bitrate/tile quality to its bounds.
     pub fn set_preset(&mut self, preset: QualityPreset) {
         self.preset = preset;
-        let (min_b, start_b, max_b) = preset.bitrate_bounds_kbps();
-        let (min_q, start_q, max_q) = preset.tile_quality_bounds();
+        let (min_b, _, max_b) = preset.bitrate_bounds_kbps();
+        let (min_q, _, max_q) = preset.tile_quality_bounds();
         self.target_bitrate_kbps = self.target_bitrate_kbps.clamp(min_b, max_b);
-        if self.target_bitrate_kbps < start_b {
-            self.target_bitrate_kbps = start_b;
-        }
-        self.tile_quality = self.tile_quality.clamp(min_q, max_q).max(start_q);
+        self.tile_quality = self.tile_quality.clamp(min_q, max_q);
         self.pending_keyframe = true;
     }
 
@@ -290,5 +287,46 @@ mod tests {
         });
         let d2 = abr.next_decision();
         assert!(d2.bitrate_kbps > d1.bitrate_kbps);
+    }
+
+    #[test]
+    fn set_preset_clamps_without_wiping_congestion_backoff() {
+        let mut abr = AbrController::new(QualityPreset::Balanced, 60);
+        let (_, start_b, _) = QualityPreset::Balanced.bitrate_bounds_kbps();
+        let (_, start_q, _) = QualityPreset::Balanced.tile_quality_bounds();
+        let (min_b, _, max_b) = QualityPreset::Balanced.bitrate_bounds_kbps();
+        let (min_q, _, max_q) = QualityPreset::Balanced.tile_quality_bounds();
+
+        // Force congestion backoff well below the preset starting target.
+        abr.target_bitrate_kbps = min_b;
+        abr.tile_quality = min_q;
+        assert!(abr.target_bitrate_kbps < start_b);
+        assert!(abr.tile_quality < start_q);
+
+        // Switching to the same preset (or another covering the backed-off value)
+        // must NOT jump bitrate/quality back up to start_b/start_q.
+        abr.set_preset(QualityPreset::Balanced);
+        let d = abr.next_decision();
+        assert!(d.force_keyframe);
+        assert_eq!(d.bitrate_kbps, min_b);
+        assert_eq!(d.tile_quality, min_q);
+
+        // Exceeding the new preset's max must still clamp down.
+        let (low_min_b, _, low_max_b) = QualityPreset::UltraLowLatency.bitrate_bounds_kbps();
+        let (low_min_q, _, low_max_q) = QualityPreset::UltraLowLatency.tile_quality_bounds();
+        abr.target_bitrate_kbps = max_b.max(low_max_b.saturating_add(500));
+        abr.tile_quality = max_q.max(low_max_q.saturating_add(5));
+        abr.set_preset(QualityPreset::UltraLowLatency);
+        let d2 = abr.next_decision();
+        assert_eq!(d2.bitrate_kbps, low_max_b);
+        assert_eq!(d2.tile_quality, low_max_q);
+
+        // Below the new preset's min clamps up to min_b/min_q (not start_b/start_q).
+        abr.target_bitrate_kbps = 0;
+        abr.tile_quality = 0;
+        abr.set_preset(QualityPreset::UltraLowLatency);
+        let d3 = abr.next_decision();
+        assert_eq!(d3.bitrate_kbps, low_min_b);
+        assert_eq!(d3.tile_quality, low_min_q);
     }
 }

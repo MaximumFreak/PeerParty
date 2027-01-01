@@ -63,8 +63,7 @@ use vkcapture_ext::pixel_format;
 pub(super) use vkcapture_ext::{
     DeviceCreateInfo, dxgi_color_space, extensions_for, has_timeline_feature_struct, luid, twin,
 };
-pub(super) use vkcapture_ops::{ImportImageDesc, capture, import_fence, import_image, more};
-use vkcapture_ops::{SharedImageDesc, import};
+pub(super) use vkcapture_ops::{capture, import_fence, import_image, more};
 
 pub(super) struct SwapchainTarget {
     pub swap: u64,
@@ -513,16 +512,21 @@ impl VkCapture {
             return false;
         };
         for slot in 0..SLOTS {
-            match import(
+            match import_image(
                 fx,
                 more,
                 dev,
                 phys,
-                SharedImageDesc {
+                ImportImageDesc {
                     handle: ring.handle(slot) as usize,
                     w,
                     h,
                     format: vk,
+                    flags: 0,
+                    usage: 0x1 | 0x2,
+                    sharing: 0,
+                    queue_families: &[],
+                    view_formats: &[],
                 },
             ) {
                 Some(im) => self.images.push(im),
@@ -613,3 +617,15 @@ impl Drop for VkCapture {
 #[cfg(test)]
 #[path = "vkcapture_tests.rs"]
 mod tests;
+
+pub(in crate::video) struct ImportImageDesc<'a> {
+    pub handle: usize,
+    pub w: u32,
+    pub h: u32,
+    pub format: u32,
+    pub flags: u32,
+    pub usage: u32,
+    pub sharing: u32,
+    pub queue_families: &'a [u32],
+    pub view_formats: &'a [u32],
+}

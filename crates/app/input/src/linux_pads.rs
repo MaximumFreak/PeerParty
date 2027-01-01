@@ -8,7 +8,7 @@
 //! The translation (`Translate`) is plain code with tests; opening and reading devices
 //! is Unix-only.
 
-use crate::pad::{
+use crate::pad_common::{
     BACK, DOWN, EAST, HOME, LB, LEFT, LSTICK, NORTH, RB, RIGHT, RSTICK, SOUTH, START, State, UP,
     WEST,
 };
@@ -17,13 +17,13 @@ use crate::pad::{
 /// reader publishes a changed `State` (e.g. waking the session host condvar).
 #[cfg(any(unix, test))]
 pub fn set_input_wake(wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
-    crate::pad::set_input_wake(wake);
+    crate::pad_common::set_input_wake(wake);
 }
 
 /// Monotonic counter incremented whenever any Linux evdev/hidraw gamepad state changes.
 #[cfg(any(unix, test))]
 pub fn input_seq() -> u64 {
-    crate::pad::input_seq()
+    crate::pad_common::input_seq()
 }
 
 /// Writes `next` into `state` and, when the state actually changed, bumps `PAD_INPUT_SEQ`
@@ -31,7 +31,7 @@ pub fn input_seq() -> u64 {
 /// to `input_shm` without waiting for a periodic poll tick.
 #[cfg(any(unix, test))]
 pub(crate) fn publish_state(state: &peerparty_base::sync::Mutex<State>, next: State) -> bool {
-    crate::pad::publish_hid_state(state, next)
+    crate::pad_common::publish_hid_state(state, next)
 }
 
 /// `struct input_event`: `timeval` (two `c_long` words), then type (u16), code (u16), value (i32).
@@ -41,10 +41,7 @@ pub const EVENT_SIZE: usize = std::mem::size_of::<libc::input_event>();
 #[cfg(not(unix))]
 pub const EVENT_SIZE: usize = 24;
 
-/// Synchronization event type (`EV_SYN`).
-pub const EV_SYN: u16 = 0x00;
-/// Key/button event type (`EV_KEY`).
-pub const EV_KEY: u16 = 0x01;
+pub use crate::pad_common::{EV_KEY, EV_SYN, Event, SYN_DROPPED, SYN_REPORT};
 /// Absolute axis event type (`EV_ABS`).
 pub const EV_ABS: u16 = 0x03;
 /// Force-feedback event type (`EV_FF`).
@@ -53,10 +50,6 @@ pub const EV_FF: u16 = 0x15;
 /// Force-feedback rumble effect type (`FF_RUMBLE`).
 #[cfg(any(target_os = "linux", test))]
 pub const FF_RUMBLE: u16 = 0x50;
-/// Packet delimiter synchronization code (`SYN_REPORT`).
-pub const SYN_REPORT: u16 = 0;
-/// Ring-buffer overflow synchronization code (`SYN_DROPPED`).
-pub const SYN_DROPPED: u16 = 3;
 
 /// Left stick horizontal axis (`ABS_X`).
 pub const ABS_X: u16 = 0x00;
@@ -104,17 +97,6 @@ pub fn suspend_secs() -> u64 {
 
 /// `BTN_SOUTH`: the button every gamepad has (`BTN_GAMEPAD`).
 pub const BTN_SOUTH: u16 = 0x130;
-
-/// One `input_event`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Event {
-    /// Event type (`EV_SYN`, `EV_KEY`, `EV_ABS`, etc.).
-    pub kind: u16,
-    /// Event code within `kind`.
-    pub code: u16,
-    /// Event payload value.
-    pub value: i32,
-}
 
 /// The whole events in what one `read` gave (a partial one at the end is dropped: the
 /// kernel only hands out whole events).
@@ -550,9 +532,11 @@ impl Translate {
 mod device;
 
 #[cfg(target_os = "linux")]
-pub(crate) use device::{FfHandle, clear_non_gamepads, watch_hotplug};
+pub(crate) use device::{clear_non_gamepads, watch_hotplug};
 #[cfg(unix)]
-pub(crate) use device::{list_kbm_devices, list_kbm_devices_with_wake, scan};
+pub(crate) use device::{
+    list_event_paths, list_kbm_devices, list_kbm_devices_with_wake, probe_kbm_fd, scan,
+};
 
 /// Linux UAPI force-feedback trigger descriptor (`struct ff_trigger`).
 #[cfg(any(target_os = "linux", test))]

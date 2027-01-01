@@ -8,7 +8,7 @@ fuzz_target!(|data: &[u8]| {
     social::on_lan_chat_packet(peerparty_core::PeerId([1; 16]), data);
 
     if let Ok(s) = std::str::from_utf8(data) {
-        let _ = auth::percent_decode(s);
+        let _ = peerparty_hook_rt::util::http::percent_decode(s);
         let _ = auth::is_refused_http_path(s);
         let _ = auth::is_refused_service_op(s, "GET_SALES_INVENTORY");
         let _ = auth::truncate_utf8(s, 32);

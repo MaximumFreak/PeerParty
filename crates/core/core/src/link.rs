@@ -247,7 +247,7 @@ impl Link {
     }
 
     /// What we keep past `from`, with its numbers, for a peer that asked for it again
-    /// (`Msg::Resend`); nothing when it asked a moment ago.
+    /// (`Msg::Resend`); nothing when it asked a moment ago or `from` is past what we sent.
     pub fn resend(&mut self, from: u64, now: Instant) -> Vec<(u64, Kept)> {
         if self
             .resent_at
@@ -256,6 +256,9 @@ impl Link {
             return Vec::new();
         }
         self.resent_at = Some(now);
+        if from > self.sent {
+            return Vec::new();
+        }
         self.acked(from);
         self.numbered()
     }
@@ -274,14 +277,22 @@ impl Link {
         Standing {
             sent: self.sent,
             recv: self.recv,
-            first: self.sent + 1 - self.kept.len() as u64,
+            first: self
+                .sent
+                .saturating_add(1)
+                .saturating_sub(self.kept.len() as u64),
         }
     }
 
     /// The peer has everything up to `upto`: no need to keep it.
+    /// Values past `self.sent` are ignored so a malformed or malicious peer cannot drop
+    /// in-flight unacknowledged messages.
     pub fn acked(&mut self, upto: u64) {
+        if upto > self.sent {
+            return;
+        }
         let mut first = self.standing().first;
-        while first <= upto.min(self.sent) {
+        while first <= upto {
             let Some(old) = self.kept.pop_front() else {
                 break;
             };
@@ -447,7 +458,9 @@ mod tests {
             }
         );
         l.acked(9);
-        assert_eq!(l.standing().first, 6, "never past what was sent");
+        assert_eq!(l.standing().first, 3, "past what was sent is ignored");
+        l.acked(5);
+        assert_eq!(l.standing().first, 6, "ack up to sent clears kept");
         for n in 6..=8 {
             l.sent(&data(n, 4), false);
         }
@@ -593,6 +606,21 @@ mod tests {
         );
         assert!(l.resend(2, t).is_empty(), "asked again at once");
         assert_eq!(l.resend(2, t + RESEND_EVERY).len(), 2);
+    }
+
+    #[test]
+    fn resend_and_ack_past_sent_keep_in_flight_messages() {
+        let t = Instant::now();
+        let mut l = Link::new(1);
+        for n in 1..=3 {
+            l.sent(&data(n, 2), false);
+        }
+        assert!(l.resend(4, t).is_empty());
+        assert_eq!(l.standing().first, 1);
+        l.acked(u64::MAX);
+        assert_eq!(l.standing().first, 1);
+        let kept = l.resend(1, t + RESEND_EVERY);
+        assert_eq!(kept.iter().map(|(n, _)| *n).collect::<Vec<_>>(), vec![2, 3]);
     }
 
     #[test]

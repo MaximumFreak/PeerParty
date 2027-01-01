@@ -218,7 +218,10 @@ pub fn handle(req: &Request) -> (u16, String) {
 }
 
 fn extract_namespace<'a>(segs: &[&'a str]) -> Option<&'a str> {
-    segs.windows(2).find(|w| w[0] == "namespaces").map(|w| w[1])
+    segs.windows(2).find_map(|w| match w {
+        ["namespaces", ns] => Some(*ns),
+        _ => None,
+    })
 }
 
 fn namespace_and_tail<'a, 'b>(segs: &'a [&'b str]) -> (&'b str, &'a [&'b str]) {

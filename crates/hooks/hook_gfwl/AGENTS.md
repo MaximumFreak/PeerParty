@@ -15,6 +15,6 @@ Games for Windows Live (`xlive.dll`) legacy ordinal interception layer: local id
 - **Lock ordering:** Use `peerparty_base::sync::traced::Mutex` with `LockLevel::SdkState` and never hold locks across game callbacks or blocking I/O.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_gfwl -- -D warnings`
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_gfwl --target i686-pc-windows-msvc -- -D warnings`
-- `cargo nextest run --locked -p peerparty_hook_gfwl`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_gfwl -- -D warnings -D dead_code -D unused_imports`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_gfwl --target i686-pc-windows-msvc -- -D warnings -D dead_code -D unused_imports`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_gfwl`

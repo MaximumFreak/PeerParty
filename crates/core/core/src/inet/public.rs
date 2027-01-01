@@ -154,7 +154,7 @@ pub fn sanitize_name(s: &str) -> String {
 pub fn our_name(chosen: Option<&str>, fp: &str) -> String {
     match chosen.filter(|v| !v.trim().is_empty()) {
         Some(n) => sanitize_name(n),
-        None => format!("Player-{}", &fp[..4.min(fp.len())]),
+        None => format!("Player-{}", fp.chars().take(4).collect::<String>()),
     }
 }
 

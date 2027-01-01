@@ -5,7 +5,7 @@ use super::*;
 
 /// This PC's LAN address (the one its default route uses), or None offline or in
 /// loopback mode. Sends nothing: connecting a UDP socket only picks a route.
-pub(super) fn lan_ipv4() -> Option<std::net::Ipv4Addr> {
+pub(crate) fn lan_ipv4() -> Option<std::net::Ipv4Addr> {
     if crate::loopback_only() {
         return None;
     }
@@ -29,7 +29,7 @@ pub(super) fn portmap_loop(weak: std::sync::Weak<Shared>) {
         if sh.stop_mapping.load(Ordering::Relaxed) {
             return;
         }
-        if Instant::now() >= next {
+        let sh = if Instant::now() >= next {
             let cur = sh.control.lock().mapping.clone();
             let local_port = sh.local_port;
             let renewing = cur.is_some();
@@ -66,10 +66,11 @@ pub(super) fn portmap_loop(weak: std::sync::Weak<Shared>) {
                     set_mapping(&sh, None, Some(note));
                 }
             }
-            if sh.naps.nap(Duration::from_millis(200)) {
-                return;
-            }
-        } else if sh.naps.nap(Duration::from_millis(200)) {
+            sh
+        } else {
+            sh
+        };
+        if sh.naps.nap(Duration::from_millis(200)) {
             return;
         }
     }
@@ -156,13 +157,13 @@ pub fn probe(stun_servers: &[String], bootstrap: &[String]) -> io::Result<Probe>
     p.local_port = a.local_addr()?.port();
     let mut buf = vec![0u8; 65536];
     // STUN.
-    let mut tx = HashMap::new();
+    let mut tx: HashMap<[u8; 12], (String, SocketAddr)> = HashMap::new();
     for name in stun_servers {
         let addrs = resolve(std::slice::from_ref(name));
         match addrs.first() {
             Some(&s) => {
                 let txid = crypto::random_array::<12>();
-                tx.insert(txid, name.clone());
+                tx.insert(txid, (name.clone(), s));
                 let _ = a.send_to(&stun::request(&txid), s);
             }
             None => p.lines.push(format!("stun {name}: no address (DNS)")),
@@ -171,10 +172,11 @@ pub fn probe(stun_servers: &[String], bootstrap: &[String]) -> io::Result<Probe>
     let mut got: HashMap<String, SocketAddr> = HashMap::new();
     let until = Instant::now() + Duration::from_secs(3);
     while Instant::now() < until && got.len() < tx.len() {
-        if let Ok((n, _)) = a.recv_from(&mut buf)
+        if let Ok((n, from)) = a.recv_from(&mut buf)
             && let Some(pkt) = buf.get(..n)
             && let Some((id, mapped)) = stun::parse_response(pkt)
-            && let Some(name) = tx.get(&id)
+            && let Some((name, expected_addr)) = tx.get(&id)
+            && from == *expected_addr
         {
             got.insert(name.clone(), mapped);
         }

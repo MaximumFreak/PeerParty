@@ -40,6 +40,7 @@ windows-sys = { workspace = true, features = [
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+# Only referenced by `src/platform/unix/input.rs` in `peerparty_host`.
 peerparty_steamos = { path = "../steamos" }
 
 [dev-dependencies]

@@ -469,11 +469,9 @@ fn should_hide_xlive_attach(process: windows_sys::Win32::Foundation::HANDLE) -> 
     )
 }
 
-/// `peerparty --attach -p <pid> -tid <tid>`: Windows started a package's process
-/// suspended for us (step 3). Inject and resume it.
 /// `--attach -p <pid> -tid <tid>`: Windows runs this for a packaged game's first
-/// process (start() above), and the hook runs it for a child of the other bitness,
-/// which it can't inject itself (a 32-bit starter of a 64-bit game).
+/// process (`start()` above), and the hook runs it for a child of the other bitness,
+/// which it can't inject itself (a 32-bit starter of a 64-bit game). Inject and resume it.
 pub fn attach(args: &[String]) -> Result<u32, PackagedError> {
     use windows_sys::Win32::System::Threading::*;
     let value = |flag: &str| {
@@ -502,8 +500,31 @@ pub fn attach(args: &[String]) -> Result<u32, PackagedError> {
     }
     let (mut machine, mut native) = (0u16, 0u16);
     // SAFETY: `process` is valid and `machine`/`native` are valid writable out-params.
-    unsafe { IsWow64Process2(process, &mut machine, &mut native) };
-    let x86 = machine == 0x014c;
+    if unsafe { IsWow64Process2(process, &mut machine, &mut native) } == 0 {
+        let e = std::io::Error::last_os_error();
+        // SAFETY: Both handles were opened above and are closed exactly once.
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(thread);
+            windows_sys::Win32::Foundation::CloseHandle(process);
+        }
+        return Err(PackagedError(format!(
+            "couldn't query process architecture for {pid}: {e}"
+        )));
+    }
+    let x86 = match machine {
+        0x014c => true,
+        0 | 0x8664 => false,
+        other => {
+            // SAFETY: Both handles were opened above and are closed exactly once.
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(thread);
+                windows_sys::Win32::Foundation::CloseHandle(process);
+            }
+            return Err(PackagedError(format!(
+                "unsupported process architecture {other:#x} for {pid}"
+            )));
+        }
+    };
     let pi = PROCESS_INFORMATION {
         hProcess: process,
         hThread: thread,
@@ -523,8 +544,8 @@ pub fn attach(args: &[String]) -> Result<u32, PackagedError> {
             }
         });
     // The hook's child following (hook/src/child.rs) asks for this when the program
-    // that started the child wanted it suspended.
-    if !args.iter().any(|a| a == "--keep-suspended") {
+    // that started the child wanted it suspended. Do not resume if injection failed.
+    if result.is_ok() && !args.iter().any(|a| a == "--keep-suspended") {
         // SAFETY: `thread` is still open and valid until closed immediately below.
         unsafe { ResumeThread(thread) };
     }

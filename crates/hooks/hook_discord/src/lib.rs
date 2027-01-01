@@ -2,10 +2,10 @@
 //! interception, lobbies, rich presence, invites, messaging, P2P networking, and local storage
 //! layer for PeerParty.
 
-#![deny(
-    missing_docs,
-    clippy::undocumented_unsafe_blocks,
-    clippy::missing_safety_doc
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
 )]
 
 pub(crate) use peerparty_hook_rt::{log, sys, util};
@@ -17,7 +17,7 @@ pub(crate) mod events;
 mod social;
 
 pub use discord::{NS, attach, overlay_changed};
-pub use peerparty_hook_rt::host::{HostServices as DiscordHost, InviteDecision, set_host};
+pub use peerparty_hook_rt::host::{InviteDecision, set_host};
 pub use social::attach as attach_social;
 
 /// Our published Discord activity join secret, if any (Game SDK or Social SDK).

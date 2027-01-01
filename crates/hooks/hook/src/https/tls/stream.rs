@@ -1,6 +1,7 @@
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::ptr;
+use std::sync::Arc;
 
 use windows_sys::Win32::Security::Authentication::Identity::{
     AcceptSecurityContext, DecryptMessage, DeleteSecurityContext, EncryptMessage,
@@ -9,11 +10,11 @@ use windows_sys::Win32::Security::Authentication::Identity::{
 };
 use windows_sys::Win32::Security::Credentials::SecHandle;
 
-use super::{
-    ASC_FLAGS, MAX_HANDSHAKE, SEC_E_INCOMPLETE_MESSAGE, SEC_E_OK, SEC_I_CONTEXT_EXPIRED,
+use super::cache::{cert, cert_for_host};
+use super::types::{
+    ASC_FLAGS, Cert, MAX_HANDSHAKE, SEC_E_INCOMPLETE_MESSAGE, SEC_E_OK, SEC_I_CONTEXT_EXPIRED,
     SEC_I_CONTINUE_NEEDED, SEC_I_RENEGOTIATE, SECBUFFER_DATA, SECBUFFER_EMPTY, SECBUFFER_EXTRA,
     SECBUFFER_STREAM_HEADER, SECBUFFER_STREAM_TRAILER, SECBUFFER_TOKEN, SECPKG_ATTR_STREAM_SIZES,
-    cert, cert_for_host,
 };
 
 // ---- a server-side TLS stream ----
@@ -35,6 +36,8 @@ pub(crate) struct TlsStream {
     /// Whether `sock` is currently in non-blocking mode.
     pub(in crate::https) nonblocking: bool,
     pub(in crate::https) eof: bool,
+    /// Server credential handle that established this session, reused on renegotiation.
+    pub(in crate::https) server_cert: Option<Arc<Cert>>,
     /// A client stream's credentials and the server name it checks.
     pub(in crate::https) client: Option<(SecHandle, Vec<u16>)>,
 }
@@ -61,7 +64,7 @@ pub(in crate::https) fn read_more(sock: &mut TcpStream, into: &mut Vec<u8>) -> i
         match sock.read(&mut chunk) {
             Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
             Ok(n) => {
-                into.extend_from_slice(&chunk[..n]);
+                into.extend_from_slice(chunk.get(..n).unwrap_or(&chunk));
                 return Ok(());
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -78,13 +81,16 @@ impl TlsStream {
             dwUpper: 0,
         };
         let mut incoming = Vec::new();
-        if let Err(e) = handshake(&mut sock, &mut ctx, false, &mut incoming) {
-            if ctx.dwLower != 0 || ctx.dwUpper != 0 {
-                // SAFETY: `ctx` is an initialized owned SChannel context being cleaned up on error.
-                unsafe { DeleteSecurityContext(&ctx) };
+        let server_cert = match handshake(&mut sock, &mut ctx, false, &mut incoming, None) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                if ctx.dwLower != 0 || ctx.dwUpper != 0 {
+                    // SAFETY: `ctx` is an initialized owned SChannel context being cleaned up on error.
+                    unsafe { DeleteSecurityContext(&ctx) };
+                }
+                return Err(e);
             }
-            return Err(e);
-        }
+        };
         // SAFETY: `SecPkgContext_StreamSizes` is a plain Win32 C struct for which all-zeroes is valid.
         let mut sizes: SecPkgContext_StreamSizes = unsafe { std::mem::zeroed() };
         // SAFETY: `ctx` is an initialized SChannel context and `sizes` is a valid writable out-pointer.
@@ -111,6 +117,7 @@ impl TlsStream {
             needs_more_input: false,
             nonblocking: false,
             eof: false,
+            server_cert,
             client: None,
         })
     }
@@ -118,16 +125,19 @@ impl TlsStream {
 
 /// Extracts the lowercase ASCII SNI hostname from a TLS ClientHello record, if present.
 pub(super) fn parse_client_hello_sni(buf: &[u8]) -> Option<String> {
-    if buf.len() < 9 || buf[0] != 0x16 || buf[1] != 0x03 {
+    let &[0x16, 0x03, _, rl0, rl1, ..] = buf else {
+        return None;
+    };
+    if buf.len() < 9 {
         return None;
     }
-    let rec_len = u16::from_be_bytes([buf[3], buf[4]]) as usize;
+    let rec_len = u16::from_be_bytes([rl0, rl1]) as usize;
     let rec_end = 5usize.checked_add(rec_len)?;
     let rec = buf.get(5..rec_end)?;
-    if rec.len() < 4 || rec[0] != 0x01 {
+    let &[0x01, hl0, hl1, hl2, ..] = rec else {
         return None;
-    }
-    let hs_len = ((rec[1] as usize) << 16) | ((rec[2] as usize) << 8) | (rec[3] as usize);
+    };
+    let hs_len = ((hl0 as usize) << 16) | ((hl1 as usize) << 8) | (hl2 as usize);
     let body = rec.get(4..4usize.checked_add(hs_len)?)?;
 
     // Skip client_version (2) + random (32).
@@ -151,22 +161,21 @@ pub(super) fn parse_client_hello_sni(buf: &[u8]) -> Option<String> {
     let exts = body.get(pos..ext_end)?;
 
     let mut epos = 0usize;
-    while epos + 4 <= exts.len() {
-        let etype = u16::from_be_bytes([exts[epos], exts[epos + 1]]);
-        let elen = u16::from_be_bytes([exts[epos + 2], exts[epos + 3]]) as usize;
+    while let Some(&[et0, et1, el0, el1]) = exts.get(epos..epos + 4) {
+        let etype = u16::from_be_bytes([et0, et1]);
+        let elen = u16::from_be_bytes([el0, el1]) as usize;
         epos += 4;
         let data = exts.get(epos..epos.checked_add(elen)?)?;
         epos += elen;
         if etype == 0x0000 {
-            if data.len() < 2 {
+            let &[ll0, ll1, ..] = data else {
                 return None;
-            }
-            let list_len = u16::from_be_bytes([data[0], data[1]]) as usize;
+            };
+            let list_len = u16::from_be_bytes([ll0, ll1]) as usize;
             let list = data.get(2..2usize.checked_add(list_len)?)?;
             let mut lpos = 0usize;
-            while lpos + 3 <= list.len() {
-                let name_type = list[lpos];
-                let name_len = u16::from_be_bytes([list[lpos + 1], list[lpos + 2]]) as usize;
+            while let Some(&[name_type, nl0, nl1]) = list.get(lpos..lpos + 3) {
+                let name_len = u16::from_be_bytes([nl0, nl1]) as usize;
                 lpos += 3;
                 let name_bytes = list.get(lpos..lpos.checked_add(name_len)?)?;
                 lpos += name_len;
@@ -189,15 +198,18 @@ fn handshake(
     ctx: &mut SecHandle,
     mut have_ctx: bool,
     incoming: &mut Vec<u8>,
-) -> io::Result<()> {
-    let cert = if !have_ctx {
+    reuse_cert: Option<&Arc<Cert>>,
+) -> io::Result<Arc<Cert>> {
+    let cert = if let Some(c) = reuse_cert {
+        Arc::clone(c)
+    } else if !have_ctx {
         // Read the first TLS record so we can inspect SNI and serve a per-host leaf cert
         // signed by our session Root CA for probed or dynamically learned hosts.
         while incoming.len() < 5 {
             read_more(sock, incoming)?;
         }
-        if incoming[0] == 0x16 {
-            let rec_len = u16::from_be_bytes([incoming[3], incoming[4]]) as usize;
+        if let &[0x16, _, _, rl0, rl1, ..] = incoming.as_slice() {
+            let rec_len = u16::from_be_bytes([rl0, rl1]) as usize;
             let need = 5usize.saturating_add(rec_len);
             if need > MAX_HANDSHAKE {
                 return Err(io::Error::other("handshake too long"));
@@ -210,10 +222,10 @@ fn handshake(
             Some(host) if crate::https::learn::needs_dynamic_cert(host) => cert_for_host(host),
             _ => cert(),
         }
+        .ok_or_else(|| io::Error::other("no certificate"))?
     } else {
-        cert()
-    }
-    .ok_or_else(|| io::Error::other("no certificate"))?;
+        cert().ok_or_else(|| io::Error::other("no certificate"))?
+    };
     {
         loop {
             if incoming.is_empty() {
@@ -273,7 +285,7 @@ fn handshake(
                         incoming.clear();
                     }
                     if rc == SEC_E_OK {
-                        return Ok(());
+                        return Ok(cert);
                     }
                 }
                 other => {
@@ -318,8 +330,10 @@ impl TlsStream {
 
     /// Flushes any queued encrypted bytes to the underlying socket.
     pub fn flush_outgoing(&mut self) -> io::Result<()> {
-        while self.outgoing_pos < self.outgoing.len() {
-            match self.sock.write(&self.outgoing[self.outgoing_pos..]) {
+        while let Some(rem) = self.outgoing.get(self.outgoing_pos..)
+            && !rem.is_empty()
+        {
+            match self.sock.write(rem) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => self.outgoing_pos += n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -328,6 +342,112 @@ impl TlsStream {
         }
         self.outgoing.clear();
         self.outgoing_pos = 0;
+        Ok(())
+    }
+
+    /// Copies decrypted `SECBUFFER_DATA` slices into `self.plain` and compacts any trailing
+    /// `SECBUFFER_EXTRA` bytes to the front of `self.incoming` (reusing the same allocation
+    /// when the slice lies inside `self.incoming`).
+    fn compact_extra_buffer(&mut self, bufs: &[SecBuffer; 4]) {
+        let mut extra = None;
+        for b in bufs {
+            if b.BufferType == SECBUFFER_DATA && b.cbBuffer > 0 {
+                // SAFETY: `DecryptMessage` returned `SEC_E_OK` with a valid data slice inside `self.incoming`.
+                self.plain.extend_from_slice(unsafe {
+                    std::slice::from_raw_parts(b.pvBuffer as *const u8, b.cbBuffer as usize)
+                });
+            } else if b.BufferType == SECBUFFER_EXTRA && b.cbBuffer > 0 {
+                extra = Some((b.pvBuffer as usize, b.cbBuffer as usize));
+            }
+        }
+        let base = self.incoming.as_ptr() as usize;
+        match extra {
+            Some((at, n))
+                if at
+                    .checked_sub(base)
+                    .and_then(|o| o.checked_add(n))
+                    .is_some_and(|end| end <= self.incoming.len()) =>
+            {
+                let start = at - base;
+                self.incoming.copy_within(start..start + n, 0);
+                self.incoming.truncate(n);
+            }
+            Some((at, n)) => {
+                // SAFETY: SChannel returned an extra buffer of `n` valid bytes.
+                self.incoming = unsafe { std::slice::from_raw_parts(at as *const u8, n) }.to_vec();
+            }
+            None => self.incoming.clear(),
+        }
+    }
+
+    /// Runs a mid-stream renegotiation / TLS 1.3 key update handshake and refreshes `self.sizes`.
+    fn handle_renegotiate(&mut self, bufs: &[SecBuffer; 4]) -> io::Result<()> {
+        // The record's handshake message goes to AcceptSecurityContext (as
+        // the extra buffer); any data that came with it is kept.
+        let mut extra = Vec::new();
+        for b in bufs {
+            if b.BufferType == SECBUFFER_DATA && b.cbBuffer > 0 {
+                // SAFETY: `DecryptMessage` returned a valid data slice inside `self.incoming`.
+                self.plain.extend_from_slice(unsafe {
+                    std::slice::from_raw_parts(b.pvBuffer as *const u8, b.cbBuffer as usize)
+                });
+            } else if b.BufferType == SECBUFFER_EXTRA && b.cbBuffer > 0 {
+                // SAFETY: `DecryptMessage` returned a valid extra slice inside `self.incoming`.
+                extra = unsafe {
+                    std::slice::from_raw_parts(b.pvBuffer as *const u8, b.cbBuffer as usize)
+                }
+                .to_vec();
+            }
+        }
+        self.incoming = extra;
+        if self.nonblocking {
+            let _ = self.sock.set_nonblocking(false);
+            let _ = self
+                .sock
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let _ = self
+                .sock
+                .set_write_timeout(Some(std::time::Duration::from_secs(5)));
+        }
+        let res = self.flush_outgoing().and_then(|()| match &self.client {
+            Some((creds, target)) => crate::https::client::client_handshake(
+                &mut self.sock,
+                creds,
+                target,
+                &mut self.ctx,
+                true,
+                &mut self.incoming,
+            ),
+            None => handshake(
+                &mut self.sock,
+                &mut self.ctx,
+                true,
+                &mut self.incoming,
+                self.server_cert.as_ref(),
+            )
+            .map(|c| {
+                self.server_cert.get_or_insert(c);
+            }),
+        });
+        if self.nonblocking {
+            let _ = self.sock.set_read_timeout(None);
+            let _ = self.sock.set_write_timeout(None);
+            let _ = self.sock.set_nonblocking(true);
+        }
+        res?;
+        // SAFETY: `SecPkgContext_StreamSizes` is a plain Win32 C struct for which all-zeroes is valid.
+        let mut sizes: SecPkgContext_StreamSizes = unsafe { std::mem::zeroed() };
+        // SAFETY: `self.ctx` is an initialized SChannel context and `sizes` is a valid writable out-pointer.
+        if unsafe {
+            QueryContextAttributesW(
+                &self.ctx,
+                SECPKG_ATTR_STREAM_SIZES,
+                &mut sizes as *mut _ as *mut _,
+            )
+        } == SEC_E_OK
+        {
+            self.sizes = sizes;
+        }
         Ok(())
     }
 
@@ -364,35 +484,7 @@ impl TlsStream {
             match rc {
                 SEC_E_OK => {
                     self.needs_more_input = false;
-                    // The next record's bytes (EXTRA) are moved to the front of the same
-                    // buffer: one allocation for the connection, not one a record.
-                    let mut extra = None;
-                    for b in &bufs {
-                        if b.BufferType == SECBUFFER_DATA && b.cbBuffer > 0 {
-                            // SAFETY: `DecryptMessage` returned `SEC_E_OK` with a valid data slice inside `self.incoming`.
-                            self.plain.extend_from_slice(unsafe {
-                                std::slice::from_raw_parts(
-                                    b.pvBuffer as *const u8,
-                                    b.cbBuffer as usize,
-                                )
-                            });
-                        } else if b.BufferType == SECBUFFER_EXTRA && b.cbBuffer > 0 {
-                            extra = Some((b.pvBuffer as usize, b.cbBuffer as usize));
-                        }
-                    }
-                    let base = self.incoming.as_ptr() as usize;
-                    match extra {
-                        Some((at, n)) if at >= base && at - base + n <= self.incoming.len() => {
-                            self.incoming.copy_within(at - base..at - base + n, 0);
-                            self.incoming.truncate(n);
-                        }
-                        Some((at, n)) => {
-                            // SAFETY: SChannel returned an extra buffer of `n` valid bytes.
-                            self.incoming =
-                                unsafe { std::slice::from_raw_parts(at as *const u8, n) }.to_vec();
-                        }
-                        None => self.incoming.clear(),
-                    }
+                    self.compact_extra_buffer(&bufs);
                 }
                 SEC_E_INCOMPLETE_MESSAGE => {
                     if self.incoming.len() > MAX_HANDSHAKE {
@@ -411,69 +503,7 @@ impl TlsStream {
                 SEC_I_CONTEXT_EXPIRED => self.eof = true,
                 SEC_I_RENEGOTIATE => {
                     self.needs_more_input = false;
-                    // The record's handshake message goes to AcceptSecurityContext (as
-                    // the extra buffer); any data that came with it is kept.
-                    let mut extra = Vec::new();
-                    for b in &bufs {
-                        if b.BufferType == SECBUFFER_DATA && b.cbBuffer > 0 {
-                            // SAFETY: `DecryptMessage` returned a valid data slice inside `self.incoming`.
-                            self.plain.extend_from_slice(unsafe {
-                                std::slice::from_raw_parts(
-                                    b.pvBuffer as *const u8,
-                                    b.cbBuffer as usize,
-                                )
-                            });
-                        } else if b.BufferType == SECBUFFER_EXTRA && b.cbBuffer > 0 {
-                            // SAFETY: `DecryptMessage` returned a valid extra slice inside `self.incoming`.
-                            extra = unsafe {
-                                std::slice::from_raw_parts(
-                                    b.pvBuffer as *const u8,
-                                    b.cbBuffer as usize,
-                                )
-                            }
-                            .to_vec();
-                        }
-                    }
-                    self.incoming = extra;
-                    if self.nonblocking {
-                        let _ = self.sock.set_nonblocking(false);
-                        let _ = self
-                            .sock
-                            .set_read_timeout(Some(std::time::Duration::from_secs(5)));
-                        let _ = self
-                            .sock
-                            .set_write_timeout(Some(std::time::Duration::from_secs(5)));
-                    }
-                    let res = self.flush_outgoing().and_then(|()| match &self.client {
-                        Some((creds, target)) => crate::https::client::client_handshake(
-                            &mut self.sock,
-                            creds,
-                            target,
-                            &mut self.ctx,
-                            true,
-                            &mut self.incoming,
-                        ),
-                        None => handshake(&mut self.sock, &mut self.ctx, true, &mut self.incoming),
-                    });
-                    if self.nonblocking {
-                        let _ = self.sock.set_read_timeout(None);
-                        let _ = self.sock.set_write_timeout(None);
-                        let _ = self.sock.set_nonblocking(true);
-                    }
-                    res?;
-                    // SAFETY: `SecPkgContext_StreamSizes` is a plain Win32 C struct for which all-zeroes is valid.
-                    let mut sizes: SecPkgContext_StreamSizes = unsafe { std::mem::zeroed() };
-                    // SAFETY: `self.ctx` is an initialized SChannel context and `sizes` is a valid writable out-pointer.
-                    if unsafe {
-                        QueryContextAttributesW(
-                            &self.ctx,
-                            SECPKG_ATTR_STREAM_SIZES,
-                            &mut sizes as *mut _ as *mut _,
-                        )
-                    } == SEC_E_OK
-                    {
-                        self.sizes = sizes;
-                    }
+                    self.handle_renegotiate(&bufs)?;
                 }
                 other => return Err(io::Error::other(format!("DecryptMessage {other:#x}"))),
             }
@@ -488,7 +518,9 @@ impl Read for TlsStream {
             return Ok(0);
         }
         let n = out.len().min(self.plain.len());
-        out[..n].copy_from_slice(&self.plain[..n]);
+        if let (Some(dst), Some(src)) = (out.get_mut(..n), self.plain.get(..n)) {
+            dst.copy_from_slice(src);
+        }
         self.plain.drain(..n);
         Ok(n)
     }
@@ -505,9 +537,11 @@ impl Write for TlsStream {
         let max = (self.sizes.cbMaximumMessage as usize).max(1);
         let header = self.sizes.cbHeader as usize;
         let trailer = self.sizes.cbTrailer as usize;
-        let chunk = &data[..data.len().min(max)];
+        let chunk = data.get(..data.len().min(max)).unwrap_or(data);
         self.outgoing.resize(header + chunk.len() + trailer, 0);
-        self.outgoing[header..header + chunk.len()].copy_from_slice(chunk);
+        if let Some(dst) = self.outgoing.get_mut(header..header + chunk.len()) {
+            dst.copy_from_slice(chunk);
+        }
         let base = self.outgoing.as_mut_ptr();
         let mut bufs = [
             buf(SECBUFFER_STREAM_HEADER, base, header),
@@ -543,6 +577,32 @@ impl Write for TlsStream {
     fn flush(&mut self) -> io::Result<()> {
         self.flush_outgoing()?;
         self.sock.flush()
+    }
+}
+
+impl crate::service_types::WsTlsStream for TlsStream {
+    fn set_read_timeout(&self, timeout: Option<std::time::Duration>) -> io::Result<()> {
+        TlsStream::set_read_timeout(self, timeout)
+    }
+
+    fn socket(&self) -> &TcpStream {
+        TlsStream::socket(self)
+    }
+
+    fn set_nonblocking(&mut self, nonblocking: bool) -> io::Result<()> {
+        TlsStream::set_nonblocking(self, nonblocking)
+    }
+
+    fn has_buffered_read(&self) -> bool {
+        TlsStream::has_buffered_read(self)
+    }
+
+    fn wants_write(&self) -> bool {
+        TlsStream::wants_write(self)
+    }
+
+    fn flush_write(&mut self) -> io::Result<()> {
+        TlsStream::flush_outgoing(self)
     }
 }
 

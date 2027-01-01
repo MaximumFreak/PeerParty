@@ -14,7 +14,10 @@
 //! connection details open from them, and B goes back.
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
+)]
 
 mod render;
 mod rows;
@@ -25,7 +28,11 @@ mod tests_render;
 mod tests_state;
 mod types;
 
-pub use peerparty_rt::game_state::*;
+pub use peerparty_rt::game_state::{
+    Firewall, GameState, LobbyInfo, NetInfo, Peer, PendingInvite, VoiceState, arrival_text,
+    block_text, invite_text, layer_name, layer_off_effect, layer_off_text, layers, lobby_kind,
+    notice_text, other_version_detail, other_version_title, sdk_label,
+};
 pub use render::{background, panel_rect};
 pub use state::Overlay;
 pub use types::{Cmd, Nav, NavAct, NavDir, Page, PlayerSeat, PlayersMode, Seats, Toast};

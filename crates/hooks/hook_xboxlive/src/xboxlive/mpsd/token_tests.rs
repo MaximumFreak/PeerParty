@@ -48,11 +48,25 @@ fn peek_view_does_not_mutate_tracked_state() {
     assert_eq!(st.peek_view("s1", "b1"), (1, "b1:1".into()));
     assert!(st.tracked_ids().is_empty());
     let v1 = crate::util::json::Json::Num(1.0);
-    let (cn, etag, _) = st.record_view("s1", "scid", "tmpl", "name", "b1", &v1);
+    let (cn, etag, _) = st.record_view(
+        "s1",
+        "scid",
+        "tmpl",
+        "name",
+        "b1",
+        std::borrow::Cow::Owned(v1),
+    );
     assert_eq!((cn, etag), (1, "b1:1".into()));
     assert_eq!(st.peek_view("s1", "other"), (1, "b1:1".into()));
     let v2 = crate::util::json::Json::Num(2.0);
-    let (cn2, etag2, changed) = st.record_view("s1", "scid", "tmpl", "name", "b1", &v2);
+    let (cn2, etag2, changed) = st.record_view(
+        "s1",
+        "scid",
+        "tmpl",
+        "name",
+        "b1",
+        std::borrow::Cow::Owned(v2),
+    );
     assert!(changed);
     assert_eq!((cn2, etag2), (2, "b1:2".into()));
     assert_eq!(st.peek_view("s1", "other"), (2, "b1:2".into()));

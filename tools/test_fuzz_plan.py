@@ -128,15 +128,21 @@ class FuzzPlanTests(unittest.TestCase):
         self.assertEqual(plan["shards"], [0])
 
     def test_agents_md_inside_crate_skips_fuzzing(self) -> None:
-        plan = fp.compute_fuzz_plan(
-            self.graph,
-            event_name="pull_request",
-            changed_files=["crates/hooks/hook_photon/AGENTS.md"],
-        )
-        self.assertFalse(plan["run_all"])
-        self.assertFalse(plan["run_fuzz"])
-        self.assertEqual(plan["targets"], [])
-        self.assertEqual(plan["shards"], [])
+        for path in (
+            "crates/hooks/hook_photon/AGENTS.md",
+            "tools/hygiene_check.py",
+            "tests/sdk/common.py",
+        ):
+            with self.subTest(path=path):
+                plan = fp.compute_fuzz_plan(
+                    self.graph,
+                    event_name="pull_request",
+                    changed_files=[path],
+                )
+                self.assertFalse(plan["run_all"])
+                self.assertFalse(plan["run_fuzz"])
+                self.assertEqual(plan["targets"], [])
+                self.assertEqual(plan["shards"], [])
 
     def test_root_config_and_push_fail_open_to_all_targets(self) -> None:
         all_targets = sorted(fp.discover_fuzz_target_closures(self.graph))
@@ -178,6 +184,26 @@ class FuzzPlanTests(unittest.TestCase):
             expected_deps = {f"dep:{pkg}" for s in sources for pkg in pat.findall(s)}
             self.assertEqual(set(features[name]), expected_deps, name)
 
+    def test_push_with_scoped_diff_only_fuzzes_affected_targets(self) -> None:
+        plan = fp.compute_fuzz_plan(
+            self.graph,
+            event_name="push",
+            changed_files=["crates/hooks/hook_photon/src/photon/ws.rs"],
+        )
+        self.assertFalse(plan["run_all"])
+        self.assertTrue(plan["run_fuzz"])
+        self.assertEqual(plan["targets"], ["photon_proto"])
+        self.assertEqual(plan["shards"], [0])
+
+        skip = fp.compute_fuzz_plan(
+            self.graph,
+            event_name="push",
+            changed_files=["docs/usage.md", "tools/hygiene_check.py"],
+        )
+        self.assertFalse(skip["run_all"])
+        self.assertFalse(skip["run_fuzz"])
+        self.assertEqual(skip["targets"], [])
+
     def test_discover_follows_path_module_refs(self) -> None:
         import dataclasses
         import tempfile
@@ -198,6 +224,21 @@ class FuzzPlanTests(unittest.TestCase):
             closures = fp.discover_fuzz_target_closures(fake_graph)
             self.assertIn("sample", closures)
             self.assertIn("crates/hooks/hook_photon", closures["sample"])
+
+    def test_fuzz_common_helper_scopes_only_including_targets(self) -> None:
+        helpers = fp.discover_fuzz_target_helpers(self.graph)
+        self.assertIn("fuzz/common.rs", helpers)
+        expected = list(helpers["fuzz/common.rs"])
+        self.assertEqual(len(expected), 12)
+        plan = fp.compute_fuzz_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=["fuzz/common.rs"],
+        )
+        self.assertFalse(plan["run_all"])
+        self.assertTrue(plan["run_fuzz"])
+        self.assertEqual(plan["targets"], expected)
+        self.assertEqual(plan["shard_count"], 2)
 
 
 if __name__ == "__main__":

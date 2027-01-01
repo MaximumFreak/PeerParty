@@ -93,6 +93,67 @@ fn public_messages_lose_their_addresses() {
 }
 
 #[test]
+fn listening_ports_format_parse_and_bounds() {
+    assert_eq!(format_listening_ports(&[]), "");
+    assert_eq!(format_listening_ports(&[(true, 0), (false, 0)]), "");
+
+    let raw = vec![
+        (false, 30814),
+        (true, 30814),
+        (true, 27015),
+        (true, 27015),
+        (false, 0),
+        (false, 7777),
+        (true, 10001),
+        (true, 10002),
+        (true, 10003),
+        (true, 10004),
+        (true, 10005),
+        (true, 10006),
+    ];
+    let formatted = format_listening_ports(&raw);
+    assert_eq!(
+        formatted,
+        "t:10001,t:10002,t:10003,t:10004,t:10005,t:10006,t:27015,t:30814"
+    );
+    let parsed = parse_listening_ports(&formatted);
+    assert_eq!(parsed.len(), MAX_PUBLISHED_PORTS);
+    assert_eq!(parsed[0], (true, 10001));
+    assert_eq!(parsed[7], (true, 30814));
+
+    // Strict parsing rejects malformed entries, bad prefixes, zero, and overflow.
+    assert_eq!(
+        parse_listening_ports("u:7777, t:27015, x:1234, t:0, u:99999, t:abc, , u:7777, t:+5"),
+        vec![(true, 27015), (false, 7777)]
+    );
+}
+
+#[test]
+fn public_presence_strips_listening_ports() {
+    let stand_in = std::net::Ipv4Addr::new(198, 18, 7, 7);
+    let mut msg = Msg::Presence {
+        kv: vec![
+            (PORTS_PRESENCE_KEY.into(), "t:30814,u:30814".into()),
+            ("status".into(), "Hosting".into()),
+        ],
+    };
+
+    // Outbound scrubbing removes ports for public peers while keeping benign keys.
+    let outbound = scrub_outbound(&msg, stand_in).expect("presence is scrubbed");
+    let Msg::Presence { kv: out_kv } = outbound else {
+        unreachable!()
+    };
+    assert_eq!(out_kv, vec![("status".into(), "Hosting".into())]);
+
+    // Inbound scrubbing removes ports from public strangers too.
+    scrub_public(&mut msg, stand_in);
+    let Msg::Presence { kv: in_kv } = msg else {
+        unreachable!()
+    };
+    assert_eq!(in_kv, vec![("status".into(), "Hosting".into())]);
+}
+
+#[test]
 fn public_lobbies_are_bounded() {
     let attr = |k: &str, v: crate::lobby::Value| Attr {
         key: k.into(),

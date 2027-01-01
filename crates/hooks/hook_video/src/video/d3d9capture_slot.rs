@@ -1,0 +1,56 @@
+//! Active Direct3D 9 capture slot and key tracking.
+
+/// Configuration key identifying a Direct3D 9 capture instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CaptureKey {
+    pub(super) device: usize,
+    pub(super) size: (u32, u32),
+    pub(super) pixels: bool,
+    pub(super) epoch: u64,
+}
+
+/// Active Direct3D 9 capture pipeline paired with the last failed `(device, size, pixels,
+/// epoch)` key so a failed configuration isn't retried every frame.
+pub(super) struct CaptureSlot<T> {
+    pub(super) active: Option<T>,
+    failed_for: Option<CaptureKey>,
+    pub(super) seq: u64,
+    pub(super) in_use_by: Option<std::thread::ThreadId>,
+}
+
+impl<T> CaptureSlot<T> {
+    pub(super) const fn new() -> Self {
+        Self {
+            active: None,
+            failed_for: None,
+            seq: 0,
+            in_use_by: None,
+        }
+    }
+
+    pub(super) fn invalidate_if_stale(
+        &mut self,
+        key: CaptureKey,
+        matches: impl FnOnce(CaptureKey, &T) -> bool,
+    ) -> Option<T> {
+        if self.active.as_ref().is_some_and(|c| !matches(key, c)) {
+            self.active.take()
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn is_failed(&self, key: CaptureKey) -> bool {
+        self.failed_for == Some(key)
+    }
+
+    pub(super) fn mark_failed(&mut self, key: CaptureKey) {
+        self.failed_for = Some(key);
+    }
+
+    pub(super) fn clear_active_gen(&mut self) -> Option<T> {
+        self.failed_for = None;
+        self.seq = self.seq.wrapping_add(1);
+        self.active.take()
+    }
+}

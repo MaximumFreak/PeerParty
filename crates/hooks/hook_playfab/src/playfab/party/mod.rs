@@ -614,7 +614,7 @@ pub fn loaded() -> bool {
 }
 
 pub(super) fn detect_unified(base: usize, exports: &[Export], core_loaded: bool) -> bool {
-    crate::playfab::imports_playfab_core(base)
+    crate::playfab::common::imports_playfab_core(base)
         || (core_loaded
             && !exports.iter().any(|e| {
                 e.name == "PartyCreateLocalUserWithEntityType"
@@ -633,7 +633,7 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
         );
         return HashSet::new();
     }
-    let unified = detect_unified(base, exports, crate::playfab::core_is_loaded());
+    let unified = detect_unified(base, exports, crate::playfab::common::core_is_loaded());
     UNIFIED.store(unified, Ordering::Relaxed);
     crate::swap::register(base, module_name, resolve);
     net::subscribe(Front::Party);
@@ -669,7 +669,7 @@ fn fixed<const N: usize>(s: &str) -> [u8; N] {
 
 fn fixed_str(b: &[u8]) -> String {
     let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
-    String::from_utf8_lossy(&b[..end]).to_string()
+    String::from_utf8_lossy(b.get(..end).unwrap_or(b)).to_string()
 }
 
 fn descriptor_for(guid: &str) -> Descriptor {
@@ -680,7 +680,7 @@ fn descriptor_for(guid: &str) -> Descriptor {
     }
 }
 
-pub(super) use crate::playfab::new_guid;
+pub(super) use crate::playfab::common::new_guid;
 
 fn uid_of(peer: PeerId) -> u16 {
     u16::from_le_bytes([peer.0[0], peer.0[1]]) | 1
@@ -716,7 +716,7 @@ fn published_uids(lan: &peerparty_core::Lan, guid: &str) -> HashMap<PeerId, u16>
         .unwrap_or_default()
 }
 
-pub(super) use crate::playfab::cstring;
+pub(super) use crate::playfab::common::cstring;
 
 /// # Safety
 /// If `p` is non-null, it must point to a readable NUL-terminated C string.

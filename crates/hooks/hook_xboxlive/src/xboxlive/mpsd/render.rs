@@ -214,17 +214,17 @@ fn render_member(m: &Member, index: usize, total: usize) -> Json {
         set_field(&mut properties, "custom", Json::obj(vec![]));
     }
 
-    let mut fields = vec![
-        ("constants", constants),
-        ("properties", properties),
-        ("gamertag", Json::str(gamertag)),
-        ("deviceToken", Json::str(device_token)),
-        ("nat", Json::str(nat)),
-        ("activeTitleId", Json::str(active_title_id)),
-        ("joinTime", Json::str(join_time)),
-        ("reserved", Json::Bool(reserved)),
-    ];
-    if index + 1 < total {
+    let has_next = index + 1 < total;
+    let mut fields = Vec::with_capacity(8 + usize::from(has_next));
+    fields.push(("constants", constants));
+    fields.push(("properties", properties));
+    fields.push(("gamertag", Json::str(gamertag)));
+    fields.push(("deviceToken", Json::str(device_token)));
+    fields.push(("nat", Json::str(nat)));
+    fields.push(("activeTitleId", Json::str(active_title_id)));
+    fields.push(("joinTime", Json::str(join_time)));
+    fields.push(("reserved", Json::Bool(reserved)));
+    if has_next {
         fields.push(("next", Json::u64((index + 1) as u64)));
     }
     Json::obj(fields)
@@ -326,24 +326,24 @@ pub(super) fn render_summary(lobby: &Lobby) -> Json {
         })
         .unwrap_or_default();
 
-    let mut fields = vec![
-        (
-            "sessionRef",
-            Json::obj(vec![
-                ("scid", Json::str(scid)),
-                ("templateName", Json::str(template)),
-                ("name", Json::str(name)),
-            ]),
-        ),
-        ("startTime", Json::str(start_time)),
-        ("visibility", Json::str(visibility)),
-        ("joinRestriction", Json::str(join_restriction)),
-        ("keywords", keywords),
-        ("status", Json::str("active")),
-        ("accepted", Json::u64(lobby.members.len() as u64)),
-        ("maxMembersCount", Json::u64(u64::from(lobby.max_members))),
-    ];
-    if !first_xuid.is_empty() {
+    let has_first_xuid = !first_xuid.is_empty();
+    let mut fields = Vec::with_capacity(8 + usize::from(has_first_xuid));
+    fields.push((
+        "sessionRef",
+        Json::obj(vec![
+            ("scid", Json::str(scid)),
+            ("templateName", Json::str(template)),
+            ("name", Json::str(name)),
+        ]),
+    ));
+    fields.push(("startTime", Json::str(start_time)));
+    fields.push(("visibility", Json::str(visibility)));
+    fields.push(("joinRestriction", Json::str(join_restriction)));
+    fields.push(("keywords", keywords));
+    fields.push(("status", Json::str("active")));
+    fields.push(("accepted", Json::u64(lobby.members.len() as u64)));
+    fields.push(("maxMembersCount", Json::u64(u64::from(lobby.max_members))));
+    if has_first_xuid {
         fields.push(("firstMemberXuid", Json::str(first_xuid)));
     }
     Json::obj(fields)

@@ -3,7 +3,12 @@ use super::*;
 /// A key-state path answered `vkey` as `down`: whether that's a press during this opening
 /// (`GLOBALS.overlay_hold.key_seen_up`; path 0 `GetAsyncKeyState`, 1 `GetKeyState`, 2 `GetKeyboardState`).
 pub(super) fn key_pressed(path: usize, vkey: usize, down: bool) -> bool {
-    let Some(seen) = GLOBALS.overlay_hold.key_seen_up[path].get(vkey) else {
+    let Some(seen) = GLOBALS
+        .overlay_hold
+        .key_seen_up
+        .get(path)
+        .and_then(|row| row.get(vkey))
+    else {
         return false;
     };
     if down {
@@ -92,17 +97,7 @@ pub(super) fn hook_kbm() -> usize {
 
 /// Pure helper: answers `GetAsyncKeyState(vkey)` from a `Virtual` snapshot.
 pub(crate) fn virtual_async_key_state(vkey: i32, snap: &InputSnapshot) -> i16 {
-    let down = match vkey {
-        0x01 => snap.mouse.active && snap.mouse.is_down(MOUSE_LEFT),
-        0x02 => snap.mouse.active && snap.mouse.is_down(MOUSE_RIGHT),
-        0x04 => snap.mouse.active && snap.mouse.is_down(MOUSE_MIDDLE),
-        0x05 => snap.mouse.active && snap.mouse.is_down(MOUSE_X1),
-        0x06 => snap.mouse.active && snap.mouse.is_down(MOUSE_X2),
-        0x5B | 0x5C => false,
-        0..=255 => snap.keyboard.active && snap.keyboard.is_down(vkey as u8),
-        _ => false,
-    };
-    if down { i16::MIN } else { 0 }
+    virtual_kbm_key_state(vkey, &snap.keyboard, &snap.mouse)
 }
 
 /// Lock-free virtual keyboard/mouse key-transition and last-cursor state for a split-screen copy.
@@ -137,10 +132,15 @@ impl KbmState {
     }
 
     pub(super) fn reset_transient(&self) {
-        for i in 0..256 {
-            self.async_down[i].store(false, Ordering::Relaxed);
-            self.state_down[i].store(false, Ordering::Relaxed);
-            self.toggled[i].store(false, Ordering::Relaxed);
+        for ((a, s), t) in self
+            .async_down
+            .iter()
+            .zip(&self.state_down)
+            .zip(&self.toggled)
+        {
+            a.store(false, Ordering::Relaxed);
+            s.store(false, Ordering::Relaxed);
+            t.store(false, Ordering::Relaxed);
         }
         self.last_cursor.store(u64::MAX, Ordering::Relaxed);
     }
@@ -334,8 +334,14 @@ crate::sys::ffi::ffi_fn! {
                 let v = virtual_kbm_key_state(vkey, &kb, &mouse);
                 // The lock keys' toggles are the keyboard's own (`toggle_of`); any other
                 // key's flips at each of this copy's presses of it.
-                let toggle = match usize::try_from(vkey).ok().filter(|_| !matches!(vkey, 0x14 | 0x90 | 0x91)) {
-                    Some(k) if k < 256 => toggle_on_press(v < 0, &KBM_STATE.state_down[k], &KBM_STATE.toggled[k]),
+                let toggle = match usize::try_from(vkey)
+                    .ok()
+                    .filter(|_| !matches!(vkey, 0x14 | 0x90 | 0x91))
+                {
+                    Some(k) => match (KBM_STATE.state_down.get(k), KBM_STATE.toggled.get(k)) {
+                        (Some(seen), Some(toggled)) => toggle_on_press(v < 0, seen, toggled),
+                        _ => toggle_of(vkey),
+                    },
                     _ => toggle_of(vkey),
                 };
                 v | toggle
@@ -348,15 +354,21 @@ fn mask_keyboard_state_hotkeys(buf: &mut [u8], shift_down: impl FnOnce() -> bool
     if !has_overlay_hotkeys() || buf.len() < 256 {
         return;
     }
-    let any_hotkey_down = buf.iter().enumerate().take(256).any(|(vk, &b)| {
-        (b & 0x80) != 0 && GLOBALS.overlay_hotkeys.claimed[vk].load(Ordering::Relaxed)
-    });
+    let any_hotkey_down = buf
+        .iter()
+        .zip(&GLOBALS.overlay_hotkeys.claimed)
+        .any(|(&b, c)| (b & 0x80) != 0 && c.load(Ordering::Relaxed));
     if !any_hotkey_down {
         return;
     }
-    if ((buf[0x10] | buf[0xA0] | buf[0xA1]) & 0x80) != 0 || shift_down() {
-        for (vk, slot) in buf.iter_mut().enumerate().take(256) {
-            if GLOBALS.overlay_hotkeys.claimed[vk].load(Ordering::Relaxed) {
+    let shift_pressed = (buf.get(0x10).copied().unwrap_or(0)
+        | buf.get(0xA0).copied().unwrap_or(0)
+        | buf.get(0xA1).copied().unwrap_or(0))
+        & 0x80
+        != 0;
+    if shift_pressed || shift_down() {
+        for (slot, c) in buf.iter_mut().zip(&GLOBALS.overlay_hotkeys.claimed) {
+            if c.load(Ordering::Relaxed) {
                 *slot &= !0x80;
             }
         }

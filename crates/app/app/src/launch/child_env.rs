@@ -138,13 +138,26 @@ pub(super) fn settings_env(
     Ok(())
 }
 
+/// Parses a boolean `--set` value, emitting a `shell_note` on unrecognized values
+/// instead of silently treating them as `false`.
+fn parse_bool_flag(setting: &str, v: &str, allow_auto: bool) -> Option<bool> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "auto" if allow_auto => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => {
+            shell_note(&format!("--set {setting}={v} refused: use on or off"));
+            None
+        }
+    }
+}
+
 /// `--set screen.<id>=off|on` (`screen.all=...` for every one): split screen's way `id`
 /// of fitting the game to its pane, for this run.
 pub fn set_screen_method(game: &mut store::GameOptions, id: &str, v: &str) {
-    let on = matches!(
-        v.trim().to_ascii_lowercase().as_str(),
-        "1" | "on" | "true" | "yes"
-    );
+    let Some(on) = parse_bool_flag(&format!("screen.{id}"), v, false) else {
+        return;
+    };
     let ids: Vec<&str> = if id == "all" {
         peerparty_protocol::catalog::SCREEN_METHODS.to_vec()
     } else {
@@ -167,10 +180,8 @@ pub fn set_screen_method(game: &mut store::GameOptions, id: &str, v: &str) {
 
 /// `--set solo_compositor=on|off`, for this run.
 pub(super) fn set_solo_compositor(game: &mut store::GameOptions, v: &str) {
-    match v.trim().to_ascii_lowercase().as_str() {
-        "1" | "on" | "true" | "yes" => game.solo_compositor = true,
-        "0" | "off" | "false" | "no" => game.solo_compositor = false,
-        _ => shell_note(&format!("--set solo_compositor={v} refused: use on or off")),
+    if let Some(on) = parse_bool_flag("solo_compositor", v, false) {
+        game.solo_compositor = on;
     }
 }
 
@@ -266,14 +277,22 @@ pub(super) fn official_env(
     Ok(())
 }
 
+/// Keeps `prefs.auto_accept` aligned with the effective `PEERPARTY_INVITES` value that the
+/// child hook starts with, so `SessionHost::send_settings` does not overwrite an env override
+/// (e.g. `PEERPARTY_INVITES=auto` in tests or user launch scripts) on first IPC connect.
+pub(super) fn sync_auto_accept_from_env(prefs: &mut Prefs, env: &ChildEnv) {
+    if let Some(v) = env.get(penv::INVITES) {
+        prefs.auto_accept = matches!(
+            v.to_string_lossy().trim().to_ascii_lowercase().as_str(),
+            "auto" | "accept" | "on" | "1" | "lan"
+        );
+    }
+}
+
 /// `--set key=value`: one setting for this run (`auto_accept=on`, `overlay=off`,
 /// `voice=off`, `steam_saves=off`, `public_voice=off`, `internet=off`,
 /// `language=de`, `effects=off`, `mode.photon=official`, ...).
 pub fn apply_set(p: &mut Prefs, k: &str, v: &str) {
-    let on = matches!(
-        v.to_ascii_lowercase().as_str(),
-        "1" | "on" | "true" | "yes" | "auto"
-    );
     match k {
         "name" => p.name = v.to_string(),
         "other_name" => p.other_name = v.to_string(),
@@ -289,26 +308,248 @@ pub fn apply_set(p: &mut Prefs, k: &str, v: &str) {
                 shell_note(&format!("unknown setting {k}"));
             }
         }
-        "auto_accept" | "invites" => p.auto_accept = on,
-        "overlay" => p.overlay = on,
-        "voice" => p.voice = on,
-        "steam_saves" => p.steam_saves = on,
-        "toasts" => p.ui.toasts = on,
+        "auto_accept" | "invites" => {
+            if let Some(on) = parse_bool_flag(k, v, true) {
+                p.auto_accept = on;
+            }
+        }
+        "overlay" => {
+            if let Some(on) = parse_bool_flag(k, v, true) {
+                p.overlay = on;
+            }
+        }
+        "voice" => {
+            if let Some(on) = parse_bool_flag(k, v, true) {
+                p.voice = on;
+            }
+        }
+        "steam_saves" => {
+            if let Some(on) = parse_bool_flag(k, v, true) {
+                p.steam_saves = on;
+            }
+        }
+        "toasts" => {
+            if let Some(on) = parse_bool_flag(k, v, true) {
+                p.ui.toasts = on;
+            }
+        }
         "draw" => p.draw = v.to_string(),
         "room" => p.room = v.to_string(),
         "relay" => p.relay = v.to_string(),
-        "public" => p.public = on,
-        "public_name" => p.public_name = v.to_string(),
-        "public_voice" => p.public_voice = on,
-        "internet" => p.internet = on,
-        "language" => p.language = v.to_string(),
-        "effects" => p.ui.effects = on,
-        k if k.starts_with("mode.") => {
-            p.modes
-                .insert(k["mode.".len()..].to_string(), v.to_string());
+        "public" => {
+            if let Some(on) = parse_bool_flag(k, v, true) {
+                p.public = on;
+            }
         }
-        _ => shell_note(&format!("unknown setting {k}")),
+        "public_name" => p.public_name = v.to_string(),
+        "public_voice" => {
+            if let Some(on) = parse_bool_flag(k, v, true) {
+                p.public_voice = on;
+            }
+        }
+        "internet" => {
+            if let Some(on) = parse_bool_flag(k, v, true) {
+                p.internet = on;
+            }
+        }
+        "language" => p.language = v.to_string(),
+        "effects" => {
+            if let Some(on) = parse_bool_flag(k, v, true) {
+                p.ui.effects = on;
+            }
+        }
+        _ => {
+            if let Some(sdk) = k.strip_prefix("mode.") {
+                p.modes.insert(sdk.to_string(), v.to_string());
+            } else {
+                shell_note(&format!("unknown setting {k}"));
+            }
+        }
     }
+}
+
+/// Variables stripped from a companion dedicated server's environment so it runs headless
+/// without inheriting overlay IPC, split-screen viewport/input, or player-save isolation.
+const COMPANION_STRIP_VARS: &[&str] = &[
+    penv::PIPE,
+    penv::IPC,
+    penv::FRAME,
+    penv::DRAW,
+    penv::VOICE,
+    penv::VOICE_AEC,
+    penv::INSTANCE,
+    penv::INPUT_SHM,
+    penv::PLAYER_SLOT,
+    penv::MULTI_INSTANCE,
+    penv::COPY_SAVES,
+    penv::SAVE_WATCH,
+    penv::SAVE_GAME,
+    penv::SAVE_SEED,
+    penv::SEPARATE_SAVES,
+    penv::SAVE_PATHS,
+    penv::SHARED_SAVE_PATHS,
+    penv::VRAM_SHARE,
+    penv::CPU_CORES,
+    penv::SCREEN_OFF,
+    penv::COMPOSITOR,
+    penv::DXVK,
+    penv::D3D9ON12,
+    penv::DMABUF_SOCK,
+    penv::VK_LAYER,
+    penv::GL_LAYER,
+    penv::GL_SKIP_SWAP,
+    penv::VK_VIRTUAL_SWAPCHAIN,
+    penv::DXGI_VIRTUAL_SWAPCHAIN,
+    penv::PAD_STANDBY,
+    penv::FOLLOW,
+    penv::GAME_ROOT,
+    penv::PUBLIC,
+    penv::PUBLIC_PORT,
+    penv::INET_PORT,
+    penv::COMPANION_OF,
+    penv::COMPANION_SLOT,
+];
+
+/// Resolves the `PEERPARTY_GAME` key shared between a game and its companion server.
+/// Prefers an explicit `PEERPARTY_GAME` already set in `parent_env`, then `game.game_key`,
+/// then the game executable's file stem (without `.exe`, lowercased, with companion
+/// wrapper suffixes like `-launcher`, `_client`, and `-bridge` stripped to match the
+/// hook's `game_key()` normalization).
+pub(super) fn companion_game_key(
+    game_exe: &Path,
+    game: &store::GameOptions,
+    parent_env: &ChildEnv,
+) -> Option<String> {
+    if let Some(raw) = parent_env.get(penv::GAME) {
+        let lower = raw.to_string_lossy().trim().to_ascii_lowercase();
+        let trimmed = lower.trim_end_matches(".exe");
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    let configured = game.game_key.trim().to_ascii_lowercase();
+    let configured = configured.trim_end_matches(".exe");
+    if !configured.is_empty() {
+        return Some(configured.to_string());
+    }
+    game_exe
+        .file_stem()
+        .map(|s| s.to_string_lossy().trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .map(|stem| peerparty_protocol::game_key::strip_companion_suffix(&stem).unwrap_or(stem))
+}
+
+fn companion_exe_stem(exe: &Path) -> String {
+    exe.file_stem()
+        .map(|s| s.to_string_lossy().trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "companion".to_string())
+}
+
+/// Builds a collision-free display name (`PEERPARTY_NAME`, max 32 chars) for companion
+/// `index` when multiple companion executables are configured.
+///
+/// For a single companion, keeps `base_name` unchanged so the identity crate formats
+/// `<name>'s server` just as before. When multiple companions run together, appends
+/// `(<stem>)` (or `(<stem> N)` when stems collide) while preserving the suffix even if
+/// `base_name` must be truncated to fit the 32-character limit.
+pub(super) fn companion_display_label(
+    base_name: &str,
+    exe: &Path,
+    index: usize,
+    all_exes: &[PathBuf],
+) -> String {
+    let base = base_name.trim();
+    let base = if base.is_empty() { "Player" } else { base };
+    if all_exes.len() <= 1 {
+        return base.chars().take(32).collect();
+    }
+    let stem = companion_exe_stem(exe);
+    let same_stem_count = all_exes
+        .iter()
+        .filter(|p| companion_exe_stem(p).eq_ignore_ascii_case(&stem))
+        .count();
+    let tag = if same_stem_count > 1 {
+        let occ = all_exes
+            .iter()
+            .take(index + 1)
+            .filter(|p| companion_exe_stem(p).eq_ignore_ascii_case(&stem))
+            .count();
+        format!(" ({stem} {occ})")
+    } else {
+        format!(" ({stem})")
+    };
+    let tag_len = tag.chars().count();
+    if tag_len >= 32 {
+        return tag.trim_start().chars().take(32).collect();
+    }
+    let max_base = 32 - tag_len;
+    let short_base: String = base.chars().take(max_base).collect();
+    format!("{}{tag}", short_base.trim_end())
+}
+
+/// Derives the `ChildEnv` for a user-configured companion executable at `index` launched
+/// alongside `game_exe`. Returns `None` when the launch should not spawn a companion
+/// (hosted inner launch, already dedicated, official servers, invalid index, or empty list).
+pub(super) fn companion_server_env_at(
+    game_exe: &Path,
+    game: &store::GameOptions,
+    parent_env: &ChildEnv,
+    hosted: bool,
+    index: usize,
+    server_exe: &Path,
+    all_exes: &[PathBuf],
+) -> Option<ChildEnv> {
+    if hosted || official_servers(parent_env, game) || parent_env.is_set(penv::DEDICATED) {
+        return None;
+    }
+    if index >= store::MAX_COMPANION_SERVERS || index >= all_exes.len() {
+        return None;
+    }
+    if server_exe.as_os_str().is_empty() {
+        return None;
+    }
+    let mut env = parent_env.clone();
+    for key in COMPANION_STRIP_VARS {
+        env.remove(key);
+    }
+    env.set(penv::DEDICATED, "1");
+    env.set(penv::COMPANION_SLOT, index.to_string());
+    if let Some(key) = companion_game_key(game_exe, game, parent_env) {
+        env.set(penv::GAME, key);
+    }
+    if all_exes.len() > 1 {
+        let base_name = parent_env
+            .get(penv::NAME)
+            .map(|v| v.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        env.set(
+            penv::NAME,
+            companion_display_label(&base_name, server_exe, index, all_exes),
+        );
+    }
+    env.set(penv::VOICE, "0");
+    env.set(penv::ACTIVE, "1");
+    Some(env)
+}
+
+/// Derives the `ChildEnv` for the first user-configured companion executable launched
+/// alongside `game_exe`. Returns `None` when the launch should not spawn a companion
+/// server (hosted inner launch, already dedicated, official servers, or empty path).
+#[cfg(test)]
+pub(super) fn companion_server_env(
+    game_exe: &Path,
+    game: &store::GameOptions,
+    parent_env: &ChildEnv,
+    hosted: bool,
+) -> Option<ChildEnv> {
+    let all_exes: Vec<PathBuf> = game
+        .effective_companion_servers()
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+    let first = all_exes.first()?;
+    companion_server_env_at(game_exe, game, parent_env, hosted, 0, first, &all_exes)
 }
 
 /// `s` in quotes as the C runtime reads them back: a `"` inside is `\"`, and the
@@ -334,4 +575,53 @@ pub fn crt_quote(s: &str) -> String {
     out.extend(std::iter::repeat_n('\\', backslashes * 2));
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn companion_game_key_strips_wrapper_suffixes() {
+        let parent = ChildEnv::default();
+        let game = store::GameOptions::default();
+        for (exe, expected) in [
+            ("/games/alpha/foo-launcher.exe", "foo"),
+            ("/games/alpha/Foo_Client.exe", "foo"),
+            ("/games/alpha/foo-bridge.exe", "foo"),
+            (
+                "/games/alpha/mygame-launcher-Win64-Shipping.exe",
+                "mygame-win64-shipping",
+            ),
+            ("/games/alpha/ab-launcher.exe", "ab-launcher"),
+        ] {
+            assert_eq!(
+                companion_game_key(Path::new(exe), &game, &parent).as_deref(),
+                Some(expected),
+                "exe={exe}"
+            );
+        }
+
+        // Explicit PEERPARTY_GAME override and configured game_key remain verbatim.
+        let mut with_env = ChildEnv::default();
+        with_env.set(penv::GAME, "foo-launcher.EXE");
+        assert_eq!(
+            companion_game_key(Path::new("/games/alpha/foo-launcher.exe"), &game, &with_env)
+                .as_deref(),
+            Some("foo-launcher")
+        );
+        let with_cfg = store::GameOptions {
+            game_key: "foo_client.exe".into(),
+            ..store::GameOptions::default()
+        };
+        assert_eq!(
+            companion_game_key(
+                Path::new("/games/alpha/foo-launcher.exe"),
+                &with_cfg,
+                &parent
+            )
+            .as_deref(),
+            Some("foo_client")
+        );
+    }
 }

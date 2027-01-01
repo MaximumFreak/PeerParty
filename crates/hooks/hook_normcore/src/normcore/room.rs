@@ -40,11 +40,6 @@ pub const CANONICAL_REGIONS: &[(&str, &str)] = &[
     ("asia-south", "India"),
 ];
 
-/// Current Unix epoch timestamp in seconds.
-pub fn unix_secs() -> u64 {
-    crate::util::time::unix_u64()
-}
-
 /// Deterministic positive client ID derived from a PeerParty `PeerId`.
 pub fn client_id_of(peer: PeerId) -> i32 {
     let mut h: u32 = 0x811c_9dc5;
@@ -68,7 +63,7 @@ pub fn valid_room_group_name(name: &str) -> bool {
         return false;
     }
     let bytes = name.as_bytes();
-    if !bytes[0].is_ascii_alphabetic() {
+    if !bytes.first().is_some_and(u8::is_ascii_alphabetic) {
         return false;
     }
     bytes
@@ -393,7 +388,7 @@ fn connect_to_room_in(
             quickmatch_group: quickmatch_group.to_string(),
             quickmatch_code: quickmatch_code.to_string(),
             capacity: capacity.clamp(1, MAX_MEMBERS),
-            created_at: unix_secs(),
+            created_at: crate::util::time::unix_u64(),
             members: vec![local_cid],
             lan_id: None,
             lan_lobby: None,

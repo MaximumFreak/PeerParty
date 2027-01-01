@@ -67,7 +67,7 @@ impl ShellUi {
         let layout_pad_active =
             self.tab == ShellTab::Layout && (pad.lt || pad.rt || ui_state.stick_active);
         if nav_fire != 0 || layout_pad_active || can_pad_scroll {
-            widgets::set_nav_mode(true);
+            widgets::set_nav_mode(&self.ctx, true);
             if !self.input.last_nav_was_pad {
                 self.pointer.pad_pointer_anchor = Some(self.pointer.cursor);
             }
@@ -411,7 +411,7 @@ impl ShellUi {
                     Key::Tab | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight
                 )
             {
-                widgets::set_nav_mode(true);
+                widgets::set_nav_mode(&self.ctx, true);
             }
             out.events.push(egui::Event::Key {
                 key,
@@ -438,7 +438,7 @@ impl ShellUi {
             if !ui_state.modal_or_popup {
                 let delta = if mods.shift { -1 } else { 1 };
                 if let Some(&next) = nav::cycle_slice(self.tabs(), &self.tab, delta) {
-                    widgets::set_nav_mode(true);
+                    widgets::set_nav_mode(&self.ctx, true);
                     self.switch_tab(next, true);
                 }
             }
@@ -503,7 +503,7 @@ impl ShellUi {
                 0x31..=0x36 if !mods.shift && !ui_state.modal_or_popup => {
                     let tabs = self.tabs();
                     if let Some(&target) = tabs.get((vk - 0x31) as usize) {
-                        widgets::set_nav_mode(true);
+                        widgets::set_nav_mode(&self.ctx, true);
                         self.switch_tab(target, true);
                     }
                     return true;
@@ -550,15 +550,31 @@ impl ShellUi {
         } else {
             self.pointer.cursor = next;
         }
-        widgets::set_nav_mode(false);
+        self.commit_pointer_move(env, out, ptr, || {
+            format!("shell_ui: received mouse move dx={dx} dy={dy}")
+        });
+    }
+
+    fn commit_pointer_move(
+        &mut self,
+        env: &RawInputEnv<'_>,
+        out: &mut TickDispatch<'_>,
+        ptr: &mut PointerStep,
+        prefix: impl FnOnce() -> String,
+    ) {
+        widgets::set_nav_mode(&self.ctx, false);
         self.input.last_nav_was_pad = false;
         self.pointer.visible = true;
         ptr.moved_now = true;
         if !self.pointer.mouse_logged {
             self.pointer.mouse_logged = true;
             peerparty_rt::logging::shell_note(&format!(
-                "shell_ui: received mouse move dx={dx} dy={dy} -> cursor=({:.0},{:.0}) screen={:.0}x{:.0}",
-                self.pointer.cursor.x, self.pointer.cursor.y, env.screen.x, env.screen.y
+                "{} -> cursor=({:.0},{:.0}) screen={:.0}x{:.0}",
+                prefix(),
+                self.pointer.cursor.x,
+                self.pointer.cursor.y,
+                env.screen.x,
+                env.screen.y
             ));
         }
         out.events
@@ -597,21 +613,10 @@ impl ShellUi {
                 }
             }
         }
-        widgets::set_nav_mode(false);
-        self.input.last_nav_was_pad = false;
         self.pointer.cursor = next;
-        self.pointer.visible = true;
-        ptr.moved_now = true;
-        if !self.pointer.mouse_logged {
-            self.pointer.mouse_logged = true;
-            peerparty_rt::logging::shell_note(&format!(
-                "shell_ui: received hardware mouse pos ({x},{y}) -> cursor=({:.0},{:.0}) screen={:.0}x{:.0}",
-                self.pointer.cursor.x, self.pointer.cursor.y, env.screen.x, env.screen.y
-            ));
-        }
-        out.events
-            .push(egui::Event::PointerMoved(self.pointer.cursor));
-        self.cache.dirty = true;
+        self.commit_pointer_move(env, out, ptr, || {
+            format!("shell_ui: received hardware mouse pos ({x},{y})")
+        });
     }
 
     fn handle_raw_pointer_button(
@@ -622,7 +627,7 @@ impl ShellUi {
         ptr: &mut PointerStep,
     ) {
         if left {
-            widgets::set_nav_mode(false);
+            widgets::set_nav_mode(&self.ctx, false);
             self.input.last_nav_was_pad = false;
             self.pointer.visible = true;
             if down && !self.pointer.down {

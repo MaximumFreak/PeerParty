@@ -155,7 +155,35 @@ crate::sys::ffi::ffi_fn! {
 
         // 2. Explicit loopback bind (`127.0..span.x.y`): namespace per slot so hardcoded
         //    loopback bridges (`127.0.1.x`, `127.3.1.x`, `127.3.2.x`, `127.0.0.1:fixed`)
-        //    never collide across copies!
+        //    never collide across copies! Ephemeral `127.0.0.1:0` binds—and follow-up
+        //    in-process binds reusing an OS-assigned port from an earlier `127.0.0.1:0`
+        //    bind—stay native so loopback socketpairs never split across `127.0.0.1` and
+        //    the slot namespace.
+        if !should_isolate_loopback_bind(ip, port)
+            || (ip == Ipv4Addr::LOCALHOST && is_native_loopback_port(is_udp, port))
+        {
+            // SAFETY: Forwarding original `bind` arguments to the hooked real function.
+            let rc = unsafe { real.call(s, name, len) };
+            if rc == 0 {
+                let _err = LastErrorGuard::new();
+                // SAFETY: `s` is a valid bound socket handle.
+                let bound_port = unsafe { real_sockname(s) }
+                    .map(|(a, _)| a.port())
+                    .unwrap_or(0);
+                if ip == Ipv4Addr::LOCALHOST && port == 0 && bound_port != 0 {
+                    note_native_loopback_port(is_udp, bound_port);
+                }
+                RUNTIME.sockets.write().insert(
+                    s,
+                    SockKind::NativeLoopback {
+                        is_udp,
+                        port: bound_port,
+                    },
+                );
+                crate::net::ipfwd::note_local_port(s, bound_port);
+            }
+            return rc;
+        }
         if let Some(ns) = to_slot_loopback(ip, st.loopback_base, st.loopback_span) {
             let rc = if ns != ip {
                 // SAFETY: `parse_sa` succeeded so `name` is readable for `len.min(28)` bytes matching `v6`.
@@ -265,19 +293,58 @@ crate::sys::ffi::ffi_fn! {
             // SAFETY: Forwarding original `getsockname` arguments to the hooked real function.
             return unsafe { real.call(s, name, namelen) };
         }
-        if let Some(st) = state() {
-            // SAFETY: `s` is a valid Winsock socket handle from `getsockname`.
-            let _ = unsafe { materialize_deferred_tcp(s, st.backing_ip) };
-        }
+        // Leave `DeferredTcp` unbound until `listen` or local-peer `rewrite_connect`
+        // commits the socket to `backing_ip`, so `bind(0.0.0.0:0) -> getsockname() ->
+        // ConnectEx(external_ip:port)` stays native.
         // SAFETY: Forwarding original `getsockname` arguments to the hooked real function.
         let rc = unsafe { real.call(s, name, namelen) };
         if rc == 0 {
             let _err = LastErrorGuard::new();
             // SAFETY: `real.call` succeeded so `name` and `namelen` hold the local socket address.
             unsafe { rewrite_local_addr(s, name, namelen) };
+            return rc;
+        }
+        // `detour_bind` returned 0 for TCP `bind(0.0.0.0:0)` / `bind([::]:0)` without binding in
+        // the kernel so external `ConnectEx` stays native. If the caller calls `getsockname`
+        // before connecting or listening, synthesize the deferred unspecified sockaddr instead of
+        // leaking `WSAEINVAL` (10022) from the unbound kernel socket.
+        // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
+        let wsa_err = unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() };
+        if wsa_err == WSAEINVAL
+            && !bypassed()
+            && let Some(SockKind::DeferredTcp { v6 }) = RUNTIME.sockets.read().get(&s).copied()
+        {
+            // SAFETY: Forwarding caller's `name`/`namelen` pointers to populate the deferred sockaddr.
+            return unsafe { write_unspecified_sockaddr(name, namelen, v6) };
         }
         rc
     }
+}
+
+const WSAEINVAL: i32 = 10022;
+
+/// Writes an unspecified `sockaddr_in` (16 bytes) or `sockaddr_in6` (28 bytes) with port 0.
+///
+/// # Safety
+/// If non-null, `namelen` must be valid for read/write of one `i32`, and `name` must be writable
+/// for at least `*namelen` bytes when `*namelen > 0`.
+unsafe fn write_unspecified_sockaddr(name: *mut u8, namelen: *mut i32, v6: bool) -> i32 {
+    let req: i32 = if v6 { 28 } else { 16 };
+    // SAFETY: Caller guarantees `namelen` is readable when non-null.
+    if name.is_null() || namelen.is_null() || unsafe { *namelen } < req {
+        // SAFETY: `WSASetLastError` sets the calling thread's Winsock error code.
+        unsafe { WSASetLastError(WSAEFAULT) };
+        return -1;
+    }
+    let family = if v6 { AF_INET6 } else { AF_INET };
+    let len = req as usize;
+    // SAFETY: Checked `name` is non-null and `*namelen >= req`.
+    unsafe {
+        std::ptr::write_bytes(name, 0, len);
+        std::ptr::copy_nonoverlapping(family.to_le_bytes().as_ptr(), name, 2);
+        *namelen = req;
+    }
+    0
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -302,24 +369,27 @@ crate::sys::ffi::ffi_fn! {
                 if (optname == IP_ADD_MEMBERSHIP || optname == IP_DROP_MEMBERSHIP) && !optval.is_null() && optlen >= 8 {
                     // SAFETY: Checked `optval` is non-null and `optlen >= 8`.
                     let b = unsafe { std::slice::from_raw_parts(optval, 8) };
-                    let group = Ipv4Addr::new(b[0], b[1], b[2], b[3]);
-                    let add = optname == IP_ADD_MEMBERSHIP;
-                    board_mcast_op(st, group, port, add);
-                    mark_lan_wanted();
-                    crate::log::throttled_key(("vlan mcast", &group, &port), 2, |n| {
-                        log!("vlan: {} multicast {group}:{port} on slot {} (n={n})", if add { "joined" } else { "left" }, st.slot);
-                    });
+                    if let &[b0, b1, b2, b3, ..] = b {
+                        let group = Ipv4Addr::new(b0, b1, b2, b3);
+                        let add = optname == IP_ADD_MEMBERSHIP;
+                        board_mcast_op(st, group, port, add);
+                        mark_lan_wanted();
+                        crate::log::throttled_key(("vlan mcast", &group, &port), 2, |n| {
+                            log!("vlan: {} multicast {group}:{port} on slot {} (n={n})", if add { "joined" } else { "left" }, st.slot);
+                        });
+                    }
                     return 0;
                 }
                 if optname == IP_MULTICAST_IF && !optval.is_null() && optlen >= 4 {
                     // SAFETY: Checked `optval` is non-null and `optlen >= 4`.
                     let b = unsafe { std::slice::from_raw_parts(optval, 4) };
-                    let ip = Ipv4Addr::new(b[0], b[1], b[2], b[3]);
-                    if ip == st.virtual_ip {
-                        let backing = st.backing_ip.octets();
-                        // SAFETY: `backing` is a 4-byte local `in_addr` matching `optlen = 4`.
-                        let _ = unsafe { real.call(s, level, optname, backing.as_ptr(), 4) };
-                        return 0;
+                    if let &[b0, b1, b2, b3] = b {
+                        let ip = Ipv4Addr::new(b0, b1, b2, b3);
+                        if ip == st.virtual_ip {
+                            let backing = st.backing_ip.octets();
+                            // SAFETY: `backing` is a 4-byte local `in_addr` matching `optlen = 4`.
+                            return unsafe { real.call(s, level, optname, backing.as_ptr(), 4) };
+                        }
                     }
                 }
                 if optname == IP_MULTICAST_LOOP && !optval.is_null() && optlen >= 1 {
@@ -345,16 +415,18 @@ crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_closesocket(s: usize) -> i32 {
         let Some(real) = HOOKS.closesocket.get() else { return -1; };
         // Always clear `OWN_SOCKETS`, `ipfwd`'s local port cache, and pending overlapped
-        // receives even when bypassed so recycled Windows SOCKET handles never linger. Clear
+        // receives even when bypassed so recycled Windows SOCKET handles never linger.
+        // Forget pending receives *before* `real.call(s)` so Windows handle reuse cannot
+        // drop a newly opened socket's entries; keep `own_sockets` and local-port cleanup
         // after `real.call(s)` so a concurrent `sendto` on the closing socket cannot
         // repopulate stale entries before the handle closes.
         if bypassed() {
+            crate::net::ipfwd::forget_pending_socket(s);
             // SAFETY: Forwarding original `closesocket` argument to the hooked real function.
             let rc = unsafe { real.call(s) };
             let _err = LastErrorGuard::new();
             RUNTIME.own_sockets.write().remove(&s);
             crate::net::ipfwd::forget_local_port(s);
-            crate::net::ipfwd::forget_pending_socket(s);
             return rc;
         }
         clear_aliased_peers(s);
@@ -391,12 +463,12 @@ crate::sys::ffi::ffi_fn! {
                 drop(ext);
             }
         }
+        crate::net::ipfwd::forget_pending_socket(s);
         // SAFETY: Forwarding original `closesocket` argument to the hooked real function.
         let rc = unsafe { real.call(s) };
         let _err = LastErrorGuard::new();
         RUNTIME.own_sockets.write().remove(&s);
         crate::net::ipfwd::forget_local_port(s);
-        crate::net::ipfwd::forget_pending_socket(s);
         rc
     }
 }
@@ -527,8 +599,8 @@ pub(super) fn write_ip_str(dst: &mut [i8; 16], ip: Ipv4Addr) {
     let _ = write!(cur, "{ip}");
     let n = 15 - cur.len();
     dst.fill(0);
-    for i in 0..n {
-        dst[i] = buf[i] as i8;
+    for (d, b) in dst.iter_mut().zip(buf.iter().take(n)) {
+        *d = *b as i8;
     }
 }
 
@@ -684,16 +756,22 @@ pub(super) unsafe fn rewrite_ip_addr_table(
     let mut write_idx = 0usize;
     let mut done = false;
     for read_idx in 0..rows.len() {
-        let mut row = rows[read_idx];
+        let Some(mut row) = rows.get(read_idx).copied() else {
+            continue;
+        };
         let ip = Ipv4Addr::from(row.dwAddr.to_ne_bytes());
         if ip.is_loopback() || ip.is_unspecified() {
-            rows[write_idx] = row;
-            write_idx += 1;
+            if let Some(slot) = rows.get_mut(write_idx) {
+                *slot = row;
+                write_idx += 1;
+            }
         } else if !done {
             row.dwAddr = u32::from_ne_bytes(virtual_ip.octets());
             row.dwMask = u32::from_ne_bytes(VLAN_MASK.octets());
-            rows[write_idx] = row;
-            write_idx += 1;
+            if let Some(slot) = rows.get_mut(write_idx) {
+                *slot = row;
+                write_idx += 1;
+            }
             done = true;
         }
     }

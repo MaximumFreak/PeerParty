@@ -397,7 +397,16 @@ pub fn patch_match(st: &mut State, id: &str, body: &Json, size: usize) -> Reply 
     }
     let now = now_iso();
     let (mut m, existing) = match find(st, id) {
-        Some(i) => (st.matches[i].as_obj().to_vec(), Some(i)),
+        Some(i) => match st.matches.get(i) {
+            Some(entry) => (entry.as_obj().to_vec(), Some(i)),
+            None => (
+                vec![
+                    ("match_id".to_string(), Json::str(id)),
+                    ("created_timestamp".to_string(), Json::str(&now)),
+                ],
+                None,
+            ),
+        },
         None => (
             vec![
                 ("match_id".to_string(), Json::str(id)),
@@ -438,7 +447,9 @@ pub fn patch_match(st: &mut State, id: &str, body: &Json, size: usize) -> Reply 
     let reply = Reply::ok(m.clone());
     match existing {
         Some(i) => {
-            st.matches[i] = m;
+            if let Some(slot) = st.matches.get_mut(i) {
+                *slot = m;
+            }
             keep(st, i);
         }
         None => {
@@ -463,8 +474,11 @@ pub fn patch_player(st: &mut State, uuid: &str, id: &str, body: &Json, size: usi
     let Some(i) = find(st, id) else {
         return Reply::err(404, "match_not_found", "no such match", true);
     };
+    let Some(existing_match) = st.matches.get(i) else {
+        return Reply::err(404, "match_not_found", "no such match", true);
+    };
     let now = now_iso();
-    let mut m = st.matches[i].as_obj().to_vec();
+    let mut m = existing_match.as_obj().to_vec();
     let mut all: Vec<Json> = field(&m, "players")
         .map(|p| p.as_arr().to_vec())
         .unwrap_or_default();
@@ -488,7 +502,9 @@ pub fn patch_player(st: &mut State, uuid: &str, id: &str, body: &Json, size: usi
     let mut without = m.clone();
     without.retain(|(k, _)| k != "players");
     player.push(("match".to_string(), Json::Obj(without)));
-    st.matches[i] = Json::Obj(m);
+    if let Some(slot) = st.matches.get_mut(i) {
+        *slot = Json::Obj(m);
+    }
     keep(st, i);
     st.save_matches();
     Reply::ok(Json::Obj(player))

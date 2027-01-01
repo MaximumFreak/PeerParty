@@ -17,7 +17,10 @@
 
 #![windows_subsystem = "windows"]
 #![deny(clippy::undocumented_unsafe_blocks)]
-#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
+)]
 
 // The Windows exe injects 32-bit games from its own 64-bit process (wow64.rs).
 #[cfg(all(windows, not(target_arch = "x86_64")))]
@@ -45,6 +48,7 @@ fn main() -> ExitCode {
     backend::only_system_dlls();
     // Before any thread: a `peerparty-data` folder beside the exe is PeerParty's folder.
     peerparty_rt::portable::init();
+    #[cfg(unix)]
     peerparty_steamos::set_current_build_id(update::current_version_tag());
     backend::init_platform();
     launch::install_crash_handlers();
@@ -54,7 +58,7 @@ fn main() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     // SAFETY: Called early in `main` before spawning any background threads or child
     // processes, satisfying `handle_startup_handoff`'s single-threaded precondition.
-    if let Some(code) = unsafe { backend::handle_startup_handoff(&args) } {
+    if let Some(code) = unsafe { backend::handle_startup_handoff(&args, cli::execute) } {
         return code;
     }
     let restarted = |flag: &str| args.len() == 1 && args.first().is_some_and(|a| a == flag);

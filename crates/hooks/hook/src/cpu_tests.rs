@@ -172,56 +172,42 @@ fn clamps_logical_processor_info_smt_and_siblings() {
     assert_eq!(small, snapshot);
 }
 
-fn push_ex_processor_record(buf: &mut Vec<u8>, rel: u32, groups: &[(u16, usize)]) {
-    let size = 32 + groups.len() * GROUP_AFFINITY_SIZE;
+fn push_ex_affinity_record(
+    buf: &mut Vec<u8>,
+    rel: u32,
+    header_len: usize,
+    count_offset: usize,
+    groups: &[(u16, usize)],
+    explicit_count: bool,
+) {
+    let size = header_len + groups.len() * GROUP_AFFINITY_SIZE;
     let start = buf.len();
     buf.resize(start + size, 0);
     buf[start..start + 4].copy_from_slice(&rel.to_ne_bytes());
     buf[start + 4..start + 8].copy_from_slice(&(size as u32).to_ne_bytes());
-    buf[start + 30..start + 32].copy_from_slice(&(groups.len() as u16).to_ne_bytes());
+    let raw_count = if explicit_count {
+        groups.len() as u16
+    } else {
+        0u16
+    };
+    buf[start + count_offset..start + count_offset + 2].copy_from_slice(&raw_count.to_ne_bytes());
     for (i, &(group, mask)) in groups.iter().enumerate() {
-        let ga = start + 32 + i * GROUP_AFFINITY_SIZE;
+        let ga = start + header_len + i * GROUP_AFFINITY_SIZE;
         buf[ga..ga + USIZE_SIZE].copy_from_slice(&mask.to_ne_bytes());
         buf[ga + USIZE_SIZE..ga + USIZE_SIZE + 2].copy_from_slice(&group.to_ne_bytes());
     }
+}
+
+fn push_ex_processor_record(buf: &mut Vec<u8>, rel: u32, groups: &[(u16, usize)]) {
+    push_ex_affinity_record(buf, rel, 32, 30, groups, true);
 }
 
 fn push_ex_cache_record(buf: &mut Vec<u8>, groups: &[(u16, usize)], explicit_count: bool) {
-    let size = 40 + groups.len() * GROUP_AFFINITY_SIZE;
-    let start = buf.len();
-    buf.resize(start + size, 0);
-    buf[start..start + 4].copy_from_slice(&RELATION_CACHE.to_ne_bytes());
-    buf[start + 4..start + 8].copy_from_slice(&(size as u32).to_ne_bytes());
-    let raw_count = if explicit_count {
-        groups.len() as u16
-    } else {
-        0u16
-    };
-    buf[start + 38..start + 40].copy_from_slice(&raw_count.to_ne_bytes());
-    for (i, &(group, mask)) in groups.iter().enumerate() {
-        let ga = start + 40 + i * GROUP_AFFINITY_SIZE;
-        buf[ga..ga + USIZE_SIZE].copy_from_slice(&mask.to_ne_bytes());
-        buf[ga + USIZE_SIZE..ga + USIZE_SIZE + 2].copy_from_slice(&group.to_ne_bytes());
-    }
+    push_ex_affinity_record(buf, RELATION_CACHE, 40, 38, groups, explicit_count);
 }
 
 fn push_ex_numa_record(buf: &mut Vec<u8>, rel: u32, groups: &[(u16, usize)], explicit_count: bool) {
-    let size = 32 + groups.len() * GROUP_AFFINITY_SIZE;
-    let start = buf.len();
-    buf.resize(start + size, 0);
-    buf[start..start + 4].copy_from_slice(&rel.to_ne_bytes());
-    buf[start + 4..start + 8].copy_from_slice(&(size as u32).to_ne_bytes());
-    let raw_count = if explicit_count {
-        groups.len() as u16
-    } else {
-        0u16
-    };
-    buf[start + 30..start + 32].copy_from_slice(&raw_count.to_ne_bytes());
-    for (i, &(group, mask)) in groups.iter().enumerate() {
-        let ga = start + 32 + i * GROUP_AFFINITY_SIZE;
-        buf[ga..ga + USIZE_SIZE].copy_from_slice(&mask.to_ne_bytes());
-        buf[ga + USIZE_SIZE..ga + USIZE_SIZE + 2].copy_from_slice(&group.to_ne_bytes());
-    }
+    push_ex_affinity_record(buf, rel, 32, 30, groups, explicit_count);
 }
 
 fn push_ex_group_record(buf: &mut Vec<u8>, max_groups: u16, infos: &[(u8, u8, usize)]) {

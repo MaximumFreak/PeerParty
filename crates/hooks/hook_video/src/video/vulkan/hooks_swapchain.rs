@@ -88,7 +88,9 @@ pub(super) fn preferred_present_mode(dev: usize, surface: u64, given_mode: u32) 
     if unsafe { get_modes(phys, surface, &mut count, modes.as_mut_ptr()) } < 0 {
         return given_mode;
     }
-    let list = &modes[..(count as usize).min(cap)];
+    let Some(list) = modes.get(..(count as usize).min(cap)) else {
+        return given_mode;
+    };
     // MAILBOX (1) never blocks and never tears; IMMEDIATE (0) is the fallback.
     if list.contains(&1) {
         1
@@ -453,45 +455,40 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+fn queue_submit2_with(
+    dispatch_fn: DispatchFn,
+    queue: usize,
+    count: u32,
+    submits: usize,
+    fence: u64,
+) -> i32 {
+    let dev = device_for_queue(queue);
+    let pfn = real_for(dev, dispatch_fn);
+    if pfn == 0 {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    with_submit_lock(queue, || {
+        if let Some(detour) = HOOKS.detours.queue_submit2.detour_for(pfn) {
+            // SAFETY: Calling the saved `vkQueueSubmit2` export detour trampoline.
+            unsafe { detour.call(queue, count, submits, fence) }
+        } else {
+            // SAFETY: `pfn` was captured from Vulkan for `vkQueueSubmit2(KHR)`.
+            let real: QueueSubmit2 = unsafe { std::mem::transmute(pfn) };
+            // SAFETY: Forwarding original Vulkan arguments unchanged.
+            unsafe { real(queue, count, submits, fence) }
+        }
+    })
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(in crate::video::vulkan) unsafe extern "system" fn queue_submit2(queue: usize, count: u32, submits: usize, fence: u64) -> i32 {
-        let dev = device_for_queue(queue);
-        let pfn = real_for(dev, DispatchFn::QueueSubmit2);
-        if pfn == 0 {
-            return VK_ERROR_INITIALIZATION_FAILED;
-        }
-        with_submit_lock(queue, || {
-            if let Some(detour) = HOOKS.detours.queue_submit2.detour_for(pfn) {
-                // SAFETY: Calling the saved `vkQueueSubmit2` export detour trampoline.
-                unsafe { detour.call(queue, count, submits, fence) }
-            } else {
-                // SAFETY: `pfn` was captured from Vulkan for `vkQueueSubmit2`.
-                let real: QueueSubmit2 = unsafe { std::mem::transmute(pfn) };
-                // SAFETY: Forwarding original Vulkan arguments unchanged.
-                unsafe { real(queue, count, submits, fence) }
-            }
-        })
+        queue_submit2_with(DispatchFn::QueueSubmit2, queue, count, submits, fence)
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(in crate::video::vulkan) unsafe extern "system" fn queue_submit2_khr(queue: usize, count: u32, submits: usize, fence: u64) -> i32 {
-        let dev = device_for_queue(queue);
-        let pfn = real_for(dev, DispatchFn::QueueSubmit2Khr);
-        if pfn == 0 {
-            return VK_ERROR_INITIALIZATION_FAILED;
-        }
-        with_submit_lock(queue, || {
-            if let Some(detour) = HOOKS.detours.queue_submit2.detour_for(pfn) {
-                // SAFETY: Calling the saved `vkQueueSubmit2` export detour trampoline.
-                unsafe { detour.call(queue, count, submits, fence) }
-            } else {
-                // SAFETY: `pfn` was captured from Vulkan for `vkQueueSubmit2KHR`.
-                let real: QueueSubmit2 = unsafe { std::mem::transmute(pfn) };
-                // SAFETY: Forwarding original Vulkan arguments unchanged.
-                unsafe { real(queue, count, submits, fence) }
-            }
-        })
+        queue_submit2_with(DispatchFn::QueueSubmit2Khr, queue, count, submits, fence)
     }
 }
 
@@ -659,6 +656,10 @@ crate::sys::ffi::ffi_fn! {
 /// Everything PeerParty made on a device goes before it does (after it's idle), with
 /// what it knew of its queues and swap chains.
 pub(in crate::video::vulkan) fn forget_device(dev: usize) {
+    // Acquire `fence_wait_lock` before removing `dev` from `STATE.world` so any in-flight
+    // capture/readback finishes `submit_on_queue` before `Dev::destroy` tears down handles.
+    let wait_lock = fence_wait_lock(dev);
+    let wait_guard = wait_lock.as_ref().map(|lock| crate::sys::lock(lock));
     let (d, swaps, vswaps, removed_queues) = {
         let mut w = crate::sys::lock(&STATE.world);
         let Some(d) = w.devices.remove(&dev) else {
@@ -694,6 +695,7 @@ pub(in crate::video::vulkan) fn forget_device(dev: usize) {
         forget_window(&ids);
         (d, swaps, vswaps, removed_queues)
     };
+    drop(wait_guard);
     let drew = d.gfx.is_some();
     let copied = d.capture.as_ref().is_some_and(|c| c.made_anything()) || !vswaps.is_empty();
     d.destroy(dev, swaps, vswaps);

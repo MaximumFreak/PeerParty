@@ -33,8 +33,8 @@ type Big = [u64; LIMBS];
 fn from_be(bytes: &[u8]) -> Big {
     let mut out = [0u64; LIMBS];
     for (i, b) in bytes.iter().rev().enumerate() {
-        if i / 8 < LIMBS {
-            out[i / 8] |= (*b as u64) << (8 * (i % 8));
+        if let Some(limb) = out.get_mut(i / 8) {
+            *limb |= (*b as u64) << (8 * (i % 8));
         }
     }
     out
@@ -121,8 +121,11 @@ impl Mont {
             let m = t[0].wrapping_mul(self.ninv);
             let mut c = (t[0] as u128 + m as u128 * n[0] as u128) >> 64;
             for (j, &nj) in n.iter().enumerate().skip(1) {
-                let x = t[j] as u128 + m as u128 * nj as u128 + c;
-                t[j - 1] = x as u64;
+                let Some(&tj) = t.get(j) else { break };
+                let x = tj as u128 + m as u128 * nj as u128 + c;
+                if let Some(prev) = t.get_mut(j - 1) {
+                    *prev = x as u64;
+                }
                 c = x >> 64;
             }
             let x = t[LIMBS] as u128 + c;
@@ -172,7 +175,9 @@ impl Dh {
     pub fn new() -> Self {
         // 160 random bits, as the Photon client picks its own.
         let mut secret = random_bytes(20);
-        secret[0] |= 0x80;
+        if let Some(first) = secret.first_mut() {
+            *first |= 0x80;
+        }
         Self::with_secret(secret)
     }
 

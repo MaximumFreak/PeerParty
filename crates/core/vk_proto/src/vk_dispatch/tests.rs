@@ -106,8 +106,8 @@ fn fast_dispatch_table_device_override_global_fallback_overflow_and_eviction() {
     assert!(table.is_in_fast_table(0xD1));
     assert_eq!(table.get(Some(0xD1), 0), 0x2000);
     assert_eq!(table.get(Some(0xD1), 1), 0x1001);
-    // `set` also updates global fallback (matching `ours()` semantics).
-    assert_eq!(table.get(None, 0), 0x2000);
+    // `set(Some(_), ..)` does not clobber an already-populated global fallback.
+    assert_eq!(table.get(None, 0), 0x1000);
 
     // Fill second inline slot and spill third device into overflow.
     table.set(Some(0xD2), 0, 0x3000);
@@ -123,7 +123,7 @@ fn fast_dispatch_table_device_override_global_fallback_overflow_and_eviction() {
     table.remove_device(0xD1);
     assert!(!table.is_in_fast_table(0xD1));
     // Removed device falls back to global.
-    assert_eq!(table.get(Some(0xD1), 0), 0x4000);
+    assert_eq!(table.get(Some(0xD1), 0), 0x1000);
 
     table.set(Some(0xD4), 2, 0x5002);
     assert!(table.is_in_fast_table(0xD4));
@@ -131,11 +131,32 @@ fn fast_dispatch_table_device_override_global_fallback_overflow_and_eviction() {
 
     // Evict overflow device 0xD3.
     table.remove_device(0xD3);
-    assert_eq!(table.get(Some(0xD3), 0), 0x4000);
+    assert_eq!(table.get(Some(0xD3), 0), 0x1000);
 
     table.clear();
     assert_eq!(table.get(None, 0), 0);
     assert_eq!(table.get(Some(0xD4), 2), 0);
+}
+
+#[test]
+fn fast_dispatch_table_multi_device_set_seeds_empty_global_without_clobbering() {
+    let table = FastDispatchTable::<2, 2>::new();
+    // First device lazily seeds the empty global fallback.
+    table.set(Some(0xD1), 0, 0x2000);
+    assert_eq!(table.get(None, 0), 0x2000);
+    assert_eq!(table.get(Some(0xD1), 0), 0x2000);
+
+    // Second device gets its own entry and does not clobber the global fallback.
+    table.set(Some(0xD2), 0, 0x3000);
+    assert_eq!(table.get(None, 0), 0x2000);
+    assert_eq!(table.get(Some(0xD1), 0), 0x2000);
+    assert_eq!(table.get(Some(0xD2), 0), 0x3000);
+
+    // Explicit `None` update still overwrites the global fallback unconditionally.
+    table.set(None, 0, 0x9000);
+    assert_eq!(table.get(None, 0), 0x9000);
+    assert_eq!(table.get(Some(0xD1), 0), 0x2000);
+    assert_eq!(table.get(Some(0xD2), 0), 0x3000);
 }
 
 #[test]
@@ -397,4 +418,118 @@ fn c_proc_and_capture_device_loaders_handle_required_and_optional_symbols() {
         // SAFETY: Mock `gipa`/`gdpa` callbacks return dummy function pointers for this test.
         unsafe { VkCaptureDeviceFns::load(mock_gdpa_missing_req, std::ptr::null_mut()) }.is_none()
     );
+}
+
+#[test]
+fn fast_dispatch_table_concurrent_readers_and_writers_stay_consistent() {
+    let table = Arc::new(FastDispatchTable::<3, 4>::new());
+    let stop = Arc::new(AtomicBool::new(false));
+    let start = Arc::new(Barrier::new(5));
+
+    for idx in 0..4usize {
+        table.set_global(idx, 0x10_0000 + idx);
+    }
+
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let t = Arc::clone(&table);
+        let s = Arc::clone(&stop);
+        let b = Arc::clone(&start);
+        handles.push(thread::spawn(move || {
+            b.wait();
+            while !s.load(Ordering::Relaxed) {
+                for dev in 1..=6usize {
+                    let pfn = t.get(Some(dev), 0);
+                    // `set(Some(dev), ..)` preserves the already-seeded global fallback, so a
+                    // reader sees either the initial global value or a valid device pointer.
+                    let is_valid_dev_ptr =
+                        (0x1000..=6 * 0x1000).contains(&pfn) && pfn.is_multiple_of(0x1000);
+                    assert!(
+                        is_valid_dev_ptr || pfn == 0x10_0000,
+                        "unexpected pfn {pfn:#x} for dev {dev}"
+                    );
+                }
+            }
+        }));
+    }
+
+    start.wait();
+    for round in 0..200usize {
+        let dev = (round % 6) + 1;
+        table.set(Some(dev), 0, dev * 0x1000);
+        if round % 2 == 0 {
+            table.remove_device(((round + 3) % 6) + 1);
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    for h in handles {
+        h.join().expect("dispatch reader thread");
+    }
+}
+
+#[test]
+fn fast_queue_submit_table_concurrent_owner_churn_has_no_deadlocks() {
+    let table = Arc::new(FastQueueSubmitTable::<2>::new());
+    let start = Arc::new(Barrier::new(4));
+    let active = Arc::new(AtomicUsize::new(0));
+    let max_active = Arc::new(AtomicUsize::new(0));
+
+    let mut threads = Vec::new();
+    for tid in 0..4usize {
+        let t = Arc::clone(&table);
+        let b = Arc::clone(&start);
+        let a = Arc::clone(&active);
+        let m = Arc::clone(&max_active);
+        threads.push(thread::spawn(move || {
+            b.wait();
+            let owner = (tid % 2) + 1;
+            let q = 0x100 + tid;
+            for i in 0..40usize {
+                t.ensure(q, owner, i % 2 == 0, FastQueueFns::default());
+                if tid == 0 {
+                    t.with_lock(q, || {
+                        let cur = a.fetch_add(1, Ordering::SeqCst) + 1;
+                        let _ = m.fetch_max(cur, Ordering::SeqCst);
+                        thread::yield_now();
+                        a.fetch_sub(1, Ordering::SeqCst);
+                    });
+                } else {
+                    t.with_lock(q, || {});
+                }
+                t.set_owner_active(owner, i % 3 == 0);
+                if i % 10 == 9 {
+                    t.with_owner_locks(owner, || {});
+                }
+            }
+        }));
+    }
+
+    for h in threads {
+        h.join().expect("queue churn thread");
+    }
+    assert_eq!(max_active.load(Ordering::SeqCst), 1);
+    table.clear_owner(1);
+    table.clear_owner(2);
+}
+
+#[test]
+fn fast_handle_map_retain_values_preserves_zero_sentinel_and_mixed_entries() {
+    let map = FastHandleMap::<2>::new();
+    map.insert(0, 7);
+    map.insert(1, 7);
+    map.insert(2, 8);
+    map.insert(3, 7);
+    map.insert(4, 8);
+
+    map.retain_values(|v| v == 7);
+    assert_eq!(map.get(0), Some(7));
+    assert_eq!(map.get(1), Some(7));
+    assert_eq!(map.get(2), None);
+    assert_eq!(map.get(3), Some(7));
+    assert_eq!(map.get(4), None);
+
+    map.retain_values(|_| false);
+    assert_eq!(map.get(0), None);
+    assert_eq!(map.get(1), None);
+    assert_eq!(map.get(3), None);
 }

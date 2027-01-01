@@ -78,7 +78,7 @@ impl TendHeader {
             return None;
         }
         let mut buf = [0u8; 8];
-        buf[1..8].copy_from_slice(&data[..7]);
+        buf[1..8].copy_from_slice(data.get(..7)?);
         let packed = u64::from_be_bytes(buf);
         let packet_id = ((packed >> 44) & 0x07FF) as u16;
         let received_id = ((packed >> 33) & 0x07FF) as u16;
@@ -116,23 +116,21 @@ fn read_u8(buf: &[u8], off: &mut usize) -> Option<u8> {
 }
 
 fn read_u16_le(buf: &[u8], off: &mut usize) -> Option<u16> {
-    let slice = buf.get(*off..*off + 2)?;
+    let slice: [u8; 2] = buf.get(*off..*off + 2)?.try_into().ok()?;
     *off += 2;
-    Some(u16::from_le_bytes([slice[0], slice[1]]))
+    Some(u16::from_le_bytes(slice))
 }
 
 fn read_u32_le(buf: &[u8], off: &mut usize) -> Option<u32> {
-    let slice = buf.get(*off..*off + 4)?;
+    let slice: [u8; 4] = buf.get(*off..*off + 4)?.try_into().ok()?;
     *off += 4;
-    Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+    Some(u32::from_le_bytes(slice))
 }
 
 fn read_u64_le(buf: &[u8], off: &mut usize) -> Option<u64> {
-    let slice = buf.get(*off..*off + 8)?;
+    let slice: [u8; 8] = buf.get(*off..*off + 8)?.try_into().ok()?;
     *off += 8;
-    Some(u64::from_le_bytes([
-        slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
-    ]))
+    Some(u64::from_le_bytes(slice))
 }
 
 fn read_byte_rle_str(buf: &[u8], off: &mut usize) -> Option<String> {

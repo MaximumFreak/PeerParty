@@ -38,6 +38,35 @@ pub(crate) unsafe fn finish_out<T: ComInterface>(hr: i32, out: usize) -> Result<
     unsafe { ComPtr::from_raw(out) }.ok_or(E_POINTER)
 }
 
+/// Calls a `CreateSharedHandle(nullptr, access, nullptr, &handle)` vtable slot and
+/// maps a null handle on success to `E_POINTER`.
+///
+/// # Safety
+///
+/// `obj` must be a valid COM object whose vtable slot `slot` has signature
+/// `extern "system" fn(usize, usize, u32, usize, *mut *mut c_void) -> i32`.
+#[cfg(windows)]
+pub(crate) unsafe fn create_shared_handle_at<T: ComInterface>(
+    obj: &ComPtr<T>,
+    slot: usize,
+    access: u32,
+) -> Result<*mut c_void, i32> {
+    let mut handle: *mut c_void = std::ptr::null_mut();
+    // SAFETY: Caller guarantees `obj` is valid and `slot` matches `CreateSharedHandle`.
+    let hr = unsafe {
+        let f: unsafe extern "system" fn(usize, usize, u32, usize, *mut *mut c_void) -> i32 =
+            std::mem::transmute(obj.vtable_slot(slot));
+        f(obj.as_raw(), 0, access, 0, &mut handle)
+    };
+    if hr < 0 {
+        return Err(hr);
+    }
+    if handle.is_null() {
+        return Err(E_POINTER);
+    }
+    Ok(handle)
+}
+
 /// A COM GUID, laid out as Windows' `(Data1, Data2, Data3, Data4)`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

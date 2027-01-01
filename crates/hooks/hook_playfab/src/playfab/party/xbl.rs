@@ -73,6 +73,8 @@ struct State {
 
 /// Unfinished batches kept before the oldest is let go (a game that never finishes).
 const MAX_BATCHES: usize = 16;
+/// Queued state changes kept before the oldest is dropped (an unpolled game).
+const MAX_QUEUE: usize = 1024;
 /// Upper bound on Xbox Live user IDs per entity-id query.
 const MAX_XUID_QUERY: u32 = 1024;
 
@@ -82,7 +84,7 @@ unsafe impl Send for State {}
 static S: Mutex<Option<State>> = Mutex::new("playfab.party.xbl.s", None);
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    let mut g = crate::playfab::lock_sdk(&S, "playfab.party.xbl.s");
+    let mut g = crate::playfab::common::lock_sdk(&S, "playfab.party.xbl.s");
     f(g.get_or_insert_with(State::default))
 }
 
@@ -147,13 +149,22 @@ fn push<T: Send + 'static>(change: T) {
     let b = Box::new(change);
     let ptr = Box::into_raw(b);
     let addr = ptr as usize;
-    with(|s| {
+    let dropped = with(|s| {
+        let old = if s.queue.len() >= MAX_QUEUE {
+            s.queue.pop_front()
+        } else {
+            None
+        };
         s.queue.push_back(Change {
             ptr: ptr as *const u32,
             // SAFETY: `addr` came from `Box::into_raw(b)` for the same `T` and this closure runs once.
             free: Box::new(move || drop(unsafe { Box::from_raw(addr as *mut T) })),
         });
+        old
     });
+    if let Some(c) = dropped {
+        (c.free)();
+    }
 }
 
 fn user_ptr(u: &ChatUser) -> usize {
@@ -423,9 +434,7 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn destroy(_h: usize, user: usize) -> PartyError {
         with(|s| {
             s.handles.retain(|h| *h != user);
-            if !s.handles.contains(&user) {
-                s.users.retain(|u| user_ptr(u) != user);
-            }
+            s.users.retain(|u| user_ptr(u) != user);
         });
         OK
     }
@@ -473,7 +482,7 @@ crate::sys::ffi::ffi_fn! {
         if !find_local(user) {
             return BAD;
         }
-        let eid = crate::playfab::entity_id();
+        let eid = crate::playfab::common::entity_id();
         let entity = CString::new(eid.as_str()).unwrap_or_default();
         let token = CString::new(format!("peerparty-{eid}")).unwrap_or_default();
         let now = peerparty_hook_rt::util::time::unix_now();
@@ -549,9 +558,9 @@ crate::sys::ffi::ffi_fn! {
         let fallback_mine = if mine.is_empty() { crate::xboxlive::my_xuid() } else { None };
         for x in &ids {
             let entity = if mine.contains(x) || Some(*x) == fallback_mine {
-                Some(crate::playfab::entity_id())
+                Some(crate::playfab::common::entity_id())
             } else {
-                peer_of_xuid(*x).map(crate::playfab::entity_of)
+                peer_of_xuid(*x).map(crate::playfab::common::entity_of)
             };
             if let Some(e) = entity {
                 let c = CString::new(e).unwrap_or_default();
@@ -809,6 +818,25 @@ mod tests {
                 assert_eq!(create_remote(h, x, &mut tmp), OK);
                 assert_eq!(destroy(h, tmp), OK);
             }
+            assert_eq!(cleanup(h), OK);
+
+            // Unpolled queue stays bounded at MAX_QUEUE and drops the oldest entries.
+            for i in 0..(MAX_QUEUE + 5) {
+                push(CreateLocalCompleted {
+                    kind: 0,
+                    result: 0,
+                    error: 0,
+                    async_id: i,
+                    user: 0,
+                });
+            }
+            let qlen = with(|s| s.queue.len());
+            assert_eq!(qlen, MAX_QUEUE);
+            assert_eq!(start(h, &mut n, &mut list), OK);
+            assert_eq!(n as usize, MAX_QUEUE);
+            let oldest = &*(*list as *const CreateLocalCompleted);
+            assert_eq!(oldest.async_id, 5);
+            assert_eq!(finish(h, n, list), OK);
             assert_eq!(cleanup(h), OK);
         }
     }

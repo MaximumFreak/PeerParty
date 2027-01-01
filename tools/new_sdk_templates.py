@@ -11,6 +11,7 @@ def render_files(slug: str, display: str) -> dict[str, str]:
     """Return mapping of repo-relative file path -> generated content."""
     crate_dir = f"crates/hooks/hook_{slug}"
     pascal = to_pascal_case(slug)
+    upper = slug.upper()
     domain = f"{slug.replace('_', '-')}.example.test"
 
     cargo_toml = f"""[package]
@@ -37,6 +38,8 @@ workspace = true
     lib_rs = f"""//! {display} local LAN stand-in.
 
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable))]
 
 peerparty_hook_rt::baas_hook_prelude!(log, sys, util);
 
@@ -123,6 +126,7 @@ pub fn custom_hosts() -> &'static [String] {{
     static HOSTS: OnceLock<Vec<String>> = OnceLock::new();
     HOSTS.get_or_init(|| {{
         let dir = store_dir();
+        // Wire `peerparty_protocol::env::{upper}_HOSTS` here once added to `protocol/src/env.rs`.
         baas::load_custom_hosts(&[], dir.as_deref())
     }})
 }}
@@ -175,6 +179,13 @@ pub(crate) fn insert_session(id: String, owner: String) {{
         .sessions
         .insert(id, owner);
 }}
+
+#[cfg(test)]
+pub(crate) fn reset_for_test() {{
+    lock_ordered(&*STATE, LockLevel::SdkState, "{slug}.state")
+        .sessions
+        .clear();
+}}
 """
 
     http_rs = f"""//! HTTP request router for the {display} local LAN stand-in.
@@ -209,9 +220,9 @@ fn error_json(code: u16, message: &str) -> String {{
 pub fn is_refused_path(path: &str) -> bool {{
     let lower = path.split('?').next().unwrap_or(path).to_ascii_lowercase();
     REFUSED_PREFIXES.iter().any(|p| {{
-        lower == *p
-            || lower.starts_with(&format!("{{p}}/"))
-            || lower.contains(&format!("/{{}}", p.trim_start_matches('/')))
+        let name = p.trim_start_matches('/');
+        let plural = format!("{{name}}s");
+        lower.split('/').any(|seg| seg == name || seg == plural)
     }})
 }}
 
@@ -249,8 +260,18 @@ pub fn handle(req: &Request) -> HttpResponse {{
 
     tests_rs = f"""//! Unit tests for `peerparty_hook_{slug}`.
 
+use std::sync::{{Mutex, MutexGuard, PoisonError}};
+
 use crate::https::Request;
 use super::{{config, handle, state}};
+
+static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_state() -> MutexGuard<'static, ()> {{
+    let guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    state::reset_for_test();
+    guard
+}}
 
 fn make_req(method: &str, path: &str, body: &str) -> Request {{
     Request {{
@@ -292,9 +313,10 @@ fn matches_builtin_and_custom_hosts() {{
 
 #[test]
 fn state_tracks_inserted_sessions() {{
-    let before = state::session_count();
+    let _guard = lock_state();
+    assert_eq!(state::session_count(), 0);
     state::insert_session("sess-1".to_string(), "player-1".to_string());
-    assert!(state::session_count() > before);
+    assert_eq!(state::session_count(), 1);
 }}
 """
 
@@ -303,7 +325,7 @@ fn state_tracks_inserted_sessions() {{
 Local LAN stand-in for {display} HTTPS/HTTP endpoints, extracted from `peerparty_hook`.
 
 ## Key Modules
-- `crates/hooks/hook_{slug}/src/lib.rs`: crate root enforcing `#![forbid(unsafe_code)]`, prelude wiring, and conformance test macro.
+- `crates/hooks/hook_{slug}/src/lib.rs`: crate root enforcing `#![forbid(unsafe_code)]`, `#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable))]`, prelude wiring, and conformance test macro.
 - `crates/hooks/hook_{slug}/src/{slug}/mod.rs`: `SESSION_NS`, `cert_names()`, `wanted()`, and `redirect()`.
 - `crates/hooks/hook_{slug}/src/{slug}/config.rs`: `HOST_RULES`, custom host loading, and SDK detection stub.
 - `crates/hooks/hook_{slug}/src/{slug}/state.rs`: traced in-memory session state (`LockLevel::SdkState`).
@@ -311,12 +333,13 @@ Local LAN stand-in for {display} HTTPS/HTTP endpoints, extracted from `peerparty
 
 ## Invariants
 - `#![forbid(unsafe_code)]` — pure safe Rust.
+- `#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable))]` — no panicking indexing/panic/unreachable in non-test code.
 - Store, billing, purchase, entitlement, license, and admin endpoints must strictly return `403` (`LEGAL.md`).
 - Use `peerparty_base::sync::traced::Mutex` with `LockLevel::SdkState`.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_{slug} -- -D warnings`
-- `cargo nextest run --locked -p peerparty_hook_{slug}`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_{slug} -- -D warnings -D dead_code -D unused_imports`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_{slug}`
 """
 
     return {
@@ -359,19 +382,21 @@ Wiring checklist for `peerparty_hook_{slug}` ({display}):
      - Add `DetectedSdk::{pascal}` filename/marker detection and unit test.
   8. docs/design/front-ends/*.md:
      - Add `### {display} (`crates/hooks/hook_{slug}/src/{slug}/`)` heading to the matching front-end family file (required by catalog-sync hygiene check).
-  9. docs/env-vars.md:
+  9. tools/workspace_graph/graph.py:
+     - Add "hook_{slug}" to `LINUX_HOOK_TEST_MEMBERS` if the crate stays `#![forbid(unsafe_code)]` / Linux-testable (done automatically by `--wire`).
+  10. docs/env-vars.md:
      - Document `MODE_{upper}` (`PEERPARTY_MODE_{upper}`) (required by env-vars-doc hygiene check).
-  10. AGENTS.md & docs/design.md:
+  11. AGENTS.md & docs/design.md:
      - Bump the workspace crate count in `AGENTS.md` (`The workspace has N crates` and `Scoped subsystem guides (N crates)`; done automatically by `--wire`). `docs/architecture-map.md` owns the per-crate guide index.
      - Bump the Tier 2c crate count in `docs/design.md` (done automatically by `--wire`).
-  11. docs/architecture-map.md:
+  12. docs/architecture-map.md:
      - Run `python3 tools/workspace_graph.py map --write` to update `docs/architecture-map.md`.
-  12. Verify:
+  13. Verify:
      - python3 tools/verify.py  # or `just verify`
      - python3 tools/hygiene_check.py
      - python3 -m unittest discover -s tools -p 'test_*.py' -v
-     - cargo clippy --locked --no-deps --all-targets -p peerparty_hook_{slug} -- -D warnings
-     - cargo nextest run --locked -p peerparty_hook_{slug}
+     - cargo clippy --locked --no-deps --all-targets -p peerparty_hook_{slug} -- -D warnings -D dead_code -D unused_imports
+     - cargo nextest run --profile ci --locked -p peerparty_hook_{slug}
 """
 
 
@@ -388,11 +413,17 @@ def format_remaining_checklist(
     wired_note = (
         "\nMechanically wired:\n" + "".join(f"  - {rel}\n" for rel in wired) if wired else ""
     )
+    shim_item = (
+        f"crates/hooks/hook/src/{slug}.rs:\n"
+        f"     - Add shim module exporting `HTTPS`, `DNS`, `SESSION_NS`, `handle`, `redirect`, `config`, `wanted`."
+    )
+    if "crates/hooks/hook/src/lib.rs" not in done_docs:
+        shim_item += (
+            f"\n     - Register `mod {slug};` in `crates/hooks/hook/src/lib.rs` "
+            "(deferred by `--wire` until the shim exists)."
+        )
     items: list[str] = [
-        (
-            f"crates/hooks/hook/src/{slug}.rs:\n"
-            f"     - Add shim module exporting `HTTPS`, `DNS`, `SESSION_NS`, `handle`, `redirect`, `config`, `wanted`."
-        ),
+        shim_item,
         (
             "crates/hooks/hook/src/hub/mod.rs:\n"
             f"     - Add `&crate::{slug}::DNS` to `DNS`.\n"
@@ -413,6 +444,11 @@ def format_remaining_checklist(
             f"     - Add `### {display} (`crates/hooks/hook_{slug}/src/{slug}/`)` heading to the matching front-end family file (required by catalog-sync hygiene check)."
         ),
     ]
+    if "tools/workspace_graph/graph.py" not in done_docs:
+        items.append(
+            "tools/workspace_graph/graph.py:\n"
+            f'     - Add "hook_{slug}" to `LINUX_HOOK_TEST_MEMBERS` if the crate stays `#![forbid(unsafe_code)]` / Linux-testable.'
+        )
     if "docs/env-vars.md" not in done_docs:
         items.append(
             "docs/env-vars.md:\n"
@@ -437,10 +473,15 @@ def format_remaining_checklist(
         "     - python3 tools/verify.py  # or `just verify`\n"
         "     - python3 tools/hygiene_check.py\n"
         "     - python3 -m unittest discover -s tools -p 'test_*.py' -v\n"
-        f"     - cargo clippy --locked --no-deps --all-targets -p peerparty_hook_{slug} -- -D warnings\n"
-        f"     - cargo nextest run --locked -p peerparty_hook_{slug}"
+        f"     - cargo clippy --locked --no-deps --all-targets -p peerparty_hook_{slug} -- -D warnings -D dead_code -D unused_imports\n"
+        f"     - cargo nextest run --profile ci --locked -p peerparty_hook_{slug}"
     )
     numbered = "".join(f"  {idx}. {body}\n" for idx, body in enumerate(items, 1))
-    return f"""{wired_note}
+    note = (
+        f"\nNote: `hygiene_check.py` (`catalog-sync`) and `cargo-machete` will fail until "
+        f"the remaining manual steps (`crates/hooks/hook/src/{slug}.rs`, "
+        "`crates/hooks/hook/src/hub/mod.rs`, `docs/design/front-ends/*.md`) are completed.\n"
+    )
+    return f"""{wired_note}{note}
 Remaining domain-specific steps for `peerparty_hook_{slug}` ({display}):
 {numbered}"""

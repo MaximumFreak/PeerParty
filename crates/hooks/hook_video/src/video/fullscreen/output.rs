@@ -3,7 +3,7 @@
 use std::cell::Cell;
 
 use peerparty_base::com::ComPtr;
-use peerparty_base::com::d3d11::IDXGIFactory1;
+use peerparty_base::com::dxgi::IDXGIFactory1;
 
 use crate::log;
 use crate::sys::detour::DetourSlot;

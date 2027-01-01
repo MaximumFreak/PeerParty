@@ -21,7 +21,7 @@ pub(super) const SYNTHETIC_HID_PATH: &str =
 pub(super) fn build_dev_broadcast_w(path: Option<&[u16]>) -> (Box<[u32]>, bool) {
     let real = path.and_then(|raw| {
         let trimmed = match raw.iter().position(|&c| c == 0) {
-            Some(n) => &raw[..n],
+            Some(n) => raw.get(..n).unwrap_or(raw),
             None => raw,
         };
         (!trimmed.is_empty()).then_some(trimmed)
@@ -48,12 +48,20 @@ pub(super) fn build_dev_broadcast_w(path: Option<&[u16]>) -> (Box<[u32]>, bool) 
         return (Box::new([]), false);
     };
     let mut bytes = vec![0u8; total_bytes];
-    bytes[0..4].copy_from_slice(&total_len.to_le_bytes());
-    bytes[4..8].copy_from_slice(&DBT_DEVTYP_DEVICEINTERFACE.to_le_bytes());
-    bytes[12..28].copy_from_slice(&GUID_DEVINTERFACE_HID);
+    if let Some(dst) = bytes.get_mut(0..4) {
+        dst.copy_from_slice(&total_len.to_le_bytes());
+    }
+    if let Some(dst) = bytes.get_mut(4..8) {
+        dst.copy_from_slice(&DBT_DEVTYP_DEVICEINTERFACE.to_le_bytes());
+    }
+    if let Some(dst) = bytes.get_mut(12..28) {
+        dst.copy_from_slice(&GUID_DEVINTERFACE_HID);
+    }
     for (i, &ch) in units.iter().enumerate() {
         let off = 28 + i * 2;
-        bytes[off..off + 2].copy_from_slice(&ch.to_le_bytes());
+        if let Some(dst) = bytes.get_mut(off..off + 2) {
+            dst.copy_from_slice(&ch.to_le_bytes());
+        }
     }
     let words = bytes
         .as_chunks::<4>()

@@ -11,19 +11,18 @@
 use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant};
 
-use peerparty_core::{Attr, Filter, Lan, Lobby, Op, Query, Value, find_attr};
+use peerparty_core::{Filter, Lan, Lobby, Op, Query, Value, find_attr};
 
 use super::session::{
-    LINK, MAX_TEXT, NS, Session, Why, apply, find, join, leave, no_lan, not_found, not_owner,
-    render, render_for, search, short, told,
+    LINK, MAX_TEXT, NS, Session, Why, apply, decode_psid, find, join, leave, no_lan, not_found,
+    not_owner, render, render_for, search, short, told,
 };
 use super::{Reply, State, World};
 use crate::log;
+#[cfg(test)]
 use crate::util::encoding;
 use crate::util::json::Json;
 
-/// The longest `psid_b64` taken.
-const MAX_PSID: usize = 128;
 /// How long a lookup waits for the LAN's answers.
 const LOOKUP_WAIT: Duration = Duration::from_millis(1500);
 
@@ -43,14 +42,7 @@ fn link_not_found() -> Reply {
 /// The platform session id a `psid_b64` names: text, without control characters, at most
 /// `MAX_PSID` characters encoded. None for anything else.
 pub fn decode(psid_b64: &str) -> Option<String> {
-    if psid_b64.is_empty() || psid_b64.len() > MAX_PSID {
-        return None;
-    }
-    let text = String::from_utf8(encoding::base64_decode(psid_b64)?).ok()?;
-    if text.trim().is_empty() || text.chars().any(char::is_control) {
-        return None;
-    }
-    Some(text)
+    decode_psid(psid_b64)
 }
 
 /// What a lobby's link attribute holds for a decoded id.
@@ -74,20 +66,6 @@ fn entry(platform: &str, kind: &str, psid_b64: &str) -> Json {
         ("platform_session_id_base64", Json::str(psid_b64)),
         ("players", Json::Arr(Vec::new())),
     ])
-}
-
-/// The link attribute of a session's `platform_session` list: its first entry's id.
-pub fn link_attr(list: &Json) -> Option<Attr> {
-    let psid = list
-        .as_arr()
-        .first()?
-        .get("platform_session_id_base64")
-        .as_str()?;
-    Some(Attr {
-        key: LINK.into(),
-        value: Value::Str(key(&decode(psid)?)),
-        public: true,
-    })
 }
 
 /// The link a lobby carries.
@@ -143,17 +121,12 @@ pub fn link(world: &World, platform: &str, psid_b64: &str, id: &str) -> Reply {
     let mut s = Session::from_lobby(&l);
     let e = entry(platform, &s.kind, psid_b64);
     s.platform_session = Some(Json::Arr(vec![e.clone()]));
-    let mut edited = l;
+    let mut edited = l.clone();
     edited.attrs = s.to_attrs();
-    if let Err(r) = told(lan, &edited.id, Why::Other, || {
-        apply(lan, &edited.id, &edited)
-    }) {
+    if let Err(r) = told(lan, &l.id, Why::Other, || apply(lan, &l.id, &edited)) {
         return r;
     }
-    log!(
-        "rallyhere: session {} linked to a {platform} session",
-        edited.id
-    );
+    log!("rallyhere: session {} linked to a {platform} session", l.id);
     Reply::ok(e)
 }
 
@@ -184,16 +157,14 @@ pub fn unlink(world: &World, platform: &str, psid_b64: &str, id: &str) -> Reply 
         return link_not_found();
     }
     s.platform_session = None;
-    let mut edited = l;
+    let mut edited = l.clone();
     edited.attrs = s.to_attrs();
-    if let Err(r) = told(lan, &edited.id, Why::Other, || {
-        apply(lan, &edited.id, &edited)
-    }) {
+    if let Err(r) = told(lan, &l.id, Why::Other, || apply(lan, &l.id, &edited)) {
         return r;
     }
     log!(
         "rallyhere: session {} unlinked from its platform session",
-        edited.id
+        l.id
     );
     Reply::empty(204)
 }

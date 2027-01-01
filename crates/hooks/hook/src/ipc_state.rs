@@ -91,7 +91,7 @@ pub(super) fn own_lan_ip() -> Option<std::net::Ipv4Addr> {
                 !ip.is_loopback()
                     && !ip.is_unspecified()
                     && !ip.is_link_local()
-                    && peerparty_core::inet::redact::is_local(std::net::IpAddr::V4(*ip))
+                    && peerparty_core::redact::is_local(std::net::IpAddr::V4(*ip))
             })
         });
     *crate::sys::lock(&super::STATE.lan_ip_cache) = Some((now, picked));
@@ -105,12 +105,28 @@ pub(crate) fn on_this_pc(peer: peerparty_core::PeerId) -> bool {
     if crate::net::vlan::vlan_ip_for_peer(peer).is_some() {
         return true;
     }
-    let mut seen = crate::sys::lock(&super::STATE.seen_on_pc);
-    if let Some((_, here)) = seen.iter().find(|(p, _)| *p == peer) {
-        return *here;
+    seen_on_pc_cached(&super::STATE.seen_on_pc, peer, || {
+        let dir = peerparty_core::Identity::default_dir();
+        peerparty_core::Identity::ids_on_this_pc(&dir).contains(&peer)
+    })
+}
+
+pub(super) fn seen_on_pc_cached(
+    cache: &peerparty_core::sync::traced::Mutex<Vec<(PeerId, bool)>>,
+    peer: PeerId,
+    lookup: impl FnOnce() -> bool,
+) -> bool {
+    {
+        let seen = crate::sys::lock(cache);
+        if let Some((_, here)) = seen.iter().find(|(p, _)| *p == peer) {
+            return *here;
+        }
     }
-    let dir = peerparty_core::Identity::default_dir();
-    let here = peerparty_core::Identity::ids_on_this_pc(&dir).contains(&peer);
+    let here = lookup();
+    let mut seen = crate::sys::lock(cache);
+    if let Some((_, cached)) = seen.iter().find(|(p, _)| *p == peer) {
+        return *cached;
+    }
     if seen.len() > 256 {
         seen.clear();
     }
@@ -118,7 +134,12 @@ pub(crate) fn on_this_pc(peer: peerparty_core::PeerId) -> bool {
     here
 }
 
-fn push_me_field(fields: &mut Vec<(&str, Json)>, lan: Option<&peerparty_core::Lan>, vlan_on: bool) {
+fn push_me_field(
+    fields: &mut Vec<(&str, Json)>,
+    lan: Option<&peerparty_core::Lan>,
+    vlan_on: bool,
+    use_rfc1918: bool,
+) {
     if let Some(l) = lan {
         // Which of this PC's player slots this copy holds (0: the first player).
         let slot = if l.server() || l.slot() == u32::MAX {
@@ -132,9 +153,13 @@ fn push_me_field(fields: &mut Vec<(&str, Json)>, lan: Option<&peerparty_core::La
             .unwrap_or_default();
         // In virtual LAN mode, `me_ip` (`10.240/12`) already routes for local, LAN and
         // internet peers alike. In single-copy mode, internet friends reach us at our
-        // `198.18/15` stand-in instead of our real IP.
+        // RFC 1918 `10.240/12` stand-in (or `198.18/15` on overlap fallback).
         let me_stand_in = if !vlan_on && l.internet_configured() && l.internet_on() {
-            peerparty_core::fwd::Forwarder::address_of(l.me()).to_string()
+            if use_rfc1918 {
+                peerparty_core::fwd::Forwarder::vlan_address_of(l.me()).to_string()
+            } else {
+                peerparty_core::fwd::Forwarder::address_of(l.me()).to_string()
+            }
         } else {
             String::new()
         };
@@ -199,6 +224,41 @@ fn push_lobby_field(
     ));
 }
 
+const PORTS_REFRESH_EVERY: Duration = Duration::from_secs(2);
+
+/// Publishes this process's open listening game ports in peer presence on a throttled
+/// cadence so trusted peers (LAN / Room) can copy a Direct Connect `IP:port`.
+/// `Trust::Public` peers never receive this key (stripped in `lan/policy.rs`).
+fn refresh_listening_ports() {
+    if crate::net::lan_if_started().is_none() {
+        return;
+    }
+    let now = Instant::now();
+    let changed = {
+        let mut cache = crate::sys::lock(&super::STATE.ports_cache);
+        if cache
+            .0
+            .is_some_and(|at| now.saturating_duration_since(at) < PORTS_REFRESH_EVERY)
+        {
+            return;
+        }
+        cache.0 = Some(now);
+        let formatted =
+            peerparty_core::format_listening_ports(&crate::net::ipfwd::listening_ports());
+        if cache.1 == formatted {
+            return;
+        }
+        cache.1.clone_from(&formatted);
+        formatted
+    };
+    let kv = if changed.is_empty() {
+        Vec::new()
+    } else {
+        vec![(peerparty_core::PORTS_PRESENCE_KEY.into(), changed)]
+    };
+    crate::net::set_presence("ipfwd_ports", kv);
+}
+
 fn build_peers_json(
     lan: Option<&peerparty_core::Lan>,
     here: Option<&peerparty_core::Lobby>,
@@ -228,7 +288,7 @@ fn build_peers_json(
                         peerparty_core::fwd::Forwarder::vlan_address_of(p).to_string()
                     } else {
                         l.peer_direct_ip(p)
-                            .filter(|ip| peerparty_core::inet::redact::is_local(*ip))
+                            .filter(|ip| peerparty_core::redact::is_local(*ip))
                             .map(|ip| ip.to_string())
                             .unwrap_or_default()
                     }
@@ -252,7 +312,7 @@ fn build_peers_json(
                 } else {
                     name
                 };
-                Json::obj(vec![
+                let mut entry = vec![
                     ("id", Json::str(p.hex())),
                     ("name", Json::str(name)),
                     ("server", Json::Bool(server)),
@@ -264,7 +324,23 @@ fn build_peers_json(
                     ("fp", Json::str(fp)),
                     ("same_build", Json::Bool(crate::net::same_build(p))),
                     ("muted", Json::Bool(crate::voice::player_muted(p))),
-                ])
+                ];
+                if matches!(
+                    trust,
+                    Some(peerparty_core::Trust::Lan | peerparty_core::Trust::Room)
+                ) && let Some((_, raw)) = presence
+                    .iter()
+                    .find(|(k, _)| k == peerparty_core::PORTS_PRESENCE_KEY)
+                {
+                    let ports = peerparty_core::parse_listening_ports(raw);
+                    if !ports.is_empty() {
+                        entry.push((
+                            "ports",
+                            Json::str(peerparty_core::format_listening_ports(&ports)),
+                        ));
+                    }
+                }
+                Json::obj(entry)
             })
             .collect()
     } else if vlan_on {
@@ -295,7 +371,7 @@ fn build_peers_json(
 
 fn build_internet_json(
     lan: Option<&peerparty_core::Lan>,
-    vlan_on: bool,
+    use_rfc1918: bool,
     name_of: &impl Fn(PeerId) -> String,
 ) -> Vec<Json> {
     let mut internet = Vec::new();
@@ -323,13 +399,13 @@ fn build_internet_json(
                     ("resent", Json::u64(p.resent)),
                     ("ipv6", Json::Bool(p.ipv6)),
                     // What to type in a game that asks for an IP (ipfwd.rs): a
-                    // synthetic virtual LAN (`10.240/12`) or stand-in (`198.18/15`)
+                    // synthetic RFC 1918 (`10.240/12`) or fallback (`198.18/15`)
                     // address, never the player's real address.
                     (
                         "address",
                         Json::str(
                             p.id.map(|id| {
-                                if vlan_on {
+                                if use_rfc1918 {
                                     peerparty_core::fwd::Forwarder::vlan_address_of(id).to_string()
                                 } else {
                                     peerparty_core::fwd::Forwarder::address_of(id).to_string()
@@ -359,10 +435,14 @@ fn build_internet_json(
     internet
 }
 
-/// What the overlay shows, as one line of JSON.
-pub(super) fn state() -> String {
-    let mut fields: Vec<(&str, Json)> = Vec::with_capacity(25);
+/// What the overlay shows, as one line of JSON, tagging it with `"bridge": true` when
+/// this process is sharing the host IPC pipe with a spawned game (`Follow::Share`).
+pub(super) fn state_with_role(bridge: bool) -> String {
+    let mut fields: Vec<(&str, Json)> = Vec::with_capacity(26);
     fields.push(("pid", Json::u64(u64::from(std::process::id()))));
+    if bridge {
+        fields.push(("bridge", Json::Bool(true)));
+    }
     fields.push((
         "lan",
         Json::Bool(crate::net::enabled() && !crate::net::official_servers()),
@@ -411,6 +491,9 @@ pub(super) fn state() -> String {
         )]),
     ));
     let lan = crate::net::lan_if_started();
+    if lan.is_some() {
+        refresh_listening_ports();
+    }
     // The overlay's internet switch: whether it's on, and whether there's anything
     // (a room code or public sessions) for it to switch.
     fields.push((
@@ -426,11 +509,12 @@ pub(super) fn state() -> String {
         ),
     ));
     let vlan_on = crate::net::vlan::active();
+    let use_rfc1918 = vlan_on || crate::net::ipfwd::routes_vlan_ip();
     let name_of = |p: PeerId| {
         lan.and_then(|l| l.peer_name(p))
             .unwrap_or_else(|| format!("Player {}", &p.hex()[..6]))
     };
-    push_me_field(&mut fields, lan, vlan_on);
+    push_me_field(&mut fields, lan, vlan_on, use_rfc1918);
     let here = crate::invite::current_lobby();
     push_lobby_field(&mut fields, here.as_ref(), lan, &name_of);
     fields.push((
@@ -448,7 +532,7 @@ pub(super) fn state() -> String {
     // status keeps them out already; ports and counts only).
     fields.push((
         "internet",
-        Json::Arr(build_internet_json(lan, vlan_on, &name_of)),
+        Json::Arr(build_internet_json(lan, use_rfc1918, &name_of)),
     ));
     // Players on our network we hear but can't connect to (their firewall, most often):
     // the overlay says so, and points at the fix on their PC.

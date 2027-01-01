@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -5,7 +6,7 @@ use peerparty_core::sync::traced::Mutex;
 
 use super::{method_of, real};
 use crate::log;
-use crate::steam::obj::{call_real, unwrap};
+use crate::steam::abi::{call_real, unwrap};
 use crate::sys::vtable::vmethod;
 
 /// Steam Input's XInput slot for controller `input` (`GetGamepadIndexForController`,
@@ -13,7 +14,7 @@ use crate::sys::vtable::vmethod;
 /// else steam_api's flat function, found beside the hooked read `sibling`.
 pub(super) fn gamepad_index(this: usize, sibling: &str, input: u64) -> Option<i32> {
     // SAFETY: `real_method` checks whether `this` is a wrapped stand-in with a real vtable entry.
-    if unsafe { crate::steam::obj::real_method(this, "GetGamepadIndexForController") }.is_some() {
+    if unsafe { crate::steam::abi::real_method(this, "GetGamepadIndexForController") }.is_some() {
         return Some(call_real!(
             this,
             "GetGamepadIndexForController",
@@ -22,10 +23,16 @@ pub(super) fn gamepad_index(this: usize, sibling: &str, input: u64) -> Option<i3
             input
         ));
     }
-    let flat = format!(
-        "{}GetGamepadIndexForController",
-        &sibling[..sibling.len() - method_of(sibling).len()]
-    );
+    let prefix = sibling.strip_suffix(method_of(sibling)).unwrap_or("");
+    let flat: Cow<'_, str> = match prefix {
+        "SteamAPI_ISteamInput_" => {
+            Cow::Borrowed("SteamAPI_ISteamInput_GetGamepadIndexForController")
+        }
+        "SteamAPI_ISteamController_" => {
+            Cow::Borrowed("SteamAPI_ISteamController_GetGamepadIndexForController")
+        }
+        _ => Cow::Owned(format!("{prefix}GetGamepadIndexForController")),
+    };
     let f = flat_beside(sibling, &flat)?;
     // SAFETY: `f` is the resolved `GetGamepadIndexForController` flat export.
     let f: unsafe extern "C" fn(usize, u64) -> i32 = unsafe { std::mem::transmute(f) };
@@ -71,7 +78,7 @@ pub(super) fn flat_beside(sibling: &str, want: &str) -> Option<usize> {
 pub(super) fn connected_handles(this: usize, sibling: &str) -> Vec<u64> {
     let mut handles = [0u64; 16];
     // SAFETY: `real_method` checks whether `this` is a wrapped stand-in with a real vtable entry.
-    let n = if unsafe { crate::steam::obj::real_method(this, "GetConnectedControllers") }.is_some()
+    let n = if unsafe { crate::steam::abi::real_method(this, "GetConnectedControllers") }.is_some()
     {
         call_real!(
             this,
@@ -81,10 +88,16 @@ pub(super) fn connected_handles(this: usize, sibling: &str) -> Vec<u64> {
             handles.as_mut_ptr()
         )
     } else {
-        let flat = format!(
-            "{}GetConnectedControllers",
-            &sibling[..sibling.len() - method_of(sibling).len()]
-        );
+        let prefix = sibling.strip_suffix(method_of(sibling)).unwrap_or("");
+        let flat: Cow<'_, str> = match prefix {
+            "SteamAPI_ISteamInput_" => {
+                Cow::Borrowed("SteamAPI_ISteamInput_GetConnectedControllers")
+            }
+            "SteamAPI_ISteamController_" => {
+                Cow::Borrowed("SteamAPI_ISteamController_GetConnectedControllers")
+            }
+            _ => Cow::Owned(format!("{prefix}GetConnectedControllers")),
+        };
         let Some(f) = real(&flat).or_else(|| flat_beside(sibling, &flat)) else {
             return Vec::new();
         };
@@ -94,7 +107,7 @@ pub(super) fn connected_handles(this: usize, sibling: &str) -> Vec<u64> {
         unsafe { f(unwrap(this), handles.as_mut_ptr()) }
     };
     let n = usize::try_from(n).unwrap_or(0).min(handles.len());
-    handles[..n].to_vec()
+    handles.get(..n).unwrap_or(&[]).to_vec()
 }
 
 /// Filters `handles_out[..n]` in place so a split-screen copy only sees its own Steam

@@ -59,7 +59,9 @@ impl ReliableId {
         b[20..24].copy_from_slice(&self.source_send.to_le_bytes());
         b[24..28].copy_from_slice(&self.target.to_le_bytes());
         for (i, k) in self.key.iter().enumerate() {
-            b[28 + i * 4..32 + i * 4].copy_from_slice(&k.to_le_bytes());
+            if let Some(dst) = b.get_mut(28 + i * 4..32 + i * 4) {
+                dst.copy_from_slice(&k.to_le_bytes());
+            }
         }
         b[44..48].copy_from_slice(&self.padding.to_le_bytes());
         b
@@ -84,18 +86,20 @@ impl Server {
             self.parse_failed(actor, "reliable data slice length", 0, body.len(), None);
             return;
         };
-        if slice_len == 0
-            || id.total_len < id.slice_len
-            || RELIABLE_ID_SIZE
-                .checked_add(slice_len)
-                .is_none_or(|end| end > body.len())
-        {
+        let Some(end) = RELIABLE_ID_SIZE.checked_add(slice_len) else {
             self.parse_failed(actor, "reliable data payload", 0, body.len(), None);
             return;
-        }
+        };
+        let Some(payload) = (slice_len != 0 && id.total_len >= id.slice_len)
+            .then(|| body.get(RELIABLE_ID_SIZE..end))
+            .flatten()
+        else {
+            self.parse_failed(actor, "reliable data payload", 0, body.len(), None);
+            return;
+        };
         let slice = ReliableSlice {
             id,
-            data: body[RELIABLE_ID_SIZE..RELIABLE_ID_SIZE + slice_len].to_vec(),
+            data: payload.to_vec(),
         };
         let seq = id.sequence as u32;
         let Some(c) = self.conns.get_mut(&actor) else {
@@ -131,7 +135,9 @@ impl Server {
     }
 
     fn route_reliable_v2(&mut self, actor: i32, mut slice: ReliableSlice) {
-        let from_player = self.conns[&actor].player as i32;
+        let Some(from_player) = self.conns.get(&actor).map(|c| c.player as i32) else {
+            return;
+        };
         slice.id.source = from_player;
         let size = if slice.id.slice_len == slice.id.total_len {
             format!("{} bytes", slice.id.slice_len)
@@ -169,7 +175,9 @@ impl Server {
             ));
             return;
         };
-        let to_player = self.conns[&to_actor].player as i32;
+        let Some(to_player) = self.conns.get(&to_actor).map(|c| c.player as i32) else {
+            return;
+        };
         if to_session {
             slice.id.target = to_player;
         }
@@ -240,12 +248,7 @@ impl Server {
                 globals: None,
                 reliable: Some(slice),
             });
-            let mut evicted = Vec::new();
-            while c.window.len() > 1024 {
-                if let Some(e) = c.window.pop_front() {
-                    evicted.push(e);
-                }
-            }
+            let evicted = super::super::handlers::drain_window_overflow(&mut c.window);
             out.push((actor, bytes));
             if !evicted.is_empty() {
                 self.requeue_lost(actor, evicted);

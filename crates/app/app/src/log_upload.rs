@@ -12,7 +12,7 @@
 use peerparty_core::sync::Mutex;
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -64,6 +64,24 @@ pub enum Status {
 
 static STATE: OnceLock<Mutex<Option<Status>>> = OnceLock::new();
 static GEN: AtomicU64 = AtomicU64::new(0);
+static UPLOAD_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+struct UploadGuard;
+
+impl UploadGuard {
+    fn try_acquire() -> Option<Self> {
+        UPLOAD_IN_FLIGHT
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for UploadGuard {
+    fn drop(&mut self) {
+        UPLOAD_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
 
 fn state() -> &'static Mutex<Option<Status>> {
     STATE.get_or_init(|| Mutex::new(None))
@@ -110,6 +128,11 @@ pub fn start_in_background(wake: impl Fn() + Send + Sync + 'static) {
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
     let generation = {
         let mut guard = state().lock();
+        if matches!(*guard, Some(Status::Uploading { .. }))
+            || UPLOAD_IN_FLIGHT.load(Ordering::Acquire)
+        {
+            return;
+        }
         let gen_id = GEN.fetch_add(1, Ordering::AcqRel) + 1;
         *guard = Some(Status::RequestingCode);
         gen_id
@@ -427,6 +450,8 @@ fn poll_for_token(
 }
 
 fn upload_gist(token: &str, bundle: &LogBundle) -> Result<String, LogUploadError> {
+    let _in_flight = UploadGuard::try_acquire()
+        .ok_or_else(|| LogUploadError("A log upload is already in progress.".into()))?;
     let mut files_json = serde_json::Map::new();
     for (name, content) in &bundle.files {
         files_json.insert(name.clone(), serde_json::json!({ "content": content }));

@@ -79,9 +79,10 @@ unsafe fn socket_name<'a>(s: *const abi::SocketId) -> Option<Cow<'a, str>> {
     if end == 0 {
         return None;
     }
-    Some(match std::str::from_utf8(&raw[..end]) {
+    let slice = raw.get(..end)?;
+    Some(match std::str::from_utf8(slice) {
         Ok(valid) => Cow::Borrowed(valid),
-        Err(_) => String::from_utf8_lossy(&raw[..end]),
+        Err(_) => String::from_utf8_lossy(slice),
     })
 }
 

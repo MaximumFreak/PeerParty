@@ -11,9 +11,10 @@ use super::super::auth::{
 };
 use super::super::{SIGNAL_SOCK, hub as ws};
 use super::{
-    LobbyRecord, MAX_LOBBIES, MAX_MEMBERS_PER_LOBBY, MAX_SIGNAL_BYTES, fetch_remote_lobbies,
-    join_or_publish_lobby, lobby_to_json, local_member_from_data, merge_remote_lobbies, next_id,
-    publish_lobby_to_lan, push_lobby_rtt, state,
+    LobbyRecord, MAX_EXTRA_BYTES, MAX_LOBBIES, MAX_MEMBERS_PER_LOBBY, MAX_SIGNAL_BYTES,
+    bounded_json, fetch_remote_lobbies, join_or_publish_lobby, lobby_to_json,
+    local_member_from_data, merge_remote_lobbies, next_id, publish_lobby_to_lan, push_lobby_rtt,
+    state,
 };
 
 pub(super) fn handle_find_or_create(data: &Json, game_id: &str, allow_create: bool) -> Json {
@@ -93,10 +94,7 @@ pub(super) fn handle_create(data: &Json, game_id: &str) -> Json {
         .as_i64()
         .unwrap_or(8)
         .clamp(1, MAX_MEMBERS_PER_LOBBY as i64) as usize;
-    let settings = match data.get("settings") {
-        Json::Null => Json::obj(vec![]),
-        other => other.clone(),
-    };
+    let settings = bounded_json(data.get("settings"), MAX_EXTRA_BYTES);
     let member = local_member_from_data(data);
     let lobby_id = format!(
         "bc-lobby-{}-{}",
@@ -317,7 +315,7 @@ pub(super) fn handle_update_ready(data: &Json) -> Json {
         };
         m.is_ready = is_ready;
         if !matches!(data.get("extraJson"), Json::Null) {
-            m.extra = data.get("extraJson").clone();
+            m.extra = bounded_json(data.get("extraJson"), MAX_EXTRA_BYTES);
         }
         (prev, rec.clone())
     };
@@ -350,7 +348,7 @@ pub(super) fn handle_update_settings(data: &Json) -> Json {
             );
         }
         let prev = rec.clone();
-        rec.settings = data.get("settings").clone();
+        rec.settings = bounded_json(data.get("settings"), MAX_EXTRA_BYTES);
         (prev, rec.clone())
     };
     if let Err(err) = publish_lobby_to_lan(&updated) {

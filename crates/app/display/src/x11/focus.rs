@@ -6,15 +6,17 @@ use std::ffi::{c_int, c_uint};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+#[cfg(test)]
+pub(super) use super::common::pid_in_session_tree;
 use super::common::{PEER_XIDS, SESSION_PIDS, lock};
 pub(super) use super::common::{is_peer_xid, is_session_pid};
-#[cfg(test)]
-pub(super) use super::common::{parse_proc_ppid, pid_in_session_tree};
 use super::ffi::{
     Atom, Display, NOTIFY_GRAB, NOTIFY_POINTER, NOTIFY_UNGRAB, Window, X, X11_HELPER_LOCK,
     ensure_nonfatal_x11_errors, read_cardinal_property_raw, window_net_wm_pid,
 };
 use super::gamescope::demote_xwayland_game_windows;
+#[cfg(test)]
+pub(super) use peerparty_rt::os::linux::parse_proc_ppid;
 
 /// Number of active native Wayland compositor windows (so `peer_focused()` tracks Wayland
 /// keyboard focus cleanly alongside X11 windows).
@@ -214,9 +216,11 @@ impl PeerXidGuard {
 impl Drop for PeerXidGuard {
     fn drop(&mut self) {
         if self.0 != 0 {
+            let _focus_guard = lock(&WAYLAND_FOCUS_LOCK);
             let mut list = lock(&PEER_XIDS);
             list.retain(|&w| w != self.0);
             if list.is_empty() && WAYLAND_WINDOWS.load(Ordering::Acquire) == 0 {
+                WAYLAND_FOCUS_SEQ.fetch_add(1, Ordering::AcqRel);
                 PEER_FOCUSED.store(true, Ordering::Release);
                 lock(&SESSION_PIDS).clear();
             }

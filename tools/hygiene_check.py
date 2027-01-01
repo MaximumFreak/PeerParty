@@ -14,7 +14,15 @@ import pathlib
 import re
 import subprocess
 import sys
-import tomllib
+
+if sys.version_info < (3, 11):
+    raise SystemExit(
+        f"tools/hygiene_check.py requires Python 3.11+ (stdlib tomllib); "
+        f"found {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}. "
+        f"Install Python 3.11+ or run inside the dev container."
+    )
+
+import tomllib  # noqa: E402
 
 _TOOLS_DIR = pathlib.Path(__file__).resolve().parent
 if str(_TOOLS_DIR) not in sys.path:
@@ -40,6 +48,8 @@ from hygiene import (  # noqa: E402, F401
     FILE_SIZE_BASELINE_REL,
     FN_SIZE_BASELINE_REL,
     FN_START_RE,
+    GLOB_REEXPORTS_BASELINE_REL,
+    GLOB_REEXPORT_RE,
     HEADROOM_SLACK,
     INLINE_RAW_ADDR_FMT_RE,
     LOG_OR_NOTE_RE,
@@ -86,6 +96,9 @@ from hygiene import (  # noqa: E402, F401
     check_env_vars_doc,
     check_file_sizes,
     check_fn_sizes,
+    check_fuzz_deny_parity,
+    check_glob_reexports,
+    check_indexing_slicing_policy,
     check_ip_redaction,
     check_last_error_guard,
     check_locale_sync,
@@ -98,12 +111,14 @@ from hygiene import (  # noqa: E402, F401
     check_raw_env_literals,
     check_script_paths,
     check_stale_doc_comments,
+    check_stale_doc_launcher_paths,
     check_test_env_mutations,
     check_unsafe_policy,
     check_unsafe_safety,
     check_untraced_mutexes,
     check_workspace_lints,
     check_workspace_parity,
+    count_glob_reexports,
     count_undocumented_unsafe,
     file_cache,
     is_test_file,
@@ -113,6 +128,7 @@ from hygiene import (  # noqa: E402, F401
     scan_long_fns,
     tighten_file_size_baseline,
     tighten_fn_size_baseline,
+    tighten_glob_reexports_baseline,
     tighten_unsafe_safety_baseline,
 )
 
@@ -143,9 +159,18 @@ def check_repo(
         )
 
     if check_git_tracked:
-        tracked = subprocess.check_output(
-            ["git", "-C", str(root), "ls-files"], text=True
-        ).splitlines()
+        try:
+            tracked = subprocess.check_output(
+                ["git", "-C", str(root), "ls-files"], text=True, timeout=30
+            ).splitlines()
+        except subprocess.TimeoutExpired:
+            record(
+                "banned-extensions",
+                "Timed out listing tracked files with git ls-files",
+                ["git ls-files timed out after 30s"],
+                "Retry hygiene check or inspect git repository health",
+            )
+            tracked = []
         bad = [p for p in tracked if pathlib.Path(p).suffix.lower() in BANNED_EXTENSIONS]
         if bad:
             record(
@@ -365,6 +390,12 @@ def check_repo(
                 "Update peerparty-ci-linux:<tag> in .github/workflows/*.yml to match rust-toolchain.toml",
             )
             record(
+                "fuzz-deny-parity",
+                "fuzz/deny.toml policy drift relative to root deny.toml",
+                check_fuzz_deny_parity(root),
+                "Keep fuzz/deny.toml aligned with deny.toml (only NCSA allowed as extra license)",
+            )
+            record(
                 "nightly-pins",
                 "Pinned nightly toolchain drift across fuzz/miri/sanitizers workflows",
                 check_nightly_pins(root),
@@ -443,10 +474,22 @@ def check_repo(
                 "python3 tools/hygiene_check.py --tighten-baseline",
             )
             record(
+                "glob-reexports",
+                "Wildcard glob re-export ratchet violations",
+                check_glob_reexports(root, members),
+                "python3 tools/hygiene_check.py --tighten-baseline",
+            )
+            record(
                 "unsafe-policy",
                 "Unsafe-code policy violations",
                 check_unsafe_policy(root, members),
                 "Add crate-root #![forbid(unsafe_code)], #![deny(unsafe_code)], or #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]",
+            )
+            record(
+                "indexing-slicing-policy",
+                "Workspace crate roots missing #![cfg_attr(not(test), deny(clippy::indexing_slicing))]",
+                check_indexing_slicing_policy(root, members),
+                "Add `#![cfg_attr(not(test), deny(clippy::indexing_slicing))]` to crate root src/{lib,main}.rs",
             )
             record(
                 "fn-size",
@@ -502,9 +545,17 @@ def check_repo(
                 check_agents_symbols(root, members),
                 "Update or remove renamed/deleted Rust symbol path in AGENTS.md",
             )
+            record(
+                "stale-doc-launcher-paths",
+                "Stale retired launcher/ path references in live Markdown docs",
+                check_stale_doc_launcher_paths(root, members),
+                "Update stale launcher/ path reference in Markdown docs to its crates/ path",
+            )
             try:
                 _graph = _wg.load_workspace(root)
-                _tier_errors = _wg.check_tier_direction(_graph)
+                _tier_errors = _wg.check_tier_direction(_graph) + _wg.check_dev_tier_direction(
+                    _graph
+                )
                 _crate_cycle_errors = check_crate_cycles(root, graph=_graph)
             except (AssertionError, FileNotFoundError, KeyError, ValueError) as exc:
                 _tier_errors = [
@@ -526,7 +577,7 @@ def check_repo(
             record(
                 "module-cycles",
                 "Intra-crate module import cycle ratchet violations",
-                check_module_cycles(root, members),
+                check_module_cycles(root, members, require_empty_baseline=True),
                 f"Break the new module cycle or update {MODULE_CYCLES_BASELINE_REL} when removing a cycle",
             )
             record(
@@ -585,9 +636,11 @@ def main(argv: list[str] | None = None) -> int:
         size_count = tighten_file_size_baseline(root, members)
         safety_count = tighten_unsafe_safety_baseline(root, members)
         fn_count = tighten_fn_size_baseline(root, members)
+        glob_count = tighten_glob_reexports_baseline(root, members)
         print(f"Tightened {FILE_SIZE_BASELINE_REL} ({size_count} entries).")
         print(f"Tightened {UNSAFE_SAFETY_BASELINE_REL} ({safety_count} entries).")
         print(f"Tightened {FN_SIZE_BASELINE_REL} ({fn_count} entries).")
+        print(f"Tightened {GLOB_REEXPORTS_BASELINE_REL} ({glob_count} entries).")
         return 0
     violations = check_repo(root, as_json=args.as_json)
     return 1 if violations else 0

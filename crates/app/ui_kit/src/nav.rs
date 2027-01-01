@@ -1,5 +1,5 @@
-//! Console-grade spatial focus navigation shared by the launcher (`ui/`) and the
-//! in-game Zoom-Out Shell (`host/shell_ui/`).
+//! Console-grade spatial focus navigation shared by the launcher and the
+//! in-game Zoom-Out Shell (`peerparty_shell_ui`).
 //!
 //! Replaces egui's erratic global arrow-key distance heuristic with:
 //! - **Row-first vertical navigation** with sticky cross-axis anchor memory so moving
@@ -23,7 +23,21 @@ mod tests;
 
 pub use self::pick::NavDir;
 use self::pick::{NavNode, pick_bridged_horizontal, pick_in_list};
-use super::widgets;
+
+const NAV_MODE_KEY: &str = "peerparty-nav-mode";
+
+/// The keyboard or a controller is what's in use for `ctx` (focus rings show).
+pub fn nav_mode(ctx: &egui::Context) -> bool {
+    ctx.data(|d| {
+        d.get_temp::<bool>(egui::Id::unique(NAV_MODE_KEY))
+            .unwrap_or(false)
+    })
+}
+
+/// Enables or disables keyboard/controller navigation mode for `ctx` (controls focus-ring visibility).
+pub fn set_nav_mode(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(NAV_MODE_KEY), on));
+}
 
 /// Bitmask of the four cardinal D-pad / left-stick navigation directions.
 pub const DIR_MASK: u32 = pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT;
@@ -612,7 +626,7 @@ pub fn step(ctx: &egui::Context, dir: NavDir) -> StepOutcome {
 /// Finalizes one frame's navigation state: tracks the active focused widget and recovers
 /// focus to the nearest surviving control in the same scope if the focused control vanished.
 pub fn end_frame(ctx: &egui::Context) {
-    let nav_on = widgets::nav_mode();
+    let nav_on = nav_mode(ctx);
     let popup_open = egui::Popup::is_any_open(ctx);
     let focused = ctx.memory(|m| m.focused());
     let st_arc = state_for(ctx);

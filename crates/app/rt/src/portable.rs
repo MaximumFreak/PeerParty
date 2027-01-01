@@ -37,10 +37,6 @@ pub enum Mode {
 }
 
 static MODE: OnceLock<Mode> = OnceLock::new();
-/// The folder this process moved PeerParty's files to: its writes until it quits go
-/// there, never to a new copy of the folder they left (which, beside the exe, would
-/// make the next start portable again).
-static MOVED_TO: OnceLock<PathBuf> = OnceLock::new();
 
 /// Resolves the executable path that owns portable mode: when running as a Linux
 /// AppImage (`$APPIMAGE` is set to an absolute path), prefer it over `current_exe()`,
@@ -89,8 +85,13 @@ pub fn init() {
         (Some(n), Some(f)) if n == f => Mode::Portable,
         (Some(_), _) => Mode::Named,
         (None, Some(f)) if f.is_dir() => {
-            // SAFETY: main calls this before any thread starts, so nothing else reads or
-            // writes the environment meanwhile.
+            // `PEERPARTY_DATA_DIR` is a cross-crate/cross-process contract read by
+            // `peerparty_core::sys::data_dir_override`, injected hook DLLs
+            // (`hook/src/watch/mod.rs`), and spawned child/game/Proton processes, so it
+            // must be populated in the process environment rather than kept in `MODE` alone.
+            //
+            // SAFETY: `main()` calls `portable::init()` before spawning any threads, so no
+            // concurrent reads or writes to the process environment can occur.
             unsafe { std::env::set_var(penv::DATA_DIR, &f) };
             Mode::Portable
         }
@@ -106,7 +107,7 @@ pub fn mode() -> Mode {
 
 /// Returns the destination folder if this process migrated PeerParty's files via [`switch`].
 pub fn moved_to() -> Option<PathBuf> {
-    MOVED_TO.get().cloned()
+    crate::os::moved_to()
 }
 
 /// A line for the launcher's messages (and so the game's log): where PeerParty's files
@@ -223,7 +224,7 @@ pub fn switch(on: bool) -> Result<PathBuf, SwitchError> {
                 from.display(),
                 to.display()
             );
-            let _ = MOVED_TO.set(to.clone());
+            crate::os::set_moved_to(to.clone());
             Ok(to)
         }
         Err(e) => {

@@ -19,24 +19,52 @@ fn udp_alias_batch_drains_burst_and_filters_foreign_ports() {
 
     let mut bufs = UdpAliasBuf::new();
     let mut got = Vec::new();
-    let _ = wait_until(Duration::from_secs(2), || {
-        let _ = drain_udp_alias(
-            &alias,
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-            remote_port,
-            local_port,
-            &mut bufs,
-            |pkt| {
-                let (dst, src, payload) = parse_udp_frame(pkt).expect("valid udp frame");
-                assert_eq!(dst, remote_port);
-                assert_eq!(src, local_port);
-                got.push(payload.to_vec());
-            },
-        );
-        got.len() >= 6
-    });
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            let _ = drain_udp_alias(
+                &alias,
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                remote_port,
+                local_port,
+                &mut bufs,
+                |pkt| {
+                    let (dst, src, payload) = parse_udp_frame(pkt).expect("valid udp frame");
+                    assert_eq!(dst, remote_port);
+                    assert_eq!(src, local_port);
+                    got.push(payload.to_vec());
+                },
+            );
+            got.len() >= 6
+        }),
+        "timed out waiting for 6 UDP datagrams"
+    );
     let expected: Vec<Vec<u8>> = (0..6u8).map(|i| vec![b'g', i]).collect();
     assert_eq!(got, expected);
+}
+
+/// Calling `tcp_dest` repeatedly without connecting still counts pending listeners
+/// toward `MAX_TCP_PER_PEER`, preventing unbounded listener/thread creation.
+#[test]
+fn tcp_dest_enforces_cap_including_pending_listeners() {
+    let (_lan_a, lan_b, fwd_a, _fwd_b) = start_lan_pair("tcp-dest-cap");
+    let peer_b = lan_b.me();
+    assert!(wait_until(Duration::from_secs(5), || {
+        fwd_a.peer_at(Forwarder::address_of(peer_b)) == Some(peer_b)
+    }));
+    let dest = SocketAddrV4::new(Forwarder::address_of(peer_b), 27015);
+    let mut addrs = Vec::new();
+    for _ in 0..MAX_TCP_PER_PEER {
+        let addr = fwd_a.tcp_dest(dest).expect("within per-peer TCP cap");
+        addrs.push(addr);
+    }
+    assert_eq!(
+        fwd_a.tcp_dest(dest),
+        None,
+        "pending tcp_dest listeners must count toward MAX_TCP_PER_PEER"
+    );
+    assert_eq!(addrs.len(), MAX_TCP_PER_PEER);
+    // Clean up pending listeners immediately by dropping their tracking entries.
+    fwd_a.st.lock().tcp_dests.clear();
 }
 
 fn start_lan_pair(tag: &str) -> (Lan, Lan, Arc<Forwarder>, Arc<Forwarder>) {

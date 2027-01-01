@@ -10,22 +10,27 @@ fuzz_target!(|data: &[u8]| {
     let copy_len = data.len().min(MAX_FUZZ_PE_LEN);
     let buf_len = copy_len.max(MIN_FUZZ_PE_LEN);
     let mut buf = vec![0u8; buf_len];
-    buf[..copy_len].copy_from_slice(&data[..copy_len]);
+    if let (Some(dst), Some(src)) = (buf.get_mut(..copy_len), data.get(..copy_len)) {
+        dst.copy_from_slice(src);
+    }
 
     // Clamp SizeOfImage in our local copy so every `inside()` check inside `sys::pe`
     // stays strictly within `buf` (the safety precondition of `sys::pe::*`).
-    let lfanew = u32::from_le_bytes([buf[0x3c], buf[0x3d], buf[0x3e], buf[0x3f]]) as usize;
+    let lfanew = buf
+        .get(0x3c..0x40)
+        .and_then(|s| <[u8; 4]>::try_from(s).ok())
+        .map_or(0, |b| u32::from_le_bytes(b) as usize);
     if lfanew <= 0x1000 && lfanew + 84 <= buf.len() {
         let opt = lfanew + 24;
         let size_off = opt + 56;
-        let raw_size = u32::from_le_bytes([
-            buf[size_off],
-            buf[size_off + 1],
-            buf[size_off + 2],
-            buf[size_off + 3],
-        ]) as usize;
-        let clamped = raw_size.min(buf.len()) as u32;
-        buf[size_off..size_off + 4].copy_from_slice(&clamped.to_le_bytes());
+        let buf_total = buf.len();
+        if let Some(size_field) = buf.get_mut(size_off..size_off + 4)
+            && let Ok(raw_bytes) = <[u8; 4]>::try_from(&*size_field)
+        {
+            let raw_size = u32::from_le_bytes(raw_bytes) as usize;
+            let clamped = raw_size.min(buf_total) as u32;
+            size_field.copy_from_slice(&clamped.to_le_bytes());
+        }
     }
 
     let base = buf.as_ptr();

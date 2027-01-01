@@ -198,9 +198,12 @@ impl KbmDeviceCache {
         SeqLock::new(&self.epoch).try_read_once(false, |_| {
             for probe in 0..KBM_CACHE_CAP {
                 let idx = (start + probe) & (KBM_CACHE_CAP - 1);
-                let h = self.dev[idx].load(Ordering::Acquire);
+                let (Some(d), Some(key_slot)) = (self.dev.get(idx), self.key.get(idx)) else {
+                    break;
+                };
+                let h = d.load(Ordering::Acquire);
                 if h == dev {
-                    let k = self.key[idx].load(Ordering::Acquire);
+                    let k = key_slot.load(Ordering::Acquire);
                     return (k != 0).then_some(k);
                 }
                 if h == 0 {
@@ -215,10 +218,13 @@ impl KbmDeviceCache {
         let _g = super::lock_state(&self.write, "device::kbm_cache");
         for probe in 0..KBM_CACHE_CAP {
             let idx = (start + probe) & (KBM_CACHE_CAP - 1);
-            let h = self.dev[idx].load(Ordering::Relaxed);
+            let (Some(d), Some(key_slot)) = (self.dev.get(idx), self.key.get(idx)) else {
+                continue;
+            };
+            let h = d.load(Ordering::Relaxed);
             if h == dev || h == 0 {
-                self.key[idx].store(key, Ordering::Release);
-                self.dev[idx].store(dev, Ordering::Release);
+                key_slot.store(key, Ordering::Release);
+                d.store(dev, Ordering::Release);
                 return;
             }
         }
@@ -227,9 +233,9 @@ impl KbmDeviceCache {
     fn clear(&self) {
         let _g = super::lock_state(&self.write, "device::kbm_cache");
         SeqLock::new(&self.epoch).write(|| {
-            for i in 0..KBM_CACHE_CAP {
-                self.dev[i].store(0, Ordering::Release);
-                self.key[i].store(0, Ordering::Release);
+            for (d, k) in self.dev.iter().zip(&self.key) {
+                d.store(0, Ordering::Release);
+                k.store(0, Ordering::Release);
             }
         });
     }
@@ -276,7 +282,9 @@ impl WinexinputHandles {
             }
         }
         let victim = self.next.fetch_add(1, Ordering::Relaxed) % WINEXINPUT_HANDLES_CAP;
-        self.slots[victim].store(h, Ordering::Release);
+        if let Some(slot) = self.slots.get(victim) {
+            slot.store(h, Ordering::Release);
+        }
         self.any.store(true, Ordering::Release);
     }
 
@@ -374,7 +382,7 @@ fn hid() -> Option<&'static HidFns> {
         };
         (!m.is_null()).then_some(m)
     })?;
-    super::hid::module_loaded();
+    super::module_loaded("hid.dll");
     let get = |name: &std::ffi::CStr| proc_addr(m, name.as_ptr().cast());
     STATE
         .hid_fns
@@ -453,9 +461,9 @@ pub(super) fn build_rest_report(h: usize) -> Option<Vec<u8>> {
         let mut vcaps = vec![HidpValueCaps::zeroed(); count as usize];
         // SAFETY: `vcaps` has capacity `count` (`HidpValueCaps`, 72 bytes each) and `pp` is valid.
         if unsafe { get_vc(0, vcaps.as_mut_ptr(), &mut count, pp) } == HIDP_STATUS_SUCCESS
-            && count > 0
+            && let Some(slice) = vcaps.get(..count as usize)
+            && let Some(first_vc) = slice.first()
         {
-            let slice = &vcaps[..count as usize];
             let target_id = slice
                 .iter()
                 .find(|vc| {
@@ -469,10 +477,12 @@ pub(super) fn build_rest_report(h: usize) -> Option<Vec<u8>> {
                         lo <= 0x35 && hi >= 0x30
                     }
                 })
-                .map_or(slice[0].report_id, |vc| vc.report_id);
-            report[0] = target_id;
+                .map_or(first_vc.report_id, |vc| vc.report_id);
+            if let Some(id_byte) = report.first_mut() {
+                *id_byte = target_id;
+            }
             for vc in slice {
-                if vc.report_id != report[0] || vc.has_null != 0 {
+                if vc.report_id != target_id || vc.has_null != 0 {
                     continue;
                 }
                 if vc.usage_page != USAGE_PAGE_GENERIC {
@@ -541,7 +551,7 @@ fn of_handle_at(h: usize, path: Option<&[u16]>) -> Option<Hid> {
     // SAFETY: `buf` holds `buf.len() * 2` writable bytes for `HidD_GetSerialNumberString`.
     let text = if unsafe { (f.serial)(h, buf.as_mut_ptr(), (buf.len() * 2) as u32) } != 0 {
         let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
-        String::from_utf16_lossy(&buf[..n])
+        String::from_utf16_lossy(buf.get(..n).unwrap_or(&buf))
     } else {
         String::new()
     };
@@ -592,12 +602,14 @@ struct WineSteamPipe {
 
 fn is_pipe_prefix(path: &[u16]) -> bool {
     const PIPE_TAIL: &[u8; 5] = b"pipe\\";
-    path.len() >= 9
-        && path[0] == u16::from(b'\\')
-        && path[1] == u16::from(b'\\')
-        && (path[2] == u16::from(b'.') || path[2] == u16::from(b'?'))
-        && path[3] == u16::from(b'\\')
-        && path[4..9]
+    let Some(&[p0, p1, p2, p3, ref tail @ ..]) = path.get(..9) else {
+        return false;
+    };
+    p0 == u16::from(b'\\')
+        && p1 == u16::from(b'\\')
+        && (p2 == u16::from(b'.') || p2 == u16::from(b'?'))
+        && p3 == u16::from(b'\\')
+        && tail
             .iter()
             .zip(PIPE_TAIL)
             .all(|(&c, &b)| c < 128 && (c as u8).eq_ignore_ascii_case(&b))
@@ -605,18 +617,21 @@ fn is_pipe_prefix(path: &[u16]) -> bool {
 
 fn parse_wine_steam_pipe(path: &[u16]) -> Option<WineSteamPipe> {
     let len = path.iter().position(|c| *c == 0).unwrap_or(path.len());
-    if len < 13 || !is_pipe_prefix(&path[..len]) {
+    let prefix = path.get(..len)?;
+    if len < 13 || !is_pipe_prefix(prefix) {
         return None;
     }
-    let lower = String::from_utf16_lossy(&path[..len]).to_ascii_lowercase();
+    let lower = String::from_utf16_lossy(prefix).to_ascii_lowercase();
     let rest = lower
         .strip_prefix(r"\\.\pipe\")
         .or_else(|| lower.strip_prefix(r"\\?\pipe\"))?;
     let parts: Vec<&str> = rest.split('#').collect();
-    if parts.len() < 3 || parts[0] != "hid" {
+    let &[p0, p1, real_seg, ..] = parts.as_slice() else {
+        return None;
+    };
+    if p0 != "hid" {
         return None;
     }
-    let real_seg = parts[2];
     let (vid, pid) = ids_in_path(real_seg)
         .or_else(|| {
             let mut segs = real_seg.split('&');
@@ -631,24 +646,24 @@ fn parse_wine_steam_pipe(path: &[u16]) -> Option<WineSteamPipe> {
                 None
             }
         })
-        .or_else(|| ids_in_path(parts[1]))?;
+        .or_else(|| ids_in_path(p1))?;
     let tail = if parts.last().is_some_and(|s| s.starts_with('{')) {
-        &parts[..parts.len() - 1]
+        parts.get(..parts.len().saturating_sub(1)).unwrap_or(&parts)
     } else {
-        &parts[..]
+        parts.as_slice()
     };
     let slot = if tail.len() >= 5 {
-        let s = tail[tail.len() - 2].parse::<u8>().ok();
-        let pid_ok = tail[tail.len() - 1].parse::<u32>().is_ok();
+        let s = tail.get(tail.len() - 2).and_then(|v| v.parse::<u8>().ok());
+        let pid_ok = tail.last().is_some_and(|v| v.parse::<u32>().is_ok());
         if pid_ok { s } else { None }
     } else if tail.len() == 4 {
-        tail[3].parse::<u8>().ok()
+        tail.get(3).and_then(|v| v.parse::<u8>().ok())
     } else {
         None
     };
     let synth = match slot {
         Some(s) => format!(r"\\.\HID#vid_{vid:04x}&pid_{pid:04x}&ig_{s:02x}#{real_seg}&slot_{s}"),
-        None => format!(r"\\.\HID#{}#{real_seg}", parts[1]),
+        None => format!(r"\\.\HID#{p1}#{real_seg}"),
     };
     let inst = hid_instance_key(vid, pid, &synth).unwrap_or(0);
     Some(WineSteamPipe {
@@ -733,8 +748,9 @@ pub(super) fn xinput_ig_index(path: &[u16]) -> Option<Option<u8>> {
             .all(|(a, b)| u8::try_from(*a).is_ok_and(|c| c.to_ascii_lowercase() == *b))
         {
             let digits = path.get(i + 4..i + 6).and_then(|s| {
-                let b0 = u8::try_from(s[0]).ok()?;
-                let b1 = u8::try_from(s[1]).ok()?;
+                let &[d0, d1] = s else { return None };
+                let b0 = u8::try_from(d0).ok()?;
+                let b1 = u8::try_from(d1).ok()?;
                 let text = [b0, b1];
                 u8::from_str_radix(std::str::from_utf8(&text).ok()?, 16).ok()
             });
@@ -913,5 +929,5 @@ fn hid_prefix(name: *const u8, wide: bool) -> bool {
         *c = v;
         len += 1;
     }
-    is_hid_path(&head[..len])
+    head.get(..len).is_some_and(is_hid_path)
 }

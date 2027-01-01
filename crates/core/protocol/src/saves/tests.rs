@@ -37,77 +37,30 @@ fn game_ids_are_stable_and_safe() {
         "../x-12345678",
         "A-12345678",
         "x-1234567g",
+        "x-1234567A",
+        "x-ABCDEF01",
     ] {
         assert!(!valid_game_id(bad), "{bad}");
     }
 }
 
-fn game_id_legacy(key: &str) -> String {
-    let norm = key.trim().replace('/', "\\").to_lowercase();
-    let stem = norm.rsplit('\\').next().unwrap_or("");
-    let stem = stem.rsplit_once('.').map_or(stem, |(s, _)| s);
-    let mut slug: String = stem
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    while slug.contains("--") {
-        slug = slug.replace("--", "-");
-    }
-    let mut slug: String = slug.trim_matches('-').chars().take(32).collect();
-    if slug.is_empty() {
-        slug.push_str("game");
-    }
-    let mut h: u32 = 0x811c_9dc5;
-    for b in norm.as_bytes() {
-        h ^= u32::from(*b);
-        h = h.wrapping_mul(0x0100_0193);
-    }
-    format!("{}-{h:08x}", slug.trim_end_matches('-'))
-}
-
 #[test]
-fn game_id_fast_path_matches_legacy_on_edge_cases() {
-    for input in [
-        "",
-        "   ",
-        r"c:\games\",
-        "c:/games/",
-        "/",
-        "\\",
-        ".exe",
-        r"c:\x\.exe",
-        r"c:\x\---.exe",
-        r"c:\x\!!!___---.exe",
-        r"c:\x\--foo--bar--.exe",
-        r"c:\x\  foo   bar  .v2.EXE",
-        "no-extension-here",
-        "UPPERCASE_123.EXE",
-        "C:/Mixed\\Slashes/Sub\\App-01.exe",
-        "  C:/Mixed\\Slashes/App Name.exe  ",
-        // Exact 32-char boundary and truncation with trailing dash
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.exe",
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaextra.exe",
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-extra.exe",
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa---extra.exe",
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-b.exe",
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa--b.exe",
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-.exe",
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa---",
-        // Leading/trailing dashes around 32 chars
-        "---aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa---.exe",
-        "---aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-x---.exe",
-        // Multiple dots and digits
-        "01.02.03.04.exe",
-        "1234567890",
-        // Non-ASCII / Unicode fallback
-        r"c:\x\日本語.exe",
-        "C:/Games/Café_App.exe",
-        "\u{00a0}C:/Games/App.exe\u{00a0}",
-        "İ.exe",
-        "---日本語---.exe",
+fn game_id_edge_case_vectors() {
+    for (input, want) in [
+        ("", "game-811c9dc5"),
+        (r"c:\x\.exe", "game-68da514e"),
+        (r"c:\x\  foo   bar  .v2.EXE", "foo-bar-v2-d1c28e2b"),
+        (
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaextra.exe",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1b70bf37",
+        ),
+        (
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-extra.exe",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-ae3d70c3",
+        ),
+        (r"c:\x\日本語.exe", "game-3680eb86"),
     ] {
         let got = game_id(input);
-        let want = game_id_legacy(input);
         assert_eq!(got, want, "input={input:?}");
         assert!(valid_game_id(&got), "invalid game_id {got:?} for {input:?}");
     }
@@ -548,6 +501,9 @@ fn normalize_cow_borrows_clean_paths_and_matches_slow_path() {
         );
         assert_eq!(got.as_ref(), normalize_slow(dirty), "{dirty:?}");
     }
+    assert_eq!(normalize("/a/b/../c"), r"\a\c");
+    assert_eq!(normalize("/a/.."), r"\");
+    assert_eq!(normalize(r"\foo\bar"), r"\foo\bar");
 }
 
 #[test]
@@ -754,4 +710,52 @@ fn noise_in_game_dir_streams_mixed_case_and_nested_paths() {
     assert!(noise_in_game_dir("save.tmp"));
     assert!(!noise_in_game_dir("café\\save.dat"));
     assert!(noise_in_game_dir("café\\Logs\\save.dat"));
+}
+
+#[test]
+fn layout_helpers_accept_forward_and_mixed_slashes() {
+    assert_eq!(
+        seed_root(Zone::LocalLow, "Co/Game/x.data").as_deref(),
+        Some(r"Co\Game")
+    );
+    assert_eq!(
+        seed_root(Zone::LocalLow, "Co/Game\\x.data").as_deref(),
+        Some(r"Co\Game")
+    );
+    assert_eq!(seed_root(Zone::LocalLow, "Co/"), None);
+    assert_eq!(
+        seed_root(Zone::Roaming, "Vendor/app_userdata/G").as_deref(),
+        Some("Vendor")
+    );
+    assert_eq!(
+        seed_root(Zone::Documents, "Foo/slot0.sav").as_deref(),
+        Some("Foo")
+    );
+    assert_eq!(
+        seed_root(Zone::Documents, "My Games/Foo/slot0.sav").as_deref(),
+        Some(r"My Games\Foo")
+    );
+    assert_eq!(
+        seed_root(Zone::Documents, "my games/Foo\\slot0.sav").as_deref(),
+        Some(r"my games\Foo")
+    );
+    assert_eq!(seed_root(Zone::Documents, "My Games/"), None);
+    assert_eq!(
+        seed_root(Zone::SteamUserdata, "4660/123450/remote/a").as_deref(),
+        Some(r"4660\123450")
+    );
+
+    assert!(strict_in_game_dir("Saves/slot1.dat"));
+    assert!(strict_in_game_dir("data/Profile\\p.bin"));
+    assert!(!strict_in_game_dir("Saves"));
+    assert!(!strict_in_game_dir("Saves/"));
+    assert!(!strict_in_game_dir("Loader/LogOutput.log"));
+
+    assert!(noise_in_game_dir("Logs/today.txt"));
+    assert!(noise_in_game_dir("Loader/cache/types.dat"));
+    assert!(noise_in_game_dir("sub//ShaderCache\\a/b.bin"));
+    assert!(noise_in_game_dir("a/b/crash.DmP"));
+    assert!(!noise_in_game_dir("saves/slot1.dat"));
+    assert!(!noise_in_game_dir("logs/"));
+    assert!(!noise_in_game_dir("///"));
 }

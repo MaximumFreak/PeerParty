@@ -12,7 +12,7 @@
 use peerparty_core::sync::{Condvar, traced::Mutex};
 use std::collections::{HashMap, VecDeque};
 use std::sync::LazyLock;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use super::Reply;
 use crate::util::json::Json;
@@ -63,9 +63,7 @@ static QUEUES: LazyLock<(Mutex<HashMap<String, Queue>>, Condvar)> = LazyLock::ne
     )
 });
 
-fn now_ms() -> i64 {
-    crate::util::time::millis(SystemTime::now())
-}
+use crate::util::time::unix_ms as now_ms;
 
 /// The queue of `player`, made when missing; with too many players, the least recently
 /// used idle one (`waiting == 0`) is dropped. Queues with active waiters are never evicted.

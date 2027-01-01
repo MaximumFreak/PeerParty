@@ -102,13 +102,27 @@ impl ModesState {
 }
 
 static STATE: ModesState = ModesState::new();
+static DNS_BYPASS: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+static IN_LOADER: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
 
-pub fn mode(sdk: &str) -> Mode {
-    mode_in(super::HookConfig::global(), sdk)
+pub(crate) fn register_dns_bypass(f: fn()) {
+    if DNS_BYPASS.set(f).is_err() {
+        crate::log!(
+            "warning: config::modes::register_dns_bypass called more than once; ignoring duplicate"
+        );
+    }
 }
 
-fn mode_in(cfg: &super::HookConfig, sdk: &str) -> Mode {
-    cfg.mode(sdk)
+pub(crate) fn register_in_loader(f: fn() -> bool) {
+    if IN_LOADER.set(f).is_err() {
+        crate::log!(
+            "warning: config::modes::register_in_loader called more than once; ignoring duplicate"
+        );
+    }
+}
+
+pub fn mode(sdk: &str) -> Mode {
+    super::HookConfig::global().mode(sdk)
 }
 
 /// Starts the checks for auto services (once).
@@ -129,7 +143,9 @@ pub fn start() {
         .name("peerparty-modes".into())
         .spawn(move || {
             // This thread's own lookups must reach the real hosts.
-            crate::net::dns::bypass_this_thread();
+            if let Some(bypass) = DNS_BYPASS.get() {
+                bypass();
+            }
             for s in auto {
                 let up = match s.auto_probe {
                     AutoProbe::Tcp { host, port } => reachable(host, port),
@@ -203,17 +219,18 @@ fn process_alive(pid: u32) -> bool {
     ok && code == 259 // STILL_ACTIVE
 }
 
-fn process_running(exe: &str) -> bool {
+/// Iterates running Win32 processes via `CreateToolhelp32Snapshot`, invoking `f(pid, exe_name)`
+/// until `f` returns `false` or iteration ends.
+pub(crate) fn for_each_process(mut f: impl FnMut(u32, &str) -> bool) {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
     // SAFETY: `CreateToolhelp32Snapshot` with `TH32CS_SNAPPROCESS` takes no pointers.
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snap as isize == -1 {
-        return false;
+        return;
     }
     // SAFETY: `PROCESSENTRY32W` is a plain Win32 C struct where all-zeroes is valid before setting `dwSize`.
     let mut e: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
     e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-    let mut found = false;
     // SAFETY: `snap` is a valid snapshot handle and `e` is initialized with `dwSize`.
     let mut ok = unsafe { Process32FirstW(snap, &mut e) } != 0;
     while ok {
@@ -222,8 +239,8 @@ fn process_running(exe: &str) -> bool {
             .iter()
             .position(|c| *c == 0)
             .unwrap_or(e.szExeFile.len());
-        if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(exe) {
-            found = true;
+        let name = String::from_utf16_lossy(e.szExeFile.get(..n).unwrap_or(&e.szExeFile));
+        if !f(e.th32ProcessID, &name) {
             break;
         }
         // SAFETY: `snap` is a valid snapshot handle and `e` holds the previous entry.
@@ -231,6 +248,17 @@ fn process_running(exe: &str) -> bool {
     }
     // SAFETY: `snap` is an owned snapshot handle closed once here.
     unsafe { windows_sys::Win32::Foundation::CloseHandle(snap) };
+}
+
+fn process_running(exe: &str) -> bool {
+    let mut found = false;
+    for_each_process(|_, name| {
+        if name.eq_ignore_ascii_case(exe) {
+            found = true;
+            return false;
+        }
+        true
+    });
     found
 }
 
@@ -252,7 +280,8 @@ fn decide(sdk: &'static str, wait: bool) -> bool {
             } else {
                 // Under the loader lock the check's thread can't load what it needs, so
                 // waiting for it would only stall the game.
-                let timeout = if wait && !crate::watch::in_loader() {
+                let in_loader = IN_LOADER.get().is_some_and(|f| f());
+                let timeout = if wait && !in_loader {
                     WAIT
                 } else {
                     Duration::ZERO
@@ -309,14 +338,14 @@ mod tests {
             "PEERPARTY_MODE_TESTSDK".to_string(),
             "Official".to_string(),
         )]);
-        assert_eq!(mode_in(&official, "testsdk"), Mode::Official);
+        assert_eq!(official.mode("testsdk"), Mode::Official);
         let auto = super::super::HookConfig::from_vars([(
             "PEERPARTY_MODE_TESTSDK".to_string(),
             "auto".to_string(),
         )]);
-        assert_eq!(mode_in(&auto, "testsdk"), Mode::Auto);
+        assert_eq!(auto.mode("testsdk"), Mode::Auto);
         let default = super::super::HookConfig::from_vars(std::iter::empty());
-        assert_eq!(mode_in(&default, "testsdk"), Mode::Lan);
+        assert_eq!(default.mode("testsdk"), Mode::Lan);
     }
 
     #[test]

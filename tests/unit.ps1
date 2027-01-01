@@ -17,17 +17,100 @@ $ErrorActionPreference = 'Continue'
 $root = Split-Path $PSScriptRoot
 $savedHooks = [Environment]::GetEnvironmentVariable('PEERPARTY_HOOKS', 'Process')
 $savedLoopback = [Environment]::GetEnvironmentVariable('PEERPARTY_LOOPBACK', 'Process')
+$savedTestTurns = [Environment]::GetEnvironmentVariable('PEERPARTY_TEST_TURNS', 'Process')
+$savedNoBuildSha = [Environment]::GetEnvironmentVariable('PEERPARTY_NO_BUILD_SHA', 'Process')
 
 $hasTarget = $false
-foreach ($a in $CargoArgs) {
-    if ($a -eq '-p' -or $a -eq '--package' -or $a -eq '--workspace' -or $a -eq '--manifest-path') {
-        $hasTarget = $true
+$hasWorkspace = $false
+$hasManifestPath = $false
+$targetsCore = $false
+$excludesCore = $false
+$hasTestThreads = $false
+$explicitPkgs = [System.Collections.Generic.List[string]]::new()
+$excludedPkgs = [System.Collections.Generic.List[string]]::new()
+$restArgs = [System.Collections.Generic.List[string]]::new()
+for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
+    $a = $CargoArgs[$i]
+    if ($a -eq '--') {
+        for ($j = $i; $j -lt $CargoArgs.Count; $j++) {
+            $restArgs.Add($CargoArgs[$j])
+        }
         break
+    }
+    elseif ($a -eq '-p' -or $a -eq '--package') {
+        $hasTarget = $true
+        if ($i + 1 -lt $CargoArgs.Count) {
+            $pkg = $CargoArgs[$i + 1]
+            $explicitPkgs.Add($pkg)
+            if ($pkg -eq 'peerparty_core') { $targetsCore = $true }
+            $i++
+        }
+    }
+    elseif ($a -like '-p=*' -or $a -like '--package=*') {
+        $hasTarget = $true
+        $pkg = $a.Substring($a.IndexOf('=') + 1)
+        $explicitPkgs.Add($pkg)
+        if ($pkg -eq 'peerparty_core') { $targetsCore = $true }
+    }
+    elseif ($a -eq '--exclude') {
+        if ($i + 1 -lt $CargoArgs.Count) {
+            $pkg = $CargoArgs[$i + 1]
+            $excludedPkgs.Add($pkg)
+            if ($pkg -eq 'peerparty_core') { $excludesCore = $true }
+            $i++
+        }
+    }
+    elseif ($a -like '--exclude=*') {
+        $pkg = $a.Substring($a.IndexOf('=') + 1)
+        $excludedPkgs.Add($pkg)
+        if ($pkg -eq 'peerparty_core') { $excludesCore = $true }
+    }
+    elseif ($a -eq '--test-threads') {
+        $hasTestThreads = $true
+        $restArgs.Add($a)
+        if ($i + 1 -lt $CargoArgs.Count) {
+            $restArgs.Add($CargoArgs[$i + 1])
+            $i++
+        }
+    }
+    elseif ($a -like '--test-threads=*') {
+        $hasTestThreads = $true
+        $restArgs.Add($a)
+    }
+    elseif ($a -eq '--workspace') {
+        $hasTarget = $true
+        $hasWorkspace = $true
+        $targetsCore = $true
+    }
+    elseif ($a -eq '--manifest-path') {
+        $hasTarget = $true
+        $hasManifestPath = $true
+        $restArgs.Add($a)
+        if ($i + 1 -lt $CargoArgs.Count) {
+            $restArgs.Add($CargoArgs[$i + 1])
+            $i++
+        }
+    }
+    elseif ($a -like '--manifest-path=*') {
+        $hasTarget = $true
+        $hasManifestPath = $true
+        $restArgs.Add($a)
+    }
+    else {
+        $restArgs.Add($a)
     }
 }
 
+if ($excludesCore -and $hasWorkspace -and $explicitPkgs.Count -eq 0) {
+    $targetsCore = $false
+}
+
 $argsList = @('--locked')
-if (-not $hasTarget) { $argsList += '--workspace' }
+if (-not $hasTarget) {
+    $argsList += '--workspace'
+    $hasWorkspace = $true
+    $targetsCore = -not $excludesCore
+}
 if ($CargoArgs.Count -gt 0) { $argsList += $CargoArgs }
 
 $useNextest = (-not $NoNextest) -and [bool](Get-Command cargo-nextest -ErrorAction SilentlyContinue)
@@ -36,8 +119,49 @@ Push-Location $root
 try {
     $env:PEERPARTY_HOOKS = 'none'
     $env:PEERPARTY_LOOPBACK = '1'
+    $env:PEERPARTY_TEST_TURNS = '10'
+    $env:PEERPARTY_NO_BUILD_SHA = '1'
     if ($useNextest) {
-        & cargo nextest run @argsList
+        $coreThreadArgs = if ($hasTestThreads) { @() } else { @('--test-threads', '6') }
+        if ($targetsCore -and -not $hasManifestPath -and $hasWorkspace -and $explicitPkgs.Count -eq 0) {
+            # Cap nextest concurrency for peerparty_core only so other packages run at full parallelism.
+            # Tolerate exit code 4 (NO_TESTS_RUN) on one half when a user filter matches only the other half.
+            & cargo nextest run --profile ci @coreThreadArgs --locked -p peerparty_core @restArgs
+            $coreRc = $LASTEXITCODE
+            if ($coreRc -ne 0 -and $coreRc -ne 4) { exit $coreRc }
+            $otherExcludeArgs = @()
+            foreach ($ex in $excludedPkgs) {
+                $otherExcludeArgs += @('--exclude', $ex)
+            }
+            & cargo nextest run --profile ci --locked --workspace --exclude peerparty_core @otherExcludeArgs @restArgs
+            $otherRc = $LASTEXITCODE
+            if ($otherRc -ne 0 -and $otherRc -ne 4) { exit $otherRc }
+            if ($coreRc -eq 4 -and $otherRc -eq 4) { exit 4 }
+            exit 0
+        }
+        elseif ($targetsCore -and -not $hasManifestPath -and $explicitPkgs.Count -gt 1) {
+            $nonCoreArgs = @()
+            foreach ($pkg in $explicitPkgs) {
+                if ($pkg -ne 'peerparty_core') { $nonCoreArgs += @('-p', $pkg) }
+            }
+            & cargo nextest run --profile ci @coreThreadArgs --locked -p peerparty_core @restArgs
+            $coreRc = $LASTEXITCODE
+            if ($nonCoreArgs.Count -gt 0) {
+                if ($coreRc -ne 0 -and $coreRc -ne 4) { exit $coreRc }
+                & cargo nextest run --profile ci --locked @nonCoreArgs @restArgs
+                $otherRc = $LASTEXITCODE
+                if ($otherRc -ne 0 -and $otherRc -ne 4) { exit $otherRc }
+                if ($coreRc -eq 4 -and $otherRc -eq 4) { exit 4 }
+                exit 0
+            }
+            exit $coreRc
+        }
+        else {
+            $nextestArgs = @('run', '--profile', 'ci')
+            if ($targetsCore -and -not $hasTestThreads) { $nextestArgs += @('--test-threads', '6') }
+            $nextestArgs += $argsList
+            & cargo nextest @nextestArgs
+        }
     }
     else {
         & cargo test @argsList
@@ -49,5 +173,9 @@ finally {
     else { Set-Item Env:\PEERPARTY_HOOKS -Value $savedHooks }
     if ($null -eq $savedLoopback) { Remove-Item Env:\PEERPARTY_LOOPBACK -ErrorAction SilentlyContinue }
     else { Set-Item Env:\PEERPARTY_LOOPBACK -Value $savedLoopback }
+    if ($null -eq $savedTestTurns) { Remove-Item Env:\PEERPARTY_TEST_TURNS -ErrorAction SilentlyContinue }
+    else { Set-Item Env:\PEERPARTY_TEST_TURNS -Value $savedTestTurns }
+    if ($null -eq $savedNoBuildSha) { Remove-Item Env:\PEERPARTY_NO_BUILD_SHA -ErrorAction SilentlyContinue }
+    else { Set-Item Env:\PEERPARTY_NO_BUILD_SHA -Value $savedNoBuildSha }
     Pop-Location
 }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -39,6 +40,7 @@ def _cargo_env() -> dict[str, str]:
         "PEERPARTY_HOOKS": "none",
         "PEERPARTY_LOOPBACK": "1",
         "PEERPARTY_NO_BUILD_SHA": "1",
+        "PEERPARTY_TEST_TURNS": "10",
     }
 
 
@@ -80,43 +82,94 @@ def _emit_error(
     return 1
 
 
-def _git_lines(root: pathlib.Path, args: list[str]) -> tuple[int, list[str]]:
-    res = subprocess.run(
-        ["git", "-C", str(root), *args],
-        capture_output=True,
-        text=True,
-    )
+DEFAULT_GIT_TIMEOUT_S = 15.0
+DEFAULT_RUSTUP_TIMEOUT_S = 15.0
+
+
+def _git_lines(
+    root: pathlib.Path,
+    args: list[str],
+    *,
+    timeout: float = DEFAULT_GIT_TIMEOUT_S,
+) -> tuple[int, list[str]]:
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return 124, []
     if res.returncode != 0:
         return res.returncode, []
     return 0, [line.strip() for line in res.stdout.splitlines() if line.strip()]
 
 
-def detect_changed_files(root: pathlib.Path, base: str) -> list[str]:
+def detect_changed_files(
+    root: pathlib.Path,
+    base: str,
+    *,
+    warnings: list[str] | None = None,
+    strict: bool = False,
+    strict_errors: list[str] | None = None,
+) -> list[str]:
     """Collect committed, staged, unstaged, and untracked paths relative to `base`."""
     changed: set[str] = set()
     rc, lines = _git_lines(root, ["diff", "--name-only", f"{base}...HEAD"])
     if rc != 0 and base != "HEAD":
-        _, lines = _git_lines(root, ["diff", "--name-only", "HEAD"])
+        msg = (
+            f"git diff {base}...HEAD failed (rc={rc}; shallow clone or missing ref), "
+            "fell back to HEAD — committed branch changes may be skipped"
+        )
+        if warnings is not None:
+            warnings.append(f"{msg} (--strict)" if strict else msg)
+        if strict and strict_errors is not None:
+            strict_errors.append(msg)
+        rc_head, lines = _git_lines(root, ["diff", "--name-only", "HEAD"])
+        if rc_head != 0:
+            head_msg = f"git diff --name-only HEAD failed (rc={rc_head})"
+            if warnings is not None:
+                warnings.append(f"{head_msg} (--strict)" if strict else head_msg)
+            if strict and strict_errors is not None:
+                strict_errors.append(head_msg)
+    elif rc != 0:
+        head_msg = f"git diff --name-only {base}...HEAD failed (rc={rc})"
+        if warnings is not None:
+            warnings.append(f"{head_msg} (--strict)" if strict else head_msg)
+        if strict and strict_errors is not None:
+            strict_errors.append(head_msg)
     changed.update(lines)
     for extra in (
         ["diff", "--name-only"],
         ["diff", "--cached", "--name-only"],
         ["ls-files", "--others", "--exclude-standard"],
     ):
-        _, lines = _git_lines(root, extra)
+        rc_extra, lines = _git_lines(root, extra)
+        if rc_extra != 0:
+            extra_msg = f"git {' '.join(extra)} failed (rc={rc_extra})"
+            if warnings is not None:
+                warnings.append(f"{extra_msg} (--strict)" if strict else extra_msg)
+            if strict and strict_errors is not None:
+                strict_errors.append(extra_msg)
+            continue
         changed.update(lines)
     return sorted(changed)
 
 
-def detect_i686_target() -> bool:
+def detect_i686_target(*, timeout: float = DEFAULT_RUSTUP_TIMEOUT_S) -> bool:
     rustup = shutil.which("rustup")
     if not rustup:
         return False
-    res = subprocess.run(
-        [rustup, "target", "list", "--installed"],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        res = subprocess.run(
+            [rustup, "target", "list", "--installed"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return False
     if res.returncode != 0:
         return False
     return "i686-pc-windows-msvc" in res.stdout.splitlines()
@@ -149,6 +202,26 @@ def detect_shellcheck() -> bool:
 
 def detect_ruff() -> bool:
     return detect_tool("ruff")
+
+
+def resolve_mypy() -> str | None:
+    """Return path to `mypy` executable on PATH or in `~/.local/share/mypy-venv/{bin/mypy,Scripts/mypy.exe}`."""
+    found = shutil.which("mypy")
+    if found:
+        return found
+    try:
+        venv_dir = pathlib.Path.home() / ".local" / "share" / "mypy-venv"
+    except (NotImplementedError, OSError, RuntimeError):
+        return None
+    for rel in (("bin", "mypy"), ("Scripts", "mypy.exe")):
+        candidate = venv_dir.joinpath(*rel)
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def detect_mypy() -> bool:
+    return resolve_mypy() is not None
 
 
 def detect_typos() -> bool:

@@ -19,19 +19,23 @@ concurrency:
   group: nightly-release
   cancel-in-progress: false
 
-permissions:
-  contents: read
-  packages: read
+permissions: {}
 
 jobs:
   check:
     name: Check if Nightly Needs Update
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      packages: read
     outputs:
       should_build: ${{ steps.check.outputs.should_build }}
       hook_hash: ${{ steps.meta.outputs.hook_hash }}
-      hooks_cached: ${{ steps.hook_cache.outputs.cache-hit == 'true' }}
+      hook_x64_cached: ${{ steps.hook_cache_x64.outputs.cache-hit == 'true' }}
+      hook_x86_cached: ${{ steps.hook_cache_x86.outputs.cache-hit == 'true' }}
+      hooks_cached: ${{ steps.hook_cache_x64.outputs.cache-hit == 'true' && steps.hook_cache_x86.outputs.cache-hit == 'true' }}
     steps:
       - name: Compare main HEAD against nightly tag
         id: check
@@ -71,21 +75,39 @@ jobs:
       - name: Check out repository
         if: steps.check.outputs.should_build == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Compute hook cache key
         id: meta
         if: steps.check.outputs.should_build == 'true'
         run: python3 tools/workspace_graph.py hook-hash --github-output
 
-      - name: Check nightly hook DLL cache
-        id: hook_cache
+      - name: Check nightly x64 hook DLL cache
+        id: hook_cache_x64
         if: steps.check.outputs.should_build == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: hook-dlls
-          key: hooks-testexe-v4-${{ steps.meta.outputs.hook_hash }}
+          path: hook-dlls/peerparty_hook64.dll
+          key: hooks-nightly-v8-x64-${{ steps.meta.outputs.hook_hash }}
           lookup-only: true
           enableCrossOsArchive: true
+
+      - name: Check nightly x86 hook DLL cache
+        id: hook_cache_x86
+        if: steps.check.outputs.should_build == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: hook-dlls/peerparty_hook32.dll
+          key: hooks-nightly-v8-x86-${{ steps.meta.outputs.hook_hash }}
+          lookup-only: true
+          enableCrossOsArchive: true
+
+      - name: Verify Linux CI image signature with Cosign
+        if: steps.check.outputs.should_build == 'true'
+        uses: ./.github/actions/verify-ci-image
+        with:
+          image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
 
   build-hook:
     name: Nightly Windows Hook (${{ matrix.arch }})
@@ -93,14 +115,21 @@ jobs:
     if: needs.check.outputs.should_build == 'true' && needs.check.outputs.hooks_cached != 'true'
     runs-on: windows-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
-        arch: [x64, x86]
+        arch: >-
+          ${{ fromJSON((needs.check.outputs.hook_x64_cached != 'true' && needs.check.outputs.hook_x86_cached != 'true')
+            && '["x64","x86"]'
+            || (needs.check.outputs.hook_x64_cached != 'true' && '["x64"]' || '["x86"]')) }}
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Rust (Windows, ${{ matrix.arch }})
         uses: ./.github/actions/setup-rust-win
@@ -110,14 +139,30 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-testexe-hook-${{ matrix.arch }}-v4
+          shared-key: ci-win-nightly-hook-${{ matrix.arch }}-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Build ${{ matrix.arch }} hook DLL (testexe profile)
+      - name: Build ${{ matrix.arch }} hook DLL (nightly profile)
         uses: ./.github/actions/build-win-hook
         with:
           arch: ${{ matrix.arch }}
-          profile: testexe
+          profile: nightly
+
+      - name: Stage ${{ matrix.arch }} hook DLL for cache
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force "hook-dlls" | Out-Null
+          Copy-Item "hook-out/*" "hook-dlls/"
+
+      - name: Save nightly ${{ matrix.arch }} hook DLL to cache
+        if: github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: hook-dlls/${{ matrix.arch == 'x64' && 'peerparty_hook64.dll' || 'peerparty_hook32.dll' }}
+          key: hooks-nightly-v8-${{ matrix.arch }}-${{ needs.check.outputs.hook_hash }}
+          enableCrossOsArchive: true
 
       - name: Upload ${{ matrix.arch }} hook DLL
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -137,19 +182,31 @@ jobs:
       !contains(fromJSON('["failure", "cancelled"]'), needs.build-hook.result)
     runs-on: windows-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     outputs:
       sha256: ${{ steps.verify.outputs.sha256 }}
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Restore cached nightly hook DLLs
-        if: needs.check.outputs.hooks_cached == 'true'
+      - name: Restore cached nightly x64 hook DLL
+        if: needs.check.outputs.hook_x64_cached == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: hook-dlls
-          key: hooks-testexe-v4-${{ needs.check.outputs.hook_hash }}
+          path: hook-dlls/peerparty_hook64.dll
+          key: hooks-nightly-v8-x64-${{ needs.check.outputs.hook_hash }}
+          enableCrossOsArchive: true
+
+      - name: Restore cached nightly x86 hook DLL
+        if: needs.check.outputs.hook_x86_cached == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: hook-dlls/peerparty_hook32.dll
+          key: hooks-nightly-v8-x86-${{ needs.check.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Download freshly built hook DLLs
@@ -160,29 +217,9 @@ jobs:
           merge-multiple: true
           path: hook-dlls
 
-      - name: Save nightly hook DLLs to cache
-        if: needs.check.outputs.hooks_cached != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: hook-dlls
-          key: hooks-testexe-v4-${{ needs.check.outputs.hook_hash }}
-          enableCrossOsArchive: true
-
       - name: Check prebuilt hook DLLs
         id: hooks_check
-        shell: pwsh
-        run: |
-          $haveHooks = (Test-Path "hook-dlls/peerparty_hook64.dll") -and (Test-Path "hook-dlls/peerparty_hook32.dll")
-          if ($haveHooks) {
-            $dir = (Resolve-Path "hook-dlls").Path
-            "PEERPARTY_HOOK_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            "need_i686=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            Write-Host "Using prebuilt hook DLLs from $dir"
-          } else {
-            "need_i686=i686-pc-windows-msvc" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            Write-Warning "Hook DLL cache miss at restore time; falling back to in-job hook compilation."
-          }
+        uses: ./.github/actions/check-prebuilt-hooks
 
       - name: Setup Rust (Windows)
         uses: ./.github/actions/setup-rust-win
@@ -192,22 +229,37 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-testexe-app-v2
+          shared-key: ci-win-nightly-app-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Build Windows peerparty.exe (testexe profile)
+      - name: Build Windows peerparty.exe (nightly profile)
         uses: ./.github/actions/build-win-app
         with:
-          profile: testexe
+          profile: nightly
           channel: nightly
+          strict-warnings: "true"
 
       - name: Verify embedded hooks, static CRT, and DLL search safety
         id: verify
         uses: ./.github/actions/verify-win-exe
         with:
-          exe: target/testexe/peerparty.exe
-          fallback-profile: testexe
+          exe: target/nightly/peerparty.exe
+          fallback-profile: nightly
           dist-dir: dist-win
+
+      - name: Summarize and check Windows binary sizes
+        uses: ./.github/actions/check-binary-sizes
+        with:
+          title: "Windows Binary Sizes (Nightly)"
+          entries: |
+            peerparty.exe|target/nightly/peerparty.exe|83886080
+            peerparty_hook64.dll|hook-dlls/peerparty_hook64.dll|33554432
+            peerparty_hook32.dll|hook-dlls/peerparty_hook32.dll|25165824
+
+      - name: Run headless Windows runtime probes on nightly binary
+        uses: ./.github/actions/run-win-probes
+        with:
+          exe: target/nightly/peerparty.exe
 
       - name: Upload Windows nightly binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -217,13 +269,24 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+      - name: Upload Windows nightly hook DLLs for SBOM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-windows-hooks
+          path: hook-dlls/peerparty_hook*.dll
+          retention-days: 1
+          if-no-files-found: error
+
   build-linux:
     name: Nightly Linux / SteamOS (peerparty)
     needs: check
     if: needs.check.outputs.should_build == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     container:
-      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:fd8f06adbb7e8133a0823a10707bc88b8f19ef777033ca31f008b9843f5ba138
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -232,21 +295,44 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-linux-testexe-app-v3
+          shared-key: ci-linux-nightly-app-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build Linux / SteamOS binary and Vulkan capture layers
         uses: ./.github/actions/build-linux-app
         with:
-          profile: testexe
+          profile: nightly
           channel: nightly
+          strict-warnings: "true"
           icon-out: linux-out/peerparty.png
           vk-layer-out-dir: linux-out
           copy-app-to: linux-out/peerparty
+
+      - name: Summarize and check Linux binary sizes
+        uses: ./.github/actions/check-binary-sizes
+        with:
+          title: "Linux Binary Sizes (Nightly)"
+          entries: |
+            peerparty|linux-out/peerparty|67108864
+            libpeerparty_vk_layer.so|linux-out/libpeerparty_vk_layer.so|10485760
+            libpeerparty_vk_layer32.so|linux-out/libpeerparty_vk_layer32.so|10485760
+
+      - name: Ensure headless Vulkan ICD (Lavapipe) and xvfb
+        uses: ./.github/actions/install-lavapipe
+
+      - name: Run headless Linux runtime and Vulkan layer probes on nightly binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/linux_runtime_probe.py \
+            --peerparty target/nightly/peerparty \
+            --vk-layer linux-out/libpeerparty_vk_layer.so
 
       - name: Upload Linux nightly binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -256,11 +342,55 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  supply-chain-gate:
+    name: Supply Chain Gate
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-deny
+        uses: ./.github/actions/install-cached-tool
+        with:
+          tool: cargo-deny@0.22.3
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Setup pinned Linux Rust toolchain
+        uses: ./.github/actions/setup-rust-linux
+        with:
+          set-minimal-profile: "true"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run cargo-deny on workspace and fuzz
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo-deny --log-level warn --manifest-path ./Cargo.toml --locked check licenses bans sources advisories
+          # fuzz/deny.toml mirrors root deny.toml, adds NCSA strictly for libfuzzer-sys,
+          # and skips the fuzz-only windows-link@0.2.1 / windows-sys@0.61.2 duplicates pulled via rustix 1.1.7.
+          cargo-deny --log-level warn --manifest-path fuzz/Cargo.toml --config fuzz/deny.toml --locked check advisories bans licenses sources
+
+      - name: Run notices and vendor patch checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/check_notices.py --strict-metadata --allow-network
+          python3 tools/check_vendor_retour.py
+
   publish:
     name: Package & Update Rolling Nightly Pre-release
-    needs: [build-windows, build-linux]
+    needs: [supply-chain-gate, build-windows, build-linux]
     if: >-
       always() &&
+      needs.supply-chain-gate.result == 'success' &&
       needs.build-windows.result == 'success' &&
       needs.build-linux.result == 'success'
     runs-on: ubuntu-latest
@@ -273,6 +403,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Download Windows artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -280,30 +412,21 @@ jobs:
           name: nightly-windows
           path: release-assets
 
+      - name: Download Windows nightly hook DLLs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-windows-hooks
+          path: hook-dlls
+
       - name: Download Linux binary
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nightly-linux-bin
           path: linux-bin
 
-      - name: Package Linux AppImage (peerparty + Proton peerparty.exe)
-        id: package
-        uses: ./.github/actions/package-appimage
-
-      - name: Generate build provenance attestations
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
-        with:
-          subject-path: |
-            release-assets/peerparty.exe
-            release-assets/PeerParty-Linux-SteamOS.AppImage
-
-      - name: Generate SHA256SUMS and sign nightly assets with Cosign (keyless)
-        uses: ./.github/actions/sign-release-assets
-
-      - name: Update rolling nightly tag and pre-release
+      - name: Package, attest, sign, and update rolling nightly pre-release
         uses: ./.github/actions/publish-nightly
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           win-sha: ${{ needs.build-windows.outputs.sha256 }}
-          linux-sha: ${{ steps.package.outputs.sha256 }}
           target-sha: ${{ github.sha }}

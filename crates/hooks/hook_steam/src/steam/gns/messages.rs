@@ -1,17 +1,86 @@
-use super::sockets::*;
-use super::*;
+use super::state::{
+    CONNECTED, CONNECTING, CONTROL, INVALID_PARAM, LIMIT_EXCEEDED, MAX_LANES, MAX_MESSAGE,
+    MSG_SOCKET, NO_CONNECTION, NONE, OK, SEND_RELIABLE, STATE, State, info_of, lan, new_conn,
+    now_us, remote_of,
+};
+use super::types::{
+    ConnInfo, Identity, Message, RealTimeStatus, ip_addr, peer_of_identity, status_of,
+    steam_identity,
+};
+use super::{PeerId, log, steam_id, vtable_group};
+use std::collections::HashMap;
 
 // ---- messages handed to the game ----
 
 crate::sys::ffi::ffi_fn! {
+    /// No-op `m_pfnFreeData` for messages allocated with `AllocateMessage(cb > 0)`:
+    /// `Owned.data` is freed when `release_message` drops `Box<Owned>`.
+    unsafe extern "C" fn free_owned_data(_m: *mut Message) {}
+}
+
+crate::sys::ffi::ffi_fn! {
     /// # Safety
-    /// `m` must be null or a pointer previously returned by `hand_out` that has not yet been released.
+    /// `m` must be null or a pointer previously returned by `hand_out` or `allocate_message`
+    /// that has not yet been released.
     pub(super) unsafe extern "C" fn release_message(m: *mut Message) {
         if !m.is_null() {
-            // SAFETY: Caller guarantees `m` was allocated by `Box::into_raw` as `Box<Owned>` in `hand_out`.
+            // SAFETY: `m` is non-null and live until `Box::from_raw` drops it below.
+            let free_data = unsafe { (*m).free_data.take() };
+            if let Some(free_data) = free_data {
+                crate::sys::ffi::catch_ffi((), || {
+                    // SAFETY: `free_data` is the caller- or allocator-provided buffer destructor.
+                    unsafe { free_data(m) };
+                });
+            }
+            // SAFETY: Caller guarantees `m` was allocated by `Box::into_raw` as `Box<Owned>`
+            // in `hand_out` or `allocate_message`.
             drop(unsafe { Box::from_raw(m as *mut Owned) });
         }
     }
+}
+
+pub(super) const MAX_ALLOCATE_MESSAGE: i32 = 16 * 1024 * 1024;
+
+/// Allocates a zero-initialized `SteamNetworkingMessage_t` for `ISteamNetworkingUtils::AllocateMessage`.
+/// When `cb == 0`, no payload buffer is allocated (`m_pData = null`, `m_pfnFreeData = null`) so
+/// the caller can attach its own buffer and `m_pfnFreeData` callback before passing the message
+/// to `ISteamNetworkingSockets::SendMessages`.
+pub(super) fn allocate_message(cb: i32) -> *mut Message {
+    if !(0..=MAX_ALLOCATE_MESSAGE).contains(&cb) {
+        return std::ptr::null_mut();
+    }
+    let data = if cb == 0 {
+        Vec::new()
+    } else {
+        vec![0u8; cb as usize]
+    };
+    let mut o = Box::new(Owned {
+        msg: Message {
+            data: std::ptr::null_mut(),
+            size: cb,
+            conn: 0,
+            identity: Identity {
+                kind: 0,
+                size: 0,
+                data: [0; 128],
+            },
+            conn_user_data: 0,
+            time: 0,
+            number: 0,
+            free_data: (cb > 0).then_some(free_owned_data as unsafe extern "C" fn(*mut Message)),
+            release: Some(release_message),
+            channel: 0,
+            flags: 0,
+            user_data: 0,
+            lane: 0,
+            pad: 0,
+        },
+        data,
+    });
+    if cb > 0 {
+        o.msg.data = o.data.as_mut_ptr();
+    }
+    Box::into_raw(o) as *mut Message
 }
 
 #[repr(C)]

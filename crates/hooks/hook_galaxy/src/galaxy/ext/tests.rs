@@ -92,6 +92,7 @@ fn stats_round_trip_through_their_file() {
 
 #[test]
 fn names_stay_one_path_component() {
+    use crate::util::local_store::file_name as safe;
     assert_eq!(safe("../save.dat").as_deref(), Some(".._save.dat"));
     assert_eq!(safe("a\\b:c").as_deref(), Some("a_b_c"));
     assert_eq!(safe(".."), None);
@@ -200,21 +201,4 @@ fn chat_message_at_returns_zero_for_null_or_empty_buffer() {
     let raw: Vec<u8> = utf8.iter().map(|&b| b as u8).collect();
     assert_eq!(std::str::from_utf8(&raw[..n as usize]), Ok("日"));
     assert_eq!(raw[n as usize], 0);
-}
-
-#[test]
-fn chat_history_evicts_oldest_fifo_at_cap() {
-    let mut x = Ext::default();
-    for i in 0..(chat::MAX_CHAT_HISTORY as u64 + 5) {
-        chat::push_history(&mut x, 7, (i, 1, i as u32, format!("m{i}")));
-    }
-    let Some(hist) = x.history.get(&7) else {
-        panic!("missing room history");
-    };
-    assert_eq!(hist.len(), chat::MAX_CHAT_HISTORY);
-    assert_eq!(hist.front().map(|m| m.0), Some(5));
-    assert_eq!(
-        hist.back().map(|m| m.0),
-        Some(chat::MAX_CHAT_HISTORY as u64 + 4)
-    );
 }

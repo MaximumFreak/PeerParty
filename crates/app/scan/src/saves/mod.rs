@@ -194,8 +194,11 @@ impl GameSaves {
     /// Where player 1's saves were seen (logs and caches in the game's folder left
     /// out), and where a Unity game keeps them before it was ever seen there.
     pub fn discovered(&self) -> Vec<Discovered> {
-        let text = std::fs::read_to_string(self.player_dir(0).join(layout::DISCOVERED))
-            .unwrap_or_default();
+        let text = crate::read_to_string_bounded(
+            &self.player_dir(0).join(layout::DISCOVERED),
+            crate::MAX_SCAN_FILE_BYTES,
+        )
+        .unwrap_or_default();
         let mut all: Vec<Discovered> = Discovered::parse_all(&text)
             .into_iter()
             .filter(|d| !matches!(d, Discovered::Files { zone: Zone::GameDir, rel, .. } if layout::noise_in_game_dir(rel)))
@@ -235,10 +238,7 @@ impl GameSaves {
         data.push("_Data");
         let info = dir.join(data).join("app.info");
         // Two short lines, company then product; anything else isn't Unity's.
-        if std::fs::metadata(&info).map_or(true, |m| m.len() > 4096) {
-            return Vec::new();
-        }
-        let text = std::fs::read_to_string(&info).unwrap_or_default();
+        let text = crate::read_to_string_bounded(&info, 4096).unwrap_or_default();
         let mut lines = text.lines().map(str::trim);
         let ok = |s: &&str| {
             !s.is_empty()

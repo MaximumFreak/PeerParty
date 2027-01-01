@@ -159,7 +159,11 @@ fn render_session_json_parity_and_escaping() {
     for s in &cases {
         buf.clear();
         crate::util::json::push_json_str(&mut buf, s);
-        assert_eq!(buf, json_str(s), "mismatch for {s:?}");
+        assert_eq!(
+            Json::parse(&buf).as_ref().and_then(Json::as_str),
+            Some(s.as_str()),
+            "round-trip mismatch for {s:?}: {buf}"
+        );
     }
     let rec = quazal::SessionRecord {
         session_id: 42,

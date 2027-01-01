@@ -14,30 +14,29 @@ pub(super) fn tokens(s: &str) -> Result<Vec<Tok>, SqlError> {
     let b: Vec<char> = s.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
-    while i < b.len() {
-        let c = b[i];
+    while let Some(&c) = b.get(i) {
         if c.is_whitespace() {
             i += 1;
         } else if c.is_ascii_digit()
             || (c == '.' && b.get(i + 1).is_some_and(|d| d.is_ascii_digit()))
         {
             let start = i;
-            while i < b.len() && (b[i].is_ascii_digit() || b[i] == '.') {
+            while b.get(i).is_some_and(|ch| ch.is_ascii_digit() || *ch == '.') {
                 i += 1;
             }
-            if i < b.len() && matches!(b[i], 'e' | 'E') {
+            if b.get(i).is_some_and(|ch| matches!(ch, 'e' | 'E')) {
                 let mut j = i + 1;
-                if j < b.len() && matches!(b[j], '+' | '-') {
+                if b.get(j).is_some_and(|ch| matches!(ch, '+' | '-')) {
                     j += 1;
                 }
-                if j < b.len() && b[j].is_ascii_digit() {
-                    while j < b.len() && b[j].is_ascii_digit() {
+                if b.get(j).is_some_and(|ch| ch.is_ascii_digit()) {
+                    while b.get(j).is_some_and(|ch| ch.is_ascii_digit()) {
                         j += 1;
                     }
                     i = j;
                 }
             }
-            let text: String = b[start..i].iter().collect();
+            let text: String = b.get(start..i).unwrap_or_default().iter().collect();
             out.push(Tok::Num(
                 text.parse().map_err(|_| SqlError::BadNumber(text))?,
             ));
@@ -71,13 +70,13 @@ pub(super) fn tokens(s: &str) -> Result<Vec<Tok>, SqlError> {
                 i += 1;
             }
             let start = i;
-            while i < b.len()
-                && if quoted {
-                    b[i] != close
+            while b.get(i).is_some_and(|&ch| {
+                if quoted {
+                    ch != close
                 } else {
-                    b[i].is_alphanumeric() || b[i] == '_'
+                    ch.is_alphanumeric() || ch == '_'
                 }
-            {
+            }) {
                 i += 1;
             }
             if quoted {
@@ -88,12 +87,18 @@ pub(super) fn tokens(s: &str) -> Result<Vec<Tok>, SqlError> {
                     return Err(SqlError::EmptyIdentifier);
                 }
             }
-            out.push(Tok::Word(b[start..i].iter().collect()));
+            out.push(Tok::Word(
+                b.get(start..i).unwrap_or_default().iter().collect(),
+            ));
             if quoted {
                 i += 1;
             }
         } else {
-            let two: String = b[i..(i + 2).min(b.len())].iter().collect();
+            let two: String = b
+                .get(i..(i + 2).min(b.len()))
+                .unwrap_or_default()
+                .iter()
+                .collect();
             let op = ["<=", ">=", "<>", "!=", "==", "||"]
                 .into_iter()
                 .find(|o| *o == two);
@@ -136,10 +141,7 @@ pub(super) enum Expr {
 /// call themselves: past these it is refused, well short of what the stack holds. Real
 /// filters are a handful of comparisons.
 pub(super) const MAX_TOKENS: usize = 512;
-#[cfg(test)]
 pub(super) const MAX_NESTING: usize = 24;
-#[cfg(not(test))]
-const MAX_NESTING: usize = 24;
 
 pub(super) struct P {
     pub(super) t: Vec<Tok>,

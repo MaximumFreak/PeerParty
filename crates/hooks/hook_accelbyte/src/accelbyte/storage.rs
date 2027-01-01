@@ -299,6 +299,41 @@ pub fn handle_game_record(ns: &str, key: &str, req: &Request) -> (u16, String) {
     handle_record_inner(ns, "", key, true, req)
 }
 
+fn persist_or_rollback(
+    map_key: (String, String, String),
+    rev: u64,
+    prev_rev: u64,
+    prev: Option<Record>,
+    snap: Vec<Record>,
+) -> Option<(u16, String)> {
+    if let Err(e) = persist_snapshot(rev, snap) {
+        let mut st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
+        if st.rev == rev {
+            st.rev = prev_rev;
+            match prev {
+                Some(old) => {
+                    st.records.insert(map_key, old);
+                }
+                None => {
+                    st.records.remove(&map_key);
+                }
+            }
+        }
+        return Some((
+            500,
+            Json::obj(vec![
+                ("errorCode", Json::int(20000)),
+                (
+                    "errorMessage",
+                    Json::str(format!("storage write failed: {e}")),
+                ),
+            ])
+            .to_string(),
+        ));
+    }
+    None
+}
+
 fn handle_record_inner(
     ns: &str,
     scope_uid: &str,
@@ -364,31 +399,9 @@ fn handle_record_inner(
                 }
             };
             if let Some((rev, prev_rev, prev, snap)) = snapshot
-                && let Err(e) = persist_snapshot(rev, snap)
+                && let Some(err) = persist_or_rollback(map_key, rev, prev_rev, prev, snap)
             {
-                let mut st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
-                if st.rev == rev {
-                    st.rev = prev_rev;
-                    match prev {
-                        Some(old) => {
-                            st.records.insert(map_key, old);
-                        }
-                        None => {
-                            st.records.remove(&map_key);
-                        }
-                    }
-                }
-                return (
-                    500,
-                    Json::obj(vec![
-                        ("errorCode", Json::int(20000)),
-                        (
-                            "errorMessage",
-                            Json::str(format!("storage write failed: {e}")),
-                        ),
-                    ])
-                    .to_string(),
-                );
+                return err;
             }
             match rec {
                 Some(r) => {
@@ -414,24 +427,9 @@ fn handle_record_inner(
                 })
             };
             if let Some((rev, prev_rev, prev, snap)) = snapshot
-                && let Err(e) = persist_snapshot(rev, snap)
+                && let Some(err) = persist_or_rollback(map_key, rev, prev_rev, Some(prev), snap)
             {
-                let mut st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
-                if st.rev == rev {
-                    st.rev = prev_rev;
-                    st.records.insert(map_key, prev);
-                }
-                return (
-                    500,
-                    Json::obj(vec![
-                        ("errorCode", Json::int(20000)),
-                        (
-                            "errorMessage",
-                            Json::str(format!("storage write failed: {e}")),
-                        ),
-                    ])
-                    .to_string(),
-                );
+                return err;
             }
             (204, String::new())
         }
@@ -444,6 +442,12 @@ fn handle_record_inner(
 
 /// `GET /cloudsave/v1/namespaces/{ns}/users/me/records` (or `users/{uid}/records/public`).
 pub fn list_player_records(ns: &str, user_id: &str, public_only: bool) -> (u16, String) {
+    if ns.is_empty() || ns.len() > MAX_KEY_LEN {
+        return bad_request("invalid namespace");
+    }
+    if user_id.is_empty() || user_id.len() > MAX_KEY_LEN {
+        return bad_request("invalid user id");
+    }
     note_namespace(ns);
     let scope_uid = if user_id == "me" {
         local_identity().0
@@ -523,6 +527,9 @@ pub fn bulk_player_records(
 
 /// Handles `/social/v1/public/namespaces/{ns}/users/{uid}/statitems...` locally.
 pub fn handle_stats(ns: &str, req: &Request) -> (u16, String) {
+    if ns.is_empty() || ns.len() > MAX_KEY_LEN {
+        return bad_request("invalid namespace");
+    }
     note_namespace(ns);
     let (me_id, _) = local_identity();
     if req.method == "PUT" || req.method == "POST" {
@@ -534,15 +541,21 @@ pub fn handle_stats(ns: &str, req: &Request) -> (u16, String) {
                     .iter()
                     .take(256)
                     .filter_map(|it| {
-                        let code = it.get_str("statCode")?.to_string();
+                        let code = it.get_str("statCode")?;
+                        if code.is_empty() || code.len() > MAX_KEY_LEN {
+                            return None;
+                        }
                         let inc = it.get("inc").as_f64().unwrap_or(0.0);
                         if !inc.is_finite() {
                             return None;
                         }
-                        Some((code, inc))
+                        Some((code.to_string(), inc))
                     })
                     .collect()
-            } else if let Some(code) = json.get_str("statCode") {
+            } else if let Some(code) = json.get_str("statCode")
+                && !code.is_empty()
+                && code.len() <= MAX_KEY_LEN
+            {
                 let inc = json.get("inc").as_f64().unwrap_or(0.0);
                 if inc.is_finite() {
                     vec![(code.to_string(), inc)]
@@ -862,5 +875,19 @@ mod tests {
 
         let got_keys: Vec<&str> = got.iter().filter_map(|j| j.get_str("key")).collect();
         assert_eq!(got_keys, vec!["k3", "k1"]);
+    }
+
+    #[test]
+    fn rejects_overlong_namespace_and_user_id() {
+        let long = "x".repeat(MAX_KEY_LEN + 1);
+        assert_eq!(list_player_records(&long, "me", false).0, 400);
+        assert_eq!(list_player_records("ns", &long, false).0, 400);
+        let req = Request {
+            method: "GET".into(),
+            path: "/social".into(),
+            headers: vec![],
+            body: vec![],
+        };
+        assert_eq!(handle_stats(&long, &req).0, 400);
     }
 }

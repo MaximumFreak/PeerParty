@@ -17,7 +17,8 @@ use crate::util::ws::{FrameAction, OP_TEXT, handshake_response, serve_frames, wr
 use super::Subdomain;
 use super::trace;
 
-/// Read timeout on an upgraded WebSocket so idle connections don't block forever.
+/// Per-read poll timeout on an upgraded WebSocket so `serve_frames` periodically checks
+/// for shutdown without closing idle connections.
 pub const WS_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// Maximum payload length accepted for a single client WebSocket message.
 const MAX_WS_FRAME: usize = 64 * 1024;

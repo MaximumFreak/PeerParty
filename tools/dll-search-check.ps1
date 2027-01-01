@@ -41,31 +41,37 @@ function Start-Copy([string]$path, [string]$mode, [string]$scratch) {
 function Get-Loaded([Diagnostics.Process]$p, [string]$mode) {
     # Let startup and delay-loaded DLLs settle, then stop once the module list is stable
     # across two consecutive snapshots rather than always sleeping a fixed 5 seconds.
-    $minMs = if ($mode -eq "window") { 2500 } else { 1200 }
-    Start-Sleep -Milliseconds $minMs
-    $deadline = [Diagnostics.Stopwatch]::StartNew()
-    $prev = ""
     $mods = @()
-    while ($true) {
-        $p.Refresh()
-        if ($p.HasExited) { throw "peerparty.exe exited before its DLLs could be listed (exit code $($p.ExitCode))" }
-        try {
-            $mods = @((Get-Process -Id $p.Id -ErrorAction Stop).Modules | ForEach-Object FileName)
-        } catch {
+    try {
+        $minMs = if ($mode -eq "window") { 2500 } else { 1200 }
+        Start-Sleep -Milliseconds $minMs
+        $deadline = [Diagnostics.Stopwatch]::StartNew()
+        $prev = ""
+        while ($true) {
             $p.Refresh()
-            if ($p.HasExited) {
-                throw "peerparty.exe exited before its DLLs could be listed (exit code $($p.ExitCode))"
+            if ($p.HasExited) { throw "peerparty.exe exited before its DLLs could be listed (exit code $($p.ExitCode))" }
+            try {
+                $mods = @((Get-Process -Id $p.Id -ErrorAction Stop).Modules | ForEach-Object FileName)
+            } catch {
+                $p.Refresh()
+                if ($p.HasExited) {
+                    throw "peerparty.exe exited before its DLLs could be listed (exit code $($p.ExitCode))"
+                }
+                throw
             }
-            throw
+            $sig = ($mods | Sort-Object) -join "`n"
+            if ($prev -ne "" -and $sig -eq $prev) { break }
+            if ($deadline.ElapsedMilliseconds -ge 5000) { break }
+            $prev = $sig
+            Start-Sleep -Milliseconds 250
         }
-        $sig = ($mods | Sort-Object) -join "`n"
-        if ($prev -ne "" -and $sig -eq $prev) { break }
-        if ($deadline.ElapsedMilliseconds -ge 5000) { break }
-        $prev = $sig
-        Start-Sleep -Milliseconds 250
+    } finally {
+        try { $p.Refresh() } catch {}
+        if (-not $p.HasExited) {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            try { [void]$p.WaitForExit(2000) } catch {}
+        }
     }
-    Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-    try { [void]$p.WaitForExit(2000) } catch {}
     $mods
 }
 
@@ -84,7 +90,7 @@ foreach ($mode in $modes) {
             try { Copy-Item -LiteralPath $m (Join-Path $scratch (Split-Path $m -Leaf)); $planted++ } catch {}
         }
         $second = Get-Loaded (Start-Copy $copy $mode $scratch) $mode
-        $here = @($second | Where-Object { $_ -like "$scratch\*" -and $_ -ne $copy } | ForEach-Object { Split-Path $_ -Leaf })
+        $here = @($second | Where-Object { $_.StartsWith("$scratch\", [StringComparison]::OrdinalIgnoreCase) -and $_ -ne $copy } | ForEach-Object { Split-Path $_ -Leaf })
         Write-Host ("{0}: {1} DLLs beside the exe, {2} taken from there" -f $mode, $planted, $here.Count)
         $taken += $here | ForEach-Object { "$_ ($mode)" }
     } finally {

@@ -19,14 +19,13 @@ use std::sync::OnceLock;
 
 pub use facade::{
     child, https, hub, input, invite, ipc, modes, net, overlapped, overlay, saves, screen_prefs,
-    sdk, swap, watch, window,
+    swap, watch, window,
 };
 #[cfg(any(test, feature = "test-util"))]
 pub use noop::NoopHost;
 pub use traits::{
-    ConfigHost, CrossSdkHost, Host, HostServices, HttpsHost, HubHost, InputStateHost, InviteHost,
-    IpcHost, NetHost, NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, SavesHost, TlsConn,
-    WindowStateHost,
+    ConfigHost, Host, HttpsHost, HubHost, InputStateHost, InviteHost, IpcHost, NetHost,
+    NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, SavesHost, TlsConn, WindowStateHost,
 };
 pub use types::{HostRpcError, InviteDecision, Request, Waits};
 
@@ -38,9 +37,13 @@ std::thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// Registers the host `hook` crate's capability implementation. Safe to call more than once.
+/// Registers the host `hook` crate's capability implementation.
+///
+/// Only the first registration takes effect; subsequent calls are ignored with a warning log.
 pub fn set_host(host: &'static dyn Host) {
-    let _ = HOST.set(host);
+    if HOST.set(host).is_err() {
+        crate::log!("warning: hook_rt::host::set_host called more than once; ignoring duplicate");
+    }
 }
 
 /// Returns whether a host capability implementation is active on the current thread.

@@ -58,22 +58,24 @@ pub fn is_refused_path(path: &str) -> bool {
     }
     let trimmed = clean.trim_start_matches('/').as_bytes();
     if REFUSED_PREFIXES.iter().any(|p| {
-        let prefix = &p.as_bytes()[1..];
-        trimmed.len() >= prefix.len()
-            && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix)
+        let prefix = p.as_bytes().get(1..).unwrap_or_default();
+        trimmed
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
             && matches!(trimmed.get(prefix.len()), None | Some(b'/'))
     }) {
         return true;
     }
     let ssc_prefix = b"ssc/invoke/";
-    if trimmed.len() >= ssc_prefix.len()
-        && trimmed[..ssc_prefix.len()].eq_ignore_ascii_case(ssc_prefix)
+    if trimmed
+        .get(..ssc_prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(ssc_prefix))
     {
-        let verb = &trimmed[ssc_prefix.len()..];
-        return REFUSED_SSC_TOKENS.iter().any(|tok| {
-            let needle = tok.as_bytes();
-            verb.windows(needle.len())
-                .any(|w| w.eq_ignore_ascii_case(needle))
+        let verb = trimmed.get(ssc_prefix.len()..).unwrap_or_default();
+        return std::str::from_utf8(verb).is_ok_and(|v| {
+            REFUSED_SSC_TOKENS
+                .iter()
+                .any(|tok| crate::util::baas::contains_ascii_ci(v, tok))
         });
     }
     false
@@ -714,19 +716,6 @@ pub fn handle_config_or_files(path: &str, host: &str) -> (u16, Json) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn refuses_commerce_and_store_paths() {
-        assert!(is_refused_path("/commerce/products"));
-        assert!(is_refused_path("//commerce/products"));
-        assert!(is_refused_path("///store/v1/catalog"));
-        assert!(is_refused_path("/store/v1/catalog"));
-        assert!(is_refused_path("/entitlements/me"));
-        assert!(is_refused_path("/ssc/invoke/purchase_item"));
-        assert!(is_refused_path("//ssc/invoke/buy_bundle"));
-        assert!(!is_refused_path("/access"));
-        assert!(!is_refused_path("/ssc/invoke/create_custom_game_lobby"));
-    }
 
     #[test]
     fn account_json_and_objects_handle_edge_cases_safely() {

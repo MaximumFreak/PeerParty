@@ -155,6 +155,7 @@ fn the_hooks_path_lists_are_wines() {
 
 #[test]
 fn proc_ppid_and_descendants_handle_parens_cycles_and_self() {
+    use peerparty_rt::os::linux::{collect_descendants, parse_proc_ppid};
     assert_eq!(
         parse_proc_ppid("4200 (foo (bar)) S 3100 3100 3100"),
         Some(3100)
@@ -604,4 +605,49 @@ fn slot_capture_and_focus_spoof_enables_spoof_for_1p_compositor_capture() {
     );
     assert_eq!(slot_capture_and_focus_spoof(2, Some("dwm")), (false, true));
     assert_eq!(slot_capture_and_focus_spoof(2, None), (true, true));
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_command_fallback_leaves_unix_env_and_exe_untouched() {
+    use peerparty_protocol::env as penv;
+
+    let command = os(&["/usr/bin/native-game", "--flag"]);
+    let target = run::Target {
+        listed: PathBuf::from("/usr/bin/native-game"),
+        exe: PathBuf::from("/usr/bin/native-game"),
+        command: command.clone(),
+        game: None,
+    };
+    let mut env = crate::launch::ChildEnv::default();
+    env.set(penv::LOG_DIR, "/tmp/pp/logs");
+    env.set(penv::GAME_ROOT, "/games/native");
+    env.set(penv::DATA_DIR, "/tmp/pp/data");
+    env.set(penv::SAVE_PATHS, "/tmp/saves/a:/tmp/saves/b");
+    env.set(penv::SHARED_SAVE_PATHS, "/tmp/shared/a");
+    env.set(penv::EXE, "/usr/local/bin/peerparty");
+
+    let out = run::prepare_command(&target, &mut env);
+    assert_eq!(out, command);
+    assert_eq!(env.get(penv::LOG_DIR), Some(OsString::from("/tmp/pp/logs")));
+    assert_eq!(
+        env.get(penv::GAME_ROOT),
+        Some(OsString::from("/games/native"))
+    );
+    assert_eq!(
+        env.get(penv::DATA_DIR),
+        Some(OsString::from("/tmp/pp/data"))
+    );
+    assert_eq!(
+        env.get(penv::SAVE_PATHS),
+        Some(OsString::from("/tmp/saves/a:/tmp/saves/b"))
+    );
+    assert_eq!(
+        env.get(penv::SHARED_SAVE_PATHS),
+        Some(OsString::from("/tmp/shared/a"))
+    );
+    assert_eq!(
+        env.get(penv::EXE),
+        Some(OsString::from("/usr/local/bin/peerparty"))
+    );
 }

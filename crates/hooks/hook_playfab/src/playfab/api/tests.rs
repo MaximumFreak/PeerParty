@@ -4,11 +4,10 @@ use crate::https::server::Request;
 use crate::util::json::Json;
 
 use super::empty::{NOT_NEEDED, deletes_account, empty_result, script_result};
-use super::lobby::{
-    access_name, address_in, changes, lobby_result, migration_name, wait_after_miss, wait_next,
-};
-use super::matchmaking::{View, compatible, find_match};
+use super::lobby::{access_name, address_in, changes, lobby_result, migration_name};
 use super::{handle, store_call};
+use crate::playfab::common::{wait_after_miss, wait_next};
+use crate::playfab::tickets::{View, compatible, find_match};
 
 #[test]
 fn a_lobby_advertises_the_address_for_its_game_port() {
@@ -358,23 +357,50 @@ fn entity_and_playfab_ids_encode_uppercase_hex() {
         0x00, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 0x0f, 0xaa, 0x55, 0x01, 0x23, 0x45,
         0xfe,
     ]);
-    assert_eq!(super::entity_of(peer), "00123456789ABCDE");
+    assert_eq!(crate::playfab::common::entity_of(peer), "00123456789ABCDE");
     assert_eq!(super::playfab_of(peer), "F00FAA55012345FE");
 }
 
 #[test]
 fn decode_entity_id_validates_case_length_and_hex() {
     let expected = [0x00, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde];
-    assert_eq!(super::decode_entity_id("00123456789aBcDe"), Some(expected));
-    assert_eq!(super::decode_entity_id("00123456789abcde"), Some(expected));
-    assert_eq!(super::decode_entity_id("00123456789ABCDE"), Some(expected));
-    assert_eq!(super::decode_entity_id(""), None);
-    assert_eq!(super::decode_entity_id("00123456789abcd"), None);
-    assert_eq!(super::decode_entity_id("00123456789abcde0"), None);
-    assert_eq!(super::decode_entity_id("00123456789abcde00"), None);
-    assert_eq!(super::decode_entity_id("00123456789abcdg"), None);
-    assert_eq!(super::decode_entity_id("00123456789abcd "), None);
-    assert_eq!(super::decode_entity_id("00123456789abcé"), None);
+    assert_eq!(
+        crate::playfab::common::decode_entity_id("00123456789aBcDe"),
+        Some(expected)
+    );
+    assert_eq!(
+        crate::playfab::common::decode_entity_id("00123456789abcde"),
+        Some(expected)
+    );
+    assert_eq!(
+        crate::playfab::common::decode_entity_id("00123456789ABCDE"),
+        Some(expected)
+    );
+    assert_eq!(crate::playfab::common::decode_entity_id(""), None);
+    assert_eq!(
+        crate::playfab::common::decode_entity_id("00123456789abcd"),
+        None
+    );
+    assert_eq!(
+        crate::playfab::common::decode_entity_id("00123456789abcde0"),
+        None
+    );
+    assert_eq!(
+        crate::playfab::common::decode_entity_id("00123456789abcde00"),
+        None
+    );
+    assert_eq!(
+        crate::playfab::common::decode_entity_id("00123456789abcdg"),
+        None
+    );
+    assert_eq!(
+        crate::playfab::common::decode_entity_id("00123456789abcd "),
+        None
+    );
+    assert_eq!(
+        crate::playfab::common::decode_entity_id("00123456789abcé"),
+        None
+    );
 }
 
 #[test]

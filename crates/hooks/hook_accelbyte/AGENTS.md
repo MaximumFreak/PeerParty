@@ -15,5 +15,5 @@ AccelByte Gaming Services local LAN stand-in (`peerparty_hook_accelbyte`).
 - **No game names:** Describe AccelByte API behavior, never specific game titles.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_accelbyte -- -D warnings`
-- `cargo nextest run --locked -p peerparty_hook_accelbyte`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_accelbyte -- -D warnings -D dead_code -D unused_imports`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_accelbyte`

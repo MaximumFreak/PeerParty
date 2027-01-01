@@ -324,10 +324,6 @@ fn welcome_footer(
         });
 }
 
-fn paint_welcome_chrome(ui: &egui::Ui, shell: egui::layers::ShapeIdx, r: egui::Rect) {
-    super::chrome::paint_modal_chrome(ui, shell, r, 18, 48, 46.0);
-}
-
 impl App {
     pub(super) fn welcome_modal(&mut self, ctx: &egui::Context) {
         let Some(mut w) = self.modals.welcome.take() else {
@@ -464,10 +460,9 @@ impl App {
                     });
                 });
                 let r = out.response.rect;
-                paint_welcome_chrome(ui, shell, r);
+                super::chrome::paint_modal_chrome(ui, shell, r, 18, 48, 46.0);
                 #[cfg(test)]
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(super::welcome_steps::tests::card_id(), r));
+                ui.ctx().data_mut(|d| d.insert_temp(card_id(), r));
             });
         let _ = modal;
         if let Some(apply) = request_close {
@@ -493,4 +488,10 @@ impl App {
         self.settings.onboarded = true;
         self.save_settings();
     }
+}
+
+/// Where the setup's card was last drawn (kept only in tests).
+#[cfg(test)]
+pub(super) fn card_id() -> egui::Id {
+    egui::Id::unique("welcome-card")
 }

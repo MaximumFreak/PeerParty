@@ -4,7 +4,6 @@ use crate::util::encoding::base64;
 use crate::util::time::now_iso;
 
 use super::super::auth::local_username;
-use super::handlers::{error_reply, make_lobby, reply_with};
 use super::*;
 
 pub(super) fn presence_json(
@@ -544,15 +543,15 @@ pub(super) fn encode_match_packet(
 
 pub(super) fn decode_match_packet(data: &[u8]) -> Option<(&str, i64, bool, &[u8])> {
     let nul = data.iter().position(|&b| b == 0)?;
-    let match_id = std::str::from_utf8(&data[..nul]).ok()?;
+    let match_id = std::str::from_utf8(data.get(..nul)?).ok()?;
     let rest = data.get(nul + 1..)?;
     if rest.len() < 9 {
         return None;
     }
-    let op_bytes: [u8; 8] = rest[..8].try_into().ok()?;
+    let op_bytes: [u8; 8] = rest.get(..8)?.try_into().ok()?;
     let op_code = i64::from_le_bytes(op_bytes);
-    let reliable = rest[8] != 0;
-    let payload = &rest[9..];
+    let reliable = *rest.get(8)? != 0;
+    let payload = rest.get(9..)?;
     if payload.len() > MAX_RELAY_PAYLOAD {
         return None;
     }
@@ -571,14 +570,14 @@ pub(super) fn encode_party_packet(party_id: &str, op_code: i64, payload: &[u8]) 
 
 pub(super) fn decode_party_packet(data: &[u8]) -> Option<(&str, i64, &[u8])> {
     let nul = data.iter().position(|&b| b == 0)?;
-    let party_id = std::str::from_utf8(&data[..nul]).ok()?;
+    let party_id = std::str::from_utf8(data.get(..nul)?).ok()?;
     let rest = data.get(nul + 1..)?;
     if rest.len() < 8 {
         return None;
     }
-    let op_bytes: [u8; 8] = rest[..8].try_into().ok()?;
+    let op_bytes: [u8; 8] = rest.get(..8)?.try_into().ok()?;
     let op_code = i64::from_le_bytes(op_bytes);
-    let payload = &rest[8..];
+    let payload = rest.get(8..)?;
     if payload.len() > MAX_RELAY_PAYLOAD {
         return None;
     }
@@ -598,10 +597,10 @@ pub(super) fn encode_chat_packet(channel_id: &str, message_id: &str, content: &s
 
 pub(super) fn decode_chat_packet(data: &[u8]) -> Option<(&str, &str, &str)> {
     let nul1 = data.iter().position(|&b| b == 0)?;
-    let channel_id = std::str::from_utf8(&data[..nul1]).ok()?;
+    let channel_id = std::str::from_utf8(data.get(..nul1)?).ok()?;
     let rest1 = data.get(nul1 + 1..)?;
     let nul2 = rest1.iter().position(|&b| b == 0)?;
-    let message_id = std::str::from_utf8(&rest1[..nul2]).ok()?;
+    let message_id = std::str::from_utf8(rest1.get(..nul2)?).ok()?;
     let content_bytes = rest1.get(nul2 + 1..)?;
     if content_bytes.len() > MAX_RELAY_PAYLOAD {
         return None;

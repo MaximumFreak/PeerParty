@@ -84,7 +84,8 @@ if ROLE == "A":
     add("EOS_CustomInvites_AddNotifyRequestToJoinReceived")(
         ci, C.byref(ao), None, cb(RtjInfo, lambda i: got.update(rtj=(i.FromUserId, i.ToUserId)))
     )
-    open(os.path.join(DIR, "A.ready"), "w").close()
+    with open(os.path.join(DIR, "A.ready"), "w"):
+        pass
     tick_until(plat, lambda: "accepted" in got, 30, "custom invite")
     rid, payload, sender, local = got.get("received", ("", "", None, None))
     check("invite received with B's payload", payload == "join:lobby-42|pw=hunter2", payload)

@@ -394,3 +394,91 @@ fn registry_remove_batch_only_removes_matching_slots_and_prunes_alts() {
     );
     assert!(!alts.contains_key(&v6_b));
 }
+
+#[test]
+fn fsm_verify_confirm_allows_cross_exe_in_room_but_rejects_in_public() {
+    let now = Instant::now();
+    let room = RoomCode::generate();
+    let room_id = room.room_id();
+    let psk = room.psk();
+    let my_id = PeerId::random();
+    let peer_addr: SocketAddr = "127.0.0.1:46050".parse().unwrap();
+
+    let build_confirm = |our_blob: [u8; 48], game: &str| {
+        let peer_eph = Ephemeral::new();
+        let peer_key = public::IdentityKey::generate();
+        let info = PeerInfo {
+            id: PeerId::of_key(&peer_key.public()),
+            game: game.into(),
+            name: "peer".into(),
+        };
+        let body = public::advert(
+            &peer_key,
+            &room_id,
+            &peer_eph.blob,
+            &our_blob,
+            &info.encode(),
+        );
+        let confirm = crate::inet::testing::confirm(&room, &peer_eph, &our_blob, &body).unwrap();
+        let hdr = parse_confirm_header(&confirm, &room_id).unwrap();
+        assert_eq!(hdr.sender, peer_eph.blob);
+        assert_eq!(hdr.target, our_blob);
+        confirm
+    };
+
+    // Private room accepts a peer with a different game key.
+    let mut room_sess = Session::new(peer_addr, 1, now, false, Mode::Room);
+    let mut pkt = build_confirm(room_sess.eph.blob, "exe:other");
+    let (ad, sealed) = pkt.split_at_mut(CONFIRM_AD);
+    let hdr_blob = ad[HEAD + 8..HEAD + 8 + 48].try_into().unwrap();
+    let hdr_target = ad[HEAD + 8 + 48..HEAD + 8 + 96].try_into().unwrap();
+    let room_policy = ConfirmPolicy {
+        mode: Mode::Room,
+        my_id,
+        my_game: "exe:mine",
+        my_pubkey: None,
+        is_public: false,
+    };
+    let res = room_sess.verify_confirm(
+        ConfirmInput {
+            sender: hdr_blob,
+            target: hdr_target,
+            ad,
+            sealed,
+            tag: "peer",
+            room_id: &room_id,
+            psk: &psk,
+        },
+        &room_policy,
+    );
+    assert!(matches!(res, ConfirmVerify::Verified(v) if v.info.game == "exe:other"));
+    assert!(!room_sess.removed);
+
+    // Public session still rejects and bans a peer with a different game key.
+    let mut pub_sess = Session::new(peer_addr, 2, now, false, Mode::Public);
+    let mut pkt = build_confirm(pub_sess.eph.blob, "exe:other");
+    let (ad, sealed) = pkt.split_at_mut(CONFIRM_AD);
+    let hdr_blob = ad[HEAD + 8..HEAD + 8 + 48].try_into().unwrap();
+    let hdr_target = ad[HEAD + 8 + 48..HEAD + 8 + 96].try_into().unwrap();
+    let pub_policy = ConfirmPolicy {
+        mode: Mode::Public,
+        my_id,
+        my_game: "exe:mine",
+        my_pubkey: None,
+        is_public: true,
+    };
+    let res = pub_sess.verify_confirm(
+        ConfirmInput {
+            sender: hdr_blob,
+            target: hdr_target,
+            ad,
+            sealed,
+            tag: "peer",
+            room_id: &room_id,
+            psk: &psk,
+        },
+        &pub_policy,
+    );
+    assert!(matches!(res, ConfirmVerify::RejectAndBan { .. }));
+    assert!(pub_sess.removed);
+}

@@ -80,8 +80,17 @@ pub fn redirect(host: &str) -> Option<String> {
         return None;
     }
     let ip = crate::https::server()?;
+    register_room_bridge();
     ws::ensure_pump();
     Some(ip.to_string())
+}
+
+fn register_room_bridge() {
+    rs::set_room_bridge(rs::RoomBridge {
+        ensure_remote_room_joined: rooms::ensure_remote_room_joined,
+        leave_room_if_remote: rooms::leave_room_if_remote,
+        room_member_peers: rooms::room_member_peers,
+    });
 }
 
 /// Strips an optional `/v1/play` prefix so HTTP fallback requests and WebSocket RPC
@@ -100,6 +109,7 @@ fn normalize_play_path(raw: &str) -> &str {
 
 /// Shared coherence Cloud dispatcher used by both HTTPS REST and Cloud WebSocket RPCs.
 pub fn dispatch_play_request(method: &str, raw_path: &str, body: &str) -> (u16, String) {
+    register_room_bridge();
     if auth::is_store_or_billing_path(raw_path) {
         return (
             403,
@@ -126,8 +136,24 @@ pub fn dispatch_play_request(method: &str, raw_path: &str, body: &str) -> (u16, 
             .to_string(),
         ),
         ("GET", "/validate" | "/health" | "/") => (200, "{}".to_string()),
-        ("POST", "/account" | "/session") => auth::handle_login(clean, body),
-        ("POST", p) if p.starts_with("/login/") => auth::handle_login(clean, body),
+        ("POST", "/account" | "/session") => {
+            let (player_id, _) = auth::local_identity();
+            let kv = storage::kv_json_array(&player_id);
+            let lobbies = lobbies::local_lobby_ids()
+                .into_iter()
+                .map(Json::str)
+                .collect();
+            auth::handle_login(clean, body, kv, lobbies)
+        }
+        ("POST", p) if p.starts_with("/login/") => {
+            let (player_id, _) = auth::local_identity();
+            let kv = storage::kv_json_array(&player_id);
+            let lobbies = lobbies::local_lobby_ids()
+                .into_iter()
+                .map(Json::str)
+                .collect();
+            auth::handle_login(clean, body, kv, lobbies)
+        }
         (_, p) if p.starts_with("/account/") || p.starts_with("/link/") => {
             auth::handle_account(method, clean, body)
         }
@@ -164,7 +190,11 @@ pub fn handle(req: &Request) -> (u16, String) {
         );
     }
     let body = std::str::from_utf8(&req.body).unwrap_or("");
-    let method = req.method.to_ascii_uppercase();
+    let method = if req.method.bytes().any(|b| b.is_ascii_lowercase()) {
+        std::borrow::Cow::Owned(req.method.to_ascii_uppercase())
+    } else {
+        std::borrow::Cow::Borrowed(req.method.as_str())
+    };
     dispatch_play_request(&method, &req.path, body)
 }
 

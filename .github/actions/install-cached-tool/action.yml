@@ -1,0 +1,71 @@
+name: Install Cached Tool
+description: Restore, install via taiki-e/install-action, and optionally cache a pinned CLI tool binary.
+
+inputs:
+  tool:
+    description: Tool spec passed to taiki-e/install-action (e.g. cargo-deny@0.22.3).
+    required: true
+  bin-path:
+    description: Optional binary path override (defaults to ~/.cargo/bin/<name>).
+    required: false
+    default: ""
+  save-if:
+    description: Set to 'true' to save the tool binary cache on a miss.
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve tool cache metadata
+      id: meta
+      shell: bash
+      env:
+        TOOL_SPEC: ${{ inputs.tool }}
+        BIN_PATH_OVERRIDE: ${{ inputs.bin-path }}
+      run: |
+        set -euo pipefail
+        if [[ "$TOOL_SPEC" != *@* ]]; then
+          echo "Expected tool input formatted as <name>@<version>, got: $TOOL_SPEC" >&2
+          exit 1
+        fi
+        name="${TOOL_SPEC%@*}"
+        version="${TOOL_SPEC##*@}"
+        if [ -z "$name" ] || [ -z "$version" ]; then
+          echo "Invalid tool spec: $TOOL_SPEC" >&2
+          exit 1
+        fi
+        if [ -n "$BIN_PATH_OVERRIDE" ]; then
+          bin_path="$BIN_PATH_OVERRIDE"
+        elif [ "${RUNNER_OS:-}" = "Windows" ]; then
+          bin_path="~/.cargo/bin/${name}.exe"
+        else
+          bin_path="~/.cargo/bin/${name}"
+        fi
+        {
+          echo "name=$name"
+          echo "version=$version"
+          echo "bin_path=$bin_path"
+          echo "cache_key=tool-${name}-${version}-${RUNNER_OS}-${RUNNER_ARCH}"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Restore ${{ inputs.tool }}
+      id: tool_cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.meta.outputs.bin_path }}
+        key: ${{ steps.meta.outputs.cache_key }}
+
+    - name: Install ${{ inputs.tool }}
+      if: steps.tool_cache.outputs.cache-hit != 'true'
+      uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+      with:
+        tool: ${{ inputs.tool }}
+
+    - name: Save ${{ inputs.tool }}
+      if: inputs.save-if == 'true' && steps.tool_cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.meta.outputs.bin_path }}
+        key: ${{ steps.meta.outputs.cache_key }}

@@ -243,8 +243,11 @@ impl Blitter {
                     let mut raw = AlignedProps([0u8; 1024]);
                     // SAFETY: `p` is a valid physical device and `raw` is 8-byte aligned and large enough for `VkPhysicalDeviceProperties`.
                     unsafe { gp(p, raw.0.as_mut_ptr()) };
-                    let device_type =
-                        u32::from_ne_bytes([raw.0[16], raw.0[17], raw.0[18], raw.0[19]]);
+                    let device_type = raw
+                        .0
+                        .get(16..20)
+                        .and_then(|b| b.first_chunk::<4>())
+                        .map_or(0, |&b| u32::from_ne_bytes(b));
                     match device_type {
                         2 => 4, // VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
                         1 => 3, // VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU

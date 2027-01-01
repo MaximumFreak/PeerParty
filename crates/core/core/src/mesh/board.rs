@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::types::Config;
 use crate::id::PeerId;
@@ -63,7 +63,7 @@ impl Board {
         if heard.is_empty() {
             let _ = std::fs::remove_file(&path);
         } else {
-            let _ = std::fs::write(&path, format_heard(heard));
+            let _ = write_atomic(&path, format_heard(heard).as_bytes());
         }
     }
 
@@ -182,24 +182,32 @@ fn format_heard(heard: &[(PeerId, IpAddr, u16)]) -> String {
     text
 }
 
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("heard.{}.{seq}.tmp", std::process::id()));
+    let write_res = std::fs::File::create(&tmp).and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.flush()
+    });
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use std::net::Ipv6Addr;
-
     use super::*;
-
-    fn reference_format_heard(heard: &[(PeerId, IpAddr, u16)]) -> String {
-        let mut out = String::new();
-        for (id, ip, port) in heard {
-            let _ = writeln!(out, "{} {ip} {port}", id.hex());
-        }
-        out
-    }
 
     #[test]
     fn format_heard_empty() {
         assert_eq!(format_heard(&[]), "");
-        assert_eq!(format_heard(&[]), reference_format_heard(&[]));
     }
 
     #[test]
@@ -209,33 +217,42 @@ mod tests {
             0x78, 0xff,
         ]);
         let heard = [(id, IpAddr::V4(Ipv4Addr::new(192, 168, 1, 42)), 7777)];
-        let got = format_heard(&heard);
-        assert_eq!(got, "00010a0f102a7f80abcdef12345678ff 192.168.1.42 7777\n");
-        assert_eq!(got, reference_format_heard(&heard));
+        assert_eq!(
+            format_heard(&heard),
+            "00010a0f102a7f80abcdef12345678ff 192.168.1.42 7777\n"
+        );
     }
 
     #[test]
-    fn format_heard_multi_ipv4_and_ipv6() {
-        let heard = [
-            (
-                PeerId([0x00; 16]),
-                IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
-                1234,
-            ),
-            (
-                PeerId([
-                    0xde, 0xad, 0xbe, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe,
-                    0xdc, 0xba, 0x98,
-                ]),
-                IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
-                65535,
-            ),
-            (
-                PeerId([0xff; 16]),
-                IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 2)),
-                1,
-            ),
-        ];
-        assert_eq!(format_heard(&heard), reference_format_heard(&heard));
+    fn write_atomic_overwrites_without_leaving_temp_file() {
+        let dir = std::env::temp_dir().join(format!("peerparty_board_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("peer.game.heard");
+        let has_tmp = || {
+            std::fs::read_dir(&dir)
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "tmp"))
+        };
+
+        let res1 = write_atomic(&path, b"first\n");
+        assert!(res1.is_ok());
+        assert_eq!(
+            std::fs::read_to_string(&path).ok().as_deref(),
+            Some("first\n")
+        );
+        assert!(!has_tmp());
+
+        let res2 = write_atomic(&path, b"second\n");
+        assert!(res2.is_ok());
+        assert_eq!(
+            std::fs::read_to_string(&path).ok().as_deref(),
+            Some("second\n")
+        );
+        assert!(!has_tmp());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

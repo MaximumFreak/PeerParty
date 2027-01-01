@@ -133,18 +133,8 @@ pub(super) fn launching_ppp(dpi: u32, overlay_scale: f32) -> f32 {
 }
 
 pub(super) fn target_monitor_from_args(args: &[String]) -> peerparty_host::MonitorBounds {
-    let mon_num = args
-        .windows(2)
-        .find_map(|w| match w {
-            [flag, val] if flag == "--monitor" => val.parse::<u32>().ok(),
-            _ => None,
-        })
-        .or_else(|| {
-            args.iter().find_map(|a| {
-                a.strip_prefix("--monitor=")
-                    .and_then(|v| v.parse::<u32>().ok())
-            })
-        });
+    let mon_num = crate::ui::shell_chrome::cli_flag_value(args, "--monitor")
+        .and_then(|v| v.parse::<u32>().ok());
     peerparty_host::initial_session_bounds(mon_num)
 }
 
@@ -294,7 +284,8 @@ pub(super) unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut 
         }
     }
 
-    st.session_wdata.store(params.wdata, Ordering::Release);
+    st.session_wdata
+        .store(params.wdata.cast(), Ordering::Release);
     st.lifecycle.transition(LifecycleEvent::AttachSession);
     st.launching_ppp_bits.store(0, Ordering::Release);
     st.underlay_evicted.raise();
@@ -371,7 +362,7 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
     set_window_corner_preference(hwnd, 0); // DWMWCP_DEFAULT
     st.lifecycle.set_restoring_placement(true);
     let couch = st.lifecycle.snapshot().is_couch();
-    if let Some(mut wp) = st.saved_wp.lock().take() {
+    let (target_style, target_wp, extra_swp) = if let Some(mut wp) = st.saved_wp.lock().take() {
         let want_max = wp.showCmd == SW_SHOWMAXIMIZED as u32
             || (wp.showCmd == SW_SHOWMINIMIZED as u32 && (wp.flags & WPF_RESTORETOMAXIMIZED) != 0);
         if wp.showCmd == SW_SHOWMINIMIZED as u32 {
@@ -420,12 +411,9 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
             } else {
                 WS_OVERLAPPEDWINDOW | WS_VISIBLE
             };
-            // SAFETY: Updates window style bits of `hwnd` on its owning thread.
+            // SAFETY: Updates window style bits of `hwnd` on its owning thread before positioning.
             unsafe {
                 SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
-            }
-            if !couch {
-                extend_frame_for_shadow(hwnd, 1);
             }
             if got_mi {
                 let (fx, fy) = win_dwm::maximized_frame_padding(hwnd);
@@ -445,69 +433,35 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
             }
             // Restore rcNormalPosition in-place while already maximized (zero un-maximize flash).
             wp.showCmd = SW_SHOWMAXIMIZED as u32;
-            // SAFETY: `wp` is a valid `WINDOWPLACEMENT` and `hwnd` is owned by this thread.
-            unsafe {
-                SetWindowPlacement(hwnd, &wp);
-                SetWindowPos(
-                    hwnd,
-                    std::ptr::null_mut(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW,
-                );
-                SetForegroundWindow(hwnd);
-            }
+            (style, Some(wp), 0)
         } else {
-            // SAFETY: Updates window style bits of `hwnd` on its owning thread.
-            unsafe {
-                SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE) as isize);
-            }
-            if !couch {
-                extend_frame_for_shadow(hwnd, 1);
-            }
-            // SAFETY: `wp` is a valid `WINDOWPLACEMENT` and `hwnd` is owned by this thread.
-            unsafe {
-                SetWindowPlacement(hwnd, &wp);
-                SetWindowPos(
-                    hwnd,
-                    std::ptr::null_mut(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW,
-                );
-                SetForegroundWindow(hwnd);
-            }
+            (WS_OVERLAPPEDWINDOW | WS_VISIBLE, Some(wp), 0)
         }
     } else {
-        // SAFETY: Updates window style bits of `hwnd` on its owning thread.
-        unsafe {
-            SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE) as isize);
+        (WS_OVERLAPPEDWINDOW | WS_VISIBLE, None, SWP_SHOWWINDOW)
+    };
+    // SAFETY: Updates window style bits of `hwnd` on its owning thread.
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWL_STYLE, target_style as isize);
+    }
+    if !couch {
+        extend_frame_for_shadow(hwnd, 1);
+    }
+    // SAFETY: `wp` is a valid `WINDOWPLACEMENT` (when present) and `hwnd` is owned by this thread.
+    unsafe {
+        if let Some(wp) = target_wp {
+            SetWindowPlacement(hwnd, &wp);
         }
-        if !couch {
-            extend_frame_for_shadow(hwnd, 1);
-        }
-        // SAFETY: Refreshes valid `hwnd` frame and brings it to foreground.
-        unsafe {
-            SetWindowPos(
-                hwnd,
-                std::ptr::null_mut(),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE
-                    | SWP_NOSIZE
-                    | SWP_NOZORDER
-                    | SWP_FRAMECHANGED
-                    | SWP_NOREDRAW
-                    | SWP_SHOWWINDOW,
-            );
-            SetForegroundWindow(hwnd);
-        }
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW | extra_swp,
+        );
+        SetForegroundWindow(hwnd);
     }
     st.lifecycle.set_restoring_placement(false);
     let dpi = win_dwm::window_dpi(hwnd);

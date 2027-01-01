@@ -108,6 +108,12 @@ fn geometry_eligibility_checks_bounds_flags_and_sharing() {
     ));
     assert!(!is_virtual_swapchain_geometry_eligible(
         VirtualSwapchainGeometry {
+            min_image_count: 0,
+            ..base
+        }
+    ));
+    assert!(!is_virtual_swapchain_geometry_eligible(
+        VirtualSwapchainGeometry {
             min_image_count: SLOTS as u32 + 1,
             ..base
         }

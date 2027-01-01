@@ -19,10 +19,29 @@ impl ExtUdp {
                         let _bypass = BypassGuard::enter();
                         let mut buf = vec![0u8; 65536];
                         while !dead.load(Ordering::Relaxed) {
-                            let Ok(n) = rx_local.recv(&mut buf) else {
-                                continue;
-                            };
-                            let _ = tx_ext.send_to(&buf[..n], dest);
+                            match rx_local.recv(&mut buf) {
+                                Ok(n) => {
+                                    let _ = tx_ext.send_to(buf.get(..n).unwrap_or(&buf), dest);
+                                }
+                                Err(e) if is_transient_recv_err(e.kind()) => {
+                                    if !matches!(
+                                        e.kind(),
+                                        std::io::ErrorKind::WouldBlock
+                                            | std::io::ErrorKind::TimedOut
+                                    ) {
+                                        std::thread::sleep(Duration::from_millis(1));
+                                    }
+                                    continue;
+                                }
+                                Err(e) => {
+                                    crate::log_throttled!(4, |n| {
+                                        log!(
+                                            "vlan: external UDP TX relay exiting after fatal recv error: {e} (n={n})"
+                                        );
+                                    });
+                                    break;
+                                }
+                            }
                         }
                     })
                     .ok()?;
@@ -50,13 +69,37 @@ pub(super) fn get_or_alloc_ext_alias(
 ) -> Option<(Arc<UdpSocket>, SocketAddrV4, bool)> {
     let now = Instant::now();
     let mut a = crate::sys::lock(aliases);
-    if let Some(e) = a.get_mut(&from) {
-        e.last_used = now;
-        let was_connected = e.connected;
-        if pin_connected {
-            e.connected = true;
+    if let Some(e) = a.get(&from) {
+        if pin_connected && !e.connected {
+            let connected_count = a.values().filter(|x| x.connected).count();
+            if connected_count >= MAX_CONNECTED_EXT_ALIASES_PER_SOCK {
+                crate::log_throttled!(4, |n| {
+                    log!(
+                        "vlan: connected external UDP alias limit ({MAX_CONNECTED_EXT_ALIASES_PER_SOCK}) reached on slot {slot}, refusing connect (n={n})"
+                    );
+                });
+                return None;
+            }
         }
-        return Some((e.sock.clone(), e.local, was_connected));
+        if let Some(e) = a.get_mut(&from) {
+            e.last_used = now;
+            let was_connected = e.connected;
+            if pin_connected {
+                e.connected = true;
+            }
+            return Some((e.sock.clone(), e.local, was_connected));
+        }
+    }
+
+    if pin_connected
+        && a.values().filter(|x| x.connected).count() >= MAX_CONNECTED_EXT_ALIASES_PER_SOCK
+    {
+        crate::log_throttled!(4, |n| {
+            log!(
+                "vlan: connected external UDP alias limit ({MAX_CONNECTED_EXT_ALIASES_PER_SOCK}) reached on slot {slot}, refusing connect (n={n})"
+            );
+        });
+        return None;
     }
 
     // Reuse the least-recently-used idle alias once we hit `MAX_EXT_ALIASES_PER_SOCK` so
@@ -234,7 +277,7 @@ pub(super) fn get_or_create_ext_udp(
                         if let Some((asock, _, _)) =
                             get_or_alloc_ext_alias(&aliases, &by_local, from, slot, false)
                         {
-                            let _ = asock.send_to(&buf[..n], target);
+                            let _ = asock.send_to(buf.get(..n).unwrap_or(&buf), target);
                         }
                     }
                     Ok(_) => continue,
@@ -379,5 +422,40 @@ mod tests {
 
         assert!(remove_if_same_ext_udp(&map, sock_key, &replacement.dead));
         assert!(crate::sys::lock(&map).get(&sock_key).is_none());
+    }
+
+    #[test]
+    fn get_or_alloc_ext_alias_caps_connected_aliases() {
+        use super::{MAX_CONNECTED_EXT_ALIASES_PER_SOCK, SocketAddrV4, get_or_alloc_ext_alias};
+
+        let aliases = traced::Mutex::new("vlan.ext_udp.test.cap.aliases", HashMap::new());
+        let by_local = traced::Mutex::new("vlan.ext_udp.test.cap.by_local", HashMap::new());
+
+        for i in 0..MAX_CONNECTED_EXT_ALIASES_PER_SOCK {
+            let remote = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, (i + 1) as u8), 27015);
+            let res = get_or_alloc_ext_alias(&aliases, &by_local, remote, 0, true);
+            assert!(res.is_some(), "connected alias {i} should succeed");
+            let (_, _, was_connected) = res.unwrap();
+            assert!(!was_connected);
+        }
+
+        // An existing connected alias is still returned at cap.
+        let existing = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 1), 27015);
+        let res = get_or_alloc_ext_alias(&aliases, &by_local, existing, 0, true);
+        assert!(res.is_some_and(|(_, _, was_connected)| was_connected));
+
+        // A new connected alias beyond the cap is rejected.
+        let overflow = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 200), 27015);
+        assert!(get_or_alloc_ext_alias(&aliases, &by_local, overflow, 0, true).is_none());
+
+        // An unconnected reply alias still succeeds, but promoting it to connected is rejected.
+        assert!(get_or_alloc_ext_alias(&aliases, &by_local, overflow, 0, false).is_some());
+        assert!(get_or_alloc_ext_alias(&aliases, &by_local, overflow, 0, true).is_none());
+
+        let locals: Vec<SocketAddrV4> = crate::sys::lock(&by_local).keys().copied().collect();
+        let mut global = crate::sys::lock(&super::RUNTIME.ext_by_local);
+        for l in locals {
+            global.remove(&l);
+        }
     }
 }

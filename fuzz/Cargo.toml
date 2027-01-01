@@ -9,6 +9,7 @@ license = "MIT"
 [lints.rust] # missing_docs omitted: fuzz targets are [[bin]] with doc = false.
 unsafe_op_in_unsafe_fn = "deny"
 unused_lifetimes = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
 
 [lints.clippy]
 # Enforce explicit Src/Dst type annotations on all mem::transmute calls.
@@ -28,6 +29,9 @@ semicolon_if_nothing_returned = "deny"
 redundant_else = "deny"
 match_bool = "deny"
 inefficient_to_string = "deny"
+panic = "deny"
+unreachable = "deny"
+indexing_slicing = "deny"
 
 [package.metadata]
 cargo-fuzz = true
@@ -82,14 +86,14 @@ accelbyte_proto = ["dep:peerparty_hook_accelbyte", "dep:peerparty_hook_rt"]
 beamable_proto = ["dep:peerparty_hook_beamable", "dep:peerparty_hook_rt"]
 bethesda_proto = ["dep:peerparty_hook_bethesda", "dep:peerparty_hook_rt"]
 blaze_tdf = ["dep:peerparty_hook_blaze"]
-braincloud_proto = ["dep:peerparty_hook_braincloud", "dep:peerparty_core"]
+braincloud_proto = ["dep:peerparty_hook_braincloud", "dep:peerparty_core", "dep:peerparty_hook_rt"]
 coherence_proto = ["dep:peerparty_hook_coherence", "dep:peerparty_hook_rt"]
 colyseus_proto = ["dep:peerparty_hook_colyseus"]
 companion_http_ws = ["dep:peerparty_companion"]
 companion_proto = ["dep:peerparty_companion"]
 companion_tls = ["dep:peerparty_companion"]
 core_wire = ["dep:peerparty_core"]
-demonware_proto = ["dep:peerparty_hook_demonware"]
+demonware_proto = ["dep:peerparty_hook_demonware", "dep:peerparty_hook_rt"]
 eos_proto = ["dep:peerparty_core", "dep:peerparty_hook_eos"]
 gamespy_proto = ["dep:peerparty_hook_gamespy"]
 hook_rt_http = ["dep:peerparty_hook_rt"]
@@ -104,7 +108,7 @@ playfab_proto = ["dep:peerparty_hook_playfab", "dep:peerparty_hook_rt"]
 pragma_proto = ["dep:peerparty_hook_pragma", "dep:peerparty_hook_rt"]
 pros_proto = ["dep:peerparty_hook_pros"]
 protocol_wire = ["dep:peerparty_protocol"]
-rallyhere_proto = ["dep:peerparty_hook_rallyhere"]
+rallyhere_proto = ["dep:peerparty_hook_rallyhere", "dep:peerparty_hook_rt"]
 scan_parsers = ["dep:peerparty_scan", "dep:peerparty_sys"]
 shift_xmpp = ["dep:peerparty_hook_shift"]
 ubisoft_proto = ["dep:peerparty_hook_ubisoft"]

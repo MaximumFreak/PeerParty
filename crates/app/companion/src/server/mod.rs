@@ -68,7 +68,7 @@ use crate::config::{ActiveCodec, CompanionConfig, CompanionStatus, DEFAULT_PORT,
 use crate::encoder::probe_hardware_encoder_name;
 use crate::http::{self, HttpRequest};
 use crate::input::CompanionInputState;
-use crate::net::{discover_lan_ipv4s, primary_lan_ipv4};
+use crate::net::discover_lan_ipv4s;
 use crate::tls::{MaybeTlsStream, SelfSignedIdentity, TlsServerStream};
 use crate::web;
 
@@ -182,7 +182,10 @@ impl CompanionServer {
         let own_tcp = own::tcp(port);
 
         let lan_ips = discover_lan_ipv4s();
-        let primary_ip = lan_ips.first().copied().unwrap_or_else(primary_lan_ipv4);
+        let primary_ip = lan_ips
+            .first()
+            .copied()
+            .unwrap_or(std::net::Ipv4Addr::LOCALHOST);
         let identity = Arc::new(SelfSignedIdentity::generate(&lan_ips));
 
         let http_url = format!("http://{primary_ip}:{port}/#t={}", config.token);

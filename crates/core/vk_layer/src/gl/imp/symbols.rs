@@ -22,6 +22,23 @@ impl Drop for DlsymDepthGuard {
     }
 }
 
+unsafe fn dlsym_in_loaded_libs(name: &CStr, libs: &[&CStr], skip_addr: *const ()) -> *mut c_void {
+    for lib in libs {
+        // SAFETY: `lib` is a valid NUL-terminated library name; `RTLD_NOLOAD` only queries already-loaded objects.
+        let h = unsafe { libc::dlopen(lib.as_ptr(), libc::RTLD_LAZY | libc::RTLD_NOLOAD) };
+        if !h.is_null() {
+            // SAFETY: `h` is a valid `dlopen` handle and `name` is a valid NUL-terminated `CStr`.
+            let s = unsafe { libc::dlsym(h, name.as_ptr()) };
+            // SAFETY: `h` was returned by `dlopen` above and is closed once here.
+            unsafe { libc::dlclose(h) };
+            if !s.is_null() && s != skip_addr as *mut c_void {
+                return s;
+            }
+        }
+    }
+    ptr::null_mut()
+}
+
 unsafe fn dlsym_next_or_lib(
     name: &CStr,
     self_addr: *const (),
@@ -41,20 +58,8 @@ unsafe fn dlsym_next_or_lib(
             return p;
         }
     }
-    for lib in fallback_libs {
-        // SAFETY: `lib` is a valid NUL-terminated library name; `RTLD_NOLOAD` only queries already-loaded objects.
-        let h = unsafe { libc::dlopen(lib.as_ptr(), libc::RTLD_LAZY | libc::RTLD_NOLOAD) };
-        if !h.is_null() {
-            // SAFETY: `h` is a valid `dlopen` handle and `name` is a valid NUL-terminated `CStr`.
-            let s = unsafe { libc::dlsym(h, name.as_ptr()) };
-            // SAFETY: `h` was returned by `dlopen` above and is closed once here.
-            unsafe { libc::dlclose(h) };
-            if !s.is_null() && s != self_addr as *mut c_void {
-                return s;
-            }
-        }
-    }
-    ptr::null_mut()
+    // SAFETY: Caller supplies valid NUL-terminated symbol and library names.
+    unsafe { dlsym_in_loaded_libs(name, fallback_libs, self_addr) }
 }
 
 /// Resolves and caches a non-null symbol pointer without permanently caching `None`,
@@ -388,17 +393,7 @@ unsafe fn load_sym_from_libs(name: &CStr, libs: &[&CStr]) -> *mut c_void {
         if !p.is_null() {
             return p;
         }
-        for lib in libs {
-            let h = libc::dlopen(lib.as_ptr(), libc::RTLD_LAZY | libc::RTLD_NOLOAD);
-            if !h.is_null() {
-                let s = libc::dlsym(h, name.as_ptr());
-                libc::dlclose(h);
-                if !s.is_null() {
-                    return s;
-                }
-            }
-        }
-        ptr::null_mut()
+        dlsym_in_loaded_libs(name, libs, ptr::null())
     }
 }
 

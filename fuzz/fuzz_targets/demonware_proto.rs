@@ -1,9 +1,12 @@
 #![no_main]
 
+#[path = "../common.rs"]
+mod common;
+
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use libfuzzer_sys::fuzz_target;
-use peerparty_hook_demonware::{Request, auth, crypto, is_host, lobby, stun};
+use peerparty_hook_demonware::{auth, crypto, is_host, lobby, stun};
 
 fuzz_target!(|data: &[u8]| {
     let from = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 3074);
@@ -12,29 +15,23 @@ fuzz_target!(|data: &[u8]| {
     let _ = auth::read_app_ticket(data);
     let _ = lobby::session_key_in(data);
 
-    if data.len() >= 32 {
+    if let Some((key_iv, tail)) = data.split_at_checked(32)
+        && let Some((key_slice, iv_slice)) = key_iv.split_at_checked(16)
+    {
         let mut key = [0u8; 16];
         let mut iv = [0u8; 16];
-        key.copy_from_slice(&data[..16]);
-        iv.copy_from_slice(&data[16..32]);
-        let _ = crypto::cbc_decrypt(&key, &iv, &data[32..]);
-        let _ = crypto::hmac_sha1(&key, &data[32..]);
-        let _ = crypto::derive(&data[..24], &data[24..]);
+        key.copy_from_slice(key_slice);
+        iv.copy_from_slice(iv_slice);
+        let _ = crypto::cbc_decrypt(&key, &iv, tail);
+        let _ = crypto::hmac_sha1(&key, tail);
+        if let Some((derive_a, derive_b)) = data.split_at_checked(24) {
+            let _ = crypto::derive(derive_a, derive_b);
+        }
     }
 
     if let Ok(s) = std::str::from_utf8(data) {
         let _ = is_host(s);
-        let (method, rest) = s.split_once(' ').unwrap_or(("POST", s));
-        let (path, body) = rest.split_once('\n').unwrap_or((rest, ""));
-        let req = Request {
-            method: method.to_string(),
-            path: path.to_string(),
-            headers: vec![(
-                "Host".to_string(),
-                "title-pc-auth3.prod.demonware.net".to_string(),
-            )],
-            body: body.as_bytes().to_vec(),
-        };
+        let req = common::http_request(s, "POST", "title-pc-auth3.prod.demonware.net");
         let _ = auth::handle(&req);
     }
 });

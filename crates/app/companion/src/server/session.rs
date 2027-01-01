@@ -275,7 +275,7 @@ pub(super) fn run_ws_session(
     if !admitted {
         let _ = conn.get_ref().shutdown(Shutdown::Both);
         input.clear_all();
-        finish_session(&shared, &source_ack_cv, my_gen);
+        finish_session(&shared, None, &source_ack_cv, my_gen);
         return;
     }
 
@@ -284,7 +284,7 @@ pub(super) fn run_ws_session(
     // immediately rather than risking a half-written WebSocket frame or TLS 1.3 record.
     let Ok((reader, mut writer)) = conn.into_split() else {
         input.clear_all();
-        finish_session(&shared, &source_ack_cv, my_gen);
+        finish_session(&shared, None, &source_ack_cv, my_gen);
         return;
     };
     let _ = reader.get_ref().set_read_timeout(None);
@@ -315,7 +315,7 @@ pub(super) fn run_ws_session(
     if !send_server_state(&mut writer, &st) {
         let _ = writer.get_ref().shutdown(Shutdown::Both);
         input.clear_all();
-        finish_session(&shared, &source_ack_cv, my_gen);
+        finish_session(&shared, None, &source_ack_cv, my_gen);
         return;
     }
 
@@ -332,13 +332,13 @@ pub(super) fn run_ws_session(
     ) else {
         let _ = writer.get_ref().shutdown(Shutdown::Both);
         input.clear_all();
-        finish_session(&shared, &source_ack_cv, my_gen);
+        finish_session(&shared, None, &source_ack_cv, my_gen);
         return;
     };
 
     while !stop.load(Ordering::Acquire) && !rx_closed.load(Ordering::Acquire) {
         let wake_seq = session_wake.snapshot();
-        if !sync_host_changes(&shared, &source_ack, &source_ack_cv, &mut st) {
+        if !sync_host_changes(&mut writer, &shared, &source_ack, &source_ack_cv, &mut st) {
             break;
         }
         if !drain_mailbox(&mut writer, &shared, &mailbox, &mut st) {
@@ -390,7 +390,7 @@ pub(super) fn run_ws_session(
     let _ = writer.get_ref().shutdown(Shutdown::Both);
     let _ = rx_thread.join();
     input.clear_all();
-    finish_session_with_ack(&shared, &source_ack, &source_ack_cv, my_gen);
+    finish_session(&shared, Some(&source_ack), &source_ack_cv, my_gen);
 }
 
 fn send_server_state(writer: &mut MaybeTlsWriter, st: &SessionLoopState) -> bool {
@@ -558,30 +558,39 @@ fn dispatch_rx_msg(
 }
 
 fn sync_host_changes(
+    writer: &mut MaybeTlsWriter,
     shared: &Arc<Mutex<SharedState>>,
     source_ack: &AtomicU64,
     source_ack_cv: &Condvar,
     st: &mut SessionLoopState,
 ) -> bool {
-    let g = shared.lock();
-    if g.disconnect_gen != st.my_gen {
-        return false;
-    }
-    if g.source_rev != st.last_source_rev {
-        st.last_source_rev = g.source_rev;
-        st.tap.release_active_ring();
-        st.cached_source = g.source.clone();
-        st.tap.reset();
-        st.abr.request_keyframe();
-        source_ack.store(st.last_source_rev, Ordering::Release);
-        source_ack_cv.notify_all();
-    }
-    if g.config.preset != st.last_preset {
-        st.last_preset = g.config.preset;
-        st.abr.set_preset(st.last_preset);
-    }
-    st.input_enabled = g.config.input_enabled;
-    true
+    let state_changed = {
+        let g = shared.lock();
+        if g.disconnect_gen != st.my_gen {
+            return false;
+        }
+        if g.source_rev != st.last_source_rev {
+            st.last_source_rev = g.source_rev;
+            st.tap.release_active_ring();
+            st.cached_source = g.source.clone();
+            st.tap.reset();
+            st.abr.request_keyframe();
+            source_ack.store(st.last_source_rev, Ordering::Release);
+            source_ack_cv.notify_all();
+        }
+        let mut changed = false;
+        if g.config.preset != st.last_preset {
+            st.last_preset = g.config.preset;
+            st.abr.set_preset(st.last_preset);
+            changed = true;
+        }
+        if g.config.input_enabled != st.input_enabled {
+            st.input_enabled = g.config.input_enabled;
+            changed = true;
+        }
+        changed
+    };
+    !state_changed || send_server_state(writer, st)
 }
 
 fn drain_mailbox(
@@ -626,13 +635,21 @@ fn drain_mailbox(
         if g.disconnect_gen != st.my_gen {
             return false;
         }
+        let mut send_state = false;
         if let Some(p) = QualityPreset::parse(&r.quality) {
+            if p != st.last_preset {
+                send_state = true;
+            }
             g.config.preset = p;
             g.status.preset = p;
             st.last_preset = p;
             st.abr.set_preset(p);
         }
         if r.width == 0 || r.height == 0 {
+            drop(g);
+            if send_state && !send_server_state(writer, st) {
+                return false;
+            }
             continue;
         }
         let (nw, nh) = clamp_companion_viewport(r.width, r.height, g.config.preset);
@@ -658,6 +675,10 @@ fn drain_mailbox(
             }
             st.abr.set_target_fps(st.cur_hz);
             st.abr.request_keyframe();
+        }
+        drop(g);
+        if send_state && !send_server_state(writer, st) {
+            return false;
         }
     }
     true
@@ -721,20 +742,7 @@ fn pump_video_frame(writer: &mut MaybeTlsWriter, st: &mut SessionLoopState) -> b
     true
 }
 
-fn finish_session(shared: &Arc<Mutex<SharedState>>, source_ack_cv: &Condvar, my_gen: u64) {
-    finish_session_inner(shared, None, source_ack_cv, my_gen);
-}
-
-fn finish_session_with_ack(
-    shared: &Arc<Mutex<SharedState>>,
-    source_ack: &AtomicU64,
-    source_ack_cv: &Condvar,
-    my_gen: u64,
-) {
-    finish_session_inner(shared, Some(source_ack), source_ack_cv, my_gen);
-}
-
-fn finish_session_inner(
+fn finish_session(
     shared: &Arc<Mutex<SharedState>>,
     source_ack: Option<&AtomicU64>,
     source_ack_cv: &Condvar,

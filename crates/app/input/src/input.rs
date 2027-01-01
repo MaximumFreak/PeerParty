@@ -34,12 +34,9 @@ pub use crate::Input;
 /// Serializes tests that mutate process-global input hook state across crates.
 pub static TEST_LOCK: Mutex<()> = Mutex::new(());
 
-/// Consolidated, generation-stamped state for low-level overlay keyboard/mouse hooks
+/// Consolidated state for low-level overlay keyboard/mouse hooks
 /// and local compositor `WM_*` fallback capture.
 struct OverlayInputState {
-    /// Monotonic generation stamped on capture (`0 -> 1` / `1 -> 0`) and local-fallback
-    /// session boundary transitions.
-    session_gen: AtomicU64,
     queue: Mutex<VecDeque<Input>>,
     thread: AtomicU32,
     on: AtomicBool,
@@ -79,7 +76,6 @@ struct OverlayInputState {
 impl OverlayInputState {
     const fn new() -> Self {
         Self {
-            session_gen: AtomicU64::new(0),
             queue: Mutex::new(VecDeque::new()),
             thread: AtomicU32::new(0),
             on: AtomicBool::new(false),
@@ -102,11 +98,6 @@ impl OverlayInputState {
         }
     }
 
-    #[cfg(test)]
-    fn session_gen(&self) -> u64 {
-        self.session_gen.load(Ordering::Acquire)
-    }
-
     fn set_hardware_cursor(&self, on: bool, bounds: Option<(i32, i32, i32, i32)>) {
         if on && let Some((l, t, r, b)) = bounds {
             self.hw_bounds[0].store(l, Ordering::Relaxed);
@@ -123,16 +114,13 @@ impl OverlayInputState {
     fn set_local_fallback_monitor(&self, mon: Option<usize>) {
         let next = mon.unwrap_or(usize::MAX);
         let prev = self.local_fallback_mon.swap(next, Ordering::AcqRel);
-        if prev != next {
-            self.session_gen.fetch_add(1, Ordering::AcqRel);
-            if !self.on.load(Ordering::Relaxed) {
-                self.alt.store(false, Ordering::Relaxed);
-                self.local_buttons[0].store(false, Ordering::Relaxed);
-                self.local_buttons[1].store(false, Ordering::Relaxed);
-                if next == usize::MAX {
-                    self.queue.lock().clear();
-                    self.woken.store(false, Ordering::Relaxed);
-                }
+        if prev != next && !self.on.load(Ordering::Relaxed) {
+            self.alt.store(false, Ordering::Relaxed);
+            self.local_buttons[0].store(false, Ordering::Relaxed);
+            self.local_buttons[1].store(false, Ordering::Relaxed);
+            if next == usize::MAX {
+                self.queue.lock().clear();
+                self.woken.store(false, Ordering::Relaxed);
             }
         }
     }
@@ -226,7 +214,6 @@ impl OverlayInputState {
         if self.on.swap(on, Ordering::AcqRel) == on {
             return false;
         }
-        self.session_gen.fetch_add(1, Ordering::AcqRel);
         if !on {
             self.queue.lock().clear();
             self.woken.store(false, Ordering::Relaxed);
@@ -742,12 +729,10 @@ mod tests {
     #[test]
     fn overlay_input_state_isolated_lifecycle_transitions_without_global_lock() {
         let st = OverlayInputState::new();
-        assert_eq!(st.session_gen(), 0);
         assert!(st.allow_global_key_poll());
 
-        // Local fallback boundary advances session_gen and clears stale transient state.
+        // Local fallback boundary clears stale transient state.
         st.set_local_fallback_monitor(Some(0));
-        assert_eq!(st.session_gen(), 1);
         assert_eq!(st.local_fallback_monitor(), Some(0));
         assert!(!st.allow_global_key_poll());
 
@@ -756,34 +741,28 @@ mod tests {
         assert!(st.alt.load(Ordering::Relaxed));
         assert!(st.local_buttons_held());
 
-        // Idempotent re-set to the same monitor preserves live local state & generation.
+        // Idempotent re-set to the same monitor preserves live local state.
         st.set_local_fallback_monitor(Some(0));
-        assert_eq!(st.session_gen(), 1);
         assert!(st.alt.load(Ordering::Relaxed));
         assert!(st.local_buttons_held());
 
-        // Disabling fallback advances generation and clears alt, local buttons, and queue.
+        // Disabling fallback clears alt, local buttons, and queue.
         st.set_local_fallback_monitor(None);
-        assert_eq!(st.session_gen(), 2);
         assert!(!st.alt.load(Ordering::Relaxed));
         assert!(!st.local_buttons_held());
         assert!(st.take().is_empty());
 
-        // Capture start (0 -> 1) and stop (1 -> 0) advance generation; repeated calls are no-ops.
+        // Capture start (0 -> 1) and stop (1 -> 0); repeated calls are no-ops.
         assert!(st.transition_capture(true));
-        assert_eq!(st.session_gen(), 3);
         assert!(!st.transition_capture(true));
-        assert_eq!(st.session_gen(), 3);
 
         st.push(Input::Move { dx: 5, dy: -3 });
         st.set_hardware_cursor(true, Some((0, 0, 1920, 1080)));
         assert!(st.transition_capture(false));
-        assert_eq!(st.session_gen(), 4);
         assert!(!st.hw_cursor.load(Ordering::Acquire));
         assert!(!st.hw_bounds_set.load(Ordering::Acquire));
         assert!(st.take().is_empty());
         assert!(!st.transition_capture(false));
-        assert_eq!(st.session_gen(), 4);
     }
 
     #[test]

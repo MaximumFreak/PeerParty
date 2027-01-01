@@ -16,5 +16,5 @@ Game library discovery, shortcut/LNK parsing, main executable detection, Steam A
 - **No game-file mutation:** Discovery is strictly read-only; save isolation writes only to PeerParty-managed slot paths.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_scan -- -D warnings`
-- `cargo nextest run --locked -p peerparty_scan`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_scan -- -D warnings -D dead_code -D unused_imports`
+- `cargo nextest run --profile ci --locked -p peerparty_scan`

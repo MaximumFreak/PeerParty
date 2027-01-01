@@ -236,24 +236,21 @@ impl App {
                 self.say(t!("snack.started_two", game = g.name, n = delay), true);
             }
             None if split_players >= 2 => {
-                self.say(
-                    t!("snack.started_split", game = g.name, n = split_players),
-                    true,
-                );
-                self.minimize_after_start();
-                #[cfg(unix)]
-                if self.backend.linux_in_gamescope() {
-                    self.hide_for_gamescope_session();
-                }
+                self.finish_launch(t!("snack.started_split", game = g.name, n = split_players));
             }
             None => {
-                self.say(t!("snack.started", game = g.name), true);
-                self.minimize_after_start();
-                #[cfg(unix)]
-                if self.backend.linux_in_gamescope() {
-                    self.hide_for_gamescope_session();
-                }
+                self.finish_launch(t!("snack.started", game = g.name));
             }
+        }
+    }
+
+    /// Post-spawn UI transition: show toast, optionally minimize, and hide in Gamescope.
+    pub(in crate::desktop) fn finish_launch(&mut self, msg: String) {
+        self.say(msg, true);
+        self.minimize_after_start();
+        #[cfg(unix)]
+        if self.backend.linux_in_gamescope() {
+            self.hide_for_gamescope_session();
         }
     }
 
@@ -269,12 +266,7 @@ impl App {
                 Instant::now(),
                 self.sessions.next_session.wrapping_mul(7919),
             ));
-            self.say(t!("snack.started", game = p.name), true);
-            self.minimize_after_start();
-            #[cfg(unix)]
-            if self.backend.linux_in_gamescope() {
-                self.hide_for_gamescope_session();
-            }
+            self.finish_launch(t!("snack.started", game = p.name));
         }
     }
 

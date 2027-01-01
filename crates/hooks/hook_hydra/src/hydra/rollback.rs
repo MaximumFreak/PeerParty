@@ -124,43 +124,32 @@ pub enum ClientPacket {
 
 fn read_u16_le(buf: &[u8], off: &mut usize) -> Option<u16> {
     let end = off.checked_add(2)?;
-    if end > buf.len() {
-        return None;
-    }
-    let v = u16::from_le_bytes([buf[*off], buf[*off + 1]]);
+    let b: [u8; 2] = buf.get(*off..end)?.try_into().ok()?;
     *off = end;
-    Some(v)
+    Some(u16::from_le_bytes(b))
 }
 
 fn read_u32_le(buf: &[u8], off: &mut usize) -> Option<u32> {
     let end = off.checked_add(4)?;
-    if end > buf.len() {
-        return None;
-    }
-    let v = u32::from_le_bytes([buf[*off], buf[*off + 1], buf[*off + 2], buf[*off + 3]]);
+    let b: [u8; 4] = buf.get(*off..end)?.try_into().ok()?;
     *off = end;
-    Some(v)
+    Some(u32::from_le_bytes(b))
 }
 
 fn read_fixed_ascii(buf: &[u8], off: &mut usize, width: usize) -> Option<String> {
     let end = (*off).checked_add(width)?;
-    if end > buf.len() {
-        return None;
-    }
-    let slice = &buf[*off..end];
+    let slice = buf.get(*off..end)?;
     let nul = slice.iter().position(|b| *b == 0).unwrap_or(slice.len());
-    let s = String::from_utf8_lossy(&slice[..nul]).into_owned();
+    let s = String::from_utf8_lossy(slice.get(..nul).unwrap_or(slice)).into_owned();
     *off = end;
     Some(s)
 }
 
 /// Parses a client->server rollback UDP datagram.
 pub fn parse_client_packet(buf: &[u8]) -> Option<(u32, ClientPacket)> {
-    if buf.len() < 5 {
-        return None;
-    }
-    let kind = ClientMsgType::from_u8(buf[0])?;
-    let seq = u32::from_le_bytes([buf[1], buf[2], buf[3], buf[4]]);
+    let (hdr, _) = buf.split_first_chunk::<5>()?;
+    let kind = ClientMsgType::from_u8(hdr[0])?;
+    let seq = u32::from_le_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]);
     let mut off = 5usize;
     let pkt = match kind {
         ClientMsgType::NewConnection => {
@@ -182,11 +171,8 @@ pub fn parse_client_packet(buf: &[u8]) -> Option<(u32, ClientPacket)> {
         ClientMsgType::Input => {
             let start_frame = read_u32_le(buf, &mut off)?;
             let client_frame = read_u32_le(buf, &mut off)?;
-            if off + 2 > buf.len() {
-                return None;
-            }
-            let num_frames = buf[off] as usize;
-            let num_checksums = buf[off + 1] as usize;
+            let num_frames = *buf.get(off)? as usize;
+            let num_checksums = *buf.get(off.checked_add(1)?)? as usize;
             if num_frames > MAX_FRAMES_PER_SLOT || num_checksums > MAX_FRAMES_PER_SLOT {
                 return None;
             }
@@ -211,10 +197,7 @@ pub fn parse_client_packet(buf: &[u8]) -> Option<(u32, ClientPacket)> {
             }
         }
         ClientMsgType::PlayerInputAck => {
-            if off >= buf.len() {
-                return None;
-            }
-            let n = buf[off] as usize;
+            let n = *buf.get(off)? as usize;
             if n > MAX_SLOTS {
                 return None;
             }
@@ -233,10 +216,10 @@ pub fn parse_client_packet(buf: &[u8]) -> Option<(u32, ClientPacket)> {
             if off + 6 > buf.len() {
                 return None;
             }
-            let num_players = buf[off];
+            let num_players = *buf.get(off)?;
             off += 1;
             let last_checksum = read_u32_le(buf, &mut off)?;
-            let winning_team = buf[off];
+            let winning_team = *buf.get(off)?;
             ClientPacket::MatchResult {
                 num_players,
                 last_checksum,
@@ -247,26 +230,15 @@ pub fn parse_client_packet(buf: &[u8]) -> Option<(u32, ClientPacket)> {
             let server_seq = read_u32_le(buf, &mut off)?;
             ClientPacket::QualityData { server_seq }
         }
-        ClientMsgType::Disconnecting => {
-            if off >= buf.len() {
-                return None;
-            }
-            ClientPacket::Disconnecting { reason: buf[off] }
-        }
-        ClientMsgType::ReadyToStartMatch => {
-            if off >= buf.len() {
-                return None;
-            }
-            ClientPacket::ReadyToStartMatch { ready: buf[off] }
-        }
-        ClientMsgType::PlayerDisconnectedAck => {
-            if off >= buf.len() {
-                return None;
-            }
-            ClientPacket::PlayerDisconnectedAck {
-                disconnected_idx: buf[off],
-            }
-        }
+        ClientMsgType::Disconnecting => ClientPacket::Disconnecting {
+            reason: *buf.get(off)?,
+        },
+        ClientMsgType::ReadyToStartMatch => ClientPacket::ReadyToStartMatch {
+            ready: *buf.get(off)?,
+        },
+        ClientMsgType::PlayerDisconnectedAck => ClientPacket::PlayerDisconnectedAck {
+            disconnected_idx: *buf.get(off)?,
+        },
     };
     Some((seq, pkt))
 }
@@ -314,7 +286,10 @@ pub fn encode_players_config(seq: u32, num_players: u8) -> Vec<u8> {
     let mut out = begin_server_packet(ServerMsgType::PlayersConfigurationData, seq, 1 + mp * 2);
     out.push(mp as u8);
     for i in 0..mp {
-        let val = PLAYER_CONFIG_VALUES[i % PLAYER_CONFIG_VALUES.len()];
+        let val = PLAYER_CONFIG_VALUES
+            .get(i % PLAYER_CONFIG_VALUES.len())
+            .copied()
+            .unwrap_or(0);
         out.extend_from_slice(&val.to_le_bytes());
     }
     out
@@ -513,13 +488,36 @@ pub fn ensure_started() -> u16 {
     })
 }
 
+fn is_transient_recv_err(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::ConnectionReset
+    ) || err.raw_os_error() == Some(10054)
+}
+
 fn serve_loop(sock: UdpSocket) {
     let mut buf = [0u8; 2048];
     loop {
-        let Ok((n, src)) = sock.recv_from(&mut buf) else {
-            continue;
+        let (n, src) = match sock.recv_from(&mut buf) {
+            Ok(v) => v,
+            Err(e) if is_transient_recv_err(&e) => {
+                if !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                continue;
+            }
+            Err(e) => {
+                crate::log!("hydra rollback server: fatal recv error, stopping loop: {e}");
+                break;
+            }
         };
-        let Some((_seq, pkt)) = parse_client_packet(&buf[..n]) else {
+        let Some((_seq, pkt)) = buf.get(..n).and_then(parse_client_packet) else {
             continue;
         };
         let replies = handle_packet(src, pkt);
@@ -742,16 +740,20 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
                             .unwrap_or(0)
                             .saturating_sub((MAX_FRAMES_PER_SLOT as u32).saturating_sub(1));
                         let mut first_f = None;
-                        for (&f, &w) in p.frames.range(tail_start..) {
-                            if first_f.is_none() {
-                                first_f = Some(f);
-                            }
-                            slots[slot].push(w);
-                            if slots[slot].len() >= MAX_FRAMES_PER_SLOT {
-                                break;
+                        if let Some(slot_vec) = slots.get_mut(slot) {
+                            for (&f, &w) in p.frames.range(tail_start..) {
+                                if first_f.is_none() {
+                                    first_f = Some(f);
+                                }
+                                slot_vec.push(w);
+                                if slot_vec.len() >= MAX_FRAMES_PER_SLOT {
+                                    break;
+                                }
                             }
                         }
-                        start_frames[slot] = first_f.unwrap_or(0);
+                        if let Some(sf) = start_frames.get_mut(slot) {
+                            *sf = first_f.unwrap_or(0);
+                        }
                     }
                 }
                 let len = m.players.len();
@@ -759,8 +761,8 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
                 let bcast = encode_player_input(
                     bcast_seq,
                     mp,
-                    &start_frames[..mp_usize],
-                    &slots[..mp_usize],
+                    start_frames.get(..mp_usize).unwrap_or(&start_frames),
+                    slots.get(..mp_usize).unwrap_or(&slots),
                     ack_frame,
                 );
                 for (i, p) in m.players.iter().enumerate() {

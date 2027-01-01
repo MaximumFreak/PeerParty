@@ -127,33 +127,73 @@ namespace PeerPartyTest
         if (-not ([System.Management.Automation.PSTypeName]'PeerPartyTest.JobObject').Type) { throw }
     }
 }
+$srcDir = Split-Path -Parent $Test
+# Stage Python test scripts into $Work (%TEMP%) so Player 2's save isolation never hides
+# them when the checkout itself lives under Documents.
+$stageDir = Join-Path $dir 'scripts'
+New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+Copy-Item -Path (Join-Path $srcDir '*.py') -Destination $stageDir -Force
+$runTest = Join-Path $stageDir (Split-Path -Leaf $Test)
+if ((Split-Path -Leaf $Test) -eq 'galaxy_test.py') {
+    $galaxySrc = Join-Path (Split-Path -Parent (Split-Path -Parent $srcDir)) 'crates\hooks\hook_galaxy\src\galaxy'
+    if (Test-Path -LiteralPath (Join-Path $galaxySrc 'vt.rs')) {
+        $galaxyStage = Join-Path $stageDir 'galaxy_vt'
+        New-Item -ItemType Directory -Force -Path (Join-Path $galaxyStage 'vt') | Out-Null
+        Copy-Item -LiteralPath (Join-Path $galaxySrc 'vt.rs') -Destination $galaxyStage -Force
+        Copy-Item -Path (Join-Path $galaxySrc 'vt\*.rs') -Destination (Join-Path $galaxyStage 'vt') -Force
+        $env:PPTEST_GALAXY_VT_DIR = $galaxyStage
+    }
+}
 $job = [PeerPartyTest.JobObject]::CreateKillOnCloseJob()
 $unassigned = @()
 $procs = @()
 try {
     $procs = @(foreach ($role in $Roles) {
         $mine = foreach ($re in $RoleEnv) { $r, $kv = $re -split ':', 2; if ($r -eq $role) { $kv } }
-        foreach ($kv in $mine) { $k, $v = $kv -split '=', 2; Set-Item "env:$k" $v }
-        $p = if ($Direct) {
-            # The role starts peerparty (one session for every copy), so it needs the exe.
-            $env:PPTEST_PEERPARTY = $pp
-            Start-Process -FilePath $py -ArgumentList @("`"$Test`"", $role) `
-                -RedirectStandardError "$dir\$role.err" -PassThru -NoNewWindow -WorkingDirectory (Split-Path $Test)
-        }
-        else {
-            Start-Process -FilePath $pp -ArgumentList @('--multi-instance', '--log-dir', "`"$dir\logs`"", "`"$py`"", "`"$Test`"", $role) `
-                -RedirectStandardError "$dir\$role.err" -PassThru -NoNewWindow -WorkingDirectory (Split-Path $Test)
-        }
-        if ($job -ne [IntPtr]::Zero -and -not $p.HasExited) {
-            if (-not [PeerPartyTest.JobObject]::AssignProcessToJobObject($job, $p.Handle)) {
+        $savedEnv = @{}
+        try {
+            foreach ($kv in $mine) {
+                $k, $v = $kv -split '=', 2
+                if (-not $savedEnv.ContainsKey($k)) {
+                    $prev = Get-Item "env:$k" -ErrorAction SilentlyContinue
+                    $savedEnv[$k] = if ($null -ne $prev) { $prev.Value } else { $null }
+                }
+                Set-Item "env:$k" $v
+            }
+            $p = if ($Direct) {
+                # The role starts peerparty (one session for every copy), so it needs the exe.
+                if (-not $savedEnv.ContainsKey('PPTEST_PEERPARTY')) {
+                    $prev = Get-Item 'env:PPTEST_PEERPARTY' -ErrorAction SilentlyContinue
+                    $savedEnv['PPTEST_PEERPARTY'] = if ($null -ne $prev) { $prev.Value } else { $null }
+                }
+                $env:PPTEST_PEERPARTY = $pp
+                Start-Process -FilePath $py -ArgumentList @("`"$runTest`"", $role) `
+                    -RedirectStandardError "$dir\$role.err" -PassThru -NoNewWindow -WorkingDirectory $stageDir
+            }
+            else {
+                Start-Process -FilePath $pp -ArgumentList @('--multi-instance', '--log-dir', "`"$dir\logs`"", "`"$py`"", "`"$runTest`"", $role) `
+                    -RedirectStandardError "$dir\$role.err" -PassThru -NoNewWindow -WorkingDirectory $stageDir
+            }
+            if ($job -ne [IntPtr]::Zero -and -not $p.HasExited) {
+                if (-not [PeerPartyTest.JobObject]::AssignProcessToJobObject($job, $p.Handle)) {
+                    $unassigned += $p
+                }
+            }
+            elseif ($job -eq [IntPtr]::Zero) {
                 $unassigned += $p
             }
+            $p
         }
-        elseif ($job -eq [IntPtr]::Zero) {
-            $unassigned += $p
+        finally {
+            foreach ($k in $savedEnv.Keys) {
+                if ($null -eq $savedEnv[$k]) {
+                    Remove-Item "env:$k" -ErrorAction SilentlyContinue
+                }
+                else {
+                    Set-Item "env:$k" $savedEnv[$k]
+                }
+            }
         }
-        $p
-        foreach ($kv in $mine) { $k, $v = $kv -split '=', 2; Remove-Item "env:$k" -ErrorAction SilentlyContinue }
     })
     $deadline = (Get-Date).AddSeconds(120)
     foreach ($p in $procs) {

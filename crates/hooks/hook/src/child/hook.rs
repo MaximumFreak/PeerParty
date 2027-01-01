@@ -18,12 +18,15 @@ pub(crate) fn attach_kernelbase(exports: &[Export]) -> usize {
         log!("child: CreateProcessInternalW not exported");
         return 0;
     };
-    usize::from(STATE.create.arm_at(
-        e.addr as usize,
-        create_hook as CreateInternal,
-        "child:",
-        "CreateProcessInternalW",
-    ))
+    // SAFETY: `e.addr` is the `CreateProcessInternalW` export matching `CreateInternal`.
+    usize::from(unsafe {
+        STATE.create.arm_at(
+            e.addr as usize,
+            create_hook as CreateInternal,
+            "child:",
+            "CreateProcessInternalW",
+        )
+    })
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -104,6 +107,14 @@ crate::sys::ffi::ffi_fn! {
                 companion_env(env, flags & CREATE_UNICODE_ENVIRONMENT != 0, &extras)
             }
             Follow::SdkHelper => companion_env(env, flags & CREATE_UNICODE_ENVIRONMENT != 0, &[]),
+            Follow::Share => {
+                let overrides = super::env::share_overrides(&image);
+                super::env::with_env_overrides(
+                    env,
+                    flags & CREATE_UNICODE_ENVIRONMENT != 0,
+                    &overrides,
+                )
+            }
             Follow::HandOver => None,
         };
         let (child_env, child_flags) = match &companion_block {
@@ -122,8 +133,8 @@ crate::sys::ffi::ffi_fn! {
         // Made before the child can run (`--attach` may resume it). The helper has no pipe
         // to give (its game connects at once), and a companion server leaves the parent's
         // overlay and LAN session untouched.
-        let event = (mode == Follow::HandOver && !is_helper() && crate::ipc::enabled())
-            .then(|| make_follow_event(info.pid))
+        let event = (matches!(mode, Follow::HandOver | Follow::Share) && !is_helper() && crate::ipc::enabled())
+            .then(|| make_follow_event(info.pid, mode == Follow::Share))
             .flatten();
         match inject(info, &image) {
             Ok(()) => {
@@ -136,20 +147,36 @@ crate::sys::ffi::ffi_fn! {
                         "child: peerparty goes into SDK helper {image} (pid {}){console}",
                         info.pid
                     ),
+                    Follow::Share => log!(
+                        "child: peerparty shares the overlay with {image} (pid {}){console}",
+                        info.pid
+                    ),
                     Follow::HandOver => {
                         log!("child: peerparty goes into {image} (pid {}){console}", info.pid);
                     }
                 }
-                if let Some(event) = event {
-                    hand_over_when_claimed(event, info.process, info.pid, &image);
+                if let Some((event, share_ev)) = event {
+                    hand_over_when_claimed(
+                        event,
+                        share_ev,
+                        info.process,
+                        info.pid,
+                        &image,
+                        mode == Follow::Share,
+                    );
                 } else if mode == Follow::HandOver && is_helper() {
                     signal_parent_handover();
                 }
             }
             Err(e) => {
-                if let Some(event) = event {
-                    // SAFETY: `event` is an owned event handle returned by `make_follow_event` and is closed once here.
-                    unsafe { windows_sys::Win32::Foundation::CloseHandle(event as _) };
+                if let Some((event, share_ev)) = event {
+                    // SAFETY: `event` and optional `share_ev` are owned event handles returned by `make_follow_event` and closed once here.
+                    unsafe {
+                        windows_sys::Win32::Foundation::CloseHandle(event as _);
+                        if share_ev != 0 {
+                            windows_sys::Win32::Foundation::CloseHandle(share_ev as _);
+                        }
+                    }
                     // Nothing will claim its grant: left listed, this starter would look
                     // pending (`starter_pending`) for the whole run.
                     if let Some(g) = STATE.remove_grant(info.pid) {

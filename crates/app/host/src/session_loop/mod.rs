@@ -640,18 +640,23 @@ impl SessionHost {
 
     fn apply_session_focus(&mut self, focus: Option<usize>, keyed: Option<usize>) {
         if let Some(i) = keyed {
-            let pid = self.instances.get(*self.focus).map_or(0, |inst| inst.pid);
+            let (pid, slot) = self
+                .instances
+                .get(*self.focus)
+                .map_or((0, None), |inst| (inst.pid, Some(inst.spec.slot)));
             match self.instances.get(i) {
-                Some(inst) if !inst.is_gone() => peerparty_rt::logging::note(
+                Some(inst) if !inst.is_gone() => peerparty_rt::logging::note_for_slot(
                     inst.pid,
+                    Some(inst.spec.slot),
                     &format!(
                         "session: Ctrl+Alt+{}: player {}'s pane has the keyboard and mouse",
                         i + 1,
                         i + 1
                     ),
                 ),
-                _ => peerparty_rt::logging::note(
+                _ => peerparty_rt::logging::note_for_slot(
                     pid,
+                    slot,
                     &format!(
                         "session: Ctrl+Alt+{}: there's no player {} in this session",
                         i + 1,

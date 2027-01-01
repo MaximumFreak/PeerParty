@@ -106,8 +106,14 @@ pub fn decode_server_answer(raw: &str) -> Option<ServerAnswerToken> {
         return None;
     }
     let lan_id = parsed.get_str("lanId").unwrap_or("").to_string();
-    let client_id = parsed.get("clientId").as_i64().unwrap_or(1) as i32;
-    let owner_id = parsed.get("ownerId").as_i64().unwrap_or(client_id as i64) as i32;
+    let client_id = match parsed.get("clientId").as_i64() {
+        Some(v) => i32::try_from(v).ok()?,
+        None => 1,
+    };
+    let owner_id = match parsed.get("ownerId").as_i64() {
+        Some(v) => i32::try_from(v).ok()?,
+        None => client_id,
+    };
     let created_at = parsed.get("createdAt").as_u64().unwrap_or(0);
     Some(ServerAnswerToken {
         room_name,
@@ -477,12 +483,13 @@ pub fn ping(handle: usize) -> f32 {
     }
 }
 
-/// Returns a connection statistics snapshot.
-pub fn stats(handle: usize) -> StatsSnapshot {
+/// Returns a connection statistics snapshot and LAN ping under one lock acquisition.
+pub fn stats_and_ping(handle: usize) -> (StatsSnapshot, f32) {
     let reg = lock_ordered(registry(), LockLevel::SdkState, "normcore.client");
-    reg.clients
-        .get(&handle)
-        .map_or_else(StatsSnapshot::default, |c| c.stats)
+    reg.clients.get(&handle).map_or_else(
+        || (StatsSnapshot::default(), 0.0),
+        |c| (c.stats, if c.connected { 1.0 } else { 0.0 }),
+    )
 }
 
 /// Handles `ClientSendPersistenceMessage`: echoes back to self and broadcasts over LAN.
@@ -565,11 +572,6 @@ pub fn take_persistence_data_if_fits(
     take_staged_if_fits(handle, cap, buf_non_null, |c| &mut c.staged_persistence)
 }
 
-#[cfg(test)]
-pub fn take_persistence_data(handle: usize) -> Option<Vec<u8>> {
-    take_persistence_data_if_fits(handle, usize::MAX, true)
-}
-
 /// Handles `ClientSendRPCMessage`: broadcasts over LAN to other room members.
 pub fn send_rpc(handle: usize, data: &[u8], reliable: bool) -> bool {
     if data.len() > MAX_MSG_BYTES {
@@ -609,11 +611,6 @@ pub fn poll_rpc(handle: usize) -> Option<(i32, usize, bool)> {
 /// only when they fit in `cap` (and `buf_non_null` is true whenever the payload is non-empty).
 pub fn take_rpc_data_if_fits(handle: usize, cap: usize, buf_non_null: bool) -> Option<Vec<u8>> {
     take_staged_if_fits(handle, cap, buf_non_null, |c| &mut c.staged_rpc)
-}
-
-#[cfg(test)]
-pub fn take_rpc_data(handle: usize) -> Option<Vec<u8>> {
-    take_rpc_data_if_fits(handle, usize::MAX, true)
 }
 
 /// Dispatches an incoming PeerParty LAN packet received on `DATA_SOCK`.
@@ -695,7 +692,7 @@ pub fn on_lan_packet(from: PeerId, raw: &[u8]) {
                     if !c.initial_delivered || !replies.is_empty() {
                         continue;
                     }
-                    if is_owner || !c.history.is_empty() {
+                    if is_owner {
                         for (orig_cid, hist_data) in &c.history {
                             replies.push(encode_sync_history(*orig_cid, &c.room_name, hist_data));
                         }

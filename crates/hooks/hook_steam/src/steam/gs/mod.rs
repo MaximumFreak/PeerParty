@@ -48,8 +48,8 @@ use peerparty_core::{Attr, Event, Lan, Lobby, PeerId, Permission, Query, Value};
 
 use crate::log;
 use crate::net;
-use crate::steam::lan::{bytes, peer_of, steam_id};
-use crate::steam::obj::call_real;
+use crate::steam::abi::{bytes, call_real};
+use crate::steam::lan::{peer_of, steam_id};
 use crate::sys::pe::Export;
 use crate::sys::vtable::vmethod;
 

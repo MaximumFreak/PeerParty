@@ -141,7 +141,7 @@ fn format_addr(addr: usize) -> String {
     if len == 0 {
         return format!("{addr:#x}");
     }
-    let path = String::from_utf16_lossy(&buf[..len.min(buf.len())]);
+    let path = String::from_utf16_lossy(buf.get(..len.min(buf.len())).unwrap_or(&buf));
     let name = path.rsplit('\\').next().unwrap_or(&path);
     format!("{name}+{:#x}", addr.saturating_sub(m as usize))
 }
@@ -159,23 +159,26 @@ fn stack() -> String {
         )
     } as usize;
     let mut out = Vec::with_capacity(n);
-    for &f in &frames[..n] {
+    for &f in frames.iter().take(n) {
         out.push(format_addr(f as usize));
     }
     out.join(" < ")
 }
 
 fn format_access(code: u32, params: &[usize]) -> String {
-    if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_IN_PAGE_ERROR) || params.len() < 2 {
+    if code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_IN_PAGE_ERROR {
         return String::new();
     }
-    let op = match params[0] {
+    let &[p0, p1, ..] = params else {
+        return String::new();
+    };
+    let op = match p0 {
         0 => "read",
         1 => "write",
         8 => "exec",
-        other => return format!(" (op={other} addr={:#x})", params[1]),
+        other => return format!(" (op={other} addr={:#x})", p1),
     };
-    format!(" ({op} at {:#x})", params[1])
+    format!(" ({op} at {:#x})", p1)
 }
 
 fn format_hex_bytes(bytes: &[u8]) -> String {
@@ -251,7 +254,10 @@ fn read_code_bytes(addr: usize) -> String {
     if ok == 0 || read == 0 {
         return String::new();
     }
-    format!(" bytes=[{}]", format_hex_bytes(&buf[..read.min(buf.len())]))
+    format!(
+        " bytes=[{}]",
+        format_hex_bytes(buf.get(..read.min(buf.len())).unwrap_or(&buf))
+    )
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -319,7 +325,9 @@ crate::sys::ffi::ffi_fn! {
                 let num_params = unsafe { (*rec).NumberParameters } as usize;
                 // SAFETY: `rec` was just checked to be non-null and is valid for the filter call.
                 let info_arr = unsafe { &(*rec).ExceptionInformation };
-                let params = &info_arr[..num_params.min(info_arr.len())];
+                let params = info_arr
+                    .get(..num_params.min(info_arr.len()))
+                    .unwrap_or(info_arr);
                 let access = format_access(code, params);
                 let loc = format_addr(addr);
                 let code_bytes = read_code_bytes(addr);

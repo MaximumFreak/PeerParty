@@ -1,13 +1,12 @@
 //! Lutris YAML manifest and Wine/Proton runner resolution.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::common::{
-    ResolvedRunner, compat_mounts_for_paths, expand_tilde, find_linux_runtime,
-    find_proton_in_roots, is_single_normal_component, join_library_paths, normalize_tool_name,
+    ResolvedRunner, build_proton_env, build_proton_prefix_args, contains_proton_ascii,
+    expand_tilde, find_proton_in_roots, is_single_normal_component, normalize_tool_name,
     path_matches_exe, prefix_slug, proton_compat_root, tool_score,
 };
 
@@ -56,15 +55,40 @@ impl LutrisYaml {
     }
 }
 
-fn strip_yaml_inline_comment(raw: &str) -> &str {
+/// Strips an unquoted `# ...` inline YAML comment preceded by whitespace (or at start of value).
+pub fn strip_yaml_inline_comment(raw: &str) -> &str {
     let mut in_single = false;
     let mut in_double = false;
+    let mut escaped = false;
     let mut prev_ws = true;
-    for (idx, ch) in raw.char_indices() {
+    let mut chars = raw.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            prev_ws = false;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                if chars.peek().is_some_and(|&(_, next)| next == '\'') {
+                    let _ = chars.next();
+                } else {
+                    in_single = false;
+                }
+            }
+            prev_ws = false;
+            continue;
+        }
         match ch {
-            '\'' if !in_double => in_single = !in_single,
-            '"' if !in_single => in_double = !in_double,
-            '#' if !in_single && !in_double && prev_ws => return &raw[..idx],
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '#' if prev_ws => return &raw[..idx],
             _ => {}
         }
         prev_ws = ch.is_ascii_whitespace();
@@ -72,7 +96,8 @@ fn strip_yaml_inline_comment(raw: &str) -> &str {
     raw
 }
 
-fn strip_yaml_scalar(raw: &str) -> &str {
+/// Trims a YAML scalar after stripping any inline comment and removes matching surrounding quotes.
+pub fn strip_yaml_scalar(raw: &str) -> &str {
     let v = strip_yaml_inline_comment(raw).trim();
     if v.len() >= 2
         && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')))
@@ -268,16 +293,18 @@ fn lutris_dirs(
     (config_dirs, runner_dirs)
 }
 
-fn expand_lutris_path(raw: &str, home: &Path) -> PathBuf {
-    expand_tilde(&raw.replace('\\', "/"), home)
+/// Expands a Lutris path (`~/` prefix and Windows backslashes) against `home`.
+pub fn expand_lutris_path(raw: &str, home: Option<&Path>) -> PathBuf {
+    let normalized = raw.replace('\\', "/");
+    if let Some(h) = home {
+        expand_tilde(&normalized, h)
+    } else {
+        PathBuf::from(normalized)
+    }
 }
 
 fn is_proton_binary(path: &Path) -> bool {
     path.file_name().is_some_and(|n| n == "proton")
-}
-
-fn contains_proton_ascii(bytes: &[u8]) -> bool {
-    bytes.windows(6).any(|w| w.eq_ignore_ascii_case(b"proton"))
 }
 
 pub(super) fn find_lutris_wine_in_dir(
@@ -333,7 +360,7 @@ fn resolve_lutris_wine_runner(
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|p| expand_lutris_path(p, home))?;
+            .map(|p| expand_lutris_path(p, Some(home)))?;
         return custom.is_file().then(|| {
             (
                 custom.clone(),
@@ -485,11 +512,11 @@ pub(super) fn resolve_lutris(
             let Some(raw_exe) = game_cfg.exe.as_deref() else {
                 continue;
             };
-            let mut candidate_exe = expand_lutris_path(raw_exe, home);
+            let mut candidate_exe = expand_lutris_path(raw_exe, Some(home));
             if candidate_exe.is_relative()
                 && let Some(wd) = game_cfg.working_dir.as_deref()
             {
-                candidate_exe = expand_lutris_path(wd, home).join(candidate_exe);
+                candidate_exe = expand_lutris_path(wd, Some(home)).join(candidate_exe);
             }
             if !path_matches_exe(exe, &candidate_exe) {
                 continue;
@@ -528,22 +555,11 @@ pub(super) fn resolve_lutris(
             let prefix = merged
                 .prefix
                 .as_deref()
-                .map(|p| expand_lutris_path(p, home));
+                .map(|p| expand_lutris_path(p, Some(home)));
 
-            let mut prefix_args: Vec<OsString> = Vec::new();
-            if is_proton && let Some(slr) = find_linux_runtime(libraries, home, xdg_data_home) {
-                prefix_args.push(slr.into_os_string());
-                prefix_args.push("--verb=waitforexitandrun".into());
-                prefix_args.push("--".into());
-            }
-            prefix_args.push(bin.into_os_string());
-            if is_proton {
-                prefix_args.push("waitforexitandrun".into());
-            }
-
-            let mut env = Vec::new();
-            let mut env_remove = Vec::new();
-            let compat_data = if is_proton {
+            let prefix_args =
+                build_proton_prefix_args(bin, is_proton, libraries, home, xdg_data_home);
+            let (mut env, env_remove, compat_data) = if is_proton {
                 let client_install = steam_roots
                     .first()
                     .cloned()
@@ -554,40 +570,21 @@ pub(super) fn resolve_lutris(
                     .map(proton_compat_root)
                     .unwrap_or_else(|| data_dir.join("prefixes").join(prefix_slug(exe)));
                 let _ = fs::create_dir_all(&compat);
-                env.push((
-                    "STEAM_COMPAT_CLIENT_INSTALL_PATH".into(),
-                    client_install.to_string_lossy().into_owned(),
-                ));
-                env.push(("STEAM_COMPAT_APP_ID".into(), "0".into()));
-                env.push((
-                    "STEAM_COMPAT_INSTALL_PATH".into(),
-                    install_path.to_string_lossy().into_owned(),
-                ));
-                if let Some(lib_paths) = join_library_paths(libraries) {
-                    env.push(("STEAM_COMPAT_LIBRARY_PATHS".into(), lib_paths));
-                }
-                env.push((
-                    "STEAM_COMPAT_DATA_PATH".into(),
-                    compat.to_string_lossy().into_owned(),
-                ));
-                env.push((
-                    "WINEPREFIX".into(),
-                    compat.join("pfx").to_string_lossy().into_owned(),
-                ));
-                if let Some(mounts) =
-                    compat_mounts_for_paths(home, &[install_path.as_path(), compat.as_path()])
-                {
-                    env.push(("STEAM_COMPAT_MOUNTS".into(), mounts));
-                }
-                env.push(("SteamAppId".into(), "0".into()));
-                env_remove.push("SteamGameId".into());
-                env.push(("SteamOverlayGameId".into(), String::new()));
-                Some(compat)
+                let (env, env_remove) = build_proton_env(
+                    &client_install,
+                    "0",
+                    &install_path,
+                    &compat,
+                    home,
+                    libraries,
+                );
+                (env, env_remove, Some(compat))
             } else {
+                let mut env = Vec::new();
                 if let Some(p) = &prefix {
                     env.push(("WINEPREFIX".into(), p.to_string_lossy().into_owned()));
                 }
-                prefix
+                (env, Vec::new(), prefix)
             };
 
             if let Some(arch) = merged.arch.as_deref()

@@ -175,7 +175,7 @@ fn name_w(p: *const u16) -> Option<String> {
         // SAFETY: `p` is a non-null NUL-terminated UTF-16 registry value name from the caller.
         let c = unsafe { *p.add(i) };
         if c == 0 {
-            return Some(String::from_utf16_lossy(&buf[..i]));
+            return Some(String::from_utf16_lossy(buf.get(..i).unwrap_or(&buf)));
         }
         *slot = c;
     }
@@ -191,7 +191,7 @@ fn name_a(p: *const u8) -> Option<String> {
         // SAFETY: `p` is a non-null NUL-terminated ANSI registry value name from the caller.
         let c = unsafe { *p.add(i) };
         if c == 0 {
-            return Some(String::from_utf8_lossy(&buf[..i]).into_owned());
+            return Some(String::from_utf8_lossy(buf.get(..i).unwrap_or(&buf)).into_owned());
         }
         *slot = c;
     }
@@ -627,11 +627,12 @@ fn wrap_lookup(name: *const u8, addr: usize) -> usize {
 /// so the outer pass gets one of `ours` back as `addr`. That's never taken for the real
 /// call, or the wrapper would call itself until the stack ran out.
 fn note_real(slot: &AtomicUsize, addr: usize, ours: &[usize]) -> (usize, bool) {
+    let first = ours.first().copied().unwrap_or(0);
     if ours.contains(&addr) {
-        return (ours[0], false);
+        return (first, false);
     }
     let prev = slot.swap(addr, Ordering::Release);
-    (ours[0], prev == 0)
+    (first, prev == 0)
 }
 
 /// Wraps `Screen.SetResolution` when registered through `il2cpp_add_internal_call` or

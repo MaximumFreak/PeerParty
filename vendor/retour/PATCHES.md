@@ -3,7 +3,7 @@
 This directory vendors `retour` 0.3.1 (BSD-2-Clause, see [LICENSE](LICENSE)) via
 `[patch.crates-io]` in the workspace `Cargo.toml`.
 
-PeerParty carries five local fixes over upstream `retour` 0.3.1:
+PeerParty carries ten local fixes over upstream `retour` 0.3.1:
 
 1. **Locate the real RIP-relative displacement offset**
    - Files: `src/arch/x86/trampoline/disasm.rs`, `src/arch/x86/trampoline/mod.rs`
@@ -52,6 +52,55 @@ PeerParty carries five local fixes over upstream `retour` 0.3.1:
      for `Error::RegionFailure` on `#[cfg(windows)]`. Non-Windows targets keep
      `region` unchanged.
 
+6. **Skip legacy prefixes when decoding conditional jump (`Jcc`) opcodes**
+   - Files: `src/arch/x86/trampoline/disasm.rs`, `src/arch/x86/trampoline/mod.rs`
+   - Upstream picked the first byte `!= 0x0F` from the instruction bytes, which
+     misread legacy prefixes such as `0x66`, `0x2E`, or `0x3E` as the primary `Jcc`
+     opcode.
+   - Added `Instruction::jcc_condition(&self) -> Option<u8>` to skip legacy prefixes
+     (and REX prefixes on x86-64) plus the `0x0F` escape byte for near `Jcc`, and
+     return `Error::UnsupportedInstruction` in `Builder::handle_relative_branch` if
+     the encoding is unrecognized.
+
+7. **Propagate RIP-relative relocation range failures instead of panicking**
+   - Files: `src/pic/mod.rs`, `src/pic/thunk.rs`, `src/pic/emitter.rs`,
+     `src/arch/memory.rs`, `src/arch/x86/trampoline/mod.rs`
+   - Upstream called `assert!(crate::arch::is_within_range(adjusted_displacement))`
+     inside the thunk emission closure, which panicked if the trampoline ended up
+     out of +/-2 GiB range.
+   - Added `Thunkable::try_generate`, `UnsafeThunk::try_new`, and
+     `CodeEmitter::try_emit` (used by `allocate_pic`) so out-of-range RIP-relative
+     relocations return `Err(Error::UnsupportedInstruction)` cleanly.
+
+8. **Store owned inline instruction bytes instead of fabricating `'static`**
+   - File: `src/arch/x86/trampoline/disasm.rs`
+   - Upstream stored `bytes: &'static [u8]` via `slice::from_raw_parts`.
+   - Replaced with an owned inline `[u8; 15]` stack buffer and `len: u8` (guarding
+     `1..=15` bytes) with a safe `Instruction::as_slice(&self) -> &[u8]`.
+
+9. **Eliminate second live-memory read in `Instruction::new`**
+   - File: `src/arch/x86/trampoline/disasm.rs`
+   - Upstream called `udis::ud_disassemble` (reading bytes via `udis_read_address`)
+     and then re-read live executable memory with `slice::from_raw_parts`.
+   - `ReadCursor` now records every byte read by `udis_read_address` into its
+     bounded `[u8; MAX_READ_BYTES]` buffer and tracks `target` + `read`, so
+     `Instruction::new` copies directly from the bytes `udis` actually decoded
+     without issuing a second read of live executable memory (and handles any
+     `udis` lookahead/peek caching across consecutive instructions).
+
+10. **Surface W^X/disable drop failures lock-free and eliminate `.expect()` in `Detour::trampoline()`**
+    - File: `src/arch/detour.rs`
+    - Added lock-free `AtomicU64` counters (`WX_RESTORE_FAILURES` exposed via
+      `wx_restore_failures()` and `DETOUR_DISABLE_FAILURES` exposed via
+      `disable_failures()`) incremented when `protect::Guard::drop()` sees
+      `VirtualProtect` return `0` or when `Detour::drop()` sees `self.disable()`
+      fail, so release builds never silently swallow either failure without
+      allocating while peer threads are suspended. The intentional trampoline/relay
+      leak on disable failure is preserved to prevent UAF.
+    - Stored `trampoline_ptr: NonNull<()>` validated once in `Detour::new` (returning
+      `Err(Error::OutOfMemory)` if null) so `Detour::trampoline()` returns
+      `self.trampoline_ptr.as_ref()` without `.expect(...)`.
+
 ## Toolchain Compatibility Note
 
 - File: `src/macros.rs`
@@ -59,3 +108,12 @@ PeerParty carries five local fixes over upstream `retour` 0.3.1:
   are gated behind `#[cfg(target_arch = "x86")]`, and `extern "win64"` is gated
   behind `#[cfg(target_arch = "x86_64")]`, so the crate compiles cleanly on current
   `rustc` for both architectures.
+
+## Wine/Proton Non-Atomic Toggle Invariant
+
+- Under Wine/Proton, `peerparty_hook_rt`'s `should_freeze()` skips `NtSuspendThread`
+  to avoid AB-BA deadlocks when another thread is inside an active Unix call.
+- Consequently, `RawDetour::enable()` / `Detour::toggle()` patch target prologues
+  without suspending peer threads under Wine/Proton; callers must tolerate non-atomic
+  prologue toggling there (and keep `protect::Guard` stack-only so no heap lock is
+  acquired during patching).

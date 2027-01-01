@@ -88,9 +88,8 @@ impl Adapter {
     pub(super) fn write(&mut self, channel: u8, reliable: bool, msg: &[u8]) {
         if self.ws {
             if self.drop_init_response
-                && msg.len() >= 2
-                && matches!(msg[0], 0xF3 | 0xFD)
-                && msg[1] & 0x7F == 1
+                && msg.first().is_some_and(|b| matches!(b, 0xF3 | 0xFD))
+                && msg.get(1).is_some_and(|b| b & 0x7F == 1)
             {
                 self.drop_init_response = false;
                 return;
@@ -180,10 +179,16 @@ pub(super) fn stun_binding_response(data: &[u8], from: SocketAddr) -> Option<[u8
     const MAGIC_U32: u32 = 0x2112_A442;
     const MAGIC_HI: u16 = 0x2112;
 
-    if data.len() < 20 || data[0..2] != [0x00, 0x01] || data[4..8] != MAGIC_COOKIE {
+    if data.len() < 20
+        || data.get(0..2) != Some(&[0x00, 0x01][..])
+        || data.get(4..8) != Some(&MAGIC_COOKIE[..])
+    {
         return None;
     }
-    let msg_len = u16::from_be_bytes([data[2], data[3]]) as usize;
+    let (Some(&l0), Some(&l1), Some(tx_id)) = (data.get(2), data.get(3), data.get(8..20)) else {
+        return None;
+    };
+    let msg_len = u16::from_be_bytes([l0, l1]) as usize;
     if !msg_len.is_multiple_of(4) || 20 + msg_len > data.len() {
         return None;
     }
@@ -196,7 +201,7 @@ pub(super) fn stun_binding_response(data: &[u8], from: SocketAddr) -> Option<[u8
     out[0..2].copy_from_slice(&0x0101u16.to_be_bytes());
     out[2..4].copy_from_slice(&12u16.to_be_bytes());
     out[4..8].copy_from_slice(&MAGIC_COOKIE);
-    out[8..20].copy_from_slice(&data[8..20]);
+    out[8..20].copy_from_slice(tx_id);
     // XOR-MAPPED-ADDRESS (0x0020), length 8, reserved 0, family IPv4 (0x01).
     out[20..22].copy_from_slice(&0x0020u16.to_be_bytes());
     out[22..24].copy_from_slice(&8u16.to_be_bytes());
@@ -263,7 +268,10 @@ fn read_ws_from(
                 let _ = tx.send(Input::Write(
                     sock,
                     from,
-                    ws::frame(ws::OP_CLOSE, &payload[..payload.len().min(2)]),
+                    ws::frame(
+                        ws::OP_CLOSE,
+                        payload.get(..payload.len().min(2)).unwrap_or(&payload),
+                    ),
                 ));
                 break;
             }
@@ -300,6 +308,7 @@ fn read_ws_from(
             ws::Message::Ping(answer) => {
                 Input::Write(sock, from, ws::frame(ws::OP_BINARY, &answer))
             }
+            ws::Message::Drop => continue,
         };
         if tx.send(out).is_err() {
             break;

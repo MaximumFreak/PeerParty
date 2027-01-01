@@ -29,8 +29,8 @@ use std::time::Duration;
 
 use crate::log;
 
-use super::auth::SERVER_TICKET_MARK;
 use super::crypto::{self, Keys};
+use super::wire::SERVER_TICKET_MARK;
 pub use super::wire::typed;
 use super::wire::{Reader, hex, lock_sdk};
 
@@ -98,7 +98,7 @@ pub fn remember_session_key(key: [u8; 24]) {
 pub fn session_key_in(auth: &[u8]) -> Option<[u8; 24]> {
     let at = auth.windows(4).position(|w| w == SERVER_TICKET_MARK);
     if let Some(i) = at.filter(|i| *i >= 24) {
-        return auth[i - 24..i].try_into().ok();
+        return auth.get(i - 24..i)?.try_into().ok();
     }
     super::state().lobby.last_session_key()
 }
@@ -309,7 +309,9 @@ pub fn seal(keys: &Keys, count: u32, body: &[u8]) -> Vec<u8> {
     let mut iv = [0u8; 16];
     let rand = crate::util::crypto::random_bytes(16);
     let n = rand.len().min(iv.len());
-    iv[..n].copy_from_slice(&rand[..n]);
+    if let (Some(dst), Some(src)) = (iv.get_mut(..n), rand.get(..n)) {
+        dst.copy_from_slice(src);
+    }
     let enc = crypto::cbc_encrypt(&keys.server_to_client, &iv, &plain);
     let mut msg = Vec::with_capacity(34 + enc.len());
     msg.extend_from_slice(&((30 + enc.len()) as i32).to_le_bytes());
@@ -332,17 +334,17 @@ pub fn open(keys: &Keys, msg: &[u8]) -> Option<Vec<u8>> {
     let mac_off = msg.len() - 8;
     let mut signed = Vec::with_capacity(4 + mac_off);
     signed.extend_from_slice(&(msg.len() as i32).to_le_bytes());
-    signed.extend_from_slice(&msg[..mac_off]);
+    signed.extend_from_slice(msg.get(..mac_off)?);
     let expected = crypto::hmac_sha1(&keys.hmac, &signed);
     let mut diff = 0u8;
-    for (a, b) in msg[mac_off..].iter().zip(&expected[..8]) {
+    for (a, b) in msg.get(mac_off..)?.iter().zip(&expected[..8]) {
         diff |= a ^ b;
     }
     if diff != 0 {
         return None;
     }
-    let iv: [u8; 16] = msg[6..22].try_into().ok()?;
-    let body = &msg[22..mac_off];
+    let iv: [u8; 16] = msg.get(6..22)?.try_into().ok()?;
+    let body = msg.get(22..mac_off)?;
     crypto::cbc_decrypt(&keys.client_to_server, &iv, body)
 }
 
@@ -373,12 +375,16 @@ fn read_burst(conn: &mut TcpStream) -> io::Result<Vec<u8>> {
     if n == 0 {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
-    let mut out = buf[..n].to_vec();
+    let mut out = buf.get(..n).unwrap_or_default().to_vec();
     conn.set_read_timeout(Some(Duration::from_millis(150)))?;
     loop {
         match conn.read(&mut buf) {
             Ok(0) => break,
-            Ok(n) => out.extend_from_slice(&buf[..n]),
+            Ok(n) => {
+                if let Some(chunk) = buf.get(..n) {
+                    out.extend_from_slice(chunk);
+                }
+            }
             Err(e)
                 if matches!(
                     e.kind(),
@@ -436,13 +442,17 @@ fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
     log!(
         "demonware lobby: client header ({} bytes, starts {first:#x}): {}",
         header.len(),
-        hex(&header[..header.len().min(64)])
+        hex(header.get(..header.len().min(64)).unwrap_or_default())
     );
-    if first != CLIENT_HEADER || header.len() < 8 {
+    if first != CLIENT_HEADER {
         log!("demonware lobby: not the client header this service knows; closing");
         return Ok(());
     }
-    c.transcript.extend_from_slice(&header[8..]);
+    let Some(hdr_rest) = header.get(8..) else {
+        log!("demonware lobby: not the client header this service knows; closing");
+        return Ok(());
+    };
+    c.transcript.extend_from_slice(hdr_rest);
 
     // 2. The server's header.
     let mut challenge = [0u8; 26];
@@ -450,7 +460,9 @@ fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
     challenge[6..10].copy_from_slice(&SERVER_CHALLENGE.to_le_bytes());
     let rand = crate::util::crypto::random_bytes(16);
     let n = rand.len().min(16);
-    challenge[10..10 + n].copy_from_slice(&rand[..n]);
+    if let (Some(dst), Some(src)) = (challenge.get_mut(10..10 + n), rand.get(..n)) {
+        dst.copy_from_slice(src);
+    }
     c.transcript.extend_from_slice(&challenge);
     conn.write_all(&challenge)?;
 
@@ -462,15 +474,23 @@ fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
             conn.write_all(&[0, 0, 0, 0])?;
             continue;
         }
-        if body.len() < 2 || body[0] != MARK {
+        let (Some(&b0), Some(&b1)) = (body.first(), body.get(1)) else {
             log!(
                 "demonware lobby: unknown message ({} bytes): {}",
                 body.len(),
-                hex(&body[..body.len().min(64)])
+                hex(body.get(..body.len().min(64)).unwrap_or_default())
+            );
+            continue;
+        };
+        if b0 != MARK {
+            log!(
+                "demonware lobby: unknown message ({} bytes): {}",
+                body.len(),
+                hex(body.get(..body.len().min(64)).unwrap_or_default())
             );
             continue;
         }
-        match body[1] {
+        match b1 {
             CLIENT_AUTH => {
                 if c.keys.is_some() {
                     log!("demonware lobby: duplicate client auth ignored");
@@ -481,7 +501,9 @@ fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
                     continue;
                 }
                 c.transcript.extend_from_slice(&len);
-                c.transcript.extend_from_slice(&body[..body.len() - 8]);
+                if let Some(prefix) = body.get(..body.len() - 8) {
+                    c.transcript.extend_from_slice(prefix);
+                }
                 let Some(key) = session_key_in(&body) else {
                     log!("demonware lobby: client auth without a sign-in first; closing");
                     return Ok(());
@@ -516,7 +538,7 @@ fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
             other => log!(
                 "demonware lobby: unknown message type {other:#x} ({} bytes): {}",
                 body.len(),
-                hex(&body[..body.len().min(64)])
+                hex(body.get(..body.len().min(64)).unwrap_or_default())
             ),
         }
     }
@@ -524,10 +546,10 @@ fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
 
 /// One decrypted call: u32 length, 0x86, service id, then the typed task id and args.
 fn call(conn: &mut TcpStream, sent: &mut u32, keys: &Keys, plain: &[u8]) -> io::Result<()> {
-    if plain.len() < 6 || plain[4] != CALL {
+    if plain.len() < 6 || plain.get(4) != Some(&CALL) {
         log!(
             "demonware lobby: a message that isn't a call: {}",
-            hex(&plain[..plain.len().min(48)])
+            hex(plain.get(..plain.len().min(48)).unwrap_or_default())
         );
         return Ok(());
     }
@@ -550,8 +572,10 @@ fn call(conn: &mut TcpStream, sent: &mut u32, keys: &Keys, plain: &[u8]) -> io::
         );
         return Ok(());
     };
-    let service = plain[5];
-    let rest = &plain[6..end];
+    let Some(&service) = plain.get(5) else {
+        return Ok(());
+    };
+    let rest = plain.get(6..end).unwrap_or_default();
     // The task id, typed (3 then the id), or bare in builds without types.
     let (task, args) = match rest {
         [typed::UBYTE, t, args @ ..] => (*t, args),
@@ -577,10 +601,11 @@ fn call(conn: &mut TcpStream, sent: &mut u32, keys: &Keys, plain: &[u8]) -> io::
         ),
     };
     crate::log::throttled_key(("demonware call", service, task, &detail), 2, |n| {
+        let cap = if service == 21 { 400 } else { 96 };
         log!(
             "demonware lobby: {} ({service}) task {task}{how}: args {} n={n}",
             service_name(service),
-            hex(&args[..args.len().min(if service == 21 { 400 } else { 96 })])
+            hex(args.get(..args.len().min(cap)).unwrap_or_default())
         );
     });
     let mut body = Vec::with_capacity(1 + reply_body.len());
@@ -734,7 +759,7 @@ mod tests {
             panic!("expected bdDML result")
         };
         assert_eq!(dml.len(), 1);
-        let mut r = super::super::mm::Reader::new(&dml[0]);
+        let mut r = super::super::wire::Reader::new(&dml[0]);
         assert_eq!(r.string(), Some(&b"US"[..]));
         assert_eq!(r.string(), Some(&b"United States"[..]));
         assert_eq!(r.string(), Some(&b"New York"[..]));

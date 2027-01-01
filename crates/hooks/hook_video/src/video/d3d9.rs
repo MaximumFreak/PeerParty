@@ -32,8 +32,8 @@ mod d3d9capture;
 #[path = "d3d9modes.rs"]
 mod d3d9modes;
 pub(super) use d3d9_install::arm_slot;
-pub(super) use d3d9capture::has_early_redirect;
 pub use d3d9capture::redirect;
+pub(super) use d3d9capture::{has_early_redirect, module_unloaded};
 
 use super::com;
 use super::frame;

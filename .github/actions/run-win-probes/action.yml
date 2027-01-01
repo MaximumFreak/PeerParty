@@ -27,9 +27,11 @@ runs:
         }
         Write-Host "CLI smoke checks passed (--help, --new-room)."
 
-        $expectedProbes = @("split_screen", "warp_capture", "warp_d3d12_capture", "window_input_probe", "opengl_capture", "saves_isolation", "pf_rest", "ugs", "ipfwd", "party_chat", "starter", "starter_menu")
+        $expectedProbes = @("split_screen", "warp_d3d12_capture", "warp_capture", "saves_isolation", "window_input_probe", "party_chat", "starter_menu", "opengl_capture", "starter", "ipfwd", "pf_rest", "ugs")
         $probeLog = Join-Path $env:RUNNER_TEMP "win-runtime-probes.log"
-        powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_all.ps1 -SkipBuild -Exe $exe -Only ($expectedProbes -join ",") -Jobs 4 | Tee-Object -FilePath $probeLog
+        # Most probes are I/O, loopback-socket, or timer-bound, so 6 workers overlap
+        # medium/short probes completely under split_screen's ~36s shadow without starvation.
+        pwsh -NoProfile -ExecutionPolicy Bypass -File tests/run_all.ps1 -SkipBuild -Exe $exe -Only ($expectedProbes -join ",") -Jobs 6 | Tee-Object -FilePath $probeLog
         $probeRc = $LASTEXITCODE
         $probeText = if (Test-Path $probeLog) { Get-Content -LiteralPath $probeLog -Raw } else { "" }
         $missing = @($expectedProbes | Where-Object { $probeText -notmatch "(?m)^$([regex]::Escape($_))\s+pass\b" })

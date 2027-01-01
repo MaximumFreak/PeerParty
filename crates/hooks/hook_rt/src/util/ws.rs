@@ -4,7 +4,7 @@
 //! inside these frames.
 
 use std::io::{self, Read, Write};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError};
 use std::time::{Duration, Instant};
 
 /// Text frames (Wire's).
@@ -259,6 +259,7 @@ pub fn serve_frames_with_keepalive<S, Out, W, M, K>(
     let mut chunk = [0u8; 4096];
     let mut last_keepalive = Instant::now();
     let mut last_recv = Instant::now();
+    let mut fast_would_block = 0u32;
 
     loop {
         if !drain_outgoing(stream, rx, &mut write_out) {
@@ -352,9 +353,11 @@ pub fn serve_frames_with_keepalive<S, Out, W, M, K>(
             }
         }
 
+        let read_started = Instant::now();
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
+                fast_would_block = 0;
                 last_recv = Instant::now();
                 if read_buf.len().saturating_add(n) > max_msg_bytes.saturating_add(14) {
                     send_close(stream, Some(1009));
@@ -364,14 +367,20 @@ pub fn serve_frames_with_keepalive<S, Out, W, M, K>(
                     read_buf.extend_from_slice(bytes);
                 }
             }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
-            Err(_) => break,
+            Err(e) => match e.kind() {
+                io::ErrorKind::WouldBlock => {
+                    if read_started.elapsed() < Duration::from_millis(1) {
+                        fast_would_block = fast_would_block.saturating_add(1);
+                    } else {
+                        fast_would_block = 0;
+                    }
+                    if fast_would_block >= 4 {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+                io::ErrorKind::TimedOut | io::ErrorKind::Interrupted => fast_would_block = 0,
+                _ => break,
+            },
         }
     }
 }
@@ -396,6 +405,118 @@ fn unmask(payload: &mut [u8], mask: [u8; 4]) {
 pub struct DuplexMock {
     pub read_buf: io::Cursor<Vec<u8>>,
     pub written: Vec<u8>,
+}
+
+/// Tuple returned when registering a WebSocket connection in [`WsSocketRegistry`].
+pub type WsSocketReg<M = String> = (u64, SyncSender<M>, Receiver<M>);
+
+type SocketMap<M> = std::collections::HashMap<u64, SyncSender<M>>;
+
+/// Bounded registry of active WebSocket outbound senders shared by BaaS stand-in hubs.
+pub struct WsSocketRegistry<M = String> {
+    name: &'static str,
+    max_sockets: usize,
+    queue_cap: usize,
+    next_id: std::sync::atomic::AtomicU64,
+    sockets: peerparty_core::sync::traced::Mutex<SocketMap<M>>,
+}
+
+impl<M> WsSocketRegistry<M> {
+    /// Creates a new registry enforcing `max_sockets` concurrent senders and `queue_cap`
+    /// buffered outbound messages per socket.
+    pub fn new(name: &'static str, max_sockets: usize, queue_cap: usize) -> Self {
+        Self {
+            name,
+            max_sockets,
+            queue_cap,
+            next_id: std::sync::atomic::AtomicU64::new(1),
+            sockets: peerparty_core::sync::traced::Mutex::new(name, SocketMap::new()),
+        }
+    }
+
+    fn lock(
+        &self,
+    ) -> crate::sys::lock_order::OrderedGuard<
+        peerparty_core::sync::traced::MutexGuard<'_, SocketMap<M>>,
+    > {
+        crate::sys::lock_order::lock_ordered(
+            &self.sockets,
+            crate::sys::lock_order::LockLevel::SdkState,
+            self.name,
+        )
+    }
+
+    /// Registers a new outbound channel sender if under `max_sockets`.
+    pub fn register(&self) -> Option<WsSocketReg<M>> {
+        let conn_id = self
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<M>(self.queue_cap);
+        let mut st = self.lock();
+        if st.len() >= self.max_sockets {
+            return None;
+        }
+        st.insert(conn_id, tx.clone());
+        Some((conn_id, tx, rx))
+    }
+
+    /// Removes a previously registered connection sender.
+    pub fn remove(&self, conn_id: u64) {
+        self.lock().remove(&conn_id);
+    }
+
+    /// Inserts a test sender directly under `conn_id`.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn insert_test_socket(&self, conn_id: u64, tx: SyncSender<M>) {
+        self.lock().insert(conn_id, tx);
+    }
+
+    /// Removes and returns the test sender registered under `conn_id`.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn take_test_socket(&self, conn_id: u64) -> Option<SyncSender<M>> {
+        self.lock().remove(&conn_id)
+    }
+}
+
+impl<M: for<'a> From<&'a str> + Clone> WsSocketRegistry<M> {
+    /// Broadcasts `text` to all registered sockets outside the lock, pruning disconnected
+    /// receivers and returning the number of sends dropped due to full outbound queues.
+    pub fn broadcast_pruning_counting_full(&self, text: &str) -> usize {
+        let txs: Vec<_> = self
+            .lock()
+            .iter()
+            .map(|(id, tx)| (*id, tx.clone()))
+            .collect();
+        let (payload, mut stalled, mut full) = (M::from(text), Vec::new(), 0);
+        for (id, tx) in txs {
+            match tx.try_send(payload.clone()) {
+                Ok(()) => {}
+                Err(TrySendError::Full(_)) => full += 1,
+                Err(TrySendError::Disconnected(_)) => stalled.push(id),
+            }
+        }
+        if !stalled.is_empty() {
+            let mut st = self.lock();
+            for id in stalled {
+                st.remove(&id);
+            }
+        }
+        full
+    }
+
+    /// Broadcasts `text` to all registered sockets, pruning any disconnected receivers.
+    pub fn broadcast_pruning(&self, text: &str) {
+        self.broadcast_pruning_counting_full(text);
+    }
+
+    /// Broadcasts `text` to all registered sockets, returning the number of full drops.
+    pub fn broadcast_counting_full(&self, text: &str) -> usize {
+        let payload = M::from(text);
+        self.lock()
+            .values()
+            .filter(|tx| matches!(tx.try_send(payload.clone()), Err(TrySendError::Full(_))))
+            .count()
+    }
 }
 
 impl Read for DuplexMock {
@@ -772,5 +893,105 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn parse_frame_rejects_truncated_headers_and_masks() {
+        assert!(parse_frame(&[]).is_none());
+        assert!(parse_frame(&[0x81]).is_none());
+        // 16-bit extended length (126) truncated at 3 bytes.
+        assert!(parse_frame(&[0x82, 126, 0x01]).is_none());
+        // 64-bit extended length (127) truncated at 9 bytes.
+        assert!(parse_frame(&[0x82, 127, 0, 0, 0, 0, 0, 0, 0]).is_none());
+        // Masked frame missing full 4-byte mask.
+        assert!(parse_frame(&[0x81, 0x80, 1, 2, 3]).is_none());
+        // Masked empty frame with full 4-byte mask succeeds.
+        assert_eq!(
+            parse_frame(&[0x81, 0x80, 1, 2, 3, 4]),
+            Some((true, OP_TEXT, Vec::new(), 6))
+        );
+        // Non-FIN frame reports fin=false.
+        assert_eq!(
+            parse_frame(&[OP_TEXT, 2, b'h', b'i']),
+            Some((false, OP_TEXT, b"hi".to_vec(), 4))
+        );
+    }
+
+    #[test]
+    fn serve_frames_reassembles_fragments_with_interleaved_ping_and_rejects_bad_opcode() {
+        let (_tx, rx) = std::sync::mpsc::channel::<()>();
+        let mut wire = Vec::new();
+        // Fragment 1: FIN=0, OP_TEXT, "foo"
+        wire.extend_from_slice(&[OP_TEXT, 3]);
+        wire.extend_from_slice(b"foo");
+        // Interleaved control frame: PING "p1"
+        wire.extend_from_slice(&frame(OP_PING, b"p1"));
+        // Fragment 2: FIN=0, continuation (0), "bar"
+        wire.extend_from_slice(&[0x00, 3]);
+        wire.extend_from_slice(b"bar");
+        // Fragment 3: FIN=1, continuation (0), "ws"
+        wire.extend_from_slice(&frame(0, b"ws"));
+
+        let mut stream = DuplexMock {
+            read_buf: io::Cursor::new(Vec::new()),
+            written: Vec::new(),
+        };
+        let mut received = Vec::new();
+        serve_frames(
+            &mut stream,
+            wire,
+            &rx,
+            1024,
+            |_, ()| true,
+            |_, op, payload| {
+                received.push((op, payload.to_vec()));
+                FrameAction::Continue
+            },
+        );
+        assert_eq!(received, vec![(OP_TEXT, b"foobarws".to_vec())]);
+        let (fin, op, payload, _) = parse_frame(&stream.written).expect("pong frame");
+        assert!(fin);
+        assert_eq!(op, OP_PONG);
+        assert_eq!(payload, b"p1");
+
+        // Unknown reserved opcode (3) closes with 1002.
+        let mut bad_stream = DuplexMock {
+            read_buf: io::Cursor::new(Vec::new()),
+            written: Vec::new(),
+        };
+        serve_frames(
+            &mut bad_stream,
+            frame(3, b"bad"),
+            &rx,
+            1024,
+            |_, ()| true,
+            |_, _, _| FrameAction::Continue,
+        );
+        let (fin, op, payload, _) = parse_frame(&bad_stream.written).expect("close 1002");
+        assert!(fin);
+        assert_eq!(op, OP_CLOSE);
+        assert_eq!(payload, 1002u16.to_be_bytes());
+    }
+
+    #[test]
+    fn handshake_response_blocks_subprotocol_crlf_injection() {
+        let req = crate::util::http::Request {
+            method: "GET".into(),
+            path: "/ws".into(),
+            headers: vec![
+                (
+                    "Sec-WebSocket-Key".into(),
+                    "dGhlIHNhbXBsZSBub25jZQ==".into(),
+                ),
+                (
+                    "Sec-WebSocket-Protocol".into(),
+                    "bad\r\nInjected: yes, valid".into(),
+                ),
+            ],
+            body: Vec::new(),
+        };
+        let resp = handshake_response(&req, true).expect("handshake");
+        assert!(!resp.contains("Injected:"));
+        assert!(!resp.contains("Sec-WebSocket-Protocol"));
     }
 }

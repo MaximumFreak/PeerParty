@@ -37,6 +37,7 @@ struct VkEguiTex {
     width: u32,
     height: u32,
     rev: u64,
+    uploaded: bool,
     linear: bool,
     image: u64,
     mem: u64,
@@ -196,79 +197,12 @@ impl VulkanEgui {
     }
 
     fn alloc_tex_set(&self, dev: usize, g: &Gfx, image: u64, linear: bool) -> Option<(u64, u64)> {
-        let vi = ViewInfo {
-            s_type: 15,
-            next: 0,
-            flags: 0,
-            image,
-            view_type: 1,
-            format: R8G8B8A8_UNORM,
-            components: [0; 4],
-            range: [1, 0, 1, 0, 1],
-        };
-        let mut view = 0u64;
-        // SAFETY: `dev` and `image` are valid Vulkan handles and `vi` lives on the stack for this call.
-        if unsafe { (g.f.create_view)(dev, &vi, 0, &mut view) } != 0 {
-            return None;
-        }
-        let ai = SetAllocInfo {
-            s_type: 34,
-            next: 0,
-            pool: self.desc_pool,
-            count: 1,
-            layouts: &g.set_layout,
-        };
-        let mut set = 0u64;
-        // SAFETY: `dev`, `self.desc_pool`, and `g.set_layout` are valid Vulkan handles for this call.
-        if unsafe { (g.f.alloc_sets)(dev, &ai, &mut set) } != 0 {
-            // SAFETY: `view` was just created on `dev` and is unused.
-            unsafe { (g.f.destroy_view)(dev, view, 0) };
-            return None;
-        }
         let sampler = if linear {
             self.linear_sampler
         } else {
             self.nearest_sampler
         };
-        let img_desc = ImageDesc {
-            sampler: 0,
-            view,
-            layout: SHADER_READ,
-        };
-        let samp_desc = ImageDesc {
-            sampler,
-            view: 0,
-            layout: 0,
-        };
-        let writes = [
-            WriteSet {
-                s_type: 35,
-                next: 0,
-                set,
-                binding: 0,
-                elem: 0,
-                count: 1,
-                desc_type: 2,
-                image: &img_desc,
-                buffer: 0,
-                texel: 0,
-            },
-            WriteSet {
-                s_type: 35,
-                next: 0,
-                set,
-                binding: 1,
-                elem: 0,
-                count: 1,
-                desc_type: 0,
-                image: &samp_desc,
-                buffer: 0,
-                texel: 0,
-            },
-        ];
-        // SAFETY: `dev`, `set`, `view`, `sampler`, and both `ImageDesc` entries remain valid for this call.
-        unsafe { (g.f.update_sets)(dev, 2, writes.as_ptr(), 0, 0) };
-        Some((view, set))
+        g.alloc_image_set_with(dev, self.desc_pool, image, R8G8B8A8_UNORM, sampler)
     }
 
     fn pipeline_for(&mut self, dev: usize, g: &Gfx, format: u32, pass: u64) -> Option<u64> {
@@ -510,7 +444,9 @@ fn ensure_host_buf(
             (blitter.fx.free_mem)(blitter.dev, old.memory, 0);
         }
     }
-    let cap = min_bytes.next_power_of_two().max(4096);
+    let Some(cap) = min_bytes.checked_next_power_of_two().map(|c| c.max(4096)) else {
+        return false;
+    };
     let Some((buffer, memory, mapped)) = blitter.buffer(cap, usage) else {
         return false;
     };
@@ -586,7 +522,8 @@ impl Blitter {
             let tex_key = (cache_id, id);
             let need_alloc = match egui.textures.get(&tex_key) {
                 Some(t)
-                    if t.rev == c.rev
+                    if t.uploaded
+                        && t.rev == c.rev
                         && t.width == c.width
                         && t.height == c.height
                         && t.linear == linear =>
@@ -597,16 +534,6 @@ impl Blitter {
                 None => true,
             };
             if need_alloc {
-                if let Some(old) = egui.textures.remove(&tex_key)
-                    && let Some(retired) = egui.retired.get_mut(slot)
-                {
-                    retired.push(RetiredTex {
-                        image: old.image,
-                        mem: old.mem,
-                        view: old.view,
-                        set: old.set,
-                    });
-                }
                 let Some((image, mem)) =
                     self.image_fmt(c.width, c.height, R8G8B8A8_UNORM, 0x2 | 0x4)
                 else {
@@ -620,12 +547,23 @@ impl Blitter {
                     }
                     continue;
                 };
+                if let Some(old) = egui.textures.remove(&tex_key)
+                    && let Some(retired) = egui.retired.get_mut(slot)
+                {
+                    retired.push(RetiredTex {
+                        image: old.image,
+                        mem: old.mem,
+                        view: old.view,
+                        set: old.set,
+                    });
+                }
                 egui.textures.insert(
                     tex_key,
                     VkEguiTex {
                         width: c.width,
                         height: c.height,
                         rev: 0,
+                        uploaded: false,
                         linear,
                         image,
                         mem,
@@ -635,8 +573,12 @@ impl Blitter {
                     },
                 );
             }
+            let Some(next_total) = total_bytes.checked_add(bytes) else {
+                egui.pending_uploads.clear();
+                return false;
+            };
             dirty_ids.push((id, c.width, c.height, bytes));
-            total_bytes = total_bytes.saturating_add(bytes);
+            total_bytes = next_total;
         }
 
         if total_bytes > 0
@@ -654,6 +596,7 @@ impl Blitter {
                         std::ptr::copy_nonoverlapping(c.rgba.as_ptr(), dst_base.add(off), bytes);
                     }
                     t.rev = c.rev;
+                    t.uploaded = true;
                     egui.pending_uploads.push(PendingUpload {
                         cache_id,
                         tex_id: id,

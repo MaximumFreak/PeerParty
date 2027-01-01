@@ -521,6 +521,7 @@ def _build_workspace_symbol_index(
     dict[str, set[str]],
     dict[str, set[str]],
     dict[str, set[str]],
+    dict[str, dict[str, set[str]]],
 ]:
     """Build cached regex symbol/module index across workspace crates."""
     crate_to_member: dict[str, str] = {}
@@ -528,6 +529,7 @@ def _build_workspace_symbol_index(
     crate_symbols: dict[str, set[str]] = {}
     global_mod_symbols: dict[str, set[str]] = {}
     mod_children: dict[str, set[str]] = {}
+    crate_mod_children: dict[str, dict[str, set[str]]] = {}
 
     for member in members:
         member_dir = root / member
@@ -546,6 +548,7 @@ def _build_workspace_symbol_index(
         src_dir = member_dir / "src"
         mods: set[str] = set()
         syms: set[str] = set()
+        c_mod_children: dict[str, set[str]] = {}
         if src_dir.is_dir():
             for rs_file in sorted(src_dir.rglob("*.rs")):
                 if not rs_file.is_file():
@@ -561,8 +564,11 @@ def _build_workspace_symbol_index(
                     mod_chain = [*dir_mods, stem]
                 else:
                     mod_chain = list(dir_mods)
+                if mod_chain:
+                    c_mod_children.setdefault("", set()).add(mod_chain[0])
                 for parent_mod, child_mod in zip(mod_chain, mod_chain[1:], strict=False):
                     mod_children.setdefault(parent_mod, set()).add(child_mod)
+                    c_mod_children.setdefault(parent_mod, set()).add(child_mod)
                 text = read_cached_text(rs_file)
                 file_syms: set[str] = set()
                 for m in _RUST_PUB_ITEM_RE.finditer(text):
@@ -579,6 +585,9 @@ def _build_workspace_symbol_index(
                         file_syms.add(name)
                 if mod_chain:
                     mod_children.setdefault(mod_chain[-1], set()).update(file_syms)
+                    c_mod_children.setdefault(mod_chain[-1], set()).update(file_syms)
+                else:
+                    c_mod_children.setdefault("", set()).update(file_syms)
                 if stem not in ("lib", "main", "mod", "tests"):
                     global_mod_symbols.setdefault(stem, set()).update(file_syms)
                 elif len(rel_src.parts) >= 2 and rel_src.parts[-2] != "tests":
@@ -588,8 +597,40 @@ def _build_workspace_symbol_index(
                     global_mod_symbols.setdefault(m_name, set()).update(file_syms)
         crate_modules[member] = mods
         crate_symbols[member] = syms
+        crate_mod_children[member] = c_mod_children
 
-    return crate_to_member, crate_modules, crate_symbols, global_mod_symbols, mod_children
+    return (
+        crate_to_member,
+        crate_modules,
+        crate_symbols,
+        global_mod_symbols,
+        mod_children,
+        crate_mod_children,
+    )
+
+
+def _crate_path_exists(
+    rest: list[str],
+    mods: set[str],
+    syms: set[str],
+    c_mod_children: dict[str, set[str]],
+) -> bool:
+    """Validate a crate-qualified path `rest` using per-crate parent->child `mod_children`."""
+    if not rest:
+        return True
+    inter_ok = all(s in mods for s in rest[:-1])
+    leaf_ok = rest[-1] in syms or rest[-1] in mods
+    if not (inter_ok and leaf_ok):
+        return False
+    # Check parent->child chain inside this crate when children are indexed for the parent.
+    parent = ""
+    for i, seg in enumerate(rest):
+        children = c_mod_children.get(parent)
+        if children is not None and seg not in children:
+            return False
+        if i < len(rest) - 1:
+            parent = seg
+    return True
 
 
 def check_agents_symbols(root: pathlib.Path, members: list[str]) -> list[str]:
@@ -605,9 +646,14 @@ def check_agents_symbols(root: pathlib.Path, members: list[str]) -> list[str]:
     if not agents_files:
         return []
 
-    crate_to_member, crate_modules, crate_symbols, global_mod_symbols, mod_children = (
-        _build_workspace_symbol_index(root, members)
-    )
+    (
+        crate_to_member,
+        crate_modules,
+        crate_symbols,
+        global_mod_symbols,
+        mod_children,
+        crate_mod_children,
+    ) = _build_workspace_symbol_index(root, members)
     errors: list[str] = []
 
     for doc_path, owner_member in agents_files:
@@ -634,24 +680,18 @@ def check_agents_symbols(root: pathlib.Path, members: list[str]) -> list[str]:
                     target_member = owner_member
                     mods = crate_modules.get(target_member, set())
                     syms = crate_symbols.get(target_member, set())
+                    c_children = crate_mod_children.get(target_member, {})
                     rest = segs[1:]
-                    if not rest:
-                        continue
-                    inter_ok = all(s in mods for s in rest[:-1])
-                    leaf_ok = rest[-1] in syms or rest[-1] in mods
-                    if not (inter_ok and leaf_ok):
+                    if not _crate_path_exists(rest, mods, syms, c_children):
                         errors.append(f"{rel_doc}:{ln}: stale or unknown symbol `{raw}`")
                     continue
                 if head in crate_to_member:
                     target_member = crate_to_member[head]
                     mods = crate_modules.get(target_member, set())
                     syms = crate_symbols.get(target_member, set())
+                    c_children = crate_mod_children.get(target_member, {})
                     rest = segs[1:]
-                    if not rest:
-                        continue
-                    inter_ok = all(s in mods for s in rest[:-1])
-                    leaf_ok = rest[-1] in syms or rest[-1] in mods
-                    if not (inter_ok and leaf_ok):
+                    if not _crate_path_exists(rest, mods, syms, c_children):
                         errors.append(f"{rel_doc}:{ln}: stale or unknown symbol `{raw}`")
                     continue
                 if head.islower() and head in global_mod_symbols:
@@ -695,9 +735,10 @@ def _collect_linked_paths(md_path: pathlib.Path) -> set[pathlib.Path]:
 
 
 def check_doc_index_completeness(root: pathlib.Path) -> list[str]:
-    """Verify schemas, design docs, and usage guides are linked in `docs/README.md` and ADRs in `docs/adr/README.md`."""
+    """Verify schemas, top-level docs, design docs, and usage guides are linked in `docs/README.md` and ADRs in `docs/adr/README.md`."""
     errors: list[str] = []
-    docs_readme = root / "docs" / "README.md"
+    docs_dir = root / "docs"
+    docs_readme = docs_dir / "README.md"
     docs_linked: set[pathlib.Path] | None = None
 
     def _get_docs_linked() -> set[pathlib.Path]:
@@ -706,7 +747,20 @@ def check_doc_index_completeness(root: pathlib.Path) -> list[str]:
             docs_linked = _collect_linked_paths(docs_readme)
         return docs_linked
 
-    schemas_dir = root / "docs" / "schemas"
+    if docs_dir.is_dir():
+        top_md_files = sorted(
+            p for p in docs_dir.glob("*.md") if p.is_file() and p.name.lower() != "readme.md"
+        )
+        if top_md_files and not docs_readme.is_file():
+            errors.append("docs/README.md: missing docs index for docs/*.md")
+        elif top_md_files:
+            linked = _get_docs_linked()
+            for doc_file in top_md_files:
+                if doc_file.resolve() not in linked:
+                    rel = doc_file.relative_to(root).as_posix()
+                    errors.append(f"docs/README.md: unindexed doc `{rel}`")
+
+    schemas_dir = docs_dir / "schemas"
     if schemas_dir.is_dir():
         schema_files = sorted(p for p in schemas_dir.glob("*.json") if p.is_file())
         if schema_files and not docs_readme.is_file():
@@ -719,14 +773,14 @@ def check_doc_index_completeness(root: pathlib.Path) -> list[str]:
                     errors.append(f"docs/README.md: unindexed schema `{rel}`")
 
     for subdir, label in (("design", "design doc"), ("usage", "usage guide")):
-        sub_dir = root / "docs" / subdir
+        sub_dir = docs_dir / subdir
         if not sub_dir.is_dir():
             continue
         md_files = sorted(
-            p for p in sub_dir.glob("*.md") if p.is_file() and p.name.lower() != "readme.md"
+            p for p in sub_dir.rglob("*.md") if p.is_file() and p.name.lower() != "readme.md"
         )
         if md_files and not docs_readme.is_file():
-            errors.append(f"docs/README.md: missing docs index for docs/{subdir}/*.md")
+            errors.append(f"docs/README.md: missing docs index for docs/{subdir}/**/*.md")
         elif md_files:
             linked = _get_docs_linked()
             for doc_file in md_files:
@@ -734,7 +788,7 @@ def check_doc_index_completeness(root: pathlib.Path) -> list[str]:
                     rel = doc_file.relative_to(root).as_posix()
                     errors.append(f"docs/README.md: unindexed {label} `{rel}`")
 
-    adr_dir = root / "docs" / "adr"
+    adr_dir = docs_dir / "adr"
     if adr_dir.is_dir():
         adr_files = sorted(
             p for p in adr_dir.glob("*.md") if p.is_file() and p.name.lower() != "readme.md"
@@ -749,4 +803,51 @@ def check_doc_index_completeness(root: pathlib.Path) -> list[str]:
                     rel = adr.relative_to(root).as_posix()
                     errors.append(f"docs/adr/README.md: unindexed ADR `{rel}`")
 
+    return errors
+
+
+_DESIGN_TIER2C_COUNT_RE = re.compile(r"\b(\d+)\s+Tier\s+2c\s+crates\b")
+
+
+def check_design_tier2c_count(root: pathlib.Path) -> list[str]:
+    """Verify Tier 2c crate count prose in `docs/design.md` matches the live workspace graph."""
+    design_md = root / "docs" / "design.md"
+    if not design_md.is_file() or not (root / "Cargo.toml").is_file():
+        return []
+    import workspace_graph as wg
+    from workspace_graph.arch_map import _classify_tiers
+
+    graph = wg.load_workspace(root)
+    _, _, _, _, t2c, _ = _classify_tiers(graph)
+    expected = len(t2c)
+    errors: list[str] = []
+    for ln, line in enumerate(read_cached_lines(design_md), 1):
+        for m in _DESIGN_TIER2C_COUNT_RE.finditer(line):
+            found = int(m.group(1))
+            if found != expected:
+                errors.append(
+                    f"docs/design.md:{ln}: prose claims `{m.group(0)}` "
+                    f"but workspace has {expected} Tier 2c crates"
+                )
+    return errors
+
+
+def check_stale_doc_launcher_paths(
+    root: pathlib.Path, members: list[str] | None = None
+) -> list[str]:
+    """Flag retired `launcher` or `app/src` path references in live Markdown docs.
+
+    Historical documents (`CHANGELOG.md` and `docs/adr/*.md`) are excluded so
+    past design records are not rewritten.
+    """
+    errors: list[str] = []
+    for doc in _collect_doc_files(root, members):
+        rel = doc.relative_to(root).as_posix()
+        if rel == "CHANGELOG.md" or rel.startswith("docs/adr/"):
+            continue
+        for ln, line in enumerate(read_cached_lines(doc), 1):
+            if _STALE_DOC_LAUNCHER_SRC_RE.search(line):
+                errors.append(
+                    f"{rel}:{ln}: stale retired launcher/ path reference ({line.strip()})"
+                )
     return errors

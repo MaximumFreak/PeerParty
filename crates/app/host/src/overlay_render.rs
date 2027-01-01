@@ -188,6 +188,41 @@ impl OverlayRenderer {
         }
     }
 
+    fn layout_toasts(
+        &mut self,
+        overlay: &mut Overlay,
+        w: f32,
+        h: f32,
+        ppp: f32,
+        time: f64,
+        scoped_child: bool,
+    ) -> Option<(Vec<egui::ClippedPrimitive>, f32, f32, f32, usize, usize)> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w / ppp, h / ppp));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(time),
+            ..Default::default()
+        };
+        self.toast_ctx.set_pixels_per_point(ppp);
+        let mut area = None;
+        let out = self.toast_ctx.run_ui(input, |ui| {
+            if scoped_child {
+                let mut pane_ui = ui.new_child(egui::UiBuilder::new().max_rect(screen));
+                area = overlay.toasts_frame(&mut pane_ui);
+            } else {
+                area = overlay.toasts_frame(ui);
+            }
+        });
+        self.toast_textures.apply(out.textures_delta);
+        let area = area?;
+        let prims = self.toast_ctx.tessellate(out.shapes, out.pixels_per_point);
+        let x0 = (area.min.x * ppp).floor().max(0.0);
+        let y0 = (area.min.y * ppp).floor().max(0.0);
+        let cw = ((area.max.x * ppp).ceil() - x0).max(1.0) as usize;
+        let ch = ((area.max.y * ppp).ceil() - y0).max(1.0) as usize;
+        Some((prims, out.pixels_per_point, x0, y0, cw, ch))
+    }
+
     /// Draws the corner notifications over the copy at `args.r` (its pane, or its window;
     /// `time`: seconds since the session started): inside its frames when `ingame` (the
     /// whole canvas, mostly clear, `frames` big when their size is known), else in a
@@ -230,29 +265,12 @@ impl OverlayRenderer {
         if self.toast_key.as_ref() == Some(&key) {
             return;
         }
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(w / ppp, h / ppp),
-            )),
-            time: Some(time),
-            ..Default::default()
-        };
-        self.toast_ctx.set_pixels_per_point(ppp);
-        let mut area = None;
-        let out = self
-            .toast_ctx
-            .run_ui(input, |ui| area = overlay.toasts_frame(ui));
-        self.toast_textures.apply(out.textures_delta);
-        let Some(area) = area else {
+        let Some((prims, out_ppp, x0, y0, cw, ch)) =
+            self.layout_toasts(overlay, w, h, ppp, time, false)
+        else {
             self.hide_toast_window();
             return;
         };
-        let prims = self.toast_ctx.tessellate(out.shapes, out.pixels_per_point);
-        let x0 = (area.min.x * ppp).floor().max(0.0);
-        let y0 = (area.min.y * ppp).floor().max(0.0);
-        let cw = ((area.max.x * ppp).ceil() - x0).max(1.0) as usize;
-        let ch = ((area.max.y * ppp).ceil() - y0).max(1.0) as usize;
         if inside {
             // Inside the game: the full-size canvas, mostly clear. A window of theirs
             // from before (drawing changed to inside) goes.
@@ -263,7 +281,7 @@ impl OverlayRenderer {
             let canvas = &mut self.render.canvas;
             canvas.clear(egui::Color32::TRANSPARENT);
             self.toast_textures
-                .draw(canvas, &prims, out.pixels_per_point, (0.0, 0.0));
+                .draw(canvas, &prims, out_ppp, (0.0, 0.0));
             let rect = [x0 as u32, y0 as u32, cw as u32, ch as u32];
             if let Some(f) = inst.frame.as_mut() {
                 f.write(&self.render.canvas, 0, 0, true, &[rect], None);
@@ -272,12 +290,8 @@ impl OverlayRenderer {
         }
         self.toast_canvas.resize(cw, ch);
         self.toast_canvas.clear(egui::Color32::TRANSPARENT);
-        self.toast_textures.draw(
-            &mut self.toast_canvas,
-            &prims,
-            out.pixels_per_point,
-            (x0, y0),
-        );
+        self.toast_textures
+            .draw(&mut self.toast_canvas, &prims, out_ppp, (x0, y0));
         if self.toast_window.is_none() {
             self.toast_window = window::Layered::new();
         }
@@ -327,37 +341,16 @@ impl OverlayRenderer {
         if self.toast_key.as_ref() == Some(&key) {
             return None;
         }
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(w / ppp, h / ppp),
-            )),
-            time: Some(time),
-            ..Default::default()
-        };
-        self.toast_ctx.set_pixels_per_point(ppp);
-        let mut area = None;
-        let out = self
-            .toast_ctx
-            .run_ui(input, |ui| area = overlay.toasts_frame(ui));
-        self.toast_textures.apply(out.textures_delta);
-        let Some(area) = area else {
+        let Some((prims, out_ppp, x0, y0, cw, ch)) =
+            self.layout_toasts(overlay, w, h, ppp, time, false)
+        else {
             self.toast_key = None;
             return Some(None);
         };
-        let prims = self.toast_ctx.tessellate(out.shapes, out.pixels_per_point);
-        let x0 = (area.min.x * ppp).floor().max(0.0);
-        let y0 = (area.min.y * ppp).floor().max(0.0);
-        let cw = ((area.max.x * ppp).ceil() - x0).max(1.0) as usize;
-        let ch = ((area.max.y * ppp).ceil() - y0).max(1.0) as usize;
         self.toast_canvas.resize(cw, ch);
         self.toast_canvas.clear(egui::Color32::TRANSPARENT);
-        self.toast_textures.draw(
-            &mut self.toast_canvas,
-            &prims,
-            out.pixels_per_point,
-            (x0, y0),
-        );
+        self.toast_textures
+            .draw(&mut self.toast_canvas, &prims, out_ppp, (x0, y0));
         let mut bgra = Vec::with_capacity(self.toast_canvas.px.len() * 4);
         for &px in &self.toast_canvas.px {
             bgra.extend_from_slice(&px.to_le_bytes());
@@ -409,36 +402,16 @@ impl OverlayRenderer {
             return Some((self.toast_origin.0, self.toast_origin.1, &self.toast_canvas));
         }
         self.fonts();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w / ppp, h / ppp));
-        let input = egui::RawInput {
-            screen_rect: Some(screen),
-            time: Some(time),
-            ..Default::default()
-        };
-        self.toast_ctx.set_pixels_per_point(ppp);
-        let mut area = None;
-        let out = self.toast_ctx.run_ui(input, |ui| {
-            let mut pane_ui = ui.new_child(egui::UiBuilder::new().max_rect(screen));
-            area = overlay.toasts_frame(&mut pane_ui);
-        });
-        self.toast_textures.apply(out.textures_delta);
-        let Some(area) = area else {
+        let Some((prims, out_ppp, x0, y0, cw, ch)) =
+            self.layout_toasts(overlay, w, h, ppp, time, true)
+        else {
             self.toast_key = None;
             return None;
         };
-        let prims = self.toast_ctx.tessellate(out.shapes, out.pixels_per_point);
-        let x0 = (area.min.x * ppp).floor().max(0.0);
-        let y0 = (area.min.y * ppp).floor().max(0.0);
-        let cw = ((area.max.x * ppp).ceil() - x0).max(1.0) as usize;
-        let ch = ((area.max.y * ppp).ceil() - y0).max(1.0) as usize;
         self.toast_canvas.resize(cw, ch);
         self.toast_canvas.clear(egui::Color32::TRANSPARENT);
-        self.toast_textures.draw(
-            &mut self.toast_canvas,
-            &prims,
-            out.pixels_per_point,
-            (x0, y0),
-        );
+        self.toast_textures
+            .draw(&mut self.toast_canvas, &prims, out_ppp, (x0, y0));
         self.toast_origin = (x0 as i32, y0 as i32);
         self.toast_key = Some(key);
         Some((self.toast_origin.0, self.toast_origin.1, &self.toast_canvas))

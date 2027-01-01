@@ -76,18 +76,23 @@ impl Opus {
         let (_, e) = self.enc.as_mut()?;
         let mut out = [0u8; 8 + 1275 * 3];
         out[0] = OPUS;
-        out[1..5].copy_from_slice(&f.rate.to_le_bytes());
+        if let Some(dst) = out.get_mut(1..5) {
+            dst.copy_from_slice(&f.rate.to_le_bytes());
+        }
         out[5] = f.channels as u8;
-        out[6..8].copy_from_slice(&(n as u16).to_le_bytes());
+        if let Some(dst) = out.get_mut(6..8) {
+            dst.copy_from_slice(&(n as u16).to_le_bytes());
+        }
         const INV_I16_SCALE: f32 = 1.0 / 32768.0;
         self.enc_pcm.clear();
         self.enc_pcm
             .extend(f.samples.iter().map(|&s| f32::from(s) * INV_I16_SCALE));
-        let Ok(len) = e.encode(&self.enc_pcm, n, &mut out[8..]) else {
+        let enc_dst = out.get_mut(8..)?;
+        let Ok(len) = e.encode(&self.enc_pcm, n, enc_dst) else {
             self.enc = None;
             return None;
         };
-        Some(out[..8 + len].to_vec())
+        out.get(..8 + len).map(<[u8]>::to_vec)
     }
 
     /// A speaker's OPUS message as a frame. Anything off (a format or length Opus has
@@ -95,12 +100,13 @@ impl Opus {
     /// decoder that failed starts over with the next packet.
     pub fn decode(&mut self, from: PeerId, b: &[u8]) -> Option<Frame> {
         // An empty packet would be a lost one to the decoder (it would make one up).
-        if b.len() <= 8 || b[0] != OPUS {
+        let (&[tag, r0, r1, r2, r3, ch_u8, n0, n1], payload) = b.split_first_chunk::<8>()?;
+        if payload.is_empty() || tag != OPUS {
             return None;
         }
-        let rate = u32::from_le_bytes(b[1..5].try_into().ok()?);
-        let channels = b[5] as u32;
-        let n = u16::from_le_bytes([b[6], b[7]]) as usize;
+        let rate = u32::from_le_bytes([r0, r1, r2, r3]);
+        let channels = ch_u8 as u32;
+        let n = u16::from_le_bytes([n0, n1]) as usize;
         // Checked from the header alone: a stranger's 8 bytes don't get a buffer made.
         if !(1..=2).contains(&channels) || opus_length(rate, n).is_none() {
             return None;
@@ -133,7 +139,7 @@ impl Opus {
         // A decoder is someone else's code reading a stranger's bytes: if it ever
         // panics on one (it is written not to), that stays with this packet.
         let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            d.decode(&b[8..], n, &mut self.dec_pcm)
+            d.decode(payload, n, &mut self.dec_pcm)
         }));
         match got {
             Ok(Ok(got)) if got == n => {
@@ -203,7 +209,9 @@ fn resample_mono_q32(src: &[i16], src_rate: u32, dst_rate: u32) -> Vec<i16> {
         let a = ((pos_q32 >> 32) as usize).min(last);
         let b = (a + 1).min(last);
         let frac = pos_q32 as u32;
-        out.push(lerp_q32(src[a], src[b], frac));
+        let sa = src.get(a).copied().unwrap_or(0);
+        let sb = src.get(b).copied().unwrap_or(0);
+        out.push(lerp_q32(sa, sb, frac));
         pos_q32 = pos_q32.saturating_add(step);
     }
     out
@@ -242,7 +250,9 @@ pub fn to_stereo(f: &Frame) -> Vec<[i16; 2]> {
             return f.samples.iter().map(|&s| [s, s]).collect();
         }
         return resample_to_stereo(f.samples.len(), f.rate, |a, b, frac| {
-            let s = lerp_q32(f.samples[a], f.samples[b], frac);
+            let sa = f.samples.get(a).copied().unwrap_or(0);
+            let sb = f.samples.get(b).copied().unwrap_or(0);
+            let s = lerp_q32(sa, sb, frac);
             [s, s]
         });
     }
@@ -254,17 +264,20 @@ pub fn to_stereo(f: &Frame) -> Vec<[i16; 2]> {
         let mut out = Vec::with_capacity(frames);
         for i in 0..frames {
             let base = i * ch;
-            out.push([f.samples[base], f.samples[base + 1]]);
+            let l = f.samples.get(base).copied().unwrap_or(0);
+            let r = f.samples.get(base + 1).copied().unwrap_or(0);
+            out.push([l, r]);
         }
         return out;
     }
     resample_to_stereo(frames, f.rate, |a, b, frac| {
         let base_a = a * ch;
         let base_b = b * ch;
-        [
-            lerp_q32(f.samples[base_a], f.samples[base_b], frac),
-            lerp_q32(f.samples[base_a + 1], f.samples[base_b + 1], frac),
-        ]
+        let la = f.samples.get(base_a).copied().unwrap_or(0);
+        let lb = f.samples.get(base_b).copied().unwrap_or(0);
+        let ra = f.samples.get(base_a + 1).copied().unwrap_or(0);
+        let rb = f.samples.get(base_b + 1).copied().unwrap_or(0);
+        [lerp_q32(la, lb, frac), lerp_q32(ra, rb, frac)]
     })
 }
 
@@ -281,16 +294,16 @@ pub(super) fn encode_audio(f: &Frame) -> Vec<u8> {
 
 /// Decodes a raw PCM voice packet into a [`Frame`].
 pub fn decode_audio(b: &[u8]) -> Option<Frame> {
-    if b.len() < 6 || b[0] != AUDIO {
+    let (&[tag, r0, r1, r2, r3, ch_u8], payload) = b.split_first_chunk::<6>()?;
+    if tag != AUDIO {
         return None;
     }
-    let rate = u32::from_le_bytes(b[1..5].try_into().ok()?);
-    let channels = b[5] as u32;
+    let rate = u32::from_le_bytes([r0, r1, r2, r3]);
+    let channels = ch_u8 as u32;
     // A rate of 1 made the resampler write 16,000 samples for each one sent.
     if !RATES.contains(&rate) || !(1..=MAX_CHANNELS).contains(&channels) {
         return None;
     }
-    let payload = &b[6..];
     let frame_bytes = channels as usize * 2;
     // Empty, truncated, or channel-misaligned PCM frames are dropped.
     if payload.is_empty() || !payload.len().is_multiple_of(frame_bytes) {

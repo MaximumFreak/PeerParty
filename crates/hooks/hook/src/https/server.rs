@@ -10,8 +10,10 @@ use std::time::Duration;
 
 use super::tls::TlsStream;
 use crate::log;
+#[cfg(test)]
+use crate::util::http::HttpResponse;
+pub(crate) use crate::util::http::Request;
 use crate::util::http::{Dechunk, find, reason};
-pub(crate) use crate::util::http::{HttpResponse, Request};
 
 fn connection_closes(req: &Request) -> bool {
     req.headers
@@ -33,7 +35,7 @@ pub(crate) fn serve(conn: TcpStream) {
     };
     serve_loop(tls, "https", |service, stream, req, pending| {
         if let Some(upgrade) = service.upgrade {
-            upgrade(stream, req, pending);
+            upgrade(Box::new(stream), req, pending);
             None
         } else {
             Some((stream, pending))
@@ -77,7 +79,12 @@ fn serve_loop<S: Read + Write>(
             );
             return;
         }
-        let service = super::service_for(req.header("Host"));
+        let Some(service) = super::service_for(req.header("Host")) else {
+            let _ = stream.write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            return;
+        };
         if req
             .header("Upgrade")
             .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
@@ -214,10 +221,10 @@ fn read_request<S: Read + Write>(
         if n == 0 {
             return Ok(None);
         }
-        pending.extend_from_slice(&chunk[..n]);
+        pending.extend_from_slice(chunk.get(..n).unwrap_or(&chunk));
     };
     let (method, path, headers) = {
-        let head = String::from_utf8_lossy(&pending[..head_end]);
+        let head = String::from_utf8_lossy(pending.get(..head_end).unwrap_or(pending));
         let mut lines = head.split("\r\n");
         let request_line = lines.next().unwrap_or_default();
         let mut parts = request_line.split_whitespace();
@@ -264,7 +271,7 @@ fn read_request<S: Read + Write>(
         if n == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        pending.extend_from_slice(&chunk[..n]);
+        pending.extend_from_slice(chunk.get(..n).unwrap_or(&chunk));
     }
     req.body = take_prefix(pending, len);
     Ok(Some(req))
@@ -290,7 +297,7 @@ fn read_chunked<S: Read>(stream: &mut S, pending: &mut Vec<u8>) -> io::Result<Ve
         if n == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        pending.extend_from_slice(&chunk[..n]);
+        pending.extend_from_slice(chunk.get(..n).unwrap_or(&chunk));
     }
     Ok(body.into_body())
 }
@@ -447,6 +454,7 @@ mod tests {
 
     #[test]
     fn serve_plain_handles_cleartext_http_request() {
+        crate::register_host_services();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let addr = listener.local_addr().expect("local addr");
         let server = std::thread::spawn(move || {
@@ -611,9 +619,10 @@ mod tests {
 
     #[test]
     fn serve_plain_routes_photon_cleartext_websocket_upgrade() {
+        crate::register_host_services();
         assert_eq!(
-            super::super::service_for(Some("ns.photonengine.io:80")).name,
-            "photon"
+            super::super::service_for(Some("ns.photonengine.io:80")).map(|s| s.name),
+            Some("photon")
         );
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let addr = listener.local_addr().expect("local addr");

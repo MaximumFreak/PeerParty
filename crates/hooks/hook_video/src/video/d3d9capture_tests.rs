@@ -351,7 +351,7 @@ fn dxvk_is_found_by_setting() {
 
 #[test]
 fn capture_slot_tracks_failed_keys_and_pitch_validation() {
-    let mut slot = CaptureSlot::new();
+    let mut slot = CaptureSlot::<D3d9Capture>::new();
     let k1 = CaptureKey {
         device: 0x1000,
         size: (1280, 720),
@@ -367,7 +367,7 @@ fn capture_slot_tracks_failed_keys_and_pitch_validation() {
     assert!(slot.is_failed(k1));
     assert!(!slot.is_failed(k2), "resize changes capture key");
     assert!(
-        slot.clear_active().is_none(),
+        slot.clear_active_gen().is_none(),
         "empty slot returns None on clear"
     );
     assert!(
@@ -387,4 +387,55 @@ fn capture_slot_tracks_failed_keys_and_pitch_validation() {
         super::super::valid_locked_pitch(buf.as_ptr(), 16, 4),
         Some(16)
     );
+}
+
+#[test]
+fn redirecting_guard_closes_has_early_redirect_window() {
+    let _turn = ct::scoped_capture_test();
+    let prev_done = STATE.early_done.swap(false, Ordering::AcqRel);
+    let active_without_guard = (HOOKS.create9.get().is_some_and(|h| h.is_enabled())
+        || HOOKS.create9ex.get().is_some_and(|h| h.is_enabled()))
+        && STATE.system_d3d9.load(Ordering::Acquire) != 0;
+    if !active_without_guard {
+        assert!(!has_early_redirect());
+    }
+    let g1 = RedirectingGuard::enter();
+    assert!(has_early_redirect());
+    let g2 = RedirectingGuard::enter();
+    drop(g1);
+    assert!(
+        has_early_redirect(),
+        "nested redirecting guard stays active until the last exits"
+    );
+    drop(g2);
+    if !active_without_guard {
+        assert!(!has_early_redirect());
+    }
+    STATE.early_done.store(prev_done, Ordering::Release);
+}
+
+#[test]
+fn early_redirect_active_requires_enabled_and_loaded_module() {
+    assert!(!early_redirect_active(0, false, 0, false));
+    assert!(!early_redirect_active(0, false, 0x1234_0000, false));
+    assert!(
+        !early_redirect_active(0, true, 0, false),
+        "unloaded d3d9.dll must not defer ensure_hooks forever"
+    );
+    assert!(early_redirect_active(0, true, 0x1234_0000, false));
+    assert!(early_redirect_active(1, false, 0, false));
+    assert!(!early_redirect_active(1, true, 0x1234_0000, true));
+}
+
+#[test]
+fn module_unloaded_clears_only_matching_system_d3d9() {
+    let _turn = ct::scoped_capture_test();
+    let prev = STATE.system_d3d9.swap(0x1234_0000, Ordering::AcqRel);
+    module_unloaded(0);
+    assert_eq!(STATE.system_d3d9.load(Ordering::Acquire), 0x1234_0000);
+    module_unloaded(0xDEAD_0000);
+    assert_eq!(STATE.system_d3d9.load(Ordering::Acquire), 0x1234_0000);
+    module_unloaded(0x1234_0000);
+    assert_eq!(STATE.system_d3d9.load(Ordering::Acquire), 0);
+    STATE.system_d3d9.store(prev, Ordering::Release);
 }

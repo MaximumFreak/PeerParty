@@ -89,6 +89,13 @@ pub fn write_clipboard_text(hwnd: usize, text: &str) {
     }
 }
 
+fn is_safe_https_url(url: &str) -> bool {
+    url.starts_with("https://")
+        && !url
+            .chars()
+            .any(|c| c.is_ascii_control() || c.is_whitespace())
+}
+
 /// Opens an `https://` URL in the user's default browser without inheriting exe-dir DLL search.
 #[cfg(windows)]
 pub fn open_url(url: &str) {
@@ -98,7 +105,7 @@ pub fn open_url(url: &str) {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    if !url.starts_with("https://") {
+    if !is_safe_https_url(url) {
         return;
     }
     let dll = wide("shell32.dll");
@@ -147,7 +154,7 @@ pub fn open_url(url: &str) {
 /// Opens an `https://` URL via `xdg-open` on a detached background thread.
 #[cfg(not(windows))]
 pub fn open_url(url: &str) {
-    if url.starts_with("https://") {
+    if is_safe_https_url(url) {
         let target = std::ffi::OsString::from(url);
         let _ = std::thread::Builder::new()
             .name("peerparty-xdg".into())
@@ -208,6 +215,9 @@ pub fn vk_to_text(vk: u32, shift: bool, ctrl: bool, alt: bool) -> Option<String>
             && let Some(units) = buf.get(..n as usize)
         {
             let s = String::from_utf16_lossy(units);
+            if !s.chars().any(char::is_control) {
+                return (!s.is_empty()).then_some(s);
+            }
             let clean: String = s.chars().filter(|c| !c.is_control()).collect();
             if !clean.is_empty() {
                 return Some(clean);

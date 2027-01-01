@@ -5,12 +5,16 @@
 //! - [`registry`]: concurrent `SessionSlot` / `SessionRegistry` lifecycle driver enforcing
 //!   the lock order (`Shared::sessions` -> `SessionSlot::inner` -> `Shared::alt_sessions` leaf lock).
 
+mod dispatch;
 mod packet;
 mod registry;
 mod state_machine;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(super) use dispatch::on_packet;
+pub(super) use dispatch::{on_packet_into, on_packet_relayed_into, tick_sessions_into};
 pub(super) use packet::{
     ADVERT_EVERY, Act, ActBuf, Ctx, HEAD, MAGIC, Mode, PROTO, PeerInfo, T_CONFIRM, T_COOKIE,
     T_DATA, T_INIT, TxBatch, usable_v6,
@@ -21,9 +25,7 @@ pub(super) use packet::{
 };
 #[cfg(test)]
 pub(super) use packet::{MAX_ALT, addrs6_frame};
-pub(super) use registry::{
-    SessionSlot, on_packet_into, on_packet_relayed_into, tick_sessions_into,
-};
+pub(super) use registry::SessionSlot;
 #[cfg(test)]
 pub(super) use state_machine::frames;
 pub(super) use state_machine::{BridgeState, Session};

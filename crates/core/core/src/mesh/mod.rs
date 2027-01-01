@@ -41,10 +41,7 @@ mod types;
 
 pub(crate) use board::subnet_broadcasts;
 pub use conn::Conn;
-pub(crate) use conn::SEND_QUEUE_MAX;
-pub(crate) use datagram::datagram_is_from;
-#[cfg(any(test, feature = "test-util"))]
-pub(crate) use datagram::unreliable_datagram;
+pub(crate) use conn::PUBLIC_FRAME_MAX;
 pub(crate) use sink::{ChanDataItem, Sink};
 pub(crate) use types::Config;
 #[cfg(test)]
@@ -226,6 +223,7 @@ pub(crate) struct Mesh {
     sink: Arc<dyn Sink>,
     dialing: Dialing,
     data: Arc<UdpSocket>,
+    waiting: Arc<AtomicUsize>,
     pub(crate) upgrades: Arc<Upgrades>,
     /// Our listener and sockets are ours, not the game's: the typed-IP forwarder never
     /// delivers a peer's traffic to them (see `own`).
@@ -258,10 +256,17 @@ impl Mesh {
         tunnel: crate::inet::DirectTunnel,
         expect: Option<PeerId>,
     ) -> io::Result<()> {
+        let Some(guard) = try_acquire_handshake(&self.waiting) else {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "too many pending handshakes",
+            ));
+        };
         let (cfg, sink, data) = (self.cfg.clone(), self.sink.clone(), self.data.clone());
         thread::Builder::new()
             .name("peerparty-handshake".into())
             .spawn(move || {
+                let _guard = guard;
                 if let Err(err) =
                     handshake(Transport::Direct(tunnel), &cfg, &sink, &data, expect, false)
                 {
@@ -357,11 +362,12 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
     };
     let cfg = Arc::new(cfg);
     let dialing = Arc::new(Mutex::new(HashSet::new()));
+    let waiting = Arc::new(AtomicUsize::new(0));
     let upgrades = Arc::new(Upgrades::default());
     let heard: Heard = Arc::new(Mutex::new(HeardMap::default()));
 
     spawn_udp_thread(&data, &sink, &stop)?;
-    spawn_accept_thread(listener, &cfg, &sink, &stop, &data)?;
+    spawn_accept_thread(listener, &cfg, &sink, &stop, &data, &waiting)?;
     start_guard.accept_started = true;
     let handles = MeshHandles {
         cfg: &cfg,
@@ -381,6 +387,7 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
         sink,
         dialing,
         data,
+        waiting,
         upgrades,
         _own: own,
     })
@@ -410,19 +417,25 @@ fn spawn_accept_thread(
     sink: &Arc<dyn Sink>,
     stop: &Arc<AtomicBool>,
     data: &Arc<UdpSocket>,
+    waiting: &Arc<AtomicUsize>,
 ) -> io::Result<()> {
-    let (cfg, sink, stop, data) = (cfg.clone(), sink.clone(), stop.clone(), data.clone());
+    let (cfg, sink, stop, data, waiting) = (
+        cfg.clone(),
+        sink.clone(),
+        stop.clone(),
+        data.clone(),
+        waiting.clone(),
+    );
     thread::Builder::new()
         .name("peerparty-accept".into())
         .spawn(move || {
-            let waiting = Arc::new(AtomicUsize::new(0));
             let mut turned_away: u64 = 0;
             for stream in listener.incoming() {
                 if stop.load(Ordering::Relaxed) {
                     break;
                 }
                 let Ok(stream) = stream else { continue };
-                if waiting.load(Ordering::Relaxed) >= MAX_HANDSHAKES {
+                let Some(guard) = try_acquire_handshake(&waiting) else {
                     // Dropped, which closes it.
                     turned_away += 1;
                     if turned_away <= 3 || turned_away.is_power_of_two() {
@@ -431,9 +444,7 @@ fn spawn_accept_thread(
                         ));
                     }
                     continue;
-                }
-                waiting.fetch_add(1, Ordering::Relaxed);
-                let guard = WaitingGuard(waiting.clone());
+                };
                 let (cfg_c, sink_c, data_c) = (cfg.clone(), sink.clone(), data.clone());
                 if let Err(e) = thread::Builder::new()
                     .name("peerparty-handshake".into())
@@ -694,11 +705,20 @@ impl Drop for StartGuard {
     }
 }
 
+fn try_acquire_handshake(waiting: &Arc<AtomicUsize>) -> Option<WaitingGuard> {
+    waiting
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n < MAX_HANDSHAKES).then_some(n + 1)
+        })
+        .ok()
+        .map(|_| WaitingGuard(waiting.clone()))
+}
+
 struct WaitingGuard(Arc<AtomicUsize>);
 
 impl Drop for WaitingGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.0.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -855,5 +875,26 @@ mod heard_tests {
 
         assert!(h.snapshot(t_refresh + HEARD_FOR).is_empty());
         assert_eq!(h.next_expire, None);
+    }
+
+    #[test]
+    fn try_acquire_handshake_caps_at_max_and_releases_on_drop() {
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let mut guards = Vec::with_capacity(MAX_HANDSHAKES);
+        for _ in 0..MAX_HANDSHAKES {
+            guards.push(try_acquire_handshake(&waiting).expect("slot below cap"));
+        }
+        assert_eq!(waiting.load(Ordering::Acquire), MAX_HANDSHAKES);
+        assert!(try_acquire_handshake(&waiting).is_none());
+
+        drop(guards.pop());
+        assert_eq!(waiting.load(Ordering::Acquire), MAX_HANDSHAKES - 1);
+        let replacement = try_acquire_handshake(&waiting).expect("slot freed on drop");
+        assert_eq!(waiting.load(Ordering::Acquire), MAX_HANDSHAKES);
+        assert!(try_acquire_handshake(&waiting).is_none());
+
+        drop(replacement);
+        drop(guards);
+        assert_eq!(waiting.load(Ordering::Acquire), 0);
     }
 }

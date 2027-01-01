@@ -379,7 +379,7 @@ fn handle_session(req: &Request, path: &str, lower: &str) -> (&'static str, u16,
     }
 }
 
-pub(super) fn is_lobby_event(e: &Event) -> bool {
+fn is_lobby_event(e: &Event) -> bool {
     matches!(e, Event::SearchDone { .. } | Event::JoinDone { .. })
 }
 
@@ -387,19 +387,11 @@ fn waited_for(e: &Event) -> bool {
     is_lobby_event(e) || super::xmpp::is_xmpp_chan_request(e)
 }
 
-/// Queries all visible SHiFT lobbies across the LAN (ours and connected peers').
-fn lan_search_lobbies(lan: &peerparty_core::Lan) -> Vec<Lobby> {
-    crate::host::net::subscribe(Front::Shift);
-    let mut q = Query::new(NS);
-    q.max_results = MAX_SESSIONS as u32;
-    let id = lan.search(q);
-    let deadline = Instant::now() + SEARCH_WAIT;
+fn wait_shift_event(timeout: Duration, mine: impl Fn(&Event) -> bool) -> Option<Event> {
+    let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        let mine = |e: &Event| matches!(e, Event::SearchDone { search, .. } if *search == id);
-        if let Some(Event::SearchDone { results, .. }) =
-            crate::host::net::take_one(Front::Shift, mine, waited_for)
-        {
-            return results;
+        if let Some(ev) = crate::host::net::take_one(Front::Shift, &mine, waited_for) {
+            return Some(ev);
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -414,6 +406,21 @@ fn lan_search_lobbies(lan: &peerparty_core::Lan) -> Vec<Lobby> {
                 std::thread::sleep(backoff);
             }
         }
+    }
+    None
+}
+
+/// Queries all visible SHiFT lobbies across the LAN (ours and connected peers').
+fn lan_search_lobbies(lan: &peerparty_core::Lan) -> Vec<Lobby> {
+    crate::host::net::subscribe(Front::Shift);
+    let mut q = Query::new(NS);
+    q.max_results = MAX_SESSIONS as u32;
+    let id = lan.search(q);
+    if let Some(Event::SearchDone { results, .. }) = wait_shift_event(
+        SEARCH_WAIT,
+        |e| matches!(e, Event::SearchDone { search, .. } if *search == id),
+    ) {
+        return results;
     }
     lan.my_lobbies(NS)
 }
@@ -429,29 +436,13 @@ fn lan_join_lobby(lan: &peerparty_core::Lan, id: &str) -> Option<Lobby> {
         Err(peerparty_core::LobbyError::AlreadyIn) => return lan.lobby(id),
         Err(_) => return None,
     }
-    let deadline = Instant::now() + JOIN_WAIT;
-    while Instant::now() < deadline {
-        let mine = |e: &Event| matches!(e, Event::JoinDone { lobby, .. } if lobby == id);
-        if let Some(Event::JoinDone { result, .. }) =
-            crate::host::net::take_one(Front::Shift, mine, waited_for)
-        {
-            return matches!(result, JoinResult::Ok)
-                .then(|| lan.lobby(id))
-                .flatten();
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break;
-        }
-        let before = Instant::now();
-        crate::host::net::wait_events(Front::Shift, left);
-        if before.elapsed() < Duration::from_millis(1) {
-            let backoff =
-                Duration::from_millis(5).min(deadline.saturating_duration_since(Instant::now()));
-            if !backoff.is_zero() {
-                std::thread::sleep(backoff);
-            }
-        }
+    if let Some(Event::JoinDone { result, .. }) = wait_shift_event(
+        JOIN_WAIT,
+        |e| matches!(e, Event::JoinDone { lobby, .. } if lobby == id),
+    ) {
+        return matches!(result, JoinResult::Ok)
+            .then(|| lan.lobby(id))
+            .flatten();
     }
     lan.lobby(id)
 }
