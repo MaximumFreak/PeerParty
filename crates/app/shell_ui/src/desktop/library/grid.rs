@@ -115,8 +115,13 @@ impl App {
         round: CornerRadius,
         need: &mut Vec<String>,
     ) {
+        let (cover_uri, art_uri) = self.lib.entry_media_uris(key);
         if let Some(cover) = &g.cover {
-            egui::Image::from_uri(file_uri(cover))
+            let uri = cover_uri.as_deref().map_or_else(
+                || std::borrow::Cow::Owned(file_uri(cover)),
+                std::borrow::Cow::Borrowed,
+            );
+            egui::Image::from_uri(uri)
                 .corner_radius(round)
                 .fit_to_exact_size(rect.size())
                 .paint_at(ui, rect);
@@ -151,7 +156,11 @@ impl App {
                 rect.center() - vec2(0.0, rect.height() * 0.08),
                 vec2(rect.width(), h),
             );
-            egui::Image::from_uri(file_uri(art))
+            let uri = art_uri.as_deref().map_or_else(
+                || std::borrow::Cow::Owned(file_uri(art)),
+                std::borrow::Cow::Borrowed,
+            );
+            egui::Image::from_uri(uri)
                 .fit_to_exact_size(r.size())
                 .paint_at(ui, r);
             return;
@@ -207,9 +216,6 @@ impl App {
         #[cfg(test)]
         ui.ctx()
             .data_mut(|d| d.insert_temp(egui::Id::unique(("card-rect", key.as_ref())), rect));
-        if g.cover.is_none() && !self.icons.icons.contains_key(key.as_ref()) {
-            need.push(key.to_string());
-        }
         let selected = self.lib.selected.as_deref() == Some(key.as_ref());
         let qp_rect = Rect::from_center_size(
             pos2(rect.right() - 24.0, rect.bottom() - 66.0),

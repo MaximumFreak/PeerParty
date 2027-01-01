@@ -199,7 +199,7 @@ impl App {
             TEXT,
         );
         let mut path_job = egui::text::LayoutJob::simple_singleline(
-            g.exe.display().to_string(),
+            self.lib.entry_exe_display(i).to_string(),
             theme::font(11.5),
             TEXT3,
         );

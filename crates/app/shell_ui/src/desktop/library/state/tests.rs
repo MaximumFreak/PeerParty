@@ -102,7 +102,7 @@ fn library_cache_filters_counts_sorts_recent_and_invalidates() {
         let mut cache = lib.cache.lock();
         cache.sync_visible(&lib, &settings);
         // Recent sorts descending by timestamp: Gamma (500) before Alpha (100).
-        assert_eq!(cache.visible, vec![2, 0]);
+        assert_eq!(&*cache.visible, &[2, 0]);
         assert!(cache.categories.contains(&(Category::All, 3)));
         assert!(cache.categories.contains(&(Category::Recent, 2)));
         assert!(
@@ -123,7 +123,7 @@ fn library_cache_filters_counts_sorts_recent_and_invalidates() {
     {
         let mut cache = lib.cache.lock();
         cache.sync_visible(&lib, &settings);
-        assert_eq!(cache.visible, vec![1]);
+        assert_eq!(&*cache.visible, &[1]);
     }
 
     // Hiding Beta removes it from All/search and puts it in Hidden.
@@ -143,7 +143,7 @@ fn library_cache_filters_counts_sorts_recent_and_invalidates() {
     {
         let mut cache = lib.cache.lock();
         cache.sync_visible(&lib, &settings);
-        assert_eq!(cache.visible, vec![1]);
+        assert_eq!(&*cache.visible, &[1]);
     }
 
     lib.pick_category(Category::Source(Source::Steam));

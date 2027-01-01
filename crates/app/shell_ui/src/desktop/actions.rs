@@ -59,10 +59,10 @@ impl App {
     }
 
     /// What the grid shows: the filter, or All narrowed by the search.
-    pub(super) fn visible(&self) -> Vec<usize> {
+    pub(super) fn visible(&self) -> Arc<[usize]> {
         let mut cache = self.lib.cache.lock();
         cache.sync_visible(&self.lib, &self.settings);
-        cache.visible.clone()
+        Arc::clone(&cache.visible)
     }
 
     /// Number of games currently visible in the Library (zero allocation on cache hit).

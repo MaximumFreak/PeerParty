@@ -625,9 +625,9 @@ fn library_cache_tracks_mutations_and_lookups() {
     let k2 = app.lib.entry_key(2).to_string();
     app.lib.recent = HashMap::from([(k1.clone(), 10), (k2.clone(), 20)]);
     app.lib.category = Category::Recent;
-    assert_eq!(app.visible(), vec![2, 1]);
+    assert_eq!(*app.visible(), [2, 1]);
     app.lib.recent.insert(k1, 30);
-    assert_eq!(app.visible(), vec![1, 2]);
+    assert_eq!(*app.visible(), [1, 2]);
 
     // Direct entries mutations invalidate entry_key and game() lookups.
     app.lib.entries.clear();

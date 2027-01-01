@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use super::LibraryState;
 use crate::backend::{CompatInfo, GameEntry as Game, GameSource as Source};
+use crate::desktop::file_uri;
 use crate::desktop::state::Category;
 use peerparty_rt::store::{self, Settings};
 
@@ -27,11 +28,13 @@ pub(crate) struct CountsSig {
     pub(crate) added: u64,
 }
 
-#[derive(Default)]
 pub(crate) struct LibraryCache {
     pub(crate) entries_sig: Option<EntriesSig>,
     pub(crate) entry_keys: Vec<Arc<str>>,
     pub(crate) entry_names_lower: Vec<String>,
+    pub(crate) entry_cover_uris: Vec<Option<Arc<str>>>,
+    pub(crate) entry_art_uris: Vec<Option<Arc<str>>>,
+    pub(crate) entry_exe_displays: Vec<Arc<str>>,
     pub(crate) key_to_index: HashMap<Arc<str>, usize>,
     pub(crate) hidden_sig: Option<u64>,
     pub(crate) hidden_keys: HashSet<String>,
@@ -42,7 +45,31 @@ pub(crate) struct LibraryCache {
     pub(crate) visible_sig: Option<CountsSig>,
     pub(crate) visible_shown: Option<Category>,
     pub(crate) visible_search: String,
-    pub(crate) visible: Vec<usize>,
+    pub(crate) visible: Arc<[usize]>,
+}
+
+impl Default for LibraryCache {
+    fn default() -> Self {
+        Self {
+            entries_sig: None,
+            entry_keys: Vec::new(),
+            entry_names_lower: Vec::new(),
+            entry_cover_uris: Vec::new(),
+            entry_art_uris: Vec::new(),
+            entry_exe_displays: Vec::new(),
+            key_to_index: HashMap::new(),
+            hidden_sig: None,
+            hidden_keys: HashSet::new(),
+            added_sig: None,
+            added_keys: HashSet::new(),
+            counts_sig: None,
+            categories: Vec::new(),
+            visible_sig: None,
+            visible_shown: None,
+            visible_search: String::new(),
+            visible: Arc::from([]),
+        }
+    }
 }
 
 fn hash_one<T: std::hash::Hash>(val: &T) -> u64 {
@@ -59,6 +86,8 @@ pub(super) fn entries_sig(rev: u64, entries: &[Game]) -> EntriesSig {
         g.exe.hash(&mut h);
         g.name.hash(&mut h);
         g.source.hash(&mut h);
+        g.cover.hash(&mut h);
+        g.art.hash(&mut h);
     }
     EntriesSig {
         rev,
@@ -122,6 +151,12 @@ impl LibraryCache {
             self.entry_keys.reserve(entries.len());
             self.entry_names_lower.clear();
             self.entry_names_lower.reserve(entries.len());
+            self.entry_cover_uris.clear();
+            self.entry_cover_uris.reserve(entries.len());
+            self.entry_art_uris.clear();
+            self.entry_art_uris.reserve(entries.len());
+            self.entry_exe_displays.clear();
+            self.entry_exe_displays.reserve(entries.len());
             self.key_to_index.clear();
             self.key_to_index.reserve(entries.len());
             for (i, g) in entries.iter().enumerate() {
@@ -129,6 +164,12 @@ impl LibraryCache {
                 self.key_to_index.entry(Arc::clone(&key)).or_insert(i);
                 self.entry_keys.push(key);
                 self.entry_names_lower.push(g.name.to_lowercase());
+                self.entry_cover_uris
+                    .push(g.cover.as_deref().map(|p| Arc::from(file_uri(p))));
+                self.entry_art_uris
+                    .push(g.art.as_deref().map(|p| Arc::from(file_uri(p))));
+                self.entry_exe_displays
+                    .push(Arc::from(g.exe.display().to_string()));
             }
         }
         sig
@@ -242,7 +283,7 @@ impl LibraryCache {
             return;
         }
         let needle = lib.search.trim().to_lowercase();
-        self.visible.clear();
+        let mut visible = Vec::new();
         for (i, g) in lib.entries.iter().enumerate() {
             let Some(key) = self.entry_keys.get(i).map(AsRef::as_ref) else {
                 continue;
@@ -262,13 +303,12 @@ impl LibraryCache {
                     .is_some_and(|n| n.contains(&needle))
                 || key.contains(&needle))
             {
-                self.visible.push(i);
+                visible.push(i);
             }
         }
         if shown == Category::Recent {
             let keys = &self.entry_keys;
-            let mut keyed: Vec<_> = self
-                .visible
+            let mut keyed: Vec<_> = visible
                 .iter()
                 .map(|&i| {
                     let ts = keys
@@ -278,9 +318,10 @@ impl LibraryCache {
                 })
                 .collect();
             keyed.sort_by_key(|&(k, _)| k);
-            self.visible.clear();
-            self.visible.extend(keyed.into_iter().map(|(_, i)| i));
+            visible.clear();
+            visible.extend(keyed.into_iter().map(|(_, i)| i));
         }
+        self.visible = Arc::from(visible);
         self.visible_sig = Some(sig);
         self.visible_shown = Some(shown);
         self.visible_search.clear();

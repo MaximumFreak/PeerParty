@@ -358,6 +358,28 @@ impl LibraryState {
             .unwrap_or_else(|| Arc::from(""))
     }
 
+    pub(crate) fn entry_media_uris(&self, key: &str) -> (Option<Arc<str>>, Option<Arc<str>>) {
+        let mut cache = self.cache.lock();
+        cache.sync_entries(self.entries_gen, &self.entries);
+        let Some(&i) = cache.key_to_index.get(key) else {
+            return (None, None);
+        };
+        (
+            cache.entry_cover_uris.get(i).cloned().flatten(),
+            cache.entry_art_uris.get(i).cloned().flatten(),
+        )
+    }
+
+    pub(crate) fn entry_exe_display(&self, index: usize) -> Arc<str> {
+        let mut cache = self.cache.lock();
+        cache.sync_entries(self.entries_gen, &self.entries);
+        cache
+            .entry_exe_displays
+            .get(index)
+            .cloned()
+            .unwrap_or_else(|| Arc::from(""))
+    }
+
     pub(crate) fn game(&self, key: &str) -> Option<&Game> {
         let idx = {
             let mut cache = self.cache.lock();
