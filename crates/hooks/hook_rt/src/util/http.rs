@@ -362,6 +362,11 @@ pub fn normalize_refusal_path(path: &str) -> (String, bool) {
 
 /// Writes a closed HTTP/1.1 JSON error response (e.g., `status = "403 Forbidden"`).
 pub fn write_http_error<S: io::Write>(stream: &mut S, status: &str, body: &str) {
+    let status = if status.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
+        "500 Internal Server Error"
+    } else {
+        status
+    };
     let resp = format!(
         "HTTP/1.1 {status}\r\n\
          Content-Type: application/json\r\n\
@@ -676,6 +681,22 @@ mod tests {
         assert!(text.contains("Content-Type: application/json\r\n"));
         assert!(text.contains("Content-Length: 18\r\n"));
         assert!(text.ends_with("\r\n\r\n{\"error\":\"denied\"}"));
+
+        for bad in [
+            "403 Forbidden\r\nX-Injected: 1",
+            "403 Forbidden\nX-Injected: 1",
+            "403 Forbidden\0evil",
+        ] {
+            let mut out = Vec::new();
+            write_http_error(&mut out, bad, "{}");
+            let text = String::from_utf8(out).expect("utf8");
+            assert!(
+                text.starts_with("HTTP/1.1 500 Internal Server Error\r\n"),
+                "bad={bad:?}, text={text:?}"
+            );
+            assert!(!text.contains("X-Injected"), "bad={bad:?}");
+            assert!(!text.contains('\0'), "bad={bad:?}");
+        }
     }
 
     #[test]

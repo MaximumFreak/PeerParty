@@ -138,7 +138,7 @@ impl Server {
                             // Answer in the clear, then switch the key on.
                             if let Ok(b) = p.encode(&Msg::InternalResponse(r), None) {
                                 c.enet.send(0, &b, true, false);
-                                c.aes = Some(Aes::new(&key));
+                                c.aes = Aes::new(&key);
                                 self.log(&format!("photon: encryption established with {addr}"));
                             }
                             return;
@@ -577,7 +577,7 @@ impl Server {
         {
             // AuthOnce: payload encryption with the secret the name server handed
             // out (Photon Cloud behaviour; Luxon leaves this out).
-            c.aes = Some(Aes::new(&s));
+            c.aes = Aes::new(&s);
         }
         self.log(&format!(
             "photon: {} {} signed in as '{user_id}' (app '{}' version '{}'){}",

@@ -235,7 +235,7 @@ impl Client {
         let key = dh
             .derive(param(&r.params, 1).unwrap().as_bytes().unwrap())
             .unwrap();
-        self.aes = Some(Aes::new(&key));
+        self.aes = Aes::new(&key);
     }
 }
 

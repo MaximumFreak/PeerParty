@@ -1,6 +1,6 @@
 //! Command-line parsing and dispatch for PeerParty.
 //!
-//! No arguments (or `--updated`) opens the launcher window (`ui::run`). Every other
+//! No arguments (or `--updated` / `--moved`) opens the launcher window (`ui::run`). Every other
 //! invocation parses into a typed `Command` and runs without mutating this process's
 //! environment (`launch.rs`).
 
@@ -339,18 +339,20 @@ fn parse_fix_firewall(
     })
 }
 
-fn parse_player_str(flag: &str, raw: &str) -> Result<u32, CliError> {
-    let max = peerparty_protocol::saves::MAX_PLAYERS;
+fn parse_u32_range(raw: &str, min: u32, max: u32) -> Option<u32> {
     raw.trim()
         .parse::<u32>()
         .ok()
-        .filter(|n| (1..=max).contains(n))
-        .map(|n| n - 1)
-        .ok_or_else(|| {
-            CliError(format!(
-                "invalid player {raw:?} for {flag} (expected 1 to {max})"
-            ))
-        })
+        .filter(|n| (min..=max).contains(n))
+}
+
+fn parse_player_str(flag: &str, raw: &str) -> Result<u32, CliError> {
+    let max = peerparty_protocol::saves::MAX_PLAYERS;
+    parse_u32_range(raw, 1, max).map(|n| n - 1).ok_or_else(|| {
+        CliError(format!(
+            "invalid player {raw:?} for {flag} (expected 1 to {max})"
+        ))
+    })
 }
 
 /// Consumes a required flag value from an inline `--flag=value` suffix or the next CLI arg.
@@ -409,21 +411,22 @@ fn parse_split_tuning_flag(
         }
         "--render-scale" => {
             args.next();
-            let raw = take_value(flag, inline, args)?;
+            let raw = take_value(flag, inline, &mut *args)?;
             let trimmed = raw.trim();
             let pct: u8 = if trimmed.eq_ignore_ascii_case("auto") {
                 peerparty_protocol::session::RENDER_SCALE_AUTO
             } else {
-                trimmed
-                    .trim_end_matches('%')
-                    .parse()
-                    .ok()
-                    .filter(|n| (peerparty_protocol::session::MIN_RENDER_SCALE..=100).contains(n))
-                    .ok_or_else(|| {
-                        CliError(format!(
-                            "bad --render-scale {raw:?} (expected auto or 33..=100)"
-                        ))
-                    })?
+                parse_u32_range(
+                    trimmed.trim_end_matches('%'),
+                    peerparty_protocol::session::MIN_RENDER_SCALE as u32,
+                    100,
+                )
+                .map(|n| n as u8)
+                .ok_or_else(|| {
+                    CliError(format!(
+                        "bad --render-scale {raw:?} (expected auto or 33..=100)"
+                    ))
+                })?
             };
             launch
                 .split
@@ -536,20 +539,13 @@ fn parse_split_flag(
         "--instances" => {
             args.next();
             let raw_n = take_value(flag, inline, args)?;
-            let n: u32 = raw_n.parse().map_err(|_| {
+            let n = parse_u32_range(&raw_n, 1, SplitScreen::MAX_INSTANCES).ok_or_else(|| {
                 CliError(format!(
                     "invalid --instances count {raw_n:?} (expected 1..={}; 1 for solo/testing, 2-{} for split-screen)",
                     SplitScreen::MAX_INSTANCES,
                     SplitScreen::MAX_INSTANCES
                 ))
             })?;
-            if n == 0 || n > SplitScreen::MAX_INSTANCES {
-                return Err(CliError(format!(
-                    "--instances must be in 1..={} (1 for solo/testing, 2-{} for split-screen)",
-                    SplitScreen::MAX_INSTANCES,
-                    SplitScreen::MAX_INSTANCES
-                )));
-            }
             launch
                 .split
                 .get_or_insert_with(SplitScreen::default)
@@ -570,15 +566,11 @@ fn parse_split_flag(
         "--monitor" => {
             args.next();
             let raw_n = take_value(flag, inline, args)?;
-            let n: u32 = raw_n
-                .parse()
-                .ok()
-                .filter(|n| (1..=16).contains(n))
-                .ok_or_else(|| {
-                    CliError(format!(
-                        "invalid --monitor {raw_n:?} (expected 1..=16: 1 for the main monitor, 2..=16 for the others, left to right)"
-                    ))
-                })?;
+            let n = parse_u32_range(&raw_n, 1, 16).ok_or_else(|| {
+                CliError(format!(
+                    "invalid --monitor {raw_n:?} (expected 1..=16: 1 for the main monitor, 2..=16 for the others, left to right)"
+                ))
+            })?;
             launch
                 .split
                 .get_or_insert_with(SplitScreen::default)
@@ -937,8 +929,9 @@ fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
             let v = firewall::Checker::default().verdict(&exe);
             match (v.warning(), v.note()) {
                 (Some(w), _) => eprintln!(
-                    "peerparty: {w} ({} rule(s): peerparty --fix-firewall to fix)",
-                    v.blocks.len()
+                    "peerparty: {w} ({} rule(s): peerparty --fix-firewall \"{}\" to fix)",
+                    v.blocks.len(),
+                    v.exe
                 ),
                 (None, Some(n)) => eprintln!("peerparty: {n}"),
                 (None, None) => eprintln!(
