@@ -221,6 +221,10 @@ impl ReadySignal {
 
 static SNAP: LazyLock<Mutex<Arc<Snapshot>>> =
     LazyLock::new(|| Mutex::new("voice.endpoints.snap", Default::default()));
+/// Lock-free mirror of `SNAP.version` (0 before the first change).
+static SNAP_VERSION: AtomicU64 = AtomicU64::new(0);
+/// Bumped whenever `CHOICE` changes via `choose()`.
+static CHOICE_VERSION: AtomicU64 = AtomicU64::new(0);
 static STARTED: Once = Once::new();
 /// Snapshots taken so far (0: none yet).
 static TAKEN: AtomicU64 = AtomicU64::new(0);
@@ -299,6 +303,7 @@ fn refresh() {
                     output,
                     version,
                 });
+                SNAP_VERSION.store(version, Ordering::Release);
                 true
             } else {
                 false
@@ -340,9 +345,19 @@ pub fn start() {
     });
 }
 
-/// The snapshot's version (0 before the first look), without waiting.
+/// The snapshot's version (0 before the first look), without locking.
 pub fn version() -> u64 {
-    crate::sys::lock(&SNAP).version
+    SNAP_VERSION.load(Ordering::Acquire)
+}
+
+/// Returns `(snapshot_version, choice_version)` without locking so audio loops can
+/// skip calling `targets()` whenever neither endpoints nor device choices changed.
+#[cfg(windows)]
+pub fn routing_version() -> (u64, u64) {
+    (
+        SNAP_VERSION.load(Ordering::Acquire),
+        CHOICE_VERSION.load(Ordering::Acquire),
+    )
 }
 
 /// The devices as last seen (waits briefly for the first look).
@@ -365,6 +380,7 @@ pub fn choose(output: bool, c: Choice) {
                 if output { "speakers" } else { "microphone" }
             );
             *slot = c;
+            CHOICE_VERSION.fetch_add(1, Ordering::Release);
             true
         } else {
             false
