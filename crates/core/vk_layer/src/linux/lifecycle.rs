@@ -496,6 +496,7 @@ unsafe fn build_device_state(init: DeviceStateInit) -> Arc<DeviceState> {
                 next_virtual_handle: VIRTUAL_SWAPCHAIN_HANDLE_BASE,
             }),
             pacer: Mutex::new(FramePacer::default()),
+            pace_ring: OnceLock::new(),
         })
     }
 }
@@ -693,6 +694,7 @@ ffi_fn! {
                         }
                     }
                     inner.client = None;
+                    state.pace_active.store(false, Ordering::Release);
                 }
                 crate::dec_vk_capture_swapchains(drained_count);
                 state.set_has_virtual_swapchain(false);
