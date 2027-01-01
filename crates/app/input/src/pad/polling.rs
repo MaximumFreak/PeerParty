@@ -103,12 +103,25 @@ impl Pads {
                     self.hid_meta
                         .push((device_seat(h, &hid), hid_pin_key(h, &hid), hk));
                 }
+                Self::rebuild_hid_indices(
+                    &self.hid_meta,
+                    &mut self.hid_path_idx,
+                    &mut self.hid_serial_idx,
+                );
                 self.hid_meta_gen = gen_now;
                 self.hid_meta_sig = gen_now;
             }
+            self.hid_states.clear();
             let mut hid_active_sig = 0u64;
             for (h, (id, pin_key, _)) in hid.iter_mut().zip(self.hid_meta.iter()) {
                 let s = *h.state.lock();
+                self.hid_states.push(HidSnap {
+                    vid: h.vid,
+                    pid: h.pid,
+                    style: h.style,
+                    kind: h.kind,
+                    state: s,
+                });
                 if s.in_use() {
                     hid_active_sig = hid_active_sig.wrapping_add(
                         pin_key
@@ -604,34 +617,14 @@ impl Pads {
                         claim_press,
                     }),
                 Some(s @ Seat::Device { .. }) => {
-                    let hid = hid_guard.get_or_insert_with(|| self.hid.lock());
-                    hid.iter()
-                        .enumerate()
-                        .find(|(_, h)| {
-                            h.alive.load(Ordering::Relaxed) && same_device_seat(h, hid, s)
-                        })
-                        .map(|(idx, h)| Reading {
-                            name: if with_names {
-                                format!("HID {:04x}:{:04x}", h.vid, h.pid)
-                            } else {
-                                String::new()
-                            },
-                            style: h.style,
-                            kind: h.kind,
-                            state: *h.state.lock(),
-                            xinput: None,
-                            // Linux evdev hashes never match Wine HID paths inside Proton.
-                            hid_key: if !cfg!(windows) {
-                                0
-                            } else {
-                                self.hid_meta
-                                    .get(idx)
-                                    .filter(|(st, _, _)| st == s)
-                                    .map_or_else(|| h.key(hid), |&(_, _, k)| k)
-                            },
-                            wgi_id: 0,
-                            claim_press,
-                        })
+                    if self.hid_meta_gen == self.hid_gen.load(Ordering::Acquire)
+                        && self.hid_states.len() == self.hid_meta.len()
+                    {
+                        self.hid_snapshot_reading(s, with_names, claim_press)
+                    } else {
+                        let hid = hid_guard.get_or_insert_with(|| self.hid.lock());
+                        hid_reading_locked(hid, &self.hid_meta, s, with_names, claim_press)
+                    }
                 }
             };
             out.push(reading);

@@ -408,7 +408,10 @@ pub(crate) mod raw_win {
         let lp = make_key_lparam(make, flags, down);
         // SAFETY: `PostMessageW` is thread-safe and ignores invalid HWNDs.
         unsafe { PostMessageW(hwnd, msg, vk as WPARAM, lp) };
-        if down && let Some(state) = st.engine.kb_states.get(&device) {
+        if down
+            && !is_non_char_vk(u16::from(vk))
+            && let Some(state) = st.engine.kb_states.get(&device)
+        {
             let mut chars = [0u16; 4];
             let scan = if make != 0 {
                 u32::from(make)
@@ -440,6 +443,21 @@ pub(crate) mod raw_win {
             }
         }
         false
+    }
+
+    /// Returns `true` for virtual-key codes that never produce a `WM_CHAR` message
+    /// (modifiers, function keys, navigation/arrow keys, and lock keys).
+    fn is_non_char_vk(vk: u16) -> bool {
+        matches!(
+            vk,
+            0x10..=0x12 // Shift, Ctrl, Alt
+                | 0x14 // Caps Lock
+                | 0x21..=0x2F // Page Up/Down, End, Home, arrows, Select..Help
+                | 0x5B..=0x5D // Left/Right Win, Apps
+                | 0x70..=0x87 // F1..F24
+                | 0x90..=0x91 // Num Lock, Scroll Lock
+                | 0xA0..=0xA5 // L/R Shift, Ctrl, Alt
+        )
     }
 
     fn apply_kbm_keyboard_event(
@@ -901,6 +919,49 @@ pub(crate) mod raw_win {
             assert_eq!(wakes.len(), 2);
             assert!(wakes.first().is_some_and(|w| std::sync::Arc::ptr_eq(w, &a)));
             assert!(wakes.get(1).is_some_and(|w| std::sync::Arc::ptr_eq(w, &b)));
+        }
+
+        #[test]
+        fn is_non_char_vk_classifies_modifiers_fn_nav_and_chars() {
+            // Modifiers (generic + left/right + Win/Apps).
+            for vk in [
+                0x10, 0x11, 0x12, 0x5B, 0x5C, 0x5D, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5,
+            ] {
+                assert!(
+                    is_non_char_vk(vk),
+                    "expected modifier vk {vk:#x} to skip ToUnicodeEx"
+                );
+            }
+            // Function keys F1..=F24.
+            for vk in 0x70..=0x87 {
+                assert!(
+                    is_non_char_vk(vk),
+                    "expected function vk {vk:#x} to skip ToUnicodeEx"
+                );
+            }
+            // Lock and nav/arrow keys.
+            for vk in [
+                0x14, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x2F, 0x90, 0x91,
+            ] {
+                assert!(
+                    is_non_char_vk(vk),
+                    "expected nav/lock vk {vk:#x} to skip ToUnicodeEx"
+                );
+            }
+            // Printable and control-char keys must still translate via ToUnicodeEx.
+            for vk in [
+                u16::from(b'A'),
+                u16::from(b'Z'),
+                u16::from(b'0'),
+                0x08,
+                0x09,
+                0x0D,
+                0x1B,
+                0x20,
+                0xBA,
+            ] {
+                assert!(!is_non_char_vk(vk), "expected char vk {vk:#x} to translate");
+            }
         }
     }
 }
