@@ -54,7 +54,8 @@ fn backup_dir_size(path: &Path) -> u64 {
     };
     let mut total = 0u64;
     for entry in rd.flatten() {
-        let Ok(meta) = entry.metadata() else {
+        let entry_path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&entry_path) else {
             continue;
         };
         if meta.file_type().is_symlink() {
@@ -63,7 +64,7 @@ fn backup_dir_size(path: &Path) -> u64 {
         if meta.is_file() {
             total = total.saturating_add(meta.len());
         } else if meta.is_dir() {
-            total = total.saturating_add(backup_dir_size(&entry.path()));
+            total = total.saturating_add(backup_dir_size(&entry_path));
         }
     }
     total
