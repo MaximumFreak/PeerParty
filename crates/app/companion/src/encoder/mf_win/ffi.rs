@@ -744,7 +744,7 @@ pub(super) fn sample_set_time(sample: &RawCom, pts: i64, dur: i64) {
 }
 
 pub(super) enum ProcessOutResult {
-    Frame(Vec<u8>, bool),
+    Frame(bool),
     NeedMoreInput,
     StreamChange,
     Fault,
@@ -754,6 +754,7 @@ pub(super) fn mft_process_output(
     procs: &MfProcs,
     mft: &RawCom,
     codec: HwCodec,
+    out_bytes: &mut Vec<u8>,
 ) -> ProcessOutResult {
     #[repr(C)]
     struct StreamInfo {
@@ -880,34 +881,61 @@ pub(super) fn mft_process_output(
         return ProcessOutResult::NeedMoreInput;
     }
     // SAFETY: `data_ptr` is locked and valid for `cur_len` bytes.
-    let bytes = unsafe { std::slice::from_raw_parts(data_ptr, cur_len as usize) }.to_vec();
+    let slice = unsafe { std::slice::from_raw_parts(data_ptr, cur_len as usize) };
+    out_bytes.clear();
+    out_bytes.extend_from_slice(slice);
     // SAFETY: Slot 4 of `IMFMediaBuffer` is `Unlock`.
     unsafe {
         let unlock: UnlockFn =
             std::mem::transmute::<usize, UnlockFn>(contig.vtable_slot(SLOT_IMFMEDIABUFFER_UNLOCK));
         let _ = unlock(contig.as_ptr());
     }
-    let is_key = has_idr_nal(&bytes, codec);
-    ProcessOutResult::Frame(bytes, is_key)
+    let is_key = has_idr_nal(out_bytes, codec);
+    ProcessOutResult::Frame(is_key)
 }
 
 pub(super) fn has_idr_nal(annex_b: &[u8], codec: HwCodec) -> bool {
-    for nal in super::super::fmp4::split_annex_b_nals(annex_b) {
-        if let Some(&b0) = nal.first() {
+    let mut i = 0usize;
+    let len = annex_b.len();
+    while i + 3 <= len {
+        let Some(&b0) = annex_b.get(i) else {
+            break;
+        };
+        if b0 != 0 {
+            i += 1;
+            continue;
+        }
+        let sc_len = if annex_b.get(i + 1) == Some(&0) {
+            if annex_b.get(i + 2) == Some(&1) {
+                3usize
+            } else if annex_b.get(i + 2) == Some(&0) && annex_b.get(i + 3) == Some(&1) {
+                4usize
+            } else {
+                0usize
+            }
+        } else {
+            0usize
+        };
+        if sc_len == 0 {
+            i += 1;
+            continue;
+        }
+        if let Some(&hdr) = annex_b.get(i + sc_len) {
             match codec {
                 HwCodec::H264 => {
-                    if (b0 & 0x1F) == 5 {
+                    if (hdr & 0x1F) == 5 {
                         return true;
                     }
                 }
                 HwCodec::Hevc => {
-                    let nal_type = (b0 >> 1) & 0x3F;
+                    let nal_type = (hdr >> 1) & 0x3F;
                     if (19..=21).contains(&nal_type) {
                         return true;
                     }
                 }
             }
         }
+        i += sc_len;
     }
     false
 }

@@ -437,10 +437,13 @@ impl MfHardwareEncoder {
     }
 
     fn drain_async_outputs(&mut self, out: &mut Vec<(Vec<u8>, bool)>) -> bool {
+        let mut frame_buf = Vec::new();
         while self.pending_have_output > 0 {
             self.pending_have_output -= 1;
-            match mft_process_output(&self.procs, &self.mft, self.codec) {
-                ProcessOutResult::Frame(bytes, is_key) => out.push((bytes, is_key)),
+            match mft_process_output(&self.procs, &self.mft, self.codec, &mut frame_buf) {
+                ProcessOutResult::Frame(is_key) => {
+                    out.push((std::mem::take(&mut frame_buf), is_key));
+                }
                 ProcessOutResult::NeedMoreInput => break,
                 ProcessOutResult::StreamChange => {
                     // On Async MFTs, renegotiate the output type and wait for the next
@@ -457,10 +460,11 @@ impl MfHardwareEncoder {
     }
 
     fn drain_sync_output(&mut self, out: &mut Vec<(Vec<u8>, bool)>) -> bool {
+        let mut frame_buf = Vec::new();
         for _ in 0..2 {
-            match mft_process_output(&self.procs, &self.mft, self.codec) {
-                ProcessOutResult::Frame(bytes, is_key) => {
-                    out.push((bytes, is_key));
+            match mft_process_output(&self.procs, &self.mft, self.codec, &mut frame_buf) {
+                ProcessOutResult::Frame(is_key) => {
+                    out.push((frame_buf, is_key));
                     return true;
                 }
                 ProcessOutResult::NeedMoreInput => return true,
@@ -609,6 +613,17 @@ mod tests {
         assert!(has_idr_nal(&h264_idr, HwCodec::H264));
         // HEVC IDR_W_RADL (nal_type = 19 -> b0 = 19 << 1 = 0x26)
         assert!(has_idr_nal(&h264_non_idr, HwCodec::Hevc));
+        // 3-byte start code and leading zero byte before 4-byte start code
+        assert!(has_idr_nal(&[0, 0, 1, 0x65], HwCodec::H264));
+        assert!(has_idr_nal(&[0, 0, 0, 0, 1, 0x65], HwCodec::H264));
+        // Back-to-back start codes where 0x00 immediately follows the previous start code
+        assert!(has_idr_nal(&[0, 0, 1, 0, 0, 1, 0x65], HwCodec::H264));
+        // HEVC CRA_NUT (nal_type = 21 -> b0 = 21 << 1 = 0x2A)
+        assert!(has_idr_nal(&[0, 0, 1, 0x2A, 0x01], HwCodec::Hevc));
+        // Empty and truncated start codes
+        assert!(!has_idr_nal(&[], HwCodec::H264));
+        assert!(!has_idr_nal(&[0, 0, 1], HwCodec::H264));
+        assert!(!has_idr_nal(&[0, 0, 0, 1], HwCodec::Hevc));
     }
 
     fn rgba_to_nv12_bt709_ref(
