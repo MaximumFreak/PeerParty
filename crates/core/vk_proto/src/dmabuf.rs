@@ -606,82 +606,51 @@ mod tests {
         }
     }
 
+    fn assert_round_trip(msg: DmabufMsg, expected_fds: usize) -> Vec<u8> {
+        let enc = msg.encode();
+        assert!(enc.len() <= MAX_MSG_BYTES);
+        assert_eq!(msg.expected_fds(), expected_fds);
+        assert_eq!(DmabufMsg::decode(&enc), Some(msg));
+        enc
+    }
+
     #[test]
     fn round_trip_all_variants_and_expected_fds() {
-        let hello = DmabufMsg::Hello(DmabufHello { pid: 4242, slot: 1 });
-        let enc = hello.encode();
-        assert_eq!(hello.expected_fds(), 0);
-        assert_eq!(DmabufMsg::decode(&enc), Some(hello));
-
-        let surface = DmabufMsg::Surface(sample_surface());
-        let enc = surface.encode();
-        assert!(enc.len() <= MAX_MSG_BYTES);
-        assert_eq!(DmabufMsg::decode(&enc), Some(surface));
-        assert_eq!(
-            DmabufMsg::Surface(sample_surface()).expected_fds(),
-            frame_ring::SLOTS
-        );
+        assert_round_trip(DmabufMsg::Hello(DmabufHello { pid: 4242, slot: 1 }), 0);
+        assert_round_trip(DmabufMsg::Surface(sample_surface()), frame_ring::SLOTS);
 
         let mut flipped = sample_surface();
         flipped.y_flip = true;
-        let flipped_msg = DmabufMsg::Surface(flipped);
-        let flipped_enc = flipped_msg.encode();
-        assert_eq!(DmabufMsg::decode(&flipped_enc), Some(flipped_msg));
-        let mut bad_flip = flipped_enc;
-        *bad_flip.last_mut().unwrap() = 2;
+        let mut bad_flip = assert_round_trip(DmabufMsg::Surface(flipped), frame_ring::SLOTS);
+        if let Some(last) = bad_flip.last_mut() {
+            *last = 2;
+        }
         assert_eq!(DmabufMsg::decode(&bad_flip), None);
 
-        let frame_sync = DmabufMsg::Frame(DmabufFrame {
-            generation: 2,
-            slot: 1,
-            has_sync_fd: true,
-            seq: 99,
-        });
-        let enc = frame_sync.encode();
-        assert_eq!(DmabufMsg::decode(&enc), Some(frame_sync));
-        assert_eq!(
+        assert_round_trip(
             DmabufMsg::Frame(DmabufFrame {
                 generation: 2,
                 slot: 1,
                 has_sync_fd: true,
-                seq: 99
-            })
-            .expected_fds(),
-            1
+                seq: 99,
+            }),
+            1,
         );
-
-        let frame_nosync = DmabufMsg::Frame(DmabufFrame {
-            generation: 2,
-            slot: 2,
-            has_sync_fd: false,
-            seq: 100,
-        });
-        let enc = frame_nosync.encode();
-        assert_eq!(DmabufMsg::decode(&enc), Some(frame_nosync));
-        assert_eq!(
+        assert_round_trip(
             DmabufMsg::Frame(DmabufFrame {
                 generation: 2,
                 slot: 2,
                 has_sync_fd: false,
-                seq: 100
-            })
-            .expected_fds(),
-            0
+                seq: 100,
+            }),
+            0,
         );
-
-        let release = DmabufMsg::Release(DmabufRelease {
-            generation: 2,
-            slot: 0,
-        });
-        let enc = release.encode();
-        assert_eq!(DmabufMsg::decode(&enc), Some(release));
-        assert_eq!(
+        assert_round_trip(
             DmabufMsg::Release(DmabufRelease {
                 generation: 2,
-                slot: 0
-            })
-            .expected_fds(),
-            0
+                slot: 0,
+            }),
+            0,
         );
 
         let caps = DmabufHostCaps {
@@ -699,24 +668,20 @@ mod tests {
                 },
             ],
         };
-        let caps_msg = DmabufMsg::HostCaps(caps.clone());
-        let enc = caps_msg.encode();
-        assert!(enc.len() <= MAX_MSG_BYTES);
-        assert_eq!(caps_msg.expected_fds(), 0);
-        assert_eq!(DmabufMsg::decode(&enc), Some(caps_msg));
+        assert_round_trip(DmabufMsg::HostCaps(caps.clone()), 0);
         assert_eq!(
             caps.modifiers_for(44),
             &[0x0200_0000_0000_0001, DRM_FORMAT_MOD_LINEAR]
         );
         assert_eq!(caps.modifiers_for(97), &[]);
 
-        let reject = DmabufMsg::SurfaceReject(DmabufSurfaceReject {
-            generation: 3,
-            force_linear: true,
-        });
-        let enc = reject.encode();
-        assert_eq!(reject.expected_fds(), 0);
-        assert_eq!(DmabufMsg::decode(&enc), Some(reject));
+        assert_round_trip(
+            DmabufMsg::SurfaceReject(DmabufSurfaceReject {
+                generation: 3,
+                force_linear: true,
+            }),
+            0,
+        );
     }
 
     #[test]
