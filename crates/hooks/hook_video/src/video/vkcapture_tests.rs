@@ -219,6 +219,7 @@ fn vulkan_frames_reach_a_d3d11_device() {
         cap.more = more(dp);
         let mut d = Dev::new(phys, Some(cap));
         d.funcs = funcs_with(dp, m);
+        super::super::register_queue_wait_lock(queue, Arc::clone(&d.fence_wait_lock));
         world.devices.insert(dev, d);
         world.queues.insert(queue, (dev, family));
         world.swaps.insert(

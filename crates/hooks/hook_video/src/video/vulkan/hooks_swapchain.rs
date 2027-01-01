@@ -674,6 +674,7 @@ pub(in crate::video::vulkan) fn forget_device(dev: usize) {
                 true
             }
         });
+        remove_queue_wait_locks(&removed_queues);
         let ids: Vec<u64> = w
             .swaps
             .iter()
