@@ -78,20 +78,56 @@ impl ShellCursor {
     }
 
     fn handle(self) -> HCURSOR {
-        let id = match self {
-            ShellCursor::Hand => IDC_HAND,
-            ShellCursor::Move => IDC_SIZEALL,
-            ShellCursor::Text => IDC_IBEAM,
-            ShellCursor::ResizeEw => IDC_SIZEWE,
-            ShellCursor::ResizeNs => IDC_SIZENS,
-            ShellCursor::ResizeNwSe => IDC_SIZENWSE,
-            ShellCursor::ResizeNeSw => IDC_SIZENESW,
-            ShellCursor::Crosshair => IDC_CROSS,
-            ShellCursor::None | ShellCursor::Arrow => IDC_ARROW,
+        let (slot, id) = match self {
+            ShellCursor::Hand => {
+                static H: AtomicUsize = AtomicUsize::new(0);
+                (&H, IDC_HAND)
+            }
+            ShellCursor::Move => {
+                static H: AtomicUsize = AtomicUsize::new(0);
+                (&H, IDC_SIZEALL)
+            }
+            ShellCursor::Text => {
+                static H: AtomicUsize = AtomicUsize::new(0);
+                (&H, IDC_IBEAM)
+            }
+            ShellCursor::ResizeEw => {
+                static H: AtomicUsize = AtomicUsize::new(0);
+                (&H, IDC_SIZEWE)
+            }
+            ShellCursor::ResizeNs => {
+                static H: AtomicUsize = AtomicUsize::new(0);
+                (&H, IDC_SIZENS)
+            }
+            ShellCursor::ResizeNwSe => {
+                static H: AtomicUsize = AtomicUsize::new(0);
+                (&H, IDC_SIZENWSE)
+            }
+            ShellCursor::ResizeNeSw => {
+                static H: AtomicUsize = AtomicUsize::new(0);
+                (&H, IDC_SIZENESW)
+            }
+            ShellCursor::Crosshair => {
+                static H: AtomicUsize = AtomicUsize::new(0);
+                (&H, IDC_CROSS)
+            }
+            ShellCursor::None | ShellCursor::Arrow => return arrow_cursor(),
         };
-        // SAFETY: `id` is a valid system cursor resource identifier (`IDC_*`) with a null module handle.
-        unsafe { LoadCursorW(std::ptr::null_mut(), id) }
+        load_cached_cursor(slot, id)
     }
+}
+
+fn load_cached_cursor(slot: &AtomicUsize, id: windows_sys::core::PCWSTR) -> HCURSOR {
+    let cached = slot.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached as HCURSOR;
+    }
+    // SAFETY: `id` is a valid system cursor resource identifier (`IDC_*`) with a null module handle.
+    let h = unsafe { LoadCursorW(std::ptr::null_mut(), id) };
+    if !h.is_null() {
+        slot.store(h as usize, Ordering::Relaxed);
+    }
+    h
 }
 /// The cursor the focused pane's game set (`update_pointer`'s `shape`), copied for
 /// this window (`CopyIcon`; 0: the arrow), and the `(handle, shape_gen)` it came from.
@@ -128,15 +164,14 @@ pub(super) fn post_borrowed_cursor_update() {
 /// The pointer over the focused pane when visible: the game's cursor, else the arrow.
 fn shown_cursor() -> HCURSOR {
     match GAME_CURSOR.load(Ordering::Acquire) {
-        // SAFETY: `IDC_ARROW` is a built-in system cursor loaded with a null module handle.
-        0 => unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) },
+        0 => arrow_cursor(),
         c => c as HCURSOR,
     }
 }
 
 fn arrow_cursor() -> HCURSOR {
-    // SAFETY: `IDC_ARROW` is a built-in system cursor loaded with a null module handle.
-    unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) }
+    static H: AtomicUsize = AtomicUsize::new(0);
+    load_cached_cursor(&H, IDC_ARROW)
 }
 
 /// The cursor to show over `hwnd`'s client area right now: hidden for overlay/idle,

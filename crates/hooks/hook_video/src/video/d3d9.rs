@@ -19,7 +19,7 @@
 
 use peerparty_base::com::{ComPtr, ComRef};
 use peerparty_base::sync::traced::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[path = "d3d9_com.rs"]
 mod d3d9_com;
@@ -212,6 +212,8 @@ struct D3d9State {
     /// has presented, so secondary `IDirect3DSwapChain9` fallback presents don't
     /// double-present on the same device without interfering with other devices.
     implicit_presented: Mutex<Vec<usize>>,
+    /// Lock-free cache of the most recently marked implicit-presented device pointer.
+    last_implicit_dev: AtomicUsize,
 }
 
 impl D3d9State {
@@ -222,11 +224,12 @@ impl D3d9State {
             device_lost: AtomicBool::new(false),
             split_hooked: AtomicBool::new(false),
             implicit_presented: Mutex::new("video.d3d9.implicit_presented", Vec::new()),
+            last_implicit_dev: AtomicUsize::new(0),
         }
     }
 
     fn mark_implicit_presented(&self, dev: usize) {
-        if dev == 0 {
+        if dev == 0 || self.last_implicit_dev.load(Ordering::Relaxed) == dev {
             return;
         }
         let mut devs = lock_ordered(
@@ -240,6 +243,7 @@ impl D3d9State {
             }
             devs.push(dev);
         }
+        self.last_implicit_dev.store(dev, Ordering::Relaxed);
     }
 
     fn clear_implicit_presented(&self, dev: usize) {
@@ -252,6 +256,9 @@ impl D3d9State {
             "video.d3d9.implicit_presented",
         );
         devs.retain(|&d| d != dev);
+        let _ =
+            self.last_implicit_dev
+                .compare_exchange(dev, 0, Ordering::Relaxed, Ordering::Relaxed);
     }
 
     fn has_implicit_presented(&self, dev: usize) -> bool {

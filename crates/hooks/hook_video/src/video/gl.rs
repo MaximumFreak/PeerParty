@@ -908,7 +908,7 @@ fn swap_turn(
 /// Ensures `GlCapture` is initialized outside `STATE.ctx` (so `private_device` never runs
 /// under the lock), re-validates context ownership, and copies the frame.
 fn copy_for_key(key: CtxKey, active_ctx: usize, w: u32, h: u32, drop_readback: bool) -> bool {
-    let need_new_cap = {
+    {
         let mut all = crate::sys::lock(&STATE.ctx);
         let Some(c) = all.peek_mut(key) else {
             return false;
@@ -917,25 +917,25 @@ fn copy_for_key(key: CtxKey, active_ctx: usize, w: u32, h: u32, drop_readback: b
         if drop_readback {
             c.readback = None;
         }
-        !super::capture::pixels() && c.capture.is_none()
-    };
-    let created_cap = need_new_cap.then(glcapture::GlCapture::new);
+        if super::capture::pixels() || c.capture.is_some() {
+            return copy(c, w, h);
+        }
+    }
+    let created_cap = glcapture::GlCapture::new();
     let mut raced = None;
     let mut all = crate::sys::lock(&STATE.ctx);
     let Some(c) = all.peek_mut(key) else {
         drop(all);
-        if let Some(Some(cap)) = created_cap {
+        if let Some(cap) = created_cap {
             cap.abandon();
         }
         return false;
     };
     sync_capture_ctx(c, active_ctx);
-    if let Some(new_cap) = created_cap {
-        if c.capture.is_none() && c.capture_ctx == active_ctx {
-            c.capture = Some(new_cap);
-        } else {
-            raced = new_cap;
-        }
+    if c.capture.is_none() && c.capture_ctx == active_ctx {
+        c.capture = Some(created_cap);
+    } else {
+        raced = created_cap;
     }
     let captured = copy(c, w, h);
     drop(all);
