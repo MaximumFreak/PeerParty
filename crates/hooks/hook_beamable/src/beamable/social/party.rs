@@ -146,6 +146,7 @@ pub(super) fn remove_member_from_party_with(
         let _ = lan.destroy(&lid);
     } else if !kicked {
         if let Some(mut s) = snap
+            && s.lan_id.is_some()
             && let Err(err) = publish(&mut s)
         {
             crate::log!("beamable social: leave publish failed for {id}: {err}");
