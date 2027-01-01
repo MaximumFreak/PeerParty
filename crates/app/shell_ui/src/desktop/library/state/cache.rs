@@ -36,10 +36,14 @@ pub(crate) struct LibraryCache {
     pub(crate) entry_art_uris: Vec<Option<Arc<str>>>,
     pub(crate) entry_exe_displays: Vec<Arc<str>>,
     pub(crate) key_to_index: HashMap<Arc<str>, usize>,
-    pub(crate) hidden_sig: Option<u64>,
+    pub(crate) hidden_sig: u64,
+    pub(crate) hidden_src: Vec<String>,
     pub(crate) hidden_keys: HashSet<String>,
-    pub(crate) added_sig: Option<u64>,
+    pub(crate) added_sig: u64,
+    pub(crate) added_src: Vec<PathBuf>,
     pub(crate) added_keys: HashSet<String>,
+    pub(crate) recent_sig: u64,
+    pub(crate) recent_src: Vec<(String, u64)>,
     pub(crate) counts_sig: Option<CountsSig>,
     pub(crate) categories: Vec<(Category, usize)>,
     pub(crate) visible_sig: Option<CountsSig>,
@@ -58,10 +62,14 @@ impl Default for LibraryCache {
             entry_art_uris: Vec::new(),
             entry_exe_displays: Vec::new(),
             key_to_index: HashMap::new(),
-            hidden_sig: None,
+            hidden_sig: 0,
+            hidden_src: Vec::new(),
             hidden_keys: HashSet::new(),
-            added_sig: None,
+            added_sig: 0,
+            added_src: Vec::new(),
             added_keys: HashSet::new(),
+            recent_sig: 0,
+            recent_src: Vec::new(),
             counts_sig: None,
             categories: Vec::new(),
             visible_sig: None,
@@ -70,13 +78,6 @@ impl Default for LibraryCache {
             visible: Arc::from([]),
         }
     }
-}
-
-fn hash_one<T: std::hash::Hash>(val: &T) -> u64 {
-    use std::hash::Hasher;
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    val.hash(&mut h);
-    h.finish()
 }
 
 pub(super) fn entries_sig(rev: u64, entries: &[Game]) -> EntriesSig {
@@ -95,20 +96,6 @@ pub(super) fn entries_sig(rev: u64, entries: &[Game]) -> EntriesSig {
         len: entries.len(),
         hash: h.finish(),
     }
-}
-
-fn splitmix64(mut x: u64) -> u64 {
-    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    x ^ (x >> 31)
-}
-
-fn recent_sig(recent: &HashMap<String, u64>) -> u64 {
-    let mut acc = recent.len() as u64;
-    for (k, v) in recent {
-        acc = acc.wrapping_add(splitmix64(hash_one(&(k.as_str(), *v))));
-    }
-    acc
 }
 
 fn in_category_cached(
@@ -176,33 +163,51 @@ impl LibraryCache {
     }
 
     pub(crate) fn sync_hidden(&mut self, hidden: &[String]) -> u64 {
-        let sig = hash_one(&hidden);
-        if self.hidden_sig != Some(sig) {
-            self.hidden_sig = Some(sig);
+        if self.hidden_src.as_slice() != hidden {
+            self.hidden_sig = self.hidden_sig.wrapping_add(1);
+            self.hidden_src.clear();
+            self.hidden_src.extend(hidden.iter().cloned());
             self.hidden_keys.clear();
             self.hidden_keys.extend(hidden.iter().cloned());
         }
-        sig
+        self.hidden_sig
     }
 
     pub(crate) fn sync_added(&mut self, added: &[PathBuf]) -> u64 {
-        let sig = hash_one(&added);
-        if self.added_sig != Some(sig) {
-            self.added_sig = Some(sig);
+        if self.added_src.as_slice() != added {
+            self.added_sig = self.added_sig.wrapping_add(1);
+            self.added_src.clear();
+            self.added_src.extend(added.iter().cloned());
             self.added_keys.clear();
             self.added_keys
                 .extend(added.iter().map(|p| store::key_of(p)));
         }
-        sig
+        self.added_sig
+    }
+
+    fn sync_recent(&mut self, recent: &HashMap<String, u64>) -> u64 {
+        let same = self.recent_src.len() == recent.len()
+            && self
+                .recent_src
+                .iter()
+                .all(|(k, v)| recent.get(k) == Some(v));
+        if !same {
+            self.recent_sig = self.recent_sig.wrapping_add(1);
+            self.recent_src.clear();
+            self.recent_src
+                .extend(recent.iter().map(|(k, v)| (k.clone(), *v)));
+        }
+        self.recent_sig
     }
 
     pub(crate) fn sync_counts(&mut self, lib: &LibraryState, settings: &Settings) -> CountsSig {
         let entries = self.sync_entries(lib.entries_gen, &lib.entries);
         let hidden = self.sync_hidden(&settings.hidden);
         let added = self.sync_added(&settings.added);
+        let recent = self.sync_recent(&lib.recent);
         let sig = CountsSig {
             entries,
-            recent: recent_sig(&lib.recent),
+            recent,
             compat_gen: lib.compat_gen,
             compat_len: lib.compat.len(),
             hidden,

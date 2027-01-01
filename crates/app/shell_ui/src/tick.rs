@@ -68,6 +68,17 @@ const PREP_STICK_ACTIVE: u8 = 1 << 5;
 const PREP_CLOSE_HOLDING: u8 = 1 << 6;
 const PREP_NON_GEN_DIRTY: u8 = 1 << 7;
 
+fn update_cached<T: Clone + PartialEq>(slot: &mut Option<T>, value: &T) {
+    match slot {
+        Some(prev) => {
+            if prev != value {
+                prev.clone_from(value);
+            }
+        }
+        None => *slot = Some(value.clone()),
+    }
+}
+
 /// Pre-checked shell frame state produced by [`ShellUi::prepare_tick`] when a redraw or
 /// view/perf comparison is needed. Returning `None` from `prepare_tick` lets the host skip
 /// constructing `StudioInfo` and `ShellSessionView` on idle 30 Hz Full Menu ticks.
@@ -531,9 +542,9 @@ impl ShellUi {
         self.cache.last_screen_px = screen_px;
         self.cache.last_ppp_bits = ppp.to_bits();
         self.cache.last_pad = pad;
-        self.cache.last_view = Some(view.clone());
-        self.cache.last_studio_info = Some(studio_info.clone());
-        self.cache.last_perf = Some(perf.clone());
+        update_cached(&mut self.cache.last_view, view);
+        update_cached(&mut self.cache.last_studio_info, studio_info);
+        update_cached(&mut self.cache.last_perf, perf);
         self.cache.last_view_gen = view_gen;
         self.cache.last_perf_gen = perf_gen;
         self.cache.last_accept_input = accept_input;
