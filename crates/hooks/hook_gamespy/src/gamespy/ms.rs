@@ -6,7 +6,7 @@
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::sync::OnceLock;
-use std::sync::atomic::AtomicU16;
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::time::Duration;
 
 use super::crypto::{self, EnctypeX, KvBuilder};
@@ -204,6 +204,16 @@ fn serve_v2_conn(mut stream: TcpStream) {
 
     let servers = qr::registry().list_for_game(&req.gamename);
     let payload = encode_v2_server_list(client_ip, &req.fields, &servers);
+    if req.encoding_version != 0 {
+        static WARNED_EMPTY_KEY: AtomicBool = AtomicBool::new(false);
+        if !WARNED_EMPTY_KEY.swap(true, Ordering::Relaxed) {
+            crate::log!(
+                "gamespy: master v2 enctypex requested (encoding_version={}, game={}) with no game key configured; falling back to empty key",
+                req.encoding_version,
+                req.gamename
+            );
+        }
+    }
     let resp = wrap_v2_response(&req, &payload, &[]);
     let _ = stream.write_all(&resp);
     let _ = stream.flush();

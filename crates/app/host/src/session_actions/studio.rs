@@ -178,6 +178,7 @@ pub(crate) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
             } else {
                 slots
             };
+            sync_studio_slots_from_compositor(host);
             host.reconcile_pane_overlay_monitors();
             host.update_capture();
             if let Some(cur) = host.cur() {

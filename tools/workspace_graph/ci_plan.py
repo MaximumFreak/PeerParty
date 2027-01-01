@@ -401,10 +401,11 @@ SANITIZER_CORE_MEMBERS = (
     "crates/core/vk_proto",
     "crates/core/core",
 )
-SANITIZER_FULL_RE = re.compile(
+_FULL_CI_TRIGGER_PREFIX = (
     r"^(?:vendor/|tools/workspace_graph(?:\.py|/)|\.cargo/|\.github/actions/install-rustup-nightly/|"
-    r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.github/workflows/sanitizers\.yml)$)"
+    r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|"
 )
+SANITIZER_FULL_RE = re.compile(_FULL_CI_TRIGGER_PREFIX + r"\.github/workflows/sanitizers\.yml)$)")
 SANITIZER_COV_APP_PREFIXES = (
     "crates/app/companion/",
     "crates/app/display/",
@@ -431,11 +432,7 @@ MIRI_ALL_SHARDS = (
     "core-inbox",
     "core-lobby",
 )
-MIRI_FULL_RE = re.compile(
-    r"^(?:vendor/|tools/workspace_graph(?:\.py|/)|\.cargo/|\.github/actions/install-rustup-nightly/|"
-    r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|"
-    r"\.github/workflows/miri\.yml)$)"
-)
+MIRI_FULL_RE = re.compile(_FULL_CI_TRIGGER_PREFIX + r"\.github/workflows/miri\.yml)$)")
 
 
 def sanitizer_core_pkgs(graph: WorkspaceGraph) -> list[str]:

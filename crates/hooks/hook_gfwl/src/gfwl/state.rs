@@ -408,6 +408,8 @@ pub unsafe fn complete_overlapped(overlapped: *mut c_void, status: u32, count: u
             let routine = words.add(4).read_unaligned() as usize;
             if routine != 0 {
                 use windows_sys::Win32::System::Threading::{GetCurrentThread, QueueUserAPC};
+                // Per the Win32/GFWL `XOVERLAPPED` contract, the caller must keep `overlapped`
+                // alive until the queued completion APC executes (or the wait completes).
                 let apc = Box::into_raw(Box::new(OverlappedApc {
                     status,
                     count,
