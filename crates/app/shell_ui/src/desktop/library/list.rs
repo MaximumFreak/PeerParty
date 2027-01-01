@@ -365,24 +365,35 @@ impl App {
         right_anchor: f32,
     ) -> f32 {
         let origin = self.origin(g, key);
-        let bw = (p
-            .layout_no_wrap(origin.to_string(), theme::strong(11.0), TEXT)
-            .size()
-            .x
-            + 14.0)
-            .min(110.0);
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            origin.to_string(),
+            theme::strong(11.0),
+            Color32::WHITE,
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width((110.0 - 14.0).max(20.0));
+        let origin_gal = p.layout_job(job);
+        let bw = (origin_gal.size().x + 14.0).min(110.0);
         let badge = self.resolve_status_badge(p, key, running, 110.0);
         let badge_w = badge.width();
         let extra_right = if badge_w > 0.0 { badge_w + 6.0 } else { 0.0 };
         let badge_y = rect.center().y - 10.0;
-        widgets::badge_capped(
-            p,
-            pos2(right_anchor - bw, badge_y),
-            origin,
-            TEXT2,
-            false,
-            110.0,
+        let origin_rect = Rect::from_min_size(pos2(right_anchor - bw, badge_y), vec2(bw, 20.0));
+        p.rect_filled(origin_rect, 10.0, TEXT2.gamma_multiply(0.18));
+        p.rect_stroke(
+            origin_rect,
+            10.0,
+            Stroke::new(1.0, TEXT2.gamma_multiply(0.45)),
+            StrokeKind::Inside,
         );
+        p.with_clip_rect(origin_rect.shrink2(vec2(6.0, 0.0)))
+            .galley(
+                pos2(
+                    origin_rect.left() + 7.0,
+                    origin_rect.center().y - origin_gal.size().y / 2.0,
+                ),
+                origin_gal,
+                theme::mix(TEXT2, Color32::WHITE, 0.35),
+            );
         badge.paint(p, pos2(right_anchor - bw - 6.0 - badge_w, badge_y), 110.0);
         right_anchor - bw - extra_right
     }

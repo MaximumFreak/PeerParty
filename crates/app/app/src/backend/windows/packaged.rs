@@ -368,26 +368,37 @@ pub fn wait_for_game(pkg: &Package, helper: u32) -> Option<(HANDLE, u32)> {
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     };
     let want = pkg.game.to_string_lossy();
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let want_utf16: Vec<u16> = want.encode_utf16().collect();
+    let mut pids = Vec::with_capacity(4096);
+    let mut buf = [0u16; 1024];
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(120);
     while Instant::now() < deadline {
-        for pid in processes() {
-            // The process started may be the game itself (no launch helper in between):
-            // then it's the one, not one to pass over.
-            if image(pid).is_some_and(|p| p.eq_ignore_ascii_case(&want)) {
-                // SAFETY: `OpenProcess` takes plain integer access flags and PID; result is null-checked.
-                let h = unsafe {
-                    OpenProcess(
-                        PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
-                        0,
-                        pid,
-                    )
-                };
-                if !h.is_null() {
-                    return Some((h, pid));
+        if processes(&mut pids) {
+            for &pid in &pids {
+                // The process started may be the game itself (no launch helper in between):
+                // then it's the one, not one to pass over.
+                if image_matches(pid, &want_utf16, &want, &mut buf) {
+                    // SAFETY: `OpenProcess` takes plain integer access flags and PID; result is null-checked.
+                    let h = unsafe {
+                        OpenProcess(
+                            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                            0,
+                            pid,
+                        )
+                    };
+                    if !h.is_null() {
+                        return Some((h, pid));
+                    }
                 }
             }
         }
-        std::thread::sleep(Duration::from_millis(250));
+        let sleep_ms = if start.elapsed() < Duration::from_secs(2) {
+            50
+        } else {
+            200
+        };
+        std::thread::sleep(Duration::from_millis(sleep_ms));
     }
     // SAFETY: `OpenProcess` takes plain integer access flags and `helper` PID; result is null-checked.
     let h = unsafe {
@@ -400,41 +411,56 @@ pub fn wait_for_game(pkg: &Package, helper: u32) -> Option<(HANDLE, u32)> {
     (!h.is_null()).then_some((h, helper))
 }
 
-fn processes() -> Vec<u32> {
+fn processes(pids: &mut Vec<u32>) -> bool {
     use windows_sys::Win32::System::ProcessStatus::EnumProcesses;
-    let mut cap = 4096usize;
+    if pids.len() < 4096 {
+        pids.resize(4096, 0);
+    }
     loop {
-        let mut pids = vec![0u32; cap];
         let mut got = 0u32;
         let bytes = (pids.len() * std::mem::size_of::<u32>()) as u32;
         // SAFETY: `pids` is writable for `bytes` bytes and `got` is a valid out-param.
         if unsafe { EnumProcesses(pids.as_mut_ptr(), bytes, &mut got) } == 0 {
-            return Vec::new();
+            pids.clear();
+            return false;
         }
-        if got < bytes || cap >= 65_536 {
+        if got < bytes || pids.len() >= 65_536 {
             pids.truncate(got as usize / std::mem::size_of::<u32>());
-            return pids;
+            return true;
         }
-        cap *= 2;
+        let next = (pids.len() * 2).min(65_536);
+        pids.resize(next, 0);
     }
 }
 
-fn image(pid: u32) -> Option<String> {
+fn utf16_path_matches(path: &[u16], want_utf16: &[u16], want_str: &str) -> bool {
+    if path.iter().any(|&u| u >= 128) || want_utf16.iter().any(|&u| u >= 128) {
+        return String::from_utf16_lossy(path).eq_ignore_ascii_case(want_str);
+    }
+    path.len() == want_utf16.len()
+        && path
+            .iter()
+            .zip(want_utf16)
+            .all(|(&a, &b)| (a as u8).eq_ignore_ascii_case(&(b as u8)))
+}
+
+fn image_matches(pid: u32, want_utf16: &[u16], want_str: &str, buf: &mut [u16; 1024]) -> bool {
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     };
     // SAFETY: `OpenProcess` takes plain scalar arguments; `h` is null-checked and closed once.
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if h.is_null() {
-        return None;
+        return false;
     }
-    let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: `h` is open with `PROCESS_QUERY_LIMITED_INFORMATION` and `buf` has capacity `len`.
     let ok = unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) } != 0;
     // SAFETY: `h` is owned by this function and closed once.
     unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
-    ok.then(|| String::from_utf16_lossy(buf.get(..len as usize).unwrap_or(&buf)))
+    ok && buf
+        .get(..len as usize)
+        .is_some_and(|p| utf16_path_matches(p, want_utf16, want_str))
 }
 
 fn should_hide_xlive_attach(process: windows_sys::Win32::Foundation::HANDLE) -> bool {
