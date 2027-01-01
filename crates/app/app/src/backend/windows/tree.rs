@@ -322,11 +322,22 @@ impl Closer {
             "closing the game (Close all in PeerParty's window): {asked} window(s) asked to close"
         ));
         let until = std::time::Instant::now() + CLOSE_WAIT;
-        while std::time::Instant::now() < until {
+        let mut first_done = self.first.is_null();
+        while let Some(rem) = until.checked_duration_since(std::time::Instant::now()) {
+            if !first_done {
+                let slice_ms = rem.as_millis().min(200) as u32;
+                // SAFETY: `self.first` is a non-null owned process handle alive for `&self`.
+                let wait = unsafe { WaitForSingleObject(self.first, slice_ms) };
+                if wait == WAIT_OBJECT_0 {
+                    first_done = true;
+                } else {
+                    continue;
+                }
+            }
             if !self.runs() {
                 return;
             }
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(rem.min(Duration::from_millis(200)));
         }
         crate::launch::shell_note(&format!(
             "the game still ran {}s after being asked to close: ended",
