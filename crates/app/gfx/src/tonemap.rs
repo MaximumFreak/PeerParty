@@ -193,43 +193,63 @@ fn to_bgra_inner<const Y_FLIP: bool>(
                     *o = bgra.to_le_bytes();
                 }
             }
-            24 if s.len() >= row => {
-                let hdr10 = color_space == COLOR_SPACE_HDR10;
-                for (o, i) in d
-                    .as_chunks_mut::<4>()
-                    .0
-                    .iter_mut()
-                    .zip(s.as_chunks::<4>().0)
-                {
-                    let v = u32::from_le_bytes(*i);
-                    let (r, g, b) = (
-                        (v & 0x3ff) as usize,
-                        ((v >> 10) & 0x3ff) as usize,
-                        ((v >> 20) & 0x3ff) as usize,
-                    );
-                    let px = if hdr10 {
+            24 => {
+                let Some(s_row) = s.get(..row) else {
+                    return;
+                };
+                if color_space == COLOR_SPACE_HDR10 {
+                    for (o, i) in d
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(s_row.as_chunks::<4>().0)
+                    {
+                        let v = u32::from_le_bytes(*i);
+                        let (r, g, b) = (
+                            (v & 0x3ff) as usize,
+                            ((v >> 10) & 0x3ff) as usize,
+                            ((v >> 20) & 0x3ff) as usize,
+                        );
                         let pq = |idx: usize| t.pq.get(idx).copied().unwrap_or(0.0);
-                        encode(t, from_2020([pq(r), pq(g), pq(b)]))
-                    } else {
-                        [(b >> 2) as u8, (g >> 2) as u8, (r >> 2) as u8, 255]
-                    };
-                    *o = px;
+                        *o = encode(t, from_2020([pq(r), pq(g), pq(b)]));
+                    }
+                } else {
+                    for (o, i) in d
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(s_row.as_chunks::<4>().0)
+                    {
+                        let v = u32::from_le_bytes(*i);
+                        let (r, g, b) = (
+                            (v & 0x3ff) as usize,
+                            ((v >> 10) & 0x3ff) as usize,
+                            ((v >> 20) & 0x3ff) as usize,
+                        );
+                        *o = [(b >> 2) as u8, (g >> 2) as u8, (r >> 2) as u8, 255];
+                    }
                 }
             }
-            10 if s.len() >= w * 8 => {
+            10 => {
+                let Some(s_row) = s.get(..w * 8) else {
+                    return;
+                };
                 let k = 80.0 / HDR_WHITE_NITS;
                 for (o, i) in d
                     .as_chunks_mut::<4>()
                     .0
                     .iter_mut()
-                    .zip(s.as_chunks::<8>().0)
+                    .zip(s_row.as_chunks::<8>().0)
                 {
-                    let c = |n: usize| {
-                        i.get(n..n + 2)
-                            .and_then(|b| b.try_into().ok())
-                            .map_or(0.0, |bytes| half(u16::from_le_bytes(bytes)) * k)
-                    };
-                    *o = encode(t, [c(0), c(2), c(4)]);
+                    let &[b0, b1, b2, b3, b4, b5, _, _] = i;
+                    *o = encode(
+                        t,
+                        [
+                            half(u16::from_le_bytes([b0, b1])) * k,
+                            half(u16::from_le_bytes([b2, b3])) * k,
+                            half(u16::from_le_bytes([b4, b5])) * k,
+                        ],
+                    );
                 }
             }
             _ => return,

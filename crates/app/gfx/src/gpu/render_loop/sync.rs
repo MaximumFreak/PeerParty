@@ -369,7 +369,10 @@ pub(in crate::gpu) fn set_live(
         || panes
             .iter()
             .any(|p| p.draw.dest.width > 0 && p.draw.dest.height > 0);
-    for p in panes {
+    let mut unchanged = last_live
+        .as_ref()
+        .is_some_and(|prev| prev.len() == panes.len());
+    for (i, p) in panes.iter().enumerate() {
         let has_frame = has_frame(p);
         if !p.draw.preview
             && let Some(ring) = &p.draw.ring
@@ -385,10 +388,10 @@ pub(in crate::gpu) fn set_live(
                 ring.signal_pace();
             }
         }
+        if unchanged && last_live.as_ref().and_then(|prev| prev.get(i)) != Some(&has_frame) {
+            unchanged = false;
+        }
     }
-    let unchanged = last_live.as_ref().is_some_and(|prev| {
-        prev.len() == panes.len() && prev.iter().zip(panes).all(|(&was, p)| was == has_frame(p))
-    });
     if unchanged {
         return;
     }
