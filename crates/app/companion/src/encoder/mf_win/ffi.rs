@@ -952,47 +952,17 @@ pub(super) fn mft_process_output(
 }
 
 pub(super) fn has_idr_nal(annex_b: &[u8], codec: HwCodec) -> bool {
-    let mut i = 0usize;
-    let len = annex_b.len();
-    while i + 3 <= len {
-        let Some(&b0) = annex_b.get(i) else {
-            break;
-        };
-        if b0 != 0 {
-            i += 1;
-            continue;
-        }
-        let sc_len = if annex_b.get(i + 1) == Some(&0) {
-            if annex_b.get(i + 2) == Some(&1) {
-                3usize
-            } else if annex_b.get(i + 2) == Some(&0) && annex_b.get(i + 3) == Some(&1) {
-                4usize
-            } else {
-                0usize
-            }
-        } else {
-            0usize
-        };
-        if sc_len == 0 {
-            i += 1;
-            continue;
-        }
-        if let Some(&hdr) = annex_b.get(i + sc_len) {
-            match codec {
-                HwCodec::H264 => {
-                    if (hdr & 0x1F) == 5 {
-                        return true;
-                    }
-                }
-                HwCodec::Hevc => {
-                    let nal_type = (hdr >> 1) & 0x3F;
-                    if (19..=21).contains(&nal_type) {
-                        return true;
-                    }
-                }
+    crate::encoder::fmp4::for_each_annex_b_nal(annex_b, |nal| {
+        if let Some(&hdr) = nal.first() {
+            let is_idr = match codec {
+                HwCodec::H264 => (hdr & 0x1F) == 5,
+                HwCodec::Hevc => (19..=21).contains(&((hdr >> 1) & 0x3F)),
+            };
+            if is_idr {
+                return std::ops::ControlFlow::Break(());
             }
         }
-        i += sc_len;
-    }
-    false
+        std::ops::ControlFlow::Continue(())
+    })
+    .is_break()
 }
