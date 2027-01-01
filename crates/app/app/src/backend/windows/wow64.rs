@@ -414,12 +414,12 @@ unsafe fn park_on_entry(pi: &PROCESS_INFORMATION, entry: u32) -> Result<(), Wow6
             return Err(Wow64Error(os_error("VirtualProtectEx(entry point)")));
         }
         write_code(h, entry, &[0xEB, 0xFE])?;
-        if VirtualProtectEx(h, entry as *const c_void, 2, old, &mut old) == 0 {
+        let mut cur = 0u32;
+        if VirtualProtectEx(h, entry as *const c_void, 2, old, &mut cur) == 0 {
             return Err(Wow64Error(os_error("VirtualProtectEx(entry point exec)")));
         }
         let parked = park(pi, entry, None, true);
         // Whatever happened, the game must not keep spinning on our patch.
-        let mut cur = 0u32;
         let restored =
             if VirtualProtectEx(h, entry as *const c_void, 2, PAGE_READWRITE, &mut cur) == 0 {
                 Err(Wow64Error(os_error(
