@@ -22,6 +22,10 @@ use crate::sys::vtable::vmethod;
 
 /// Steam's cap on one file (`k_unMaxCloudFileChunkSize`).
 const MAX_FILE: usize = 100 << 20;
+/// Maximum number of retained uncollected async reads.
+const MAX_ASYNC_READS: usize = 64;
+/// Total retained byte cap for uncollected async reads (`>= MAX_FILE`).
+const MAX_TOTAL_ASYNC_READ_BYTES: usize = 128 << 20;
 /// What the quota says: a later player's files are on this PC's disk.
 const QUOTA: u64 = 1 << 30;
 const RESULT_OK: i32 = 1;
@@ -389,11 +393,17 @@ vmethod! {
         r.extend_from_slice(&[0u8; 4]);
         if result == RESULT_OK {
             let mut reads = crate::steam::lock_sdk(&STATE.reads, "steam.remote.reads");
-            // A game that never collects its reads mustn't keep them all.
-            if reads.len() >= 64
+            // A game that never collects its reads mustn't keep them all (by count or bytes).
+            let mut total_bytes = reads
+                .values()
+                .fold(0usize, |acc, b| acc.saturating_add(b.len()));
+            while (reads.len() >= MAX_ASYNC_READS
+                || total_bytes.saturating_add(got.len()) > MAX_TOTAL_ASYNC_READ_BYTES)
                 && let Some(old) = reads.keys().min().copied()
             {
-                reads.remove(&old);
+                if let Some(removed) = reads.remove(&old) {
+                    total_bytes = total_bytes.saturating_sub(removed.len());
+                }
             }
             reads.insert(call, got);
         }

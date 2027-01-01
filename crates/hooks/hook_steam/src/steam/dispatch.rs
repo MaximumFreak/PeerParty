@@ -250,13 +250,12 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn detour_free_last(pipe: i32) {
         // Our injected callback isn't the SDK's to free. (A game frees every callback it
         // takes: the lock only when one of ours is out.)
-        if STATE.atomics.outstanding_n.load(Ordering::Acquire) > 0
-            && lock_sdk(&STATE.outstanding, "steam.outstanding")
-                .remove(&pipe)
-                .is_some()
-        {
-            STATE.atomics.outstanding_n.fetch_sub(1, Ordering::AcqRel);
-            return;
+        if STATE.atomics.outstanding_n.load(Ordering::Acquire) > 0 {
+            let mut outstanding = lock_sdk(&STATE.outstanding, "steam.outstanding");
+            if outstanding.remove(&pipe).is_some() {
+                STATE.atomics.outstanding_n.fetch_sub(1, Ordering::AcqRel);
+                return;
+            }
         }
         if let Some(hook) = DETOURS.free_last.get() {
             // SAFETY: forwarding `pipe` to the detoured Steam `FreeLastCallback`.
