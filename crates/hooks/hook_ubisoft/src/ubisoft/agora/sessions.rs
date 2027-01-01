@@ -93,8 +93,21 @@ impl Session {
 
     /// As shared: the addresses hidden, their ports kept.
     fn encode(&self) -> String {
-        let shown = self.clone().at([0; 4]).result();
-        let shown: Vec<String> = shown.iter().map(Value::encode).collect();
+        let mut address = self.address;
+        for one in address.as_chunks_mut::<6>().0 {
+            if *one != [0; 6]
+                && let Some(ip) = one.get_mut(..4)
+            {
+                ip.copy_from_slice(&[0; 4]);
+            }
+        }
+        let mut shown = Vec::with_capacity(3 + self.rest.len());
+        shown.push(Value::Blob(address.to_vec()).encode());
+        shown.push(Value::Blob(self.id.to_vec()).encode());
+        shown.push(Value::Blob(self.key.to_vec()).encode());
+        for v in &self.rest {
+            shown.push(v.encode());
+        }
         shown.join(" ")
     }
 

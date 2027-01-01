@@ -10,8 +10,11 @@ use super::lock_sdk;
 /// Whether `name` looks like a Photon Voice secondary room rather than the primary
 /// gameplay room.
 pub(super) fn is_voice_room(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.ends_with("_voice_") || lower.ends_with("_voice")
+    let b = name.as_bytes();
+    b.last_chunk::<7>()
+        .is_some_and(|s| s.eq_ignore_ascii_case(b"_voice_"))
+        || b.last_chunk::<6>()
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"_voice"))
 }
 
 /// The active rooms this PC's own game is in on PeerParty's Photon servers, as
