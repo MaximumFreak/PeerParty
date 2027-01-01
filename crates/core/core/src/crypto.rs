@@ -99,7 +99,7 @@ impl Keys {
         })
     }
 
-    fn seal_detached(&self, counter: u64, ad: &[u8], msg: &mut [u8]) -> Tag {
+    pub(crate) fn seal_detached(&self, counter: u64, ad: &[u8], msg: &mut [u8]) -> Tag {
         #[expect(
             clippy::expect_used,
             reason = "ChaCha20-Poly1305 sealing cannot fail for valid slice lengths"
@@ -119,6 +119,7 @@ impl Keys {
     }
 
     /// Seals `plain` with a leading `prefix` byte in a single allocation.
+    #[cfg(test)]
     pub(crate) fn seal_with_prefix(
         &self,
         prefix: u8,

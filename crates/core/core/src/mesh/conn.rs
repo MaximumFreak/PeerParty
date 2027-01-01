@@ -193,6 +193,11 @@ impl Conn {
         self.queued.load(Ordering::Relaxed)
     }
 
+    /// Shared handle to the outbound queued-byte counter for off-lock backlog polling.
+    pub(crate) fn queued_counter(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.queued)
+    }
+
     fn send_after(&self, number: Option<u64>, msg: &Msg) -> bool {
         let scrubbed = self.scrub.get().and_then(|s| (s.f)(msg, s.with));
         let msg = scrubbed.as_ref().unwrap_or(msg);

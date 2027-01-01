@@ -141,11 +141,13 @@ fn shutdown_wakes_and_stops_waiting_relay_pump_while_lan_stays_alive() {
     let key: EndKey = (PeerId([1; 16]), PeerId([2; 16]), 42);
     let (tx, rx) = mpsc::channel();
     let queued = Arc::new(AtomicUsize::new(0));
+    let rx_keys = Arc::new(OnceLock::new());
     lan.inner.state.lock().relay.ends.insert(
         key,
         End {
             tx,
             queued: queued.clone(),
+            rx_keys: Arc::clone(&rx_keys),
             crypt: Crypt::Offered(Ephemeral::new()),
         },
     );
@@ -153,7 +155,7 @@ fn shutdown_wakes_and_stops_waiting_relay_pump_while_lan_stays_alive() {
     let (done_tx, done_rx) = mpsc::channel();
     let weak = Arc::downgrade(&lan.inner);
     let handle = thread::spawn(move || {
-        pump(weak, key, addr, server, rx, queued);
+        pump(weak, key, addr, server, rx, queued, rx_keys);
         let _ = done_tx.send(());
     });
 
@@ -214,6 +216,7 @@ fn arrived_handles_missing_and_invalid_offered_and_keyed_ends() {
             End {
                 tx: tx1,
                 queued: Arc::new(AtomicUsize::new(0)),
+                rx_keys: Arc::new(OnceLock::new()),
                 crypt: Crypt::Offered(Ephemeral::new()),
             },
         );
@@ -222,10 +225,9 @@ fn arrived_handles_missing_and_invalid_offered_and_keyed_ends() {
             End {
                 tx: tx2,
                 queued: Arc::new(AtomicUsize::new(0)),
+                rx_keys: Arc::new(OnceLock::new()),
                 crypt: Crypt::Keyed {
-                    keys,
-                    sent: 0,
-                    got: 0,
+                    keys: Arc::new(keys),
                 },
             },
         );

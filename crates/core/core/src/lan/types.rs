@@ -404,7 +404,13 @@ impl Peer {
     /// `data` or allocating a `Box<Msg>`, stamps its session sequence number, and shares
     /// one `Arc<Vec<u8>>` between the connection writer queue and the replay buffer.
     pub(super) fn post_relay(&mut self, stream: u64, from: PeerId, to: PeerId, data: &[u8]) {
-        let mut frame = crate::wire::encode_numbered_relay_unnumbered(stream, &from, &to, data);
+        let frame = crate::wire::encode_numbered_relay_unnumbered(stream, &from, &to, data);
+        self.post_raw_numbered(frame);
+    }
+
+    /// Stamps a session sequence number onto a pre-encoded unnumbered frame and shares
+    /// one `Arc<Vec<u8>>` between the connection writer queue and the replay buffer.
+    pub(super) fn post_raw_numbered(&mut self, mut frame: Vec<u8>) {
         let n = self.link.next();
         crate::wire::stamp_numbered_frame(&mut frame, n);
         let frame = Arc::new(frame);
