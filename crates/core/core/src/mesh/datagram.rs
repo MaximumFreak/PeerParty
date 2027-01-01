@@ -434,11 +434,68 @@ pub(super) fn deliver_direct_dgrams(
     }
 }
 
+const CONN_CACHE_CAP: usize = 8;
+
+/// Fixed-size 8-slot MRU cache of `(PeerId, Arc<Conn>)` so interleaved UDP traffic in
+/// 3–8 player lobbies avoids per-datagram `Sink::conn` mutex lookups.
+struct ConnCache {
+    slots: [Option<(PeerId, Arc<Conn>)>; CONN_CACHE_CAP],
+}
+
+impl ConnCache {
+    fn new() -> Self {
+        Self {
+            slots: [const { None }; CONN_CACHE_CAP],
+        }
+    }
+
+    fn clear(&mut self) {
+        self.slots = [const { None }; CONN_CACHE_CAP];
+    }
+
+    fn resolve(
+        &mut self,
+        peer: PeerId,
+        sink: &Arc<dyn Sink>,
+        addr_match: impl Fn(&Conn) -> bool,
+    ) -> Option<Arc<Conn>> {
+        if let Some(idx) = self
+            .slots
+            .iter()
+            .position(|e| matches!(e, Some((p, _)) if *p == peer))
+        {
+            if let Some((_, c)) = self.slots.get(idx).and_then(Option::as_ref)
+                && !c.retired()
+                && addr_match(c)
+            {
+                let conn = c.clone();
+                if idx > 0
+                    && let Some(prefix) = self.slots.get_mut(..=idx)
+                {
+                    prefix.rotate_right(1);
+                }
+                return Some(conn);
+            }
+            if let Some(slot) = self.slots.get_mut(idx) {
+                *slot = None;
+            }
+        }
+        let c = sink.conn(peer)?;
+        let out = c.clone();
+        self.slots.rotate_right(1);
+        if let Some(front) = self.slots.first_mut() {
+            *front = Some((peer, c));
+        }
+        Some(out)
+    }
+}
+
 pub(super) struct UdpRecvBuf {
     first: Vec<u8>,
     extra: Vec<Vec<u8>>,
     batch: Vec<(usize, usize, SocketAddr)>,
     pending: Vec<PendingChanData>,
+    conn_cache: ConnCache,
 }
 
 impl UdpRecvBuf {
@@ -448,6 +505,7 @@ impl UdpRecvBuf {
             extra: (1..UDP_RECV_BATCH).map(|_| vec![0u8; 65536]).collect(),
             batch: Vec::with_capacity(UDP_RECV_BATCH - 1),
             pending: Vec::with_capacity(UDP_RECV_BATCH),
+            conn_cache: ConnCache::new(),
         }
     }
 }
@@ -463,18 +521,14 @@ fn process_udp_datagram(
     data: &UdpSocket,
     sink: &Arc<dyn Sink>,
     foreign: &mut u64,
-    last_conn: &mut Option<(PeerId, Arc<Conn>)>,
+    conn_cache: &mut ConnCache,
     pending: &mut Vec<PendingChanData>,
 ) {
     let InboundUdp { bytes, src, from } = pkt;
     let Some((kind, peer, body)) = parse_datagram(bytes) else {
         return;
     };
-    if !matches!(last_conn, Some((p, _)) if *p == peer) {
-        let Some(c) = sink.conn(peer) else { return };
-        *last_conn = Some((peer, c));
-    }
-    let Some((_, conn)) = last_conn.as_ref() else {
+    let Some(conn) = conn_cache.resolve(peer, sink, |c| c.addr.ip() == from.ip()) else {
         return;
     };
     // Direct in-process tunnels deliver authenticated datagrams via
@@ -507,7 +561,7 @@ fn process_udp_datagram(
             from: Some(from),
             elsewhere,
         },
-        conn,
+        &conn,
         data,
         sink,
         |conn, socket, channel, reliable, payload| {
@@ -549,7 +603,13 @@ pub(super) fn pump_udp_once(
         crate::sys::recv_batch_nonblocking(data, &mut bufs.extra, 0, &mut bufs.batch);
     }
     bufs.pending.clear();
-    let mut last_conn: Option<(PeerId, Arc<Conn>)> = None;
+    struct ClearConnCacheGuard<'a>(&'a mut ConnCache);
+    impl Drop for ClearConnCacheGuard<'_> {
+        fn drop(&mut self) {
+            self.0.clear();
+        }
+    }
+    let conn_cache = ClearConnCacheGuard(&mut bufs.conn_cache);
     if let Some(first) = bufs.first.get(..n) {
         process_udp_datagram(
             InboundUdp {
@@ -560,7 +620,7 @@ pub(super) fn pump_udp_once(
             data,
             sink,
             foreign,
-            &mut last_conn,
+            conn_cache.0,
             &mut bufs.pending,
         );
     }
@@ -579,12 +639,118 @@ pub(super) fn pump_udp_once(
                 data,
                 sink,
                 foreign,
-                &mut last_conn,
+                conn_cache.0,
                 &mut bufs.pending,
             );
         }
         read += 1;
     }
+    drop(conn_cache);
     dispatch_pending(sink, &bufs.first, &bufs.extra, &mut bufs.pending);
     read
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    struct CountingSink {
+        conns: Vec<Arc<Conn>>,
+        lookups: AtomicUsize,
+    }
+
+    impl Sink for CountingSink {
+        fn connected(&self, _: &Arc<Conn>, _: String) -> bool {
+            true
+        }
+        fn message(&self, _: &Arc<Conn>, _: crate::wire::Msg, _: bool) {}
+        fn disconnected(&self, _: &Arc<Conn>) {}
+        fn knows(&self, _: PeerId) -> bool {
+            true
+        }
+        fn upgradable(&self, _: PeerId) -> bool {
+            false
+        }
+        fn conn(&self, peer: PeerId) -> Option<Arc<Conn>> {
+            self.lookups.fetch_add(1, Ordering::Relaxed);
+            self.conns.iter().find(|c| c.peer == peer).cloned()
+        }
+        fn other_version(&self, _: PeerId, _: u16) {}
+        fn log(&self, _: &str) {}
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn conn_cache_mru_hit_eviction_and_retired_bypass() {
+        let local = PeerId([0xaa; 16]);
+        let conns: Vec<Arc<Conn>> = (1u8..=9u8)
+            .map(|i| Conn::test_with_channel(PeerId([i; 16]), local).0)
+            .collect();
+        let counting = Arc::new(CountingSink {
+            conns: conns.clone(),
+            lookups: AtomicUsize::new(0),
+        });
+        let sink: Arc<dyn Sink> = counting.clone();
+        let mut cache = ConnCache::new();
+
+        // Fill all 8 slots: peer 1..=8.
+        for i in 0..8usize {
+            let Some(c) = conns.get(i) else { return };
+            let got = cache.resolve(c.peer, &sink, |x| x.addr == c.addr);
+            assert!(got.is_some());
+        }
+        assert_eq!(counting.lookups.load(Ordering::Relaxed), 8);
+
+        // Interleaved hits on peers 1 and 2 must bypass sink.conn and promote them to MRU.
+        let (Some(c1), Some(c2), Some(c3), Some(c9)) =
+            (conns.first(), conns.get(1), conns.get(2), conns.get(8))
+        else {
+            return;
+        };
+        assert!(
+            cache
+                .resolve(c1.peer, &sink, |x| x.addr == c1.addr)
+                .is_some()
+        );
+        assert!(
+            cache
+                .resolve(c2.peer, &sink, |x| x.addr == c2.addr)
+                .is_some()
+        );
+        assert_eq!(counting.lookups.load(Ordering::Relaxed), 8);
+
+        // Inserting peer 9 evicts peer 3 (oldest untouched), keeping peers 1 and 2 cached.
+        assert!(
+            cache
+                .resolve(c9.peer, &sink, |x| x.addr == c9.addr)
+                .is_some()
+        );
+        assert_eq!(counting.lookups.load(Ordering::Relaxed), 9);
+        assert!(
+            cache
+                .resolve(c1.peer, &sink, |x| x.addr == c1.addr)
+                .is_some()
+        );
+        assert_eq!(counting.lookups.load(Ordering::Relaxed), 9);
+        assert!(
+            cache
+                .resolve(c3.peer, &sink, |x| x.addr == c3.addr)
+                .is_some()
+        );
+        assert_eq!(counting.lookups.load(Ordering::Relaxed), 10);
+
+        // Address mismatch bypasses cache and re-resolves.
+        assert!(cache.resolve(c1.peer, &sink, |_| false).is_some());
+        assert_eq!(counting.lookups.load(Ordering::Relaxed), 11);
+
+        // Retired connection bypasses cache and re-resolves.
+        c1.retire();
+        assert!(
+            cache
+                .resolve(c1.peer, &sink, |x| x.addr == c1.addr)
+                .is_some()
+        );
+        assert_eq!(counting.lookups.load(Ordering::Relaxed), 12);
+    }
 }
