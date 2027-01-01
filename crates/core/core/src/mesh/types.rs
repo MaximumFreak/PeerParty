@@ -147,7 +147,8 @@ impl PeerSeq {
 /// A ping body (`echo` None) or a pong body (`echo` = the epoch of the ping it answers):
 /// our capabilities and epoch.
 pub(super) fn caps_body(epoch: u32, echo: Option<u32>) -> Vec<u8> {
-    let mut b = vec![CAP_SEQ];
+    let mut b = Vec::with_capacity(if echo.is_some() { 9 } else { 5 });
+    b.push(CAP_SEQ);
     b.extend_from_slice(&epoch.to_le_bytes());
     if let Some(e) = echo {
         b.extend_from_slice(&e.to_le_bytes());

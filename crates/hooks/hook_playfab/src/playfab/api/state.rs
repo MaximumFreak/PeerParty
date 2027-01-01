@@ -196,13 +196,11 @@ pub(super) fn entity_key(id: &str) -> Json {
 }
 
 pub(super) fn entity_token() -> Json {
+    let id = entity_id();
     Json::obj(vec![
-        (
-            "EntityToken",
-            Json::str(format!("peerparty-{}", entity_id())),
-        ),
+        ("EntityToken", Json::str(format!("peerparty-{id}"))),
         ("TokenExpiration", Json::str("2099-12-31T00:00:00.000Z")),
-        ("Entity", entity_key(&entity_id())),
+        ("Entity", entity_key(&id)),
     ])
 }
 
