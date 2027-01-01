@@ -156,7 +156,7 @@ impl OverlayController {
         let c = compositor.filter(|c| c.hwnd() != 0)?;
         let mon = c.pane_monitor(i);
         if c.supports_gpu_overlay(mon) && shell_monitor != Some(mon) {
-            let pane_local = c.display_panes().get(i).copied()?;
+            let pane_local = c.display_pane(i)?;
             let mon_b = c.monitors().get(mon).copied().unwrap_or_else(|| c.bounds());
             Some(GpuOverlayTarget {
                 mon,
@@ -202,25 +202,14 @@ impl OverlayController {
                     target.pane_local.x as f32 / ppp,
                     target.pane_local.y as f32 / ppp,
                 );
-                let mon_events: Vec<egui::Event> = frame
-                    .events
-                    .into_iter()
-                    .map(|ev| match ev {
-                        egui::Event::PointerMoved(pos) => egui::Event::PointerMoved(pos + off),
-                        egui::Event::PointerButton {
-                            pos,
-                            button,
-                            pressed,
-                            modifiers,
-                        } => egui::Event::PointerButton {
-                            pos: pos + off,
-                            button,
-                            pressed,
-                            modifiers,
-                        },
-                        other => other,
-                    })
-                    .collect();
+                let mut mon_events = frame.events;
+                for ev in &mut mon_events {
+                    match ev {
+                        egui::Event::PointerMoved(pos) => *pos += off,
+                        egui::Event::PointerButton { pos, .. } => *pos += off,
+                        _ => {}
+                    }
+                }
                 let cursor = pnav.pointer.then_some(pnav.cursor + off);
                 let pane_rect = [
                     target.pane_local.x as f32,

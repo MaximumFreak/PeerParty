@@ -122,7 +122,7 @@ impl CompositorWindow {
     /// Unscaled aspect-fitted virtual size `(width, height)` for copy `i` before applying
     /// `render_scale`.
     pub(super) fn unscaled_virtual_size(&self, i: usize) -> Option<(u32, u32)> {
-        let pane = self.told_panes().get(i).copied()?;
+        let pane = self.told_pane(i)?;
         let mb = self.pane_bounds(i);
         let slot = self
             .slots
@@ -157,11 +157,29 @@ impl CompositorWindow {
     /// Pane `i` on the virtual desktop, as its copy is told it (`told_panes`).
     pub fn screen_pane(&self, i: usize) -> Option<PaneRect> {
         let mb = self.pane_bounds(i);
-        self.told_panes().get(i).map(|p| PaneRect {
+        self.told_pane(i).map(|p| PaneRect {
             x: p.x.saturating_add(mb.x),
             y: p.y.saturating_add(mb.y),
-            ..*p
+            ..p
         })
+    }
+
+    /// Single-pane equivalent of `told_panes().get(i).copied()` without allocating.
+    pub fn told_pane(&self, i: usize) -> Option<PaneRect> {
+        if i >= self.panes.len() {
+            return None;
+        }
+        if self.zoomed && i == self.focus {
+            let mb = self.pane_bounds(self.focus);
+            Some(PaneRect {
+                x: 0,
+                y: 0,
+                width: mb.width,
+                height: mb.height,
+            })
+        } else {
+            self.panes.get(i).copied()
+        }
     }
 
     /// The pane each copy is told (its window and resolution follow it): its layout pane
@@ -212,7 +230,7 @@ impl CompositorWindow {
     }
 
     /// Single-pane equivalent of `display_panes().get(i).copied()` without allocating.
-    pub(super) fn display_pane(&self, i: usize) -> Option<PaneRect> {
+    pub fn display_pane(&self, i: usize) -> Option<PaneRect> {
         if !self.zoomed {
             return self.panes.get(i).copied();
         }
