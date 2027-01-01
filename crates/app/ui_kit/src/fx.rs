@@ -81,6 +81,22 @@ pub fn glow(p: &Painter, rect: Rect, r: f32, color: Color32, reach: f32) {
     p.add(glow_shape(rect, r, color, reach));
 }
 
+fn push_rounded_ring(mesh: &mut Mesh, rect: Rect, r: f32, color: Color32) {
+    let r = r.min(rect.width() / 2.0).min(rect.height() / 2.0).max(0.0);
+    let corners = [
+        (pos2(rect.right() - r, rect.top() + r), -90.0f32),
+        (pos2(rect.right() - r, rect.bottom() - r), 0.0f32),
+        (pos2(rect.left() + r, rect.bottom() - r), 90.0f32),
+        (pos2(rect.left() + r, rect.top() + r), 180.0f32),
+    ];
+    for (center, start) in corners {
+        for idx in 0..=8usize {
+            let a = (start + 90.0 * idx as f32 / 8.0).to_radians();
+            mesh.colored_vertex(center + vec2(a.cos(), a.sin()) * r, color);
+        }
+    }
+}
+
 /// Builds the [`Shape`] for [`glow`].
 pub fn glow_shape(rect: Rect, r: f32, color: Color32, reach: f32) -> Shape {
     if !theme::effects() || reach <= 0.5 || color.a() == 0 {
@@ -88,18 +104,24 @@ pub fn glow_shape(rect: Rect, r: f32, color: Color32, reach: f32) -> Shape {
     }
     let base = reach / 2.5;
     let falloff = |d: f32| 0.62 * gauss(d, 0.35 * base) + 0.38 * gauss(d, 1.2 * base);
-    let rings = 7;
+    let rings = 7usize;
+    const RING_LEN: u32 = 36;
     let mut mesh = Mesh::default();
-    let mut prev: Option<(Vec<Pos2>, Vec<Color32>)> = None;
+    mesh.vertices.reserve((rings + 1) * RING_LEN as usize);
+    mesh.indices.reserve(rings * RING_LEN as usize * 6);
     for i in 0..=rings {
         let d = reach * (i as f32 / rings as f32).powf(1.6);
-        let pts = outline(rect.expand(d), r + d, 8, [0, 0]);
         let a = if i == rings { 0.0 } else { falloff(d) };
-        let cols = vec![color.gamma_multiply(a); pts.len()];
-        if let Some((pp, pc)) = &prev {
-            band(&mut mesh, pp, pc, &pts, &cols);
+        let cur_base = (i as u32) * RING_LEN;
+        push_rounded_ring(&mut mesh, rect.expand(d), r + d, color.gamma_multiply(a));
+        if i > 0 {
+            let prev_base = cur_base - RING_LEN;
+            for k in 0..RING_LEN {
+                let j = (k + 1) % RING_LEN;
+                mesh.add_triangle(prev_base + k, prev_base + j, cur_base + k);
+                mesh.add_triangle(prev_base + j, cur_base + j, cur_base + k);
+            }
         }
-        prev = Some((pts, cols));
     }
     Shape::mesh(mesh)
 }
@@ -246,30 +268,48 @@ pub fn gradient(p: &Painter, rect: Rect, r: f32, vertical: bool, stops: &[(f32, 
     p.add(gradient_shape(rect, r, vertical, stops));
 }
 
-/// Builds the [`Shape`] for [`gradient`].
-pub fn gradient_shape(rect: Rect, r: f32, vertical: bool, stops: &[(f32, Color32)]) -> Shape {
-    let r = r.min(rect.width() / 2.0).min(rect.height() / 2.0).max(0.0);
-    let (len, cross0, cross1) = if vertical {
-        (rect.height(), rect.left(), rect.right())
+fn insert_sorted_dedup(buf: &mut [f32; 22], len: &mut usize, val: f32) {
+    let mut pos = *len;
+    for i in 0..*len {
+        let Some(&cur) = buf.get(i) else { break };
+        if (cur - val).abs() < 1e-4 {
+            return;
+        }
+        if val < cur {
+            pos = i;
+            break;
+        }
+    }
+    if *len >= buf.len() {
+        return;
+    }
+    let mut j = *len;
+    while j > pos {
+        if let Some(&prev) = buf.get(j - 1)
+            && let Some(slot) = buf.get_mut(j)
+        {
+            *slot = prev;
+        }
+        j -= 1;
+    }
+    if let Some(slot) = buf.get_mut(pos) {
+        *slot = val;
+        *len += 1;
+    }
+}
+
+fn build_gradient_mesh(
+    rect: Rect,
+    r: f32,
+    vertical: bool,
+    stops: &[(f32, Color32)],
+    ts: &[f32],
+) -> Mesh {
+    let (len, cross0, cross1, start) = if vertical {
+        (rect.height(), rect.left(), rect.right(), rect.top())
     } else {
-        (rect.width(), rect.top(), rect.bottom())
+        (rect.width(), rect.top(), rect.bottom(), rect.left())
     };
-    if len <= 0.0 || stops.is_empty() {
-        return Shape::Noop;
-    }
-    let start = if vertical { rect.top() } else { rect.left() };
-    // Positions along the axis: the stops, plus enough steps to round the corners.
-    let mut ts = Vec::with_capacity(stops.len() + 20);
-    ts.extend(stops.iter().map(|s| s.0.clamp(0.0, 1.0)));
-    let rt = r / len;
-    for i in 0..=8 {
-        let k = i as f32 / 8.0;
-        ts.push(rt * (1.0 - (k * std::f32::consts::FRAC_PI_2).cos()));
-        ts.push(1.0 - rt * (1.0 - (k * std::f32::consts::FRAC_PI_2).cos()));
-    }
-    ts.extend([0.0, 1.0]);
-    ts.sort_by(|a, b| a.total_cmp(b));
-    ts.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
     let color_at = |t: f32| -> Color32 {
         let Some(&(first_t, first_c)) = stops.first() else {
             return Color32::TRANSPARENT;
@@ -290,7 +330,6 @@ pub fn gradient_shape(rect: Rect, r: f32, vertical: bool, stops: &[(f32, Color32
         }
         stops.last().map_or(first_c, |&(_, c)| c)
     };
-    // How far the corner pulls the edge in at a point along the axis.
     let inset = |a: f32| -> f32 {
         let d = if a < r {
             r - a
@@ -302,6 +341,8 @@ pub fn gradient_shape(rect: Rect, r: f32, vertical: bool, stops: &[(f32, Color32
         r - (r * r - d * d).max(0.0).sqrt()
     };
     let mut mesh = Mesh::default();
+    mesh.vertices.reserve(ts.len() * 2);
+    mesh.indices.reserve(ts.len().saturating_sub(1) * 6);
     for (i, t) in ts.iter().enumerate() {
         let a = t * len;
         let k = inset(a);
@@ -320,7 +361,51 @@ pub fn gradient_shape(rect: Rect, r: f32, vertical: bool, stops: &[(f32, Color32
             mesh.add_triangle(b - 1, b + 1, b);
         }
     }
-    Shape::mesh(mesh)
+    mesh
+}
+
+/// Builds the [`Shape`] for [`gradient`].
+pub fn gradient_shape(rect: Rect, r: f32, vertical: bool, stops: &[(f32, Color32)]) -> Shape {
+    let r = r.min(rect.width() / 2.0).min(rect.height() / 2.0).max(0.0);
+    let len = if vertical {
+        rect.height()
+    } else {
+        rect.width()
+    };
+    if len <= 0.0 || stops.is_empty() {
+        return Shape::Noop;
+    }
+    let rt = r / len;
+    if stops.len() <= 2 {
+        let mut buf = [0.0f32; 22];
+        let mut n = 0usize;
+        insert_sorted_dedup(&mut buf, &mut n, 0.0);
+        insert_sorted_dedup(&mut buf, &mut n, 1.0);
+        for s in stops {
+            insert_sorted_dedup(&mut buf, &mut n, s.0.clamp(0.0, 1.0));
+        }
+        for i in 0..=8 {
+            let k = i as f32 / 8.0;
+            let step = rt * (1.0 - (k * std::f32::consts::FRAC_PI_2).cos());
+            insert_sorted_dedup(&mut buf, &mut n, step);
+            insert_sorted_dedup(&mut buf, &mut n, 1.0 - step);
+        }
+        let ts = buf.get(..n).unwrap_or(&[]);
+        return Shape::mesh(build_gradient_mesh(rect, r, vertical, stops, ts));
+    }
+    // Positions along the axis: the stops, plus enough steps to round the corners.
+    let mut ts = Vec::with_capacity(stops.len() + 20);
+    ts.extend(stops.iter().map(|s| s.0.clamp(0.0, 1.0)));
+    for i in 0..=8 {
+        let k = i as f32 / 8.0;
+        let step = rt * (1.0 - (k * std::f32::consts::FRAC_PI_2).cos());
+        ts.push(step);
+        ts.push(1.0 - step);
+    }
+    ts.extend([0.0, 1.0]);
+    ts.sort_by(|a, b| a.total_cmp(b));
+    ts.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+    Shape::mesh(build_gradient_mesh(rect, r, vertical, stops, &ts))
 }
 
 /// A soft drop shadow under a rounded rectangle.
