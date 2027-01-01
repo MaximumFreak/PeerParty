@@ -453,13 +453,15 @@ fn is_path_token_end(s: &str, end: usize) -> bool {
     })
 }
 
-pub(super) fn replace_path_prefix(s: &str, needle: &str, repl: &str) -> Option<String> {
+fn replace_ci_matches(
+    s: &str,
+    needle: &str,
+    repl: &str,
+    mut accept: impl FnMut(&str, usize, usize) -> bool,
+) -> Option<String> {
     if needle.is_empty() || (needle.is_ascii() && s.len() < needle.len()) {
         return None;
     }
-    // Drive-letter prefixes (`C:\...`) can sit right after `\\?\`, `\??\`, or `file:///`.
-    let drive_prefix = matches!(needle.as_bytes(), [c, b':', ..] if c.is_ascii_alphabetic());
-    let check_file_uri = needle.starts_with('/') || drive_prefix;
     if needle.is_ascii() {
         let nbytes = needle.as_bytes();
         let nlen = nbytes.len();
@@ -481,8 +483,7 @@ pub(super) fn replace_path_prefix(s: &str, needle: &str, repl: &str) -> Option<S
                     if bytes
                         .get(i..end)
                         .is_some_and(|slice| slice.eq_ignore_ascii_case(nbytes))
-                        && is_path_token_end(s, end)
-                        && is_path_or_file_uri_start(s, i, check_file_uri, drive_prefix)
+                        && accept(s, i, end)
                     {
                         return Some((i, end));
                     }
@@ -495,95 +496,54 @@ pub(super) fn replace_path_prefix(s: &str, needle: &str, repl: &str) -> Option<S
     rewrite_matches(s, repl, |s, from| {
         for (off, _) in s.get(from..)?.char_indices() {
             let i = from + off;
-            if is_path_or_file_uri_start(s, i, check_file_uri, drive_prefix)
-                && let Some(len) = match_ci_at(s, i, needle)
-                && is_path_token_end(s, i + len)
-            {
-                return Some((i, i + len));
+            if let Some(len) = match_ci_at(s, i, needle) {
+                let end = i + len;
+                if accept(s, i, end) {
+                    return Some((i, end));
+                }
             }
         }
         None
     })
 }
 
-pub(super) fn replace_word_ci(s: &str, needle: &str, repl: &str) -> Option<String> {
-    if needle.is_empty() || (needle.is_ascii() && s.len() < needle.len()) {
-        return None;
-    }
-    if needle.is_ascii() {
-        let nbytes = needle.as_bytes();
-        let nlen = nbytes.len();
-        let &n0 = nbytes.first()?;
-        let n0_lo = n0.to_ascii_lowercase();
-        let n0_hi = n0.to_ascii_uppercase();
-        return rewrite_matches(s, repl, |s, from| {
-            let bytes = s.as_bytes();
-            let limit = bytes.len().checked_sub(nlen)?;
-            if from > limit {
-                return None;
+fn is_word_boundary_left(s: &str, i: usize) -> bool {
+    i.checked_sub(1)
+        .and_then(|p| s.as_bytes().get(p))
+        .is_none_or(|&prev| {
+            if prev.is_ascii() {
+                !prev.is_ascii_alphanumeric()
+            } else {
+                !s.get(..i)
+                    .and_then(|p| p.chars().next_back())
+                    .is_some_and(char::is_alphanumeric)
             }
-            let mut i = from;
-            while i <= limit {
-                if let Some(&b) = bytes.get(i)
-                    && (b == n0_lo || b == n0_hi)
-                {
-                    let end = i + nlen;
-                    if bytes
-                        .get(i..end)
-                        .is_some_and(|slice| slice.eq_ignore_ascii_case(nbytes))
-                    {
-                        let left_ok =
-                            i.checked_sub(1)
-                                .and_then(|p| bytes.get(p))
-                                .is_none_or(|&prev| {
-                                    if prev.is_ascii() {
-                                        !prev.is_ascii_alphanumeric()
-                                    } else {
-                                        !s.get(..i)
-                                            .and_then(|p| p.chars().next_back())
-                                            .is_some_and(char::is_alphanumeric)
-                                    }
-                                });
-                        if left_ok {
-                            let right_ok = bytes.get(end).is_none_or(|&next| {
-                                if next.is_ascii() {
-                                    !next.is_ascii_alphanumeric()
-                                } else {
-                                    !s.get(end..)
-                                        .and_then(|p| p.chars().next())
-                                        .is_some_and(char::is_alphanumeric)
-                                }
-                            });
-                            if right_ok {
-                                return Some((i, end));
-                            }
-                        }
-                    }
-                }
-                i += 1;
-            }
-            None
-        });
-    }
-    rewrite_matches(s, repl, |s, from| {
-        for (off, _) in s.get(from..)?.char_indices() {
-            let i = from + off;
-            if s.get(..i)
-                .and_then(|p| p.chars().next_back())
+        })
+}
+
+fn is_word_boundary_right(s: &str, end: usize) -> bool {
+    s.as_bytes().get(end).is_none_or(|&next| {
+        if next.is_ascii() {
+            !next.is_ascii_alphanumeric()
+        } else {
+            !s.get(end..)
+                .and_then(|p| p.chars().next())
                 .is_some_and(char::is_alphanumeric)
-            {
-                continue;
-            }
-            if let Some(len) = match_ci_at(s, i, needle) {
-                let end = i + len;
-                if s.get(end..)
-                    .and_then(|p| p.chars().next())
-                    .is_none_or(|c| !c.is_alphanumeric())
-                {
-                    return Some((i, end));
-                }
-            }
         }
-        None
+    })
+}
+
+pub(super) fn replace_path_prefix(s: &str, needle: &str, repl: &str) -> Option<String> {
+    // Drive-letter prefixes (`C:\...`) can sit right after `\\?\`, `\??\`, or `file:///`.
+    let drive_prefix = matches!(needle.as_bytes(), [c, b':', ..] if c.is_ascii_alphabetic());
+    let check_file_uri = needle.starts_with('/') || drive_prefix;
+    replace_ci_matches(s, needle, repl, |s, i, end| {
+        is_path_token_end(s, end) && is_path_or_file_uri_start(s, i, check_file_uri, drive_prefix)
+    })
+}
+
+pub(super) fn replace_word_ci(s: &str, needle: &str, repl: &str) -> Option<String> {
+    replace_ci_matches(s, needle, repl, |s, i, end| {
+        is_word_boundary_left(s, i) && is_word_boundary_right(s, end)
     })
 }
