@@ -34,7 +34,7 @@ impl Inner {
             // concurrent ordered connection thread from overtaking a buffered N+1 with
             // N+2 after `link.received(N)` advances `recv`.
             let mut s = self.state.lock();
-            let mut dispatch = true;
+            let mut msg_opt = Some(msg);
             let mut drain_gap = ordered;
             if ordered {
                 if let Some(p) = s.peers.get_mut(&conn.peer) {
@@ -45,20 +45,33 @@ impl Inner {
                         || p.prior.iter().any(|x| Arc::ptr_eq(&x.conn, conn))
                         || conn.retired()
                     {
-                        if let &Msg::Session {
+                        if let Some(Msg::Session {
                             mine,
                             yours,
                             sent,
                             recv,
                             first,
-                        } = &msg
+                        }) = msg_opt.as_ref()
                         {
-                            self.session_from(s, conn, mine, yours, Standing { sent, recv, first });
+                            self.session_from(
+                                s,
+                                conn,
+                                *mine,
+                                *yours,
+                                Standing {
+                                    sent: *sent,
+                                    recv: *recv,
+                                    first: *first,
+                                },
+                            );
                             return;
                         }
                         let recv_before = p.link.recv();
-                        if !self.accept_ordered_msg(p, conn, &msg, draining, refused.is_err()) {
-                            dispatch = false;
+                        if let Some(m) = msg_opt.take() {
+                            msg_opt =
+                                self.accept_ordered_msg(p, conn, m, draining, refused.is_err());
+                        }
+                        if msg_opt.is_none() {
                             // `accept_ordered_msg` can advance `recv` via `give_up_gap()`
                             // when `p.gap` or `p.link.beyond` overflows; drain what that
                             // unlocked right away under the same lock so nothing stalls.
@@ -69,7 +82,7 @@ impl Inner {
                     return;
                 }
             }
-            if dispatch {
+            if let Some(msg) = msg_opt {
                 let msg = match msg {
                     Msg::Numbered { msg, .. } => *msg,
                     m => m,
@@ -221,29 +234,30 @@ impl Inner {
     }
 
     /// Processes ordered-stream control frames, early-queue holding, and gap tracking.
-    /// Returns `true` when the message should continue to dispatch.
+    /// Returns `Some(msg)` when the message should continue to dispatch, or `None` when
+    /// it was consumed or buffered.
     fn accept_ordered_msg(
         &self,
         p: &mut Peer,
         conn: &Arc<Conn>,
-        msg: &Msg,
+        msg: Msg,
         draining: bool,
         refused: bool,
-    ) -> bool {
-        match msg {
-            &Msg::Ack { recv } => {
+    ) -> Option<Msg> {
+        match &msg {
+            Msg::Ack { recv } => {
                 if p.phase.is_live() {
-                    p.link.acked(recv);
+                    p.link.acked(*recv);
                 }
-                return false;
+                return None;
             }
             Msg::Bye => {
                 p.bye = true;
-                return false;
+                return None;
             }
-            &Msg::Resend { from } => {
+            Msg::Resend { from } => {
                 if p.phase.is_live() {
-                    let again = p.link.resend(from, Instant::now());
+                    let again = p.link.resend(*from, Instant::now());
                     if !again.is_empty() {
                         (self.log)(&format!(
                             "lan peer {} ({}) missed messages: {} sent again",
@@ -263,12 +277,12 @@ impl Inner {
                         }
                     }
                 }
-                return false;
+                return None;
             }
             _ => {}
         }
         if p.phase.is_resuming() || (p.draining && !draining) {
-            let next_bytes = p.early_bytes.saturating_add(weight(msg));
+            let next_bytes = p.early_bytes.saturating_add(weight(&msg));
             if p.early.len() >= MOVE_HOLD_MAX || next_bytes > MOVE_HOLD_BYTES {
                 // Never seen: its Session is the first thing it sends.
                 // Close only the overflowing connection; leaves `p.conn` open unless
@@ -276,14 +290,14 @@ impl Inner {
                 conn.close();
             } else {
                 p.early_bytes = next_bytes;
-                p.early.push_back((conn.clone(), msg.clone()));
+                p.early.push_back((conn.clone(), msg));
             }
-            return false;
+            return None;
         }
-        if let Msg::Numbered { n, .. } = msg {
+        if let Msg::Numbered { n, .. } = &msg {
             let (n, now) = (*n, Instant::now());
             if !p.link.received(n, now) {
-                return false;
+                return None;
             }
             if p.phase.is_live()
                 && let Some(n) = p.link.ack_due(now)
@@ -292,7 +306,7 @@ impl Inner {
             }
             if n > p.link.recv() {
                 if refused {
-                    return true;
+                    return Some(msg);
                 }
                 // Past a gap: held until what's before it comes (`release_gap_locked`).
                 if p.gap.is_empty() {
@@ -303,8 +317,8 @@ impl Inner {
                         p.link.recv() + 1
                     ));
                 }
-                p.gap_bytes = p.gap_bytes.saturating_add(weight(msg));
-                p.gap.insert(n, (conn.clone(), msg.clone()));
+                p.gap_bytes = p.gap_bytes.saturating_add(weight(&msg));
+                p.gap.insert(n, (conn.clone(), msg));
                 if p.gap.len() > MOVE_HOLD_MAX || p.gap_bytes > MOVE_HOLD_BYTES {
                     (self.log)(&format!(
                         "lan peer {}: too much waiting on a gap in its messages; delivering without it",
@@ -336,10 +350,10 @@ impl Inner {
                         released = now_recv;
                     }
                 }
-                return false;
+                return None;
             }
         }
-        true
+        Some(msg)
     }
 
     /// Batched fast path for unreliable `Msg::ChanData` datagrams: acquires `Inner::state`

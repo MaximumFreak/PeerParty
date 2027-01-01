@@ -571,6 +571,7 @@ fn run_udp_reactor(
         }
         if !ready.is_empty() {
             let Some(me) = weak.upgrade() else { break };
+            let touch_throttle_ms = me.udp_touch_throttle_ms();
             for &idx in &ready {
                 let Some(a) = aliases.get(idx) else {
                     continue;
@@ -589,7 +590,7 @@ fn run_udp_reactor(
                             .send(a.peer, UDP_SOCKET, DATA, pkt, crate::SendOpts::UNRELIABLE);
                     },
                 ) {
-                    a.touch();
+                    a.touch(touch_throttle_ms);
                 }
             }
         }
@@ -605,9 +606,13 @@ fn run_udp_reactor(
 }
 
 impl Alias {
-    pub(super) fn touch(&self) {
-        self.last_ms
-            .store(self.born.elapsed().as_millis() as u64, Ordering::Relaxed);
+    pub(super) fn touch(&self, throttle_ms: u64) {
+        let now_ms = self.born.elapsed().as_millis() as u64;
+        let last = self.last_ms.load(Ordering::Relaxed);
+        if throttle_ms > 0 && last != 0 && now_ms.saturating_sub(last) < throttle_ms {
+            return;
+        }
+        self.last_ms.store(now_ms, Ordering::Relaxed);
     }
 
     /// How long since a datagram last went through.
@@ -730,6 +735,7 @@ impl Forwarder {
         };
         let peer = self.peer_at_kind(ip, vlan_lookup)?;
         let key = (peer, dest.port(), local);
+        let touch_throttle_ms = self.udp_touch_throttle_ms();
         let existing = self
             .udp_routes
             .read()
@@ -737,7 +743,7 @@ impl Forwarder {
             .get(&key)
             .filter(|a| !a.dead.load(Ordering::Relaxed))
             .map(|a| {
-                a.touch();
+                a.touch(touch_throttle_ms);
                 a.addr
             });
         self.ensure_pump();
@@ -745,7 +751,7 @@ impl Forwarder {
             return Some(addr);
         }
         let a = self.alias(peer, dest.port(), local, ip)?;
-        a.touch();
+        a.touch(0);
         Some(a.addr)
     }
 
@@ -759,6 +765,17 @@ impl Forwarder {
             return None;
         }
         Some(SocketAddrV4::new(a.shown, a.remote))
+    }
+
+    pub(super) fn udp_touch_throttle_ms(&self) -> u64 {
+        #[cfg(test)]
+        {
+            let ms = self.udp_idle_ms.load(Ordering::Relaxed);
+            if ms > 0 {
+                return (ms / 4).min(UDP_TOUCH_THROTTLE_MS);
+            }
+        }
+        UDP_TOUCH_THROTTLE_MS
     }
 
     fn udp_idle_timeout(&self) -> Duration {
