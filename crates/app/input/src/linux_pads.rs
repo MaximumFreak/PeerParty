@@ -307,8 +307,7 @@ pub fn button(code: u16) -> Option<u32> {
 /// virtual Xbox 360 `uinput` pad). Spec-compliant drivers (`hid-playstation`,
 /// `hid-nintendo`, raw `hid-steam`, and generic HID pads) return false so they keep
 /// the Linux kernel's positional mapping.
-pub fn uses_xbox_labels(bus: u16, vid: u16, product: &str) -> bool {
-    let _ = bus;
+pub fn uses_xbox_labels(vid: u16, product: &str) -> bool {
     if matches!(vid, 0x054c | 0x057e) {
         return false;
     }

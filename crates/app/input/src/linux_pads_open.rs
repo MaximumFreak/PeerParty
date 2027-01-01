@@ -242,7 +242,7 @@ pub(super) fn open(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, probed: 
     };
     let kind = classify_kind(&product, &keys);
     let style = style_of(vid);
-    let xbox_labels = uses_xbox_labels(bus, vid, &product);
+    let xbox_labels = uses_xbox_labels(vid, &product);
 
     let range = |axis: u16| {
         let mut info = [0i32; 6];
@@ -402,7 +402,6 @@ pub(super) fn attach_deck_steam_companion(
     let ProbedPad {
         mut file,
         path,
-        bus,
         vid,
         product,
         ..
@@ -413,7 +412,7 @@ pub(super) fn attach_deck_steam_companion(
     };
 
     let fd = file.as_raw_fd();
-    let xbox_labels = uses_xbox_labels(bus, vid, &product);
+    let xbox_labels = uses_xbox_labels(vid, &product);
     let range = |axis: u16| {
         let mut info = [0i32; 6];
         // SAFETY: `fd` is an open evdev descriptor and `info` matches `struct input_absinfo` (24 bytes).

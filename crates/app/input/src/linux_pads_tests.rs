@@ -165,24 +165,15 @@ fn axes_follow_their_ranges() {
         .buttons,
         NORTH
     );
-    assert!(uses_xbox_labels(0x06, 0x28de, "Microsoft X-Box 360 pad 0"));
-    assert!(uses_xbox_labels(
-        0x03,
-        0x045e,
-        "Microsoft X-Box Series X pad"
-    ));
+    assert!(uses_xbox_labels(0x28de, "Microsoft X-Box 360 pad 0"));
+    assert!(uses_xbox_labels(0x045e, "Microsoft X-Box Series X pad"));
     assert!(!uses_xbox_labels(
-        0x03,
         0x28de,
         "Valve Software Steam Deck Controller"
     ));
-    assert!(!uses_xbox_labels(
-        0x05,
-        0x054c,
-        "DualSense Wireless Controller"
-    ));
-    assert!(!uses_xbox_labels(0x05, 0x057e, "Pro Controller"));
-    assert!(!uses_xbox_labels(0x03, 0x2dc8, "8BitDo Pro 2"));
+    assert!(!uses_xbox_labels(0x054c, "DualSense Wireless Controller"));
+    assert!(!uses_xbox_labels(0x057e, "Pro Controller"));
+    assert!(!uses_xbox_labels(0x2dc8, "8BitDo Pro 2"));
     assert!(is_event_node_name("event0"));
     assert!(is_event_node_name("event24"));
     assert!(!is_event_node_name("event"));

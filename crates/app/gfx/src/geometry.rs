@@ -488,21 +488,6 @@ pub fn should_skip_clear(
     opaque_target && !has_underlay && !has_stage && panes_cover_viewport(rects, size)
 }
 
-/// Returns `true` when D3D11 `draw_layered` can safely skip `ClearRenderTargetView`:
-/// only on an opaque HWND flip swap chain (`!dcomp_active`, never on DirectComposition
-/// where transparent alpha clears are needed for fallback DWM thumbnails / GDI labels),
-/// with no Layer 0 underlay, no active zoom-out stage transform, and opaque drawn panes
-/// covering every pixel of `size`.
-pub fn should_skip_d3d11_clear(
-    dcomp_active: bool,
-    has_underlay: bool,
-    has_stage: bool,
-    rects: impl IntoIterator<Item = PaneRect>,
-    size: (u32, u32),
-) -> bool {
-    should_skip_clear(!dcomp_active, has_underlay, has_stage, rects, size)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -646,45 +631,21 @@ mod tests {
     }
 
     #[test]
-    fn should_skip_d3d11_clear_respects_dcomp_underlay_stage_and_coverage() {
+    fn should_skip_clear_respects_opaque_underlay_stage_and_coverage() {
         let full = [rect(0, 0, 960, 1080), rect(960, 0, 960, 1080)];
         let partial = [rect(0, 0, 960, 1080)];
 
-        // Opaque HWND flip, no underlay, no stage, full coverage -> skip clear
-        assert!(should_skip_d3d11_clear(
-            false,
-            false,
-            false,
-            full,
-            (1920, 1080)
-        ));
-        // DirectComposition MUST never skip clear (transparent alpha needed for DWM/GDI)
-        assert!(!should_skip_d3d11_clear(
-            true,
-            false,
-            false,
-            full,
-            (1920, 1080)
-        ));
+        // Opaque target, no underlay, no stage, full coverage -> skip clear
+        assert!(should_skip_clear(true, false, false, full, (1920, 1080)));
+        // Non-opaque / DirectComposition MUST never skip clear
+        assert!(!should_skip_clear(false, false, false, full, (1920, 1080)));
         // Underlay present -> must clear
-        assert!(!should_skip_d3d11_clear(
-            false,
-            true,
-            false,
-            full,
-            (1920, 1080)
-        ));
+        assert!(!should_skip_clear(true, true, false, full, (1920, 1080)));
         // Stage transform active -> must clear
-        assert!(!should_skip_d3d11_clear(
-            false,
-            false,
-            true,
-            full,
-            (1920, 1080)
-        ));
+        assert!(!should_skip_clear(true, false, true, full, (1920, 1080)));
         // Partial coverage -> must clear
-        assert!(!should_skip_d3d11_clear(
-            false,
+        assert!(!should_skip_clear(
+            true,
             false,
             false,
             partial,
