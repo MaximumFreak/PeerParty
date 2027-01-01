@@ -249,7 +249,13 @@ impl D3d11Capture {
         let Some(r) = self.ring.as_mut() else { return };
         let released = r.released();
         let removed = is_fence_device_removed(released);
-        let content = if removed { u64::MAX } else { r.content_done() };
+        let content = if removed {
+            u64::MAX
+        } else if r.has_submitted() {
+            r.content_done()
+        } else {
+            0
+        };
         if removed || is_fence_device_removed(content) {
             log!(
                 "video: Direct3D 11 fence reported device removed (u64::MAX); tearing down capture ring"

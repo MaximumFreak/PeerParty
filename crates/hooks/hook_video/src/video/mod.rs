@@ -29,7 +29,7 @@ mod vulkan;
 mod warp_smoke_tests;
 
 use peerparty_base::sync::traced;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use peerparty_protocol::ipc::HookMsg;
@@ -73,6 +73,7 @@ struct VideoState {
     start: std::sync::LazyLock<Instant>,
     /// Which API drew a frame last ("" until one has).
     api: traced::Mutex<&'static str>,
+    api_ptr: AtomicUsize,
     last_viewport: traced::Mutex<(u32, u32, usize, &'static str)>,
     last_vp_hash: AtomicU64,
     pace: traced::Mutex<Option<Pace>>,
@@ -92,6 +93,7 @@ impl VideoState {
         Self {
             start: std::sync::LazyLock::new(Instant::now),
             api: traced::Mutex::new("video.api", ""),
+            api_ptr: AtomicUsize::new(0),
             last_viewport: traced::Mutex::new("video.last_viewport", (0, 0, 0, "")),
             last_vp_hash: AtomicU64::new(0),
             pace: traced::Mutex::new("video.pace", None),
@@ -238,11 +240,16 @@ pub fn api() -> &'static str {
 }
 
 pub(crate) fn drew(api: &'static str) {
+    let ptr = api.as_ptr() as usize;
+    if VIDEO.api_ptr.load(Ordering::Relaxed) == ptr {
+        return;
+    }
     let mut a = crate::sys::lock(&VIDEO.api);
     if *a != api {
         log!("video: drawing the overlay inside the game's {api} frames");
         *a = api;
     }
+    VIDEO.api_ptr.store(ptr, Ordering::Release);
 }
 
 /// The game showed a frame: a split-screen copy's log gets its frame rate every 30
