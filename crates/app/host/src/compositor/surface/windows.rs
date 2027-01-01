@@ -52,6 +52,10 @@ impl CachedPane {
         self.ring.is_some() && self.surface.is_some()
     }
 
+    pub fn has_companion_source(&self) -> bool {
+        self.has_frame()
+    }
+
     pub fn companion_source(
         &self,
         pane_index: usize,

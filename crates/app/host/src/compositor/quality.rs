@@ -97,6 +97,20 @@ impl CompositorWindow {
             .collect()
     }
 
+    /// Returns `true` when `pane` currently has a live [`peerparty_companion::CompanionSource`]
+    /// on the Companion Screen display, without cloning any `Arc` handles.
+    pub fn has_companion_source(&self, pane: usize) -> bool {
+        let Some(cm) = self.companion_monitor else {
+            return false;
+        };
+        if self.pane_monitor(pane) != cm {
+            return false;
+        }
+        self.cached_panes
+            .get(pane)
+            .is_some_and(CachedPane::has_companion_source)
+    }
+
     /// Extracts the live [`peerparty_companion::CompanionSource`] for `pane` when it is
     /// hosted on the Companion Screen display.
     ///
