@@ -104,9 +104,14 @@ fn imports_and_exports_handle_null_and_short_data_directories() {
     // SAFETY: `img` is a local synthetic PE image matching `SizeOfImage = img.len()`.
     unsafe {
         assert!(imports(std::ptr::null()).is_empty());
+        assert!(!has_import_dll_prefix(std::ptr::null(), "test"));
+        assert!(has_import_dll_prefix(img.as_ptr(), "TEST"));
+        assert!(has_import_dll_prefix(img.as_ptr(), "test.dll"));
+        assert!(!has_import_dll_prefix(img.as_ptr(), "test.dllx"));
+        assert!(!has_import_dll_prefix(img.as_ptr(), "other"));
         let got = imports(img.as_ptr());
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].dll, "test.dll");
+        assert_eq!(&*got[0].dll, "test.dll");
         assert_eq!(got[0].name, "Foo");
 
         // With NumberOfRvaAndSizes = 0, non-zero bytes at dirs must not be read as an export directory.
@@ -115,6 +120,7 @@ fn imports_and_exports_handle_null_and_short_data_directories() {
         let exp = exports(img.as_ptr()).expect("zero data directories");
         assert!(exp.code.is_empty());
         assert_eq!(file_version(img.as_ptr()), None);
+        assert!(!has_import_dll_prefix(img.as_ptr(), "test"));
     }
 }
 

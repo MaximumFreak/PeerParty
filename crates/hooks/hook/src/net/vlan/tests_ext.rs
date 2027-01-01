@@ -574,10 +574,12 @@ fn ephemeral_localhost_binds_stay_native_while_fixed_and_bridge_loopback_isolate
 
 #[test]
 fn has_native_loopback_tracks_protocol_and_port() {
-    const SOCK: usize = 0xDEAD_BEEF;
+    const SOCK_A: usize = 0xDEAD_BEEF;
+    const SOCK_B: usize = 0xDEAD_BEF0;
     const PORT: u16 = 54321;
-    RUNTIME.sockets.write().insert(
-        SOCK,
+    assert!(!has_native_loopback(false, PORT));
+    insert_socket(
+        SOCK_A,
         SockKind::NativeLoopback {
             is_udp: false,
             port: PORT,
@@ -587,6 +589,30 @@ fn has_native_loopback_tracks_protocol_and_port() {
     assert!(!has_native_loopback(true, PORT));
     assert!(!has_native_loopback(false, PORT + 1));
     assert!(!has_native_loopback(false, 0));
-    RUNTIME.sockets.write().remove(&SOCK);
+
+    // Second socket sharing the same (is_udp, port) keeps the entry live until both close.
+    insert_socket(
+        SOCK_B,
+        SockKind::NativeLoopback {
+            is_udp: false,
+            port: PORT,
+        },
+    );
+    assert!(has_native_loopback(false, PORT));
+    remove_socket(SOCK_A);
+    assert!(has_native_loopback(false, PORT));
+
+    // Replacing a NativeLoopback socket with another SockKind decrements the live count.
+    insert_socket(
+        SOCK_B,
+        SockKind::VlanBound {
+            is_udp: false,
+            port: PORT,
+            v6: false,
+            mcast_loop: false,
+        },
+    );
+    assert!(!has_native_loopback(false, PORT));
+    remove_socket(SOCK_B);
     assert!(!has_native_loopback(false, PORT));
 }

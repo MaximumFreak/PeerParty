@@ -281,14 +281,7 @@ pub(crate) fn imports_playfab_core(base: usize) -> bool {
         return false;
     }
     // SAFETY: Caller supplies a loaded module base address from the process loader.
-    unsafe { crate::sys::pe::imports(base as *const u8) }
-        .into_iter()
-        .any(|imp| {
-            imp.dll
-                .as_bytes()
-                .get(..11)
-                .is_some_and(|p| p.eq_ignore_ascii_case(b"playfabcore"))
-        })
+    unsafe { crate::sys::pe::has_import_dll_prefix(base as *const u8, "playfabcore") }
 }
 
 /// Reads the title ID from `PartyInitialize` / `PFMultiplayerInitialize`'s first argument.

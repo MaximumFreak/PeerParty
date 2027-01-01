@@ -160,7 +160,7 @@ pub(super) unsafe fn ensure_bound_vlan(
                 let port = unsafe { real_sockname(s) }
                     .map(|(a, _)| a.port())
                     .unwrap_or(0);
-                RUNTIME.sockets.write().insert(
+                insert_socket(
                     s,
                     SockKind::VlanBound {
                         is_udp: false,
@@ -185,7 +185,7 @@ pub(super) unsafe fn ensure_bound_vlan(
         let port = unsafe { real_sockname(s) }
             .map(|(a, _)| a.port())
             .unwrap_or(0);
-        RUNTIME.sockets.write().insert(
+        insert_socket(
             s,
             SockKind::VlanBound {
                 is_udp,
