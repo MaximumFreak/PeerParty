@@ -1,10 +1,9 @@
-//! Windows cursor, DPI scaling, launch handoff, input capture, and audio no-op hooks.
+//! Windows cursor, DPI scaling, launch handoff, and input capture hooks.
 
 use peerparty_input::input;
 use peerparty_input::input_hub::{self, InputBlock};
 
 use crate::compositor::{CompositorWindow, MonitorBounds};
-use crate::{AudioState, SessionHost};
 
 /// Current OS mouse pointer coordinates relative to `mon` (physical pixels), if available.
 pub(crate) fn current_cursor_rel_to(_mon_idx: usize, mon: MonitorBounds) -> Option<(i32, i32)> {
@@ -110,54 +109,4 @@ pub(crate) fn make_direct_mouse_target(
         wake_event: compositor.and_then(|c| c.gpu_wake_handle_for(i)),
         active,
     }
-}
-
-// Audio routing (Unix PipeWire per-display hooks are no-ops on Windows)
-
-pub(crate) fn configure_session_audio(
-    _host: &mut SessionHost,
-    _audio_per_display: bool,
-    _audio_outputs: &[String],
-    _total: usize,
-) {
-}
-
-pub(crate) fn register_audio_slot(
-    _audio: &mut AudioState,
-    _compositor: Option<&CompositorWindow>,
-    _seat_idx: usize,
-    _launch_pid: u32,
-) {
-}
-
-pub(crate) fn take_audio_fallback_toast(
-    _audio: &mut peerparty_sys::audio::AudioMixer,
-) -> Option<String> {
-    None
-}
-
-pub(crate) fn sync_audio_monitors(
-    _audio: &mut AudioState,
-    _compositor: Option<&CompositorWindow>,
-    _total: usize,
-) {
-}
-
-pub(crate) fn shell_audio_state(
-    _audio: &AudioState,
-    _total_players: usize,
-) -> (
-    bool,
-    Vec<peerparty_sys::audio::AudioSinkOption>,
-    Vec<String>,
-) {
-    (false, Vec::new(), Vec::new())
-}
-
-pub(crate) fn pane_audio_output_label(
-    _audio: &AudioState,
-    _compositor: Option<&CompositorWindow>,
-    _i: usize,
-) -> Option<String> {
-    None
 }

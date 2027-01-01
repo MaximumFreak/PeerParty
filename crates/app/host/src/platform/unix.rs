@@ -10,6 +10,10 @@ pub mod exports {
     pub use peerparty_display::desktop::notify_ended;
 }
 
+pub(crate) use peerparty_display::unix::{gamebar, input as os_input, window};
+pub(crate) use peerparty_display::x11;
+pub(crate) use peerparty_gfx::{dmabuf, vkblit};
+
 pub(crate) use audio::{
     configure_session_audio, cycle_player_audio_sink, pane_audio_output_label, register_audio_slot,
     set_audio_per_display, shell_audio_state, sync_audio_monitors, take_audio_fallback_toast,

@@ -634,8 +634,10 @@ mod imp {
     }
 }
 
+#[cfg(all(test, unix))]
+pub use imp::send_msg_with_fds;
 #[cfg(unix)]
-pub use imp::*;
+pub use imp::{DmabufHostCaps, DmabufReceiver, DmabufSurfaceSet, recv_msg_with_fds};
 
 #[cfg(all(test, unix))]
 mod tests;

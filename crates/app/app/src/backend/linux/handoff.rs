@@ -1,7 +1,11 @@
 //! Unix startup handoff handling and PID file verification for Steam-launched sessions.
 
 #[cfg(unix)]
-pub use peerparty_steamos::handoff::*;
+pub use peerparty_steamos::handoff::{
+    STEAM_SESSION_PID_FILENAME, appliance_handoff_active, can_handoff_to_plasma,
+    companion_suppresses_handoff, consume_pending_handoff_exec, game_requires_steam_client,
+    initiate_handoff, layout_targets_multiple_monitors, needs_gamescope_handoff, runtime_dir,
+};
 
 #[cfg(unix)]
 fn write_handoff_pid_file(
