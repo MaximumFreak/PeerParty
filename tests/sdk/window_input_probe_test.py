@@ -40,6 +40,7 @@ from _win32_capture import (  # noqa: E402
     WNDCLASSEXW,
     WNDPROC,
     bind_probe_window_api,
+    cleanup_sessions,
     close_and_wait_session,
     copy_probe_scripts,
     interpreter,
@@ -284,15 +285,7 @@ if not pp or not os.path.exists(pp):
 GAME = copy_probe_scripts(HERE, DIR, "window_input_probe_game.py")
 
 ACTIVE_SESSIONS = []
-
-
-def cleanup_sessions():
-    for proc in ACTIVE_SESSIONS:
-        if proc.poll() is None:
-            proc.kill()
-
-
-atexit.register(cleanup_sessions)
+atexit.register(cleanup_sessions, ACTIVE_SESSIONS)
 
 phase_dir = os.path.join(DIR, "phase-wininput")
 logs = os.path.join(phase_dir, "logs")
@@ -468,4 +461,4 @@ if any(not ok for ok in _H.results):
         relevant = [ln for ln in text.splitlines() if "window:" in ln or "input:" in ln]
         log("\n".join(relevant[-40:]))
 
-finish(before_exit=cleanup_sessions)
+finish(before_exit=lambda: cleanup_sessions(ACTIVE_SESSIONS))
