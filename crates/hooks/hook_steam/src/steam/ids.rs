@@ -368,8 +368,12 @@ pub fn rewrite(data: &mut [u8], swaps: &[(u64, u64)], accounts: bool) -> Swapped
             }
         }
         for (k, (a, b)) in acc.iter().enumerate() {
+            let le = k % 2 == 0;
+            if order.is_some_and(|o| o != le) {
+                continue;
+            }
             if data.get(i..).is_some_and(|rest| rest.starts_with(a)) {
-                if read_across(data, &acc, i, k % 2 == 0, order) {
+                if read_across(data, &acc, i, le, order) {
                     continue;
                 }
                 if let Some(dst) = data.get_mut(i..i + 4) {
