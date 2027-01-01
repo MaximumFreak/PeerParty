@@ -66,14 +66,25 @@ impl CompositorWindow {
         self.sync_outputs();
         let many = self.count > 1 || instances.len() > 1;
         let mut told = 0;
-        let mut layout_sizes: Vec<PaneRect> = Vec::with_capacity(instances.len());
-        let mut target_mons: Vec<usize> = Vec::with_capacity(instances.len());
+        let n = instances.len();
+        let mut layout_buf = [HIDDEN; 8];
+        let mut mons_buf = [0usize; 8];
+        let mut layout_vec: Vec<PaneRect> = Vec::new();
+        let mut mons_vec: Vec<usize> = Vec::new();
+        let (layout_sizes, target_mons) = split_sync_buffers(
+            n,
+            &mut layout_buf,
+            &mut mons_buf,
+            &mut layout_vec,
+            &mut mons_vec,
+        );
         for (i, inst) in instances.iter_mut().enumerate() {
             let mon = self.pane_monitor(i);
-            target_mons.push(mon);
+            if let Some(m_slot) = target_mons.get_mut(i) {
+                *m_slot = mon;
+            }
             let mb = self.monitor_bounds(mon);
             let Some(pane) = self.screen_pane(i) else {
-                layout_sizes.push(HIDDEN);
                 continue;
             };
             let (vw, vh) = self.virtual_size(i).unwrap_or((pane.width, pane.height));
@@ -83,12 +94,14 @@ impl CompositorWindow {
                 width: vw,
                 height: vh,
             };
-            layout_sizes.push(PaneRect {
-                x: pane.x.saturating_sub(mb.x),
-                y: pane.y.saturating_sub(mb.y),
-                width: vw,
-                height: vh,
-            });
+            if let Some(l_slot) = layout_sizes.get_mut(i) {
+                *l_slot = PaneRect {
+                    x: pane.x.saturating_sub(mb.x),
+                    y: pane.y.saturating_sub(mb.y),
+                    width: vw,
+                    height: vh,
+                };
+            }
             let focus_spoof = many || inst.spec.compositor_capture;
             if inst.spec.pane != Some(told_pane)
                 || inst.spec.virtual_width != Some(vw)
@@ -157,8 +170,8 @@ impl CompositorWindow {
         }
         let ctx = MonitorSyncContext {
             instances,
-            target_mons: &target_mons,
-            layout_sizes: &layout_sizes,
+            target_mons,
+            layout_sizes,
             shown: &shown,
             slots: &self.slots,
             cached_panes: &self.cached_panes,
@@ -176,5 +189,67 @@ impl CompositorWindow {
             w.sync_monitor_panes(m, display_mon, previewing_other, bounds, &ctx);
         }
         told
+    }
+}
+
+fn split_sync_buffers<'a>(
+    n: usize,
+    layout_buf: &'a mut [PaneRect; 8],
+    mons_buf: &'a mut [usize; 8],
+    layout_vec: &'a mut Vec<PaneRect>,
+    mons_vec: &'a mut Vec<usize>,
+) -> (&'a mut [PaneRect], &'a mut [usize]) {
+    if n <= layout_buf.len() {
+        (
+            layout_buf.get_mut(..n).unwrap_or(&mut []),
+            mons_buf.get_mut(..n).unwrap_or(&mut []),
+        )
+    } else {
+        layout_vec.resize(n, HIDDEN);
+        mons_vec.resize(n, 0);
+        (layout_vec.as_mut_slice(), mons_vec.as_mut_slice())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_buffers_use_stack_up_to_8_and_vec_above_8() {
+        for n in [0usize, 1, 4, 8] {
+            let mut layout_buf = [HIDDEN; 8];
+            let mut mons_buf = [0usize; 8];
+            let mut layout_vec = Vec::new();
+            let mut mons_vec = Vec::new();
+            let (layouts, mons) = split_sync_buffers(
+                n,
+                &mut layout_buf,
+                &mut mons_buf,
+                &mut layout_vec,
+                &mut mons_vec,
+            );
+            assert_eq!(layouts.len(), n);
+            assert_eq!(mons.len(), n);
+            assert!(layout_vec.is_empty());
+            assert!(mons_vec.is_empty());
+        }
+        for n in [9usize, 12] {
+            let mut layout_buf = [HIDDEN; 8];
+            let mut mons_buf = [0usize; 8];
+            let mut layout_vec = Vec::new();
+            let mut mons_vec = Vec::new();
+            let (layouts, mons) = split_sync_buffers(
+                n,
+                &mut layout_buf,
+                &mut mons_buf,
+                &mut layout_vec,
+                &mut mons_vec,
+            );
+            assert_eq!(layouts.len(), n);
+            assert_eq!(mons.len(), n);
+            assert_eq!(layout_vec.len(), n);
+            assert_eq!(mons_vec.len(), n);
+        }
     }
 }

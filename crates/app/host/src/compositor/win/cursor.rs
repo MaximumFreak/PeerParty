@@ -209,75 +209,82 @@ fn cursor_from_bitmap(slot: &peerparty_protocol::input_shm::CursorBitmapSlot) ->
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
 
-    let mut pixels = Vec::new();
-    let Some(meta) = slot.read_into(&mut pixels) else {
-        return 0;
-    };
-    let (w, h) = (meta.width as i32, meta.height as i32);
-    let expected = (meta.width as usize)
-        .checked_mul(meta.height as usize)
-        .and_then(|n| n.checked_mul(4));
-    if w <= 0 || h <= 0 || expected != Some(pixels.len()) {
-        return 0;
+    thread_local! {
+        static PIXEL_SCRATCH: std::cell::RefCell<Vec<u8>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
-    // SAFETY: `BITMAPINFO` is plain-old-data where all zeroes is a valid initial value.
-    let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
-    bi.bmiHeader = BITMAPINFOHEADER {
-        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-        biWidth: w,
-        biHeight: -h, // top-down DIB matching `CursorBitmapSlot`
-        biPlanes: 1,
-        biBitCount: 32,
-        biCompression: BI_RGB,
-        // SAFETY: `BITMAPINFOHEADER` is plain-old-data where all zeroes is a valid initial value.
-        ..unsafe { std::mem::zeroed() }
-    };
-    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-    // SAFETY: `bi` is initialized for a top-down 32-bit DIB and `&mut bits` is a valid out-pointer.
-    let color = unsafe {
-        CreateDIBSection(
-            std::ptr::null_mut(),
-            &bi,
-            DIB_RGB_COLORS,
-            &mut bits,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if color.is_null() || bits.is_null() {
-        if !color.is_null() {
-            // SAFETY: `color` is a non-null owned GDI bitmap handle returned by `CreateDIBSection`.
-            unsafe { DeleteObject(color) };
+
+    PIXEL_SCRATCH.with_borrow_mut(|pixels| {
+        pixels.clear();
+        let Some(meta) = slot.read_into(pixels) else {
+            return 0;
+        };
+        let (w, h) = (meta.width as i32, meta.height as i32);
+        let expected = (meta.width as usize)
+            .checked_mul(meta.height as usize)
+            .and_then(|n| n.checked_mul(4));
+        if w <= 0 || h <= 0 || expected != Some(pixels.len()) {
+            return 0;
         }
-        return 0;
-    }
-    // SAFETY: `CreateDIBSection` allocated `w * h * 4` bytes matching `pixels.len()` from `CursorBitmapSlot`.
-    unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u8>(), pixels.len()) };
-    // All-zero 1-bit mask lets Windows use the 32-bit DIB's alpha channel directly.
-    let mask_stride = ((w as usize).div_ceil(16) * 2).max(2);
-    let mask_bytes = vec![0u8; mask_stride * h as usize];
-    // SAFETY: `mask_bytes` is properly sized for a `w x h` 1-bit monochrome bitmap.
-    let mask = unsafe { CreateBitmap(w, h, 1, 1, mask_bytes.as_ptr().cast()) };
-    if mask.is_null() {
-        // SAFETY: `color` is a non-null owned GDI bitmap handle.
-        unsafe { DeleteObject(color) };
-        return 0;
-    }
-    let info = ICONINFO {
-        fIcon: 0, // cursor
-        xHotspot: meta.hotspot_x.clamp(0, w - 1) as u32,
-        yHotspot: meta.hotspot_y.clamp(0, h - 1) as u32,
-        hbmMask: mask,
-        hbmColor: color,
-    };
-    // SAFETY: `info` references valid live `mask` and `color` GDI bitmaps.
-    let hcur = unsafe { CreateIconIndirect(&info) } as usize;
-    // SAFETY: `CreateIconIndirect` copies the bitmaps, so we must delete our owned handles.
-    unsafe {
-        DeleteObject(mask);
-        DeleteObject(color);
-    }
-    hcur
+        // SAFETY: `BITMAPINFO` is plain-old-data where all zeroes is a valid initial value.
+        let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
+        bi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // top-down DIB matching `CursorBitmapSlot`
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            // SAFETY: `BITMAPINFOHEADER` is plain-old-data where all zeroes is a valid initial value.
+            ..unsafe { std::mem::zeroed() }
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: `bi` is initialized for a top-down 32-bit DIB and `&mut bits` is a valid out-pointer.
+        let color = unsafe {
+            CreateDIBSection(
+                std::ptr::null_mut(),
+                &bi,
+                DIB_RGB_COLORS,
+                &mut bits,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if color.is_null() || bits.is_null() {
+            if !color.is_null() {
+                // SAFETY: `color` is a non-null owned GDI bitmap handle returned by `CreateDIBSection`.
+                unsafe { DeleteObject(color) };
+            }
+            return 0;
+        }
+        // SAFETY: `CreateDIBSection` allocated `w * h * 4` bytes matching `pixels.len()` from `CursorBitmapSlot`.
+        unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u8>(), pixels.len()) };
+        // All-zero 1-bit mask lets Windows use the 32-bit DIB's alpha channel directly.
+        let mask_stride = ((w as usize).div_ceil(16) * 2).max(2);
+        let mask_bytes = vec![0u8; mask_stride * h as usize];
+        // SAFETY: `mask_bytes` is properly sized for a `w x h` 1-bit monochrome bitmap.
+        let mask = unsafe { CreateBitmap(w, h, 1, 1, mask_bytes.as_ptr().cast()) };
+        if mask.is_null() {
+            // SAFETY: `color` is a non-null owned GDI bitmap handle.
+            unsafe { DeleteObject(color) };
+            return 0;
+        }
+        let info = ICONINFO {
+            fIcon: 0, // cursor
+            xHotspot: meta.hotspot_x.clamp(0, w - 1) as u32,
+            yHotspot: meta.hotspot_y.clamp(0, h - 1) as u32,
+            hbmMask: mask,
+            hbmColor: color,
+        };
+        // SAFETY: `info` references valid live `mask` and `color` GDI bitmaps.
+        let hcur = unsafe { CreateIconIndirect(&info) } as usize;
+        // SAFETY: `CreateIconIndirect` copies the bitmaps, so we must delete our owned handles.
+        unsafe {
+            DeleteObject(mask);
+            DeleteObject(color);
+        }
+        hcur
+    })
 }
 
 /// Takes the game's cursor `(shape, shape_gen)` (`shape == 0`: none to take, the arrow
