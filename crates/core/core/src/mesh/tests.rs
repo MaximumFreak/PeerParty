@@ -173,6 +173,7 @@ fn a_peer_that_stops_reading_is_cut() {
         seq_in: Mutex::new(PeerSeq::default()),
         peer_seq: AtomicBool::new(false),
         dgram_drops: AtomicU64::new(0),
+        last_reprobe_ms: AtomicU64::new(0),
         queued: Arc::new(AtomicUsize::new(0)),
         overflowed: AtomicBool::new(false),
         ending: Arc::new(AtomicBool::new(false)),
@@ -561,6 +562,7 @@ fn direct_tunnel_ignores_os_udp_datagrams() {
         seq_in: Mutex::new(PeerSeq::default()),
         peer_seq: AtomicBool::new(false),
         dgram_drops: AtomicU64::new(0),
+        last_reprobe_ms: AtomicU64::new(0),
         queued: Arc::new(AtomicUsize::new(0)),
         overflowed: AtomicBool::new(false),
         ending: Arc::new(AtomicBool::new(false)),
@@ -822,6 +824,7 @@ fn ping_does_not_overwrite_established_epoch_once_udp_ok() {
         &sink,
     );
     assert_eq!(conn.seq_in.lock().epoch(), Some(0x1111));
+    assert_ne!(conn.last_reprobe_ms.load(Ordering::Relaxed), 0);
 }
 
 #[cfg(not(miri))]

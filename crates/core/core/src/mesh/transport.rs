@@ -253,6 +253,7 @@ pub(super) fn handshake(
         seq_in: Mutex::new(PeerSeq::default()),
         peer_seq: AtomicBool::new(false),
         dgram_drops: AtomicU64::new(0),
+        last_reprobe_ms: AtomicU64::new(0),
         queued: Arc::new(AtomicUsize::new(0)),
         overflowed: AtomicBool::new(false),
         ending: Arc::new(AtomicBool::new(false)),
