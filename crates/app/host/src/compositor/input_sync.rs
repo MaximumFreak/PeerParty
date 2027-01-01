@@ -92,7 +92,7 @@ impl CompositorWindow {
         let mut mons_buf = [0usize; 8];
         let mut mons_vec = Vec::new();
         let pane_mons = fill_pane_monitors(shown.len(), &mut mons_buf, &mut mons_vec, |i| {
-            self.pane_monitors.get(i).copied().unwrap_or(0)
+            self.pane_monitor(i)
         });
         surface::maintain_outputs(
             &mut self.platform,
