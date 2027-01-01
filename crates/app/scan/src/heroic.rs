@@ -28,6 +28,7 @@ pub struct Installed {
 #[derive(Default)]
 pub struct Seen {
     exes: HashSet<String>,
+    dir_set: HashSet<PathBuf>,
     dirs: Vec<PathBuf>,
 }
 
@@ -47,8 +48,10 @@ impl Seen {
 
     /// Records `dir` (canonicalized when possible) as a seen game folder.
     pub fn record_dir(&mut self, dir: &Path) {
-        self.dirs
-            .push(fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
+        let key = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if self.dir_set.insert(key.clone()) {
+            self.dirs.push(key);
+        }
     }
 
     /// Returns `true` if `dir` or any subdirectory beneath it was already recorded.
@@ -56,7 +59,7 @@ impl Seen {
         if self.dirs.is_empty() {
             return false;
         }
-        if self.dirs.iter().any(|d| d == dir || d.starts_with(dir)) {
+        if self.dir_set.contains(dir) || self.dirs.iter().any(|d| d.starts_with(dir)) {
             return true;
         }
         let Ok(real) = fs::canonicalize(dir) else {
@@ -65,7 +68,7 @@ impl Seen {
         if real == dir {
             return false;
         }
-        self.dirs.iter().any(|d| d == &real || d.starts_with(&real))
+        self.dir_set.contains(&real) || self.dirs.iter().any(|d| d.starts_with(&real))
     }
 }
 
@@ -101,6 +104,19 @@ pub fn expand_tilde(path: &str, home: Option<&Path>) -> PathBuf {
 /// Extracts `app_name -> title` mappings from Heroic's `store_cache/gog_library.json`
 /// (`{"games": [...]}`) or `store_cache/nile_library.json` (`{"library": [...]}`).
 pub fn store_cache_titles(text: &str) -> HashMap<String, String> {
+    store_cache_titles_inner(text, None)
+}
+
+/// Extracts `app_name -> title` mappings only for apps present in `needed`, avoiding
+/// allocating catalog entries for uninstalled games.
+pub fn store_cache_titles_for(text: &str, needed: &HashSet<&str>) -> HashMap<String, String> {
+    if needed.is_empty() {
+        return HashMap::new();
+    }
+    store_cache_titles_inner(text, Some(needed))
+}
+
+fn store_cache_titles_inner(text: &str, needed: Option<&HashSet<&str>>) -> HashMap<String, String> {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
         return HashMap::new();
     };
@@ -112,7 +128,7 @@ pub fn store_cache_titles(text: &str) -> HashMap<String, String> {
     else {
         return HashMap::new();
     };
-    let mut out = HashMap::with_capacity(list.len());
+    let mut out = HashMap::with_capacity(needed.map_or(list.len(), HashSet::len));
     for g in list {
         let Some(app_name) = g
             .get("app_name")
@@ -124,6 +140,9 @@ pub fn store_cache_titles(text: &str) -> HashMap<String, String> {
         else {
             continue;
         };
+        if needed.is_some_and(|set| !set.contains(app_name)) {
+            continue;
+        }
         let Some(title) = g
             .get("title")
             .and_then(|t| t.as_str())
@@ -398,8 +417,10 @@ pub fn emit_installed(
     let target_exe = heroic_dir
         .zip(g.app_name.as_deref())
         .and_then(|(cfg, app)| resolve_target_exe(cfg, app, &g.dir, home));
-    let named = resolve_exe_path(&g.exe, &g.dir, home);
-    let Some(exe) = target_exe.or(named).or_else(|| mainexe::find(&g.dir)) else {
+    let Some(exe) = target_exe
+        .or_else(|| resolve_exe_path(&g.exe, &g.dir, home))
+        .or_else(|| mainexe::find(&g.dir))
+    else {
         return;
     };
     if seen.has_exe(&exe) {
@@ -440,10 +461,15 @@ pub fn scan_heroic_dir(
     let gog_text = read_capped(&heroic_dir.join("gog_store/installed.json"));
     if !gog_text.is_empty() {
         let mut gog_games = heroic_gog_installed(&gog_text, &HashMap::new());
-        if gog_games.iter().any(|g| g.app_name.is_some()) {
-            let gog_titles = store_cache_titles(&read_capped(
-                &heroic_dir.join("store_cache/gog_library.json"),
-            ));
+        let needed: HashSet<&str> = gog_games
+            .iter()
+            .filter_map(|g| g.app_name.as_deref())
+            .collect();
+        if !needed.is_empty() {
+            let gog_titles = store_cache_titles_for(
+                &read_capped(&heroic_dir.join("store_cache/gog_library.json")),
+                &needed,
+            );
             for g in &mut gog_games {
                 if let Some(title) = g
                     .app_name
@@ -463,10 +489,15 @@ pub fn scan_heroic_dir(
     let nile_text = read_capped(&heroic_dir.join("nile_config/nile/installed.json"));
     if !nile_text.is_empty() {
         let mut nile_games = heroic_nile_installed(&nile_text, &HashMap::new());
-        if nile_games.iter().any(|g| g.app_name.is_some()) {
-            let nile_titles = store_cache_titles(&read_capped(
-                &heroic_dir.join("store_cache/nile_library.json"),
-            ));
+        let needed: HashSet<&str> = nile_games
+            .iter()
+            .filter_map(|g| g.app_name.as_deref())
+            .collect();
+        if !needed.is_empty() {
+            let nile_titles = store_cache_titles_for(
+                &read_capped(&heroic_dir.join("store_cache/nile_library.json")),
+                &needed,
+            );
             for g in &mut nile_games {
                 if let Some(title) = g
                     .app_name
@@ -834,5 +865,37 @@ mod tests {
         let resolved = resolve_exe_path(r"Binaries\Win64\Moss.exe", &root, None);
         assert_eq!(resolved.as_deref(), Some(exe.as_path()));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn store_cache_titles_for_only_keeps_needed_apps() {
+        let catalog = r#"{"games": [
+            {"app_name": "keep-1", "title": "Kept One"},
+            {"app_name": "skip-1", "title": "Skipped One"},
+            {"app_name": "keep-2", "title": "Kept Two"}
+        ]}"#;
+        let needed: HashSet<&str> = ["keep-1", "keep-2"].into_iter().collect();
+        let filtered = store_cache_titles_for(catalog, &needed);
+        assert_eq!(filtered.len(), 2);
+        assert_eq!(filtered.get("keep-1").map(String::as_str), Some("Kept One"));
+        assert_eq!(filtered.get("keep-2").map(String::as_str), Some("Kept Two"));
+        assert!(!filtered.contains_key("skip-1"));
+        assert!(store_cache_titles_for("not-json", &HashSet::new()).is_empty());
+    }
+
+    #[test]
+    fn seen_has_dir_or_child_matches_exact_and_parent_dirs() {
+        let mut seen = Seen::default();
+        let child = PathBuf::from("/tmp/pp-seen-root/sub/game");
+        let parent = PathBuf::from("/tmp/pp-seen-root");
+        let other = PathBuf::from("/tmp/pp-other-root");
+
+        assert!(!seen.has_dir_or_child(&child));
+        seen.record_dir(&child);
+        seen.record_dir(&child);
+        assert_eq!(seen.dirs.len(), 1);
+        assert!(seen.has_dir_or_child(&child));
+        assert!(seen.has_dir_or_child(&parent));
+        assert!(!seen.has_dir_or_child(&other));
     }
 }
