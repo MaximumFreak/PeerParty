@@ -10,7 +10,7 @@
 //! once each keep the other's changes. The lock orders the writers that take it; nothing
 //! waits on it to read.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
@@ -472,15 +472,14 @@ fn merge3_into<T: Serialize + serde::de::DeserializeOwned>(
 /// everything else. Objects (the settings, a game's options, the map of games) merge
 /// key by key; anything else (a list, a number) is taken whole.
 fn merge3(base: &Value, ours: &Value, theirs: &Value) -> Value {
+    if base == ours {
+        return theirs.clone();
+    }
     let (Value::Object(b), Value::Object(o), Value::Object(t)) = (base, ours, theirs) else {
-        return if ours == base {
-            theirs.clone()
-        } else {
-            ours.clone()
-        };
+        return ours.clone();
     };
     let mut out = t.clone();
-    for k in b.keys().chain(o.keys()).collect::<BTreeSet<_>>() {
+    for k in b.keys().chain(o.keys().filter(|k| !b.contains_key(*k))) {
         match (b.get(k), o.get(k), t.get(k)) {
             (bv, ov, _) if bv == ov => {}
             (_, None, _) => {
@@ -532,11 +531,13 @@ fn parse_recent(text: &str) -> Vec<Recent> {
             continue;
         };
         let Ok(when) = when.parse() else { continue };
-        let exe = PathBuf::from(exe);
-        if !seen.insert(key_of(&exe)) {
+        if !seen.insert(exe.to_lowercase()) {
             continue;
         }
-        out.push(Recent { when, exe });
+        out.push(Recent {
+            when,
+            exe: PathBuf::from(exe),
+        });
     }
     out
 }
