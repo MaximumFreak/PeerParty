@@ -23,6 +23,9 @@ pub(in crate::gpu) fn sync_shared_want(
     seen: &mut u64,
     dirty: &mut bool,
 ) {
+    if shared.want_rev.load(Ordering::Acquire) == *seen {
+        return;
+    }
     let w = shared.want.lock();
     if w.0 == *seen {
         return;
@@ -126,6 +129,9 @@ pub(in crate::gpu) fn sync_shared_ui(args: SyncSharedUiArgs<'_>) {
         overlay_cache,
         dirty,
     } = args;
+    if shared.ui_rev.load(Ordering::Acquire) == *ui_seen {
+        return;
+    }
     let (
         evict_underlay,
         evict_overlay,

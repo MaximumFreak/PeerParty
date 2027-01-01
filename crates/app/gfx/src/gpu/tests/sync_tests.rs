@@ -6,11 +6,14 @@ fn sync_shared_want_releases_replaced_ring_and_preserves_swapped_rings() {
 
     let shared = Shared {
         want: Mutex::new((0, Vec::new())),
+        want_rev: std::sync::atomic::AtomicU64::new(0),
         live: Mutex::new(Vec::new()),
         failed: Mutex::new(Vec::new()),
         device_failed: AtomicBool::new(false),
         ui: Mutex::new(UiLayers::default()),
+        ui_rev: std::sync::atomic::AtomicU64::new(0),
         stage: Mutex::new((0, None)),
+        stage_rev: std::sync::atomic::AtomicU64::new(0),
         sync_interval: AtomicU32::new(1),
         need_transparency: AtomicBool::new(true),
         session_any_visible: AtomicBool::new(false),
@@ -80,6 +83,7 @@ fn sync_shared_want_releases_replaced_ring_and_preserves_swapped_rings() {
         let mut w = shared.want.lock();
         w.0 = 1;
         w.1 = vec![make_draw(&ring_a, dummy_surface(1))];
+        shared.want_rev.store(w.0, Ordering::Release);
     }
     sync_shared_want(&shared, &mut panes, &mut seen, &mut dirty);
     panes[0].shown.presented(Some(1));
@@ -93,6 +97,7 @@ fn sync_shared_want_releases_replaced_ring_and_preserves_swapped_rings() {
             make_draw(&ring_b, dummy_surface(2)),
             make_draw(&ring_c, dummy_surface(3)),
         ];
+        shared.want_rev.store(w.0, Ordering::Release);
     }
     sync_shared_want(&shared, &mut panes, &mut seen, &mut dirty);
     assert!(
@@ -116,6 +121,7 @@ fn sync_shared_want_releases_replaced_ring_and_preserves_swapped_rings() {
             make_draw(&ring_c, dummy_surface(3)),
             make_draw(&ring_b, dummy_surface(2)),
         ];
+        shared.want_rev.store(w.0, Ordering::Release);
     }
     sync_shared_want(&shared, &mut panes, &mut seen, &mut dirty);
     assert!(
@@ -368,11 +374,14 @@ fn dynamic_hud_and_toast_textures_reuse_allocation_when_size_matches() {
 fn sync_shared_ui_shares_arc_egui_layers_without_deep_clone() {
     let shared = Shared {
         want: Mutex::new((0, Vec::new())),
+        want_rev: std::sync::atomic::AtomicU64::new(0),
         live: Mutex::new(Vec::new()),
         failed: Mutex::new(Vec::new()),
         device_failed: AtomicBool::new(false),
         ui: Mutex::new(UiLayers::default()),
+        ui_rev: std::sync::atomic::AtomicU64::new(0),
         stage: Mutex::new((0, None)),
+        stage_rev: std::sync::atomic::AtomicU64::new(0),
         sync_interval: AtomicU32::new(1),
         need_transparency: AtomicBool::new(true),
         session_any_visible: AtomicBool::new(false),
@@ -399,6 +408,7 @@ fn sync_shared_ui_shares_arc_egui_layers_without_deep_clone() {
         ui.underlay = Some(Arc::clone(&underlay_arc));
         ui.overlay = Some(Arc::clone(&overlay_arc));
         ui.rev = 1;
+        shared.ui_rev.store(ui.rev, Ordering::Release);
     }
 
     let mut ui_seen = 0u64;
@@ -429,6 +439,95 @@ fn sync_shared_ui_shares_arc_egui_layers_without_deep_clone() {
         overlay.as_ref().expect("synced overlay"),
         &overlay_arc
     ));
+}
+
+#[test]
+fn atomic_rev_guards_skip_mutex_when_unchanged_and_sync_when_incremented() {
+    let shared = Shared {
+        want: Mutex::new((0, Vec::new())),
+        want_rev: std::sync::atomic::AtomicU64::new(0),
+        live: Mutex::new(Vec::new()),
+        failed: Mutex::new(Vec::new()),
+        device_failed: AtomicBool::new(false),
+        ui: Mutex::new(UiLayers::default()),
+        ui_rev: std::sync::atomic::AtomicU64::new(0),
+        stage: Mutex::new((0, None)),
+        stage_rev: std::sync::atomic::AtomicU64::new(0),
+        sync_interval: AtomicU32::new(1),
+        need_transparency: AtomicBool::new(true),
+        session_any_visible: AtomicBool::new(false),
+        presented_rev: std::sync::atomic::AtomicU64::new(0),
+        presented_size: std::sync::atomic::AtomicU64::new(0),
+        target_size_override: std::sync::atomic::AtomicU64::new(0),
+        composition_active: AtomicBool::new(false),
+        state_rev: std::sync::atomic::AtomicU64::new(0),
+        hold_frame: AtomicBool::new(false),
+        instant_present: AtomicBool::new(false),
+        quit: AtomicBool::new(false),
+    };
+
+    // Hold both mutexes on this thread: if the fast-path tried to lock, it would deadlock.
+    let mut panes = Vec::new();
+    let mut seen = 0u64;
+    let mut ui_seen = 0u64;
+    let mut underlay = None;
+    let mut overlay = None;
+    let mut underlay_cache = crate::gpu_egui::EguiTextureCache::default();
+    let mut overlay_cache = crate::gpu_egui::EguiTextureCache::default();
+    let mut dirty = false;
+    {
+        let _want_guard = shared.want.lock();
+        let _ui_guard = shared.ui.lock();
+        let _stage_guard = shared.stage.lock();
+        sync_shared_want(&shared, &mut panes, &mut seen, &mut dirty);
+        super::super::render_loop::sync_shared_ui(super::super::render_loop::SyncSharedUiArgs {
+            shared: &shared,
+            gpu: None,
+            ui_seen: &mut ui_seen,
+            underlay: &mut underlay,
+            overlay: &mut overlay,
+            underlay_cache: &mut underlay_cache,
+            overlay_cache: &mut overlay_cache,
+            dirty: &mut dirty,
+        });
+        assert!(!dirty);
+        assert_eq!(shared.stage_rev.load(Ordering::Acquire), 0);
+    }
+
+    // Incrementing atomic revisions causes the sync helpers to lock and apply updates.
+    {
+        let mut w = shared.want.lock();
+        w.0 = 1;
+        shared.want_rev.store(w.0, Ordering::Release);
+    }
+    sync_shared_want(&shared, &mut panes, &mut seen, &mut dirty);
+    assert_eq!(seen, 1);
+    assert!(dirty);
+
+    dirty = false;
+    let layer = Arc::new(crate::gpu_egui::EguiLayer {
+        shapes: Vec::new(),
+        pixels_per_point: 1.0,
+    });
+    {
+        let mut ui = shared.ui.lock();
+        ui.underlay = Some(Arc::clone(&layer));
+        ui.rev = 1;
+        shared.ui_rev.store(ui.rev, Ordering::Release);
+    }
+    super::super::render_loop::sync_shared_ui(super::super::render_loop::SyncSharedUiArgs {
+        shared: &shared,
+        gpu: None,
+        ui_seen: &mut ui_seen,
+        underlay: &mut underlay,
+        overlay: &mut overlay,
+        underlay_cache: &mut underlay_cache,
+        overlay_cache: &mut overlay_cache,
+        dirty: &mut dirty,
+    });
+    assert_eq!(ui_seen, 1);
+    assert!(dirty);
+    assert!(underlay.as_ref().is_some_and(|u| Arc::ptr_eq(u, &layer)));
 }
 
 #[test]

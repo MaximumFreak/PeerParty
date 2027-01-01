@@ -111,11 +111,14 @@ impl Gpu {
         }
         let shared = Arc::new(Shared {
             want: Mutex::new((0, Vec::new())),
+            want_rev: std::sync::atomic::AtomicU64::new(0),
             live: Mutex::new(Vec::new()),
             failed: Mutex::new(Vec::new()),
             device_failed: AtomicBool::new(false),
             ui: Mutex::new(UiLayers::default()),
+            ui_rev: std::sync::atomic::AtomicU64::new(0),
             stage: Mutex::new((0, None)),
+            stage_rev: std::sync::atomic::AtomicU64::new(0),
             sync_interval: AtomicU32::new(1),
             need_transparency: AtomicBool::new(true),
             session_any_visible: AtomicBool::new(false),
@@ -158,8 +161,9 @@ impl Gpu {
         self.shared.hold_frame.store(false, Ordering::Release);
         let mut w = self.shared.want.lock();
         if w.1 != panes {
-            w.0 += 1;
+            w.0 = w.0.wrapping_add(1);
             w.1 = panes;
+            self.shared.want_rev.store(w.0, Ordering::Release);
             drop(w);
             // SAFETY: `self.wake.0` is a valid event handle owned by `self.wake`.
             unsafe { SetEvent(self.wake.0) };
@@ -248,6 +252,7 @@ impl Gpu {
             ui.underlay_deltas.push(delta);
         }
         ui.rev = ui.rev.wrapping_add(1);
+        self.shared.ui_rev.store(ui.rev, Ordering::Release);
         self.shared.hold_frame.store(false, Ordering::Release);
         drop(ui);
         // SAFETY: `self.wake.0` is a valid event handle owned by `self.wake`.
@@ -270,6 +275,7 @@ impl Gpu {
             ui.underlay_deltas.push(delta);
         }
         ui.rev = ui.rev.wrapping_add(1);
+        self.shared.ui_rev.store(ui.rev, Ordering::Release);
         self.shared
             .target_size_override
             .store(pack_size_override(size_override), Ordering::Release);
@@ -294,6 +300,7 @@ impl Gpu {
             ui.overlay_deltas.push(delta);
         }
         ui.rev = ui.rev.wrapping_add(1);
+        self.shared.ui_rev.store(ui.rev, Ordering::Release);
         self.shared.hold_frame.store(false, Ordering::Release);
         drop(ui);
         // SAFETY: `self.wake.0` is a valid event handle owned by `self.wake`.
@@ -315,6 +322,7 @@ impl Gpu {
             if s.1 != stage {
                 s.0 = s.0.wrapping_add(1);
                 s.1 = stage;
+                self.shared.stage_rev.store(s.0, Ordering::Release);
             }
         }
         let mut ui = self.shared.ui.lock();
@@ -328,6 +336,7 @@ impl Gpu {
             ui.overlay_deltas.push(delta);
         }
         ui.rev = ui.rev.wrapping_add(1);
+        self.shared.ui_rev.store(ui.rev, Ordering::Release);
         self.shared.hold_frame.store(false, Ordering::Release);
         drop(ui);
         // SAFETY: `self.wake.0` is a valid event handle owned by `self.wake`.
@@ -342,6 +351,7 @@ impl Gpu {
             if !w.1.is_empty() {
                 w.0 = w.0.wrapping_add(1);
                 w.1.clear();
+                self.shared.want_rev.store(w.0, Ordering::Release);
             }
         }
         self.shared
@@ -351,6 +361,7 @@ impl Gpu {
             let mut s = self.shared.stage.lock();
             if s.1.take().is_some() {
                 s.0 = s.0.wrapping_add(1);
+                self.shared.stage_rev.store(s.0, Ordering::Release);
             }
         }
         let has_underlay = {
@@ -361,6 +372,7 @@ impl Gpu {
             }
             ui.evict_overlay = true;
             ui.rev = ui.rev.wrapping_add(1);
+            self.shared.ui_rev.store(ui.rev, Ordering::Release);
             ui.underlay.is_some()
         };
         self.shared.sync_interval.store(1, Ordering::Release);
@@ -382,6 +394,7 @@ impl Gpu {
         let mut ui = self.shared.ui.lock();
         if ui.overlay.take().is_some() {
             ui.rev = ui.rev.wrapping_add(1);
+            self.shared.ui_rev.store(ui.rev, Ordering::Release);
             drop(ui);
             // SAFETY: `self.wake.0` is a valid event handle owned by `self.wake`.
             unsafe { SetEvent(self.wake.0) };
@@ -395,6 +408,7 @@ impl Gpu {
         if s.1 != stage {
             s.0 = s.0.wrapping_add(1);
             s.1 = stage;
+            self.shared.stage_rev.store(s.0, Ordering::Release);
             drop(s);
             // SAFETY: `self.wake.0` is a valid event handle owned by `self.wake`.
             unsafe { SetEvent(self.wake.0) };
