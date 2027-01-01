@@ -301,6 +301,12 @@ pub(super) fn to_stereo_with(f: &Frame, mut emit: impl FnMut([i16; 2])) {
     }
     let frames = (f.samples.len() - 2) / ch + 1;
     if f.rate == DEVICE_RATE {
+        if ch == 2 {
+            for &[l, r] in f.samples.as_chunks::<2>().0 {
+                emit([l, r]);
+            }
+            return;
+        }
         for i in 0..frames {
             let base = i * ch;
             let l = f.samples.get(base).copied().unwrap_or(0);

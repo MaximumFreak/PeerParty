@@ -85,11 +85,29 @@ pub(super) fn sweep(lan: &Lan) {
     }
 }
 
+fn flush_deferred_audio(
+    state: &mut State,
+    deferred: &mut Vec<(std::sync::Arc<str>, PeerId, Frame)>,
+) {
+    for (sock, peer, f) in deferred.drain(..) {
+        if let Some(room) = sock.strip_prefix(SOCKET_PREFIX)
+            && let Some(r) = state.rooms.get_mut(room)
+            && r.members.contains(&peer)
+            && r.hears(peer)
+            && !player_muted(peer)
+        {
+            r.push_event(RoomEvent::Audio(peer, f));
+        }
+    }
+}
+
 /// Moves arrived room traffic into each room's events.
 pub fn pump(lan: &Lan) {
     sweep(lan);
     // Whether each sender is someone a room takes anything from, asked once a pass.
     let mut known: Vec<(PeerId, bool)> = Vec::new();
+    // Played frames wait for the next `S` lock (next packet or end-of-pass) so FIFO order holds.
+    let mut deferred_audio: Vec<(std::sync::Arc<str>, PeerId, Frame)> = Vec::new();
     while let Some(p) = lan.receive_where(None, |s| s.starts_with(SOCKET_PREFIX)) {
         let Some(room) = p.socket.strip_prefix(SOCKET_PREFIX) else {
             continue;
@@ -118,6 +136,7 @@ pub fn pump(lan: &Lan) {
         let mut decode_pcm = false;
         {
             let mut s = crate::sys::lock(&S);
+            flush_deferred_audio(&mut s, &mut deferred_audio);
             let Some(r) = s.rooms.get_mut(room) else {
                 continue;
             };
@@ -195,14 +214,8 @@ pub fn pump(lan: &Lan) {
         }
         if let (Some(f), Some(gains)) = (play_frame, play_gains) {
             devices::play(room, p.peer, &f, gains);
-            let mut s = crate::sys::lock(&S);
-            if let Some(r) = s.rooms.get_mut(room)
-                && r.members.contains(&p.peer)
-                && r.hears(p.peer)
-                && !player_muted(p.peer)
-            {
-                r.push_event(RoomEvent::Audio(p.peer, f));
-            }
+            deferred_audio.push((p.socket, p.peer, f));
+            continue;
         }
         if left {
             devices::drop_room_peer(room, p.peer);
@@ -213,6 +226,7 @@ pub fn pump(lan: &Lan) {
     }
     let now = Instant::now();
     let mut s = crate::sys::lock(&S);
+    flush_deferred_audio(&mut s, &mut deferred_audio);
     for r in s.rooms.values_mut() {
         let quiet: Vec<PeerId> = r
             .heard
