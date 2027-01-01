@@ -387,7 +387,7 @@ impl WindowState {
 
     /// Publishes the primary wrapped window entry to the seqlock cache.
     /// Callers MUST hold `self.wrapped` so writers are serialized.
-    pub(super) fn publish_primary_wrap(&self, entry: Option<&focus::Wrapped>) {
+    fn publish_primary_wrap(&self, entry: Option<&focus::Wrapped>) {
         let s = self.primary_wrap_seq.load(Ordering::Relaxed);
         self.primary_wrap_seq
             .store(s.wrapping_add(1), Ordering::Relaxed);
@@ -412,7 +412,7 @@ impl WindowState {
 
     /// Lock-free lookup of the cached primary wrapped window entry.
     /// Returns `None` on cache miss or concurrent update; callers fall back to `self.wrapped`.
-    pub(super) fn read_primary_wrap(&self, hwnd: usize) -> Option<focus::Wrapped> {
+    fn read_primary_wrap(&self, hwnd: usize) -> Option<focus::Wrapped> {
         let s1 = self.primary_wrap_seq.load(Ordering::Acquire);
         if s1 & 1 != 0 {
             return None;
