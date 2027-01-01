@@ -57,11 +57,18 @@ fn serve(mut conn: TcpStream, ip: Ipv4Addr, auth_port: u16) {
     let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
     let mut request = Vec::new();
     let mut buf = [0u8; 1024];
-    while request.len() < MAX_REQUEST && !request.windows(4).any(|w| w == b"\r\n\r\n") {
+    while request.len() < MAX_REQUEST {
         match conn.read(&mut buf) {
             Ok(n) if n > 0 => {
+                let prev = request.len();
                 if let Some(chunk) = buf.get(..n) {
                     request.extend_from_slice(chunk);
+                }
+                if request
+                    .get(prev.saturating_sub(3)..)
+                    .is_some_and(|t| t.windows(4).any(|w| w == b"\r\n\r\n"))
+                {
+                    break;
                 }
             }
             _ => break,
@@ -88,36 +95,32 @@ pub(super) fn answer(line: &str, ip: Ipv4Addr, auth_port: u16) -> (&'static str,
     if !line.starts_with("GET /MatchMakingConfig.aspx") {
         return ("404 Not Found", String::new());
     }
+    let auth_server = format!("{HOST}:{}", agora::AUTH_PORT);
+    let lobby_server = format!("{HOST}:{}", agora::LOBBY_PORT);
+    let mmp_title_id = format!("{:#X}", agora::TITLE).replace("0X", "0x");
+    let sandbox_url = format!("prudp:/address={ip};port={auth_port}");
+    let sandbox_url_ws = format!("{ip}:80");
     let web = format!("http://{ip}/");
     let fields = [
-        (
-            "AuthenticationServer",
-            format!("{HOST}:{}", agora::AUTH_PORT),
-        ),
-        ("CreateAccount", web.clone()),
-        ("LobbyServer", format!("{HOST}:{}", agora::LOBBY_PORT)),
-        (
-            "MmpTitleId",
-            format!("{:#X}", agora::TITLE).replace("0X", "0x"),
-        ),
-        (
-            "SandboxUrl",
-            format!("prudp:/address={ip};port={auth_port}"),
-        ),
-        ("SandboxUrlWS", format!("{ip}:80")),
+        ("AuthenticationServer", auth_server.as_str()),
+        ("CreateAccount", web.as_str()),
+        ("LobbyServer", lobby_server.as_str()),
+        ("MmpTitleId", mmp_title_id.as_str()),
+        ("SandboxUrl", sandbox_url.as_str()),
+        ("SandboxUrlWS", sandbox_url_ws.as_str()),
         // The game only repeats it in its request for a ticket (agora/auth.rs), unread there.
-        ("SerialName", "PEERPARTY".into()),
-        ("uplay_DownloadServiceUrl", web.clone()),
-        ("uplay_DynContentBaseUrl", web.clone()),
-        ("uplay_DynContentSecureBaseUrl", web.clone()),
-        ("uplay_PackageBaseUrl", web.clone()),
-        ("uplay_WebServiceBaseUrl", web),
+        ("SerialName", "PEERPARTY"),
+        ("uplay_DownloadServiceUrl", web.as_str()),
+        ("uplay_DynContentBaseUrl", web.as_str()),
+        ("uplay_DynContentSecureBaseUrl", web.as_str()),
+        ("uplay_PackageBaseUrl", web.as_str()),
+        ("uplay_WebServiceBaseUrl", web.as_str()),
     ];
     let body = format_response_xml(&fields);
     ("200 OK", body)
 }
 
-fn format_response_xml(fields: &[(&str, String)]) -> String {
+fn format_response_xml(fields: &[(&str, &str)]) -> String {
     let cap = "<RESPONSE xmlns=\"\"></RESPONSE>".len()
         + fields
             .iter()
@@ -145,8 +148,8 @@ mod tests {
     #[test]
     fn format_response_xml_matches_exact_tag_layout() {
         let fields = [
-            ("SerialName", "PEERPARTY".to_string()),
-            ("SandboxUrlWS", "127.0.0.1:80".to_string()),
+            ("SerialName", "PEERPARTY"),
+            ("SandboxUrlWS", "127.0.0.1:80"),
         ];
         assert_eq!(
             format_response_xml(&fields),
