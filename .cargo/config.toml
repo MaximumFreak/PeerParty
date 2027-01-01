@@ -13,6 +13,9 @@ rustflags = ["-C", "target-feature=+crt-static", "-C", "force-frame-pointers=yes
 [target.x86_64-unknown-linux-gnu]
 rustflags = ["-C", "link-arg=-Wl,-z,relro,-z,now"]
 
+[target.i686-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-Wl,-z,relro,-z,now"]
+
 # What cargo runs (tests) binds to 127.0.0.1 only: no Windows Firewall prompt for every
 # rebuilt test binary. peerparty.exe started directly isn't affected.
 [env]
