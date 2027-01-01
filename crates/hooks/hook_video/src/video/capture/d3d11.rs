@@ -129,7 +129,7 @@ impl D3d11Readback {
         };
         for i in order {
             let Some(slot) = self.staging.get_mut(i) else {
-                break;
+                continue;
             };
             if slot.1 == 0 {
                 continue;

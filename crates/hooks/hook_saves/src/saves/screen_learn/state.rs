@@ -140,13 +140,14 @@ pub(super) static STATE: ScreenLearnState = ScreenLearnState::new();
 pub(crate) fn file_id(path: &str) -> String {
     let mut parts = [""; 3];
     let mut n = 0usize;
-    for p in path.rsplit(['\\', '/']).filter(|p| !p.is_empty()).take(3) {
-        parts[n] = p;
+    for (slot, p) in parts.iter_mut().zip(path.rsplit(['\\', '/']).filter(|p| !p.is_empty()).take(3)) {
+        *slot = p;
         n += 1;
     }
-    let cap: usize = parts[..n].iter().map(|p| p.len()).sum::<usize>() + n.saturating_sub(1);
+    let slice = parts.get(..n).unwrap_or(&[]);
+    let cap: usize = slice.iter().map(|p| p.len()).sum::<usize>() + n.saturating_sub(1);
     let mut out = String::with_capacity(cap);
-    for (i, p) in parts[..n].iter().rev().enumerate() {
+    for (i, p) in slice.iter().rev().enumerate() {
         if i > 0 {
             out.push('\\');
         }
