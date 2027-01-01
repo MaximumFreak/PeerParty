@@ -78,11 +78,109 @@ runs:
             retour_patch_manifest_sha256 = hashlib.sha256(manifest_str.encode("utf-8")).hexdigest()
             retour_expected_version = _cvr.EXPECTED_VERSION
 
+        def resolve_meta_targets(raw_target: str) -> list[str]:
+            """Expand an x86_64 release target to include its paired i686 target."""
+            if not raw_target:
+                return []
+            paired = {
+                "x86_64-pc-windows-msvc": ["x86_64-pc-windows-msvc", "i686-pc-windows-msvc"],
+                "x86_64-unknown-linux-gnu": ["x86_64-unknown-linux-gnu", "i686-unknown-linux-gnu"],
+            }
+            out: list[str] = []
+            for part in raw_target.split(","):
+                t = part.strip()
+                if not t:
+                    continue
+                for candidate in paired.get(t, [t]):
+                    if candidate not in out:
+                        out.append(candidate)
+            return out
+
+        def merge_cargo_metadata(docs: list[dict]) -> dict:
+            """Merge multiple `cargo metadata` outputs while deduplicating packages and resolve nodes."""
+            packages_by_id: dict[str, dict] = {}
+            workspace_members: list[str] = []
+            ws_seen: set[str] = set()
+            nodes_by_id_merged: dict[str, dict] = {}
+            for doc in docs:
+                for pkg in doc.get("packages", []):
+                    pid = pkg.get("id")
+                    if pid and pid not in packages_by_id:
+                        packages_by_id[pid] = pkg
+                for mid in doc.get("workspace_members", []):
+                    if mid not in ws_seen:
+                        ws_seen.add(mid)
+                        workspace_members.append(mid)
+                resolve_doc = doc.get("resolve") or {}
+                for node in resolve_doc.get("nodes", []):
+                    nid = node.get("id")
+                    if not nid:
+                        continue
+                    if nid not in nodes_by_id_merged:
+                        nodes_by_id_merged[nid] = {
+                            "id": nid,
+                            "dependencies": list(node.get("dependencies", [])),
+                            "deps": list(node.get("deps", [])),
+                        }
+                        continue
+                    merged = nodes_by_id_merged[nid]
+                    dep_ids = set(merged["dependencies"])
+                    dep_ids.update(node.get("dependencies", []))
+                    merged["dependencies"] = sorted(dep_ids)
+                    deps_by_pkg: dict[str, dict] = {}
+                    for existing_dep in merged["deps"]:
+                        dpkg = existing_dep.get("pkg")
+                        if dpkg:
+                            deps_by_pkg[dpkg] = {
+                                **existing_dep,
+                                "dep_kinds": list(existing_dep.get("dep_kinds") or []),
+                            }
+                    for new_dep in node.get("deps", []):
+                        dpkg = new_dep.get("pkg")
+                        if not dpkg:
+                            continue
+                        if dpkg not in deps_by_pkg:
+                            deps_by_pkg[dpkg] = {
+                                **new_dep,
+                                "dep_kinds": list(new_dep.get("dep_kinds") or []),
+                            }
+                        else:
+                            seen_kinds = {
+                                json.dumps(dk, sort_keys=True)
+                                for dk in deps_by_pkg[dpkg]["dep_kinds"]
+                            }
+                            for dk in new_dep.get("dep_kinds") or []:
+                                key = json.dumps(dk, sort_keys=True)
+                                if key not in seen_kinds:
+                                    seen_kinds.add(key)
+                                    deps_by_pkg[dpkg]["dep_kinds"].append(dk)
+                    merged["deps"] = [deps_by_pkg[k] for k in sorted(deps_by_pkg)]
+            return {
+                "packages": list(packages_by_id.values()),
+                "workspace_members": workspace_members,
+                "resolve": {"nodes": list(nodes_by_id_merged.values())},
+            }
+
         target = os.environ.get("SBOM_TARGET", "").strip()
-        meta_cmd = ["cargo", "metadata", "--format-version", "1", "--locked"]
-        if target:
-            meta_cmd.extend(["--filter-platform", target])
-        meta = json.loads(subprocess.check_output(meta_cmd, text=True))
+        meta_targets = resolve_meta_targets(target)
+        if meta_targets:
+            meta_docs = [
+                json.loads(
+                    subprocess.check_output(
+                        ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", t],
+                        text=True,
+                    )
+                )
+                for t in meta_targets
+            ]
+            meta = meta_docs[0] if len(meta_docs) == 1 else merge_cargo_metadata(meta_docs)
+        else:
+            meta = json.loads(
+                subprocess.check_output(
+                    ["cargo", "metadata", "--format-version", "1", "--locked"],
+                    text=True,
+                )
+            )
 
         # Parse Cargo.lock SHA-256 checksums for registry crates.
         lock_hashes_exact: dict[tuple[str, str, str], str] = {}
