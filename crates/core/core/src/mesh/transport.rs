@@ -272,6 +272,17 @@ pub(super) fn handshake(
     spawn_conn_threads(conn, sink, reader, writer, rx, keep && udp != 0)
 }
 
+/// Delay after sending UDP probe `attempt` (0-indexed) before retrying during the initial
+/// ramp (`100 ms -> 200 ms -> 500 ms` up to `PINGS`), or `None` once the slow backoff begins.
+fn initial_ping_delay(attempt: u32) -> Option<Duration> {
+    match attempt {
+        0 => Some(Duration::from_millis(100)),
+        1 => Some(Duration::from_millis(200)),
+        2..PINGS => Some(Duration::from_millis(500)),
+        _ => None,
+    }
+}
+
 /// Starts the optional UDP ping probe thread plus the send/recv threads for `conn`.
 fn spawn_conn_threads(
     conn: Arc<Conn>,
@@ -293,12 +304,9 @@ fn spawn_conn_threads(
             .spawn(move || {
                 let mut wait = Duration::from_millis(500);
                 while !conn_ping.udp_ok.load(Ordering::Relaxed) && conn_ping.tx.lock().is_some() {
-                    let early = conn_ping.pings.load(Ordering::Relaxed) < PINGS;
-                    conn_ping.pings.fetch_add(1, Ordering::Relaxed);
+                    let attempt = conn_ping.pings.fetch_add(1, Ordering::Relaxed);
                     conn_ping.ping();
-                    let sleep_for = if early {
-                        Duration::from_millis(500)
-                    } else {
+                    let sleep_for = initial_ping_delay(attempt).unwrap_or_else(|| {
                         let cur = wait;
                         wait = match wait.as_secs() {
                             0 => Duration::from_secs(1),
@@ -307,7 +315,7 @@ fn spawn_conn_threads(
                             _ => PING_LATER,
                         };
                         cur
-                    };
+                    });
                     thread::sleep(sleep_for);
                 }
             })
