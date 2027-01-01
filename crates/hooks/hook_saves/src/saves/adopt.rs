@@ -153,14 +153,28 @@ pub fn adopt_earlier_ids(lan: &peerparty_core::Lan) {
 
 const MAX_KEY_FILE_BYTES: u64 = 64 * 1024;
 
+fn strip_ascii_prefix<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    s.get(..prefix.len())
+        .filter(|p| p.eq_ignore_ascii_case(prefix))
+        .and_then(|_| s.get(prefix.len()..))
+}
+
+fn strip_ascii_suffix<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    let split = s.len().checked_sub(suffix.len())?;
+    s.get(split..)
+        .filter(|tail| tail.eq_ignore_ascii_case(suffix))
+        .and_then(|_| s.get(..split))
+}
+
 fn for_each_slot_id(skip_slot_zero_keys: bool, mut f: impl FnMut(peerparty_core::PeerId)) {
     let dir = peerparty_core::Identity::default_dir();
     for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-        let Some(rest) = name.strip_prefix("slot-") else {
+        let os_name = e.file_name();
+        let name = os_name.to_string_lossy();
+        let Some(rest) = strip_ascii_prefix(&name, "slot-") else {
             continue;
         };
-        if let Some(stem) = rest.strip_suffix(".ed25519") {
+        if let Some(stem) = strip_ascii_suffix(rest, ".ed25519") {
             if skip_slot_zero_keys && stem.parse::<u32>().ok().is_none_or(|n| n == 0) {
                 continue;
             }
@@ -171,8 +185,7 @@ fn for_each_slot_id(skip_slot_zero_keys: bool, mut f: impl FnMut(peerparty_core:
             {
                 f(id);
             }
-        } else if let Some(slot) = rest
-            .strip_suffix(".previous")
+        } else if let Some(slot) = strip_ascii_suffix(rest, ".previous")
             .and_then(|n| n.parse::<u32>().ok())
             .filter(|n| *n != 0)
         {
@@ -205,10 +218,10 @@ fn other_slot_gfwl_xuids() -> Vec<u64> {
 
 /// How a GFWL XUID shows up in a path: 16-digit padded hex, unpadded hex, or decimal.
 fn xuid_names(own: u64, from: u64) -> Vec<(String, String)> {
-    let p = (format!("{own:016x}"), format!("{from:016x}"));
-    let mut v = vec![p.clone()];
+    let mut v = Vec::with_capacity(3);
+    v.push((format!("{own:016x}"), format!("{from:016x}")));
     let (a, b) = (format!("{own:x}"), format!("{from:x}"));
-    if a != p.0 || b != p.1 {
+    if v.first().is_some_and(|p| a != p.0 || b != p.1) {
         v.push((a, b));
     }
     v.push((own.to_string(), from.to_string()));
@@ -231,11 +244,10 @@ pub fn earlier_own_steam_ids() -> Vec<u64> {
 
 /// How a SteamID shows up in a path: decimal, its account id, hex padded or not.
 pub(super) fn steam_names(own: u64, game: u64) -> Vec<(String, String)> {
-    let mut v = vec![
-        (own.to_string(), game.to_string()),
-        (format!("{own:016x}"), format!("{game:016x}")),
-        (format!("{own:x}"), format!("{game:x}")),
-    ];
+    let mut v = Vec::with_capacity(4);
+    v.push((own.to_string(), game.to_string()));
+    v.push((format!("{own:016x}"), format!("{game:016x}")));
+    v.push((format!("{own:x}"), format!("{game:x}")));
     if own as u32 != game as u32 {
         v.push(((own as u32).to_string(), (game as u32).to_string()));
     }
