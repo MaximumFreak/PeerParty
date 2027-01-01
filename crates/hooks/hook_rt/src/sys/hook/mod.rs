@@ -153,6 +153,11 @@ fn should_freeze(watch_starting: bool, is_wine: bool) -> bool {
 /// `Ok(None)` (nothing paused) in the hook's own start or under Wine/Proton (see
 /// `should_freeze`). Returns `Err(FreezeTimeout)` with all threads resumed if any thread
 /// remains inside a target prologue after all retry attempts.
+///
+/// Residual race under Wine/Proton: because `should_freeze` skips thread suspension to
+/// avoid `NtSuspendThread` AB-BA deadlocks, patching a live function's prologue after
+/// startup leaves a brief window where another thread concurrently entering the first
+/// bytes can observe a partially written jump instruction.
 #[inline(never)]
 pub fn try_freeze(at: &[usize]) -> Result<Option<Paused>, FreezeTimeout> {
     #[cfg(windows)]
@@ -748,7 +753,8 @@ crate::sys::ffi::ffi_fn! {
         if name.is_null() {
             return;
         }
-        // SAFETY: Stubs always pass a leaked NUL-terminated ASCII name from `leak_cstr`.
+        let _err = crate::sys::win::LastErrorGuard::new();
+        // SAFETY: Stubs always pass a leaked NUL-terminated ASCII name from `alloc_cstr`.
         let text = unsafe { CStr::from_ptr(name.cast()) }.to_string_lossy();
         if let Some(obs) = STATE.call_observer.get() {
             (obs.on_call)(&text);

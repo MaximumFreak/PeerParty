@@ -147,12 +147,36 @@ _DROPPED_LAST_ERROR_GUARD_RE = re.compile(
     r")"
 )
 
+_LIVE_LAST_ERROR_GUARD_RE = re.compile(
+    r"\blet\s+_[A-Za-z0-9_]+\s*(?::\s*[^=;]+)?\s*=\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*LastErrorGuard::(?:new|default)\s*\(\s*\)\s*;"
+)
+
+_HOOK_ON_ENTER_REL = "crates/hooks/hook_rt/src/sys/hook/mod.rs"
+
+
+def _check_on_enter_last_error_guard(root: pathlib.Path) -> list[str]:
+    """Ensure `hook_rt::sys::hook::on_enter` retains a live `LastErrorGuard`."""
+    p = root / _HOOK_ON_ENTER_REL
+    if not p.is_file():
+        return []
+    fn_scopes, _ = iter_fn_scopes(p, mask_literals=True)
+    for name, start_line, _, fn_lines in fn_scopes:
+        if name != "on_enter":
+            continue
+        body = "\n".join(code for _, code in fn_lines)
+        if not _LIVE_LAST_ERROR_GUARD_RE.search(body):
+            return [
+                f"{_HOOK_ON_ENTER_REL}:{start_line}: on_enter must bind a live `LastErrorGuard::new()` before logging/TLS"
+            ]
+        return []
+    return [f"{_HOOK_ON_ENTER_REL}: missing `on_enter` function for LastErrorGuard check"]
+
 
 def check_last_error_guard(
     root: pathlib.Path,
     hook_src_dirs: list[str],
 ) -> list[str]:
-    """Flag `LastErrorGuard::new()`/`default()` dropped immediately (`let _ = ...;`, `let _: ... = ...;`, `drop(...)`, or bare statement)."""
+    """Flag `LastErrorGuard::new()`/`default()` dropped immediately (`let _ = ...;`, `let _: ... = ...;`, `drop(...)`, or bare statement), and ensure `hook_rt::sys::hook::on_enter` keeps one."""
     hits: list[str] = []
     for f, rel in _iter_src_rs_files(root, hook_src_dirs):
         if is_test_file(f, rel):
@@ -176,6 +200,7 @@ def check_last_error_guard(
             hits.append(
                 f"{rel}:{line_no}: LastErrorGuard dropped immediately (bind to a named guard like `let _g = LastErrorGuard::new();`): {snippet}"
             )
+    hits.extend(_check_on_enter_last_error_guard(root))
     return hits
 
 

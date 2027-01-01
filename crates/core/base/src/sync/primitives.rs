@@ -24,7 +24,12 @@ pub fn poison_recovery_count() -> usize {
 
 #[inline]
 fn recover_poison<T>(err: PoisonError<T>) -> T {
-    POISON_RECOVERY_COUNT.fetch_add(1, Ordering::Relaxed);
+    if POISON_RECOVERY_COUNT.fetch_add(1, Ordering::Relaxed) == 0 {
+        #[cfg(not(loom))]
+        eprintln!(
+            "peerparty: recovered from poisoned lock (subsequent recoveries counted silently)"
+        );
+    }
     err.into_inner()
 }
 

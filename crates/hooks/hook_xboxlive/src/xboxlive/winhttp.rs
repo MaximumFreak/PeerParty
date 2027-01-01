@@ -264,6 +264,9 @@ fn trace_body(request: usize, data: *const u8, len: u32, what: &str) {
         String::new()
     } else {
         // SAFETY: `data` is non-null and verified readable for `len` bytes (`<= BODY_MAX`).
+        // `WinHttpSendRequest` / `WinHttpWriteData` run synchronously on the caller's thread,
+        // so the caller's buffer remains live for the duration of this hook call before forwarding
+        // to the original API.
         unsafe { crate::sys::ffi::bounded_bytes(data, len, BODY_MAX) }
             .map(|b| String::from_utf8_lossy(b).replace(['\r', '\n'], " "))
             .unwrap_or_default()
