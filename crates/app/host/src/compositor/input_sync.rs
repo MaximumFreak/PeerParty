@@ -82,17 +82,23 @@ impl CompositorWindow {
     /// Keeps adopted game windows tucked behind their hosting compositor output, syncs
     /// minimize/restore across monitors, and refreshes aspect-fitted DWM thumbnails.
     pub fn maintain(&mut self, instances: &[InstanceConn], pending: &[u32]) {
-        let shown = self.display_panes_cow();
+        let zoomed_buf;
+        let shown = if self.zoomed {
+            zoomed_buf = self.display_panes();
+            zoomed_buf.as_slice()
+        } else {
+            self.panes.as_slice()
+        };
         let mut mons_buf = [0usize; 8];
         let mut mons_vec = Vec::new();
         let pane_mons = fill_pane_monitors(shown.len(), &mut mons_buf, &mut mons_vec, |i| {
-            self.pane_monitor(i)
+            self.pane_monitors.get(i).copied().unwrap_or(0)
         });
         surface::maintain_outputs(
             &mut self.platform,
             &mut self.outputs,
             &self.monitors,
-            &shown,
+            shown,
             pane_mons,
             instances,
             pending,
