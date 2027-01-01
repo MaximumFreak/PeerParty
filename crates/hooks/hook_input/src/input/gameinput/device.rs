@@ -12,7 +12,7 @@ use super::abi::{
     IID_DEVICE_V4, IID_READING_V0, IID_READING_V4, KEYBOARD, MOUSE, add_ref, identity, query,
 };
 use super::rumble::hook_rumble;
-use super::state::{DeviceRelay, InFlight, STATE, SeenDevice, held_kind};
+use super::state::{DeviceRelay, InFlight, MAX_PNP_KEYS, STATE, SeenDevice, held_kind};
 use crate::log;
 
 /// Consecutive mismatched readings before a learnt GameInput device is forgotten and
@@ -42,6 +42,7 @@ pub(super) fn raw_device_of(reading: usize) -> Option<usize> {
 }
 
 /// A reading's device's identity (its IUnknown), through the v0 or v4 reading interface.
+#[cfg(test)]
 pub(super) fn device_of(reading: usize) -> Option<usize> {
     let dev = raw_device_of(reading)?;
     let id = identity(dev);
@@ -49,6 +50,46 @@ pub(super) fn device_of(reading: usize) -> Option<usize> {
     // SAFETY: `dev` is a live `IGameInputDevice` returned by `raw_device_of`.
     unsafe { release(dev) };
     id
+}
+
+/// Queries `reading` once for the v0 or v4 `IGameInputReading` interface to fetch both
+/// its device identity (`GetDevice` + `identity` + `hook_rumble`) and its `GamepadState`
+/// (`GetGamepadState`), halving COM `QueryInterface`/`AddRef`/`Release` overhead per poll.
+pub(super) fn device_and_gamepad_state(reading: usize) -> (Option<usize>, Option<GamepadState>) {
+    // SAFETY: Queries `reading` for the v0 or v4 `IGameInputReading` COM interface.
+    let Some((r, dev_slot, gp_slot)) = unsafe { query(reading, &IID_READING_V0) }
+        .map(|r| (r, 6, 22))
+        // SAFETY: Fallback query for v4 `IGameInputReading` COM interface.
+        .or_else(|| unsafe { query(reading, &IID_READING_V4) }.map(|r| (r, 5, 18)))
+    else {
+        return (None, None);
+    };
+    // SAFETY: `r` is a live COM interface pointer whose first word is its vtable pointer.
+    let vt = unsafe { *(r as *const *const usize) };
+    // SAFETY: `dev_slot` is `GetDevice` on the matching interface version.
+    let get_dev: unsafe extern "system" fn(usize, *mut usize) =
+        unsafe { std::mem::transmute(*vt.add(dev_slot)) };
+    let mut raw_dev = 0usize;
+    // SAFETY: `r` is live and `raw_dev` is a writable stack out-pointer.
+    unsafe { get_dev(r, &mut raw_dev) };
+    // SAFETY: `gp_slot` is `GetGamepadState` on the matching interface version.
+    let get_gp: unsafe extern "system" fn(usize, *mut GamepadState) -> bool =
+        unsafe { std::mem::transmute(*vt.add(gp_slot)) };
+    let mut s = GamepadState::default();
+    // SAFETY: `r` is live and `s` is a writable stack out-struct.
+    let ok = unsafe { get_gp(r, &mut s) };
+    // SAFETY: `r` is a live `IGameInputReading` returned by `query`.
+    unsafe { release(r) };
+    let dev = if raw_dev != 0 {
+        let id = identity(raw_dev);
+        hook_rumble(raw_dev);
+        // SAFETY: `raw_dev` is a live `IGameInputDevice` returned by `GetDevice`.
+        unsafe { release(raw_dev) };
+        id
+    } else {
+        None
+    };
+    (dev, ok.then_some(s))
 }
 
 /// `IGameInputReading::GetInputKind` (slot 3 on both v0 and v4).
@@ -180,6 +221,35 @@ pub(super) fn device_pnp_key(device: usize) -> Option<u64> {
     None
 }
 
+/// Cached wrapper around `device_pnp_key` keyed by `identity(device)` so high-rate
+/// keyboard/mouse readings avoid redundant `QueryInterface`/`GetPnpPath` calls.
+/// Entries are evicted FIFO at `MAX_PNP_KEYS` and cleared on disconnect/`devices_changed`.
+pub(super) fn cached_device_pnp_key(device: usize) -> Option<u64> {
+    let Some(id) = identity(device) else {
+        return device_pnp_key(device);
+    };
+    if let Some((_, key)) = STATE
+        .pnp_keys
+        .lock()
+        .iter()
+        .find(|(d, _)| *d == id)
+        .copied()
+    {
+        return key;
+    }
+    let key = device_pnp_key(device);
+    let mut cache = STATE.pnp_keys.lock();
+    if let Some(entry) = cache.iter_mut().find(|(d, _)| *d == id) {
+        entry.1 = key;
+    } else {
+        if cache.len() >= MAX_PNP_KEYS {
+            cache.remove(0);
+        }
+        cache.push((id, key));
+    }
+    key
+}
+
 /// Whether a non-controller GameInput device `device` belongs to this seat when dedicated
 /// per-device KBM keys (`device_key != 0`) are assigned. Shared KBM (`device_key == 0`)
 /// always passes here (readings are gated by `should_hold` on active focus).
@@ -194,7 +264,7 @@ pub(super) fn own_kbm_device(device: usize, kind_hint: u32, snap: &InputSnapshot
     if !check_kb && !check_mouse {
         return true;
     }
-    let Some(pnp) = device_pnp_key(device) else {
+    let Some(pnp) = cached_device_pnp_key(device) else {
         return false;
     };
     (check_kb && pnp == snap.keyboard.device_key) || (check_mouse && pnp == snap.mouse.device_key)
@@ -219,7 +289,7 @@ pub(super) fn own_kbm_reading(reading: usize, kind_hint: u32, snap: &InputSnapsh
     let Some(raw_dev) = raw_device_of(reading) else {
         return false;
     };
-    let pnp = device_pnp_key(raw_dev);
+    let pnp = cached_device_pnp_key(raw_dev);
     // SAFETY: `raw_dev` is a live `IGameInputDevice` returned by `raw_device_of`.
     unsafe { release(raw_dev) };
     (kb_key != 0 && pnp == Some(kb_key)) || (mouse_key != 0 && pnp == Some(mouse_key))
@@ -357,6 +427,9 @@ pub(super) fn gamepad_matches(want: &GamepadState, got: &GamepadState) -> bool {
 
 pub(super) fn own_for_seat() -> Option<usize> {
     let stamp = super::super::seat_stamp();
+    if let Some(cached) = STATE.own_primary.read_clean(stamp) {
+        return cached;
+    }
     crate::input::lock_state(&STATE.own, "input.gameinput.own").primary_for_seat(stamp)
 }
 
@@ -372,6 +445,7 @@ pub(super) fn learn_own(dev: usize, how: &str) -> bool {
             return d == dev;
         }
         own.primary = Some((stamp, dev, 0));
+        STATE.own_primary.write(stamp, dev);
         true
     };
     if learned {
@@ -399,6 +473,7 @@ pub(super) fn verify_own(dev: usize, want: &GamepadState, got: &GamepadState) ->
         *disagrees += 1;
         if *disagrees >= OWN_DISAGREES {
             own.primary = None;
+            STATE.own_primary.clear();
             drop(own);
             log!(
                 "input: GameInput device {dev:#x} disagreed with this copy's controller ({OWN_DISAGREES} reads): forgetting and re-learning"
@@ -418,7 +493,7 @@ pub(super) fn own_reading(reading: usize, snap: &InputSnapshot) -> bool {
     if !snap.any_pad_connected() {
         return false;
     }
-    let Some(dev) = device_of(reading) else {
+    let (Some(dev), got) = device_and_gamepad_state(reading) else {
         crate::log_gap!(
             "input",
             "GameInput readings of this version don't say their device through the interface GameInput.h describes: its controllers read at rest in split screen"
@@ -427,10 +502,12 @@ pub(super) fn own_reading(reading: usize, snap: &InputSnapshot) -> bool {
     };
     let count = snap.effective_pad_count();
     let want0 = pad_to_gamepad_state(&own_pad_at(snap, 0));
-    let got = gamepad_state(reading);
     if let Some(d) = own_for_seat() {
         if d == dev {
             if let Some(g) = got {
+                if !pad_active(&want0) && !pad_active(&g) {
+                    return true;
+                }
                 return verify_own(dev, &want0, &g);
             }
             return true;
@@ -501,21 +578,34 @@ pub(super) fn own_reading(reading: usize, snap: &InputSnapshot) -> bool {
 /// for the current seat stamp.
 pub(super) fn is_own_device(dev_id: usize) -> bool {
     let stamp = super::super::seat_stamp();
+    if STATE.own_primary.read_clean(stamp) == Some(Some(dev_id)) {
+        return true;
+    }
     crate::input::lock_state(&STATE.own, "input.gameinput.own").is_own(stamp, dev_id)
 }
 
 /// Whether all assigned pad ports for `snap` have been learned for the current seat.
 pub(super) fn all_own_known(snap: &InputSnapshot) -> bool {
     let stamp = super::super::seat_stamp();
-    STATE
-        .own
-        .lock()
-        .all_known(stamp, snap.effective_pad_count())
+    let count = snap.effective_pad_count();
+    match STATE.own_primary.read_clean(stamp) {
+        Some(None) => return false,
+        Some(Some(_)) if count <= 1 => return true,
+        _ => {}
+    }
+    STATE.own.lock().all_known(stamp, count)
 }
 
 /// Whether any assigned controller for this copy's current seat is known.
 pub(super) fn any_own_known() -> bool {
     let stamp = super::super::seat_stamp();
+    if STATE
+        .own_primary
+        .read_clean(stamp)
+        .is_some_and(|p| p.is_some())
+    {
+        return true;
+    }
     crate::input::lock_state(&STATE.own, "input.gameinput.own").any_known(stamp)
 }
 
@@ -527,9 +617,10 @@ pub(super) fn any_own_pad_active(snap: &InputSnapshot) -> bool {
 
 pub(super) fn note_seen_device(dev_id: usize, device: usize, timestamp: u64, status: u32) {
     let mut old_ref = 0usize;
+    let disconnected = status & DEVICE_CONNECTED == 0;
     {
         let mut seen = STATE.seen_devices.lock();
-        if status & DEVICE_CONNECTED != 0 {
+        if !disconnected {
             if let Some(s) = seen.iter_mut().find(|s| s.id == dev_id) {
                 s.timestamp = timestamp;
                 s.status = status;
@@ -545,6 +636,12 @@ pub(super) fn note_seen_device(dev_id: usize, device: usize, timestamp: u64, sta
             }
         } else if let Some(k) = seen.iter().position(|s| s.id == dev_id) {
             old_ref = seen.swap_remove(k).device;
+        }
+    }
+    if disconnected {
+        let mut cache = STATE.pnp_keys.lock();
+        if let Some(k) = cache.iter().position(|(d, _)| *d == dev_id) {
+            cache.swap_remove(k);
         }
     }
     if old_ref != 0 {
