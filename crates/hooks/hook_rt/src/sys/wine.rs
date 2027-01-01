@@ -196,6 +196,43 @@ pub fn log_if_present() {
     );
 }
 
+/// Wine's default `winepulse.drv` render endpoint name (empty `pulse_name`), which honors
+/// `PULSE_SINK` / `PIPEWIRE_NODE` and omits `PA_STREAM_DONT_MOVE` for runtime sink moves.
+pub const WINEPULSE_DEFAULT_RENDER: &str = "PulseAudio Output";
+
+/// Whether `name` matches Wine's default `winepulse.drv` render endpoint name.
+pub fn is_winepulse_default_render(name: &str) -> bool {
+    name.eq_ignore_ascii_case(WINEPULSE_DEFAULT_RENDER)
+}
+
+/// Pure predicate: whether the environment requests per-slot Wine PulseAudio/PipeWire routing
+/// via `PULSE_SINK`, `PIPEWIRE_NODE`, or `PULSE_PROP` containing `"peerparty.slot="`.
+pub fn has_pulse_routing_env(
+    pulse_sink: Option<&str>,
+    pipewire_node: Option<&str>,
+    pulse_prop: Option<&str>,
+) -> bool {
+    pulse_sink.is_some_and(|v| !v.trim().is_empty())
+        || pipewire_node.is_some_and(|v| !v.trim().is_empty())
+        || pulse_prop.is_some_and(|v| v.contains("peerparty.slot="))
+}
+
+/// Returns whether the process is running under Wine with per-slot PulseAudio/PipeWire
+/// routing environment variables set.
+pub fn pulse_routing_env_active() -> bool {
+    if !is_wine() {
+        return false;
+    }
+    let pulse_sink = std::env::var("PULSE_SINK").ok();
+    let pipewire_node = std::env::var("PIPEWIRE_NODE").ok();
+    let pulse_prop = std::env::var("PULSE_PROP").ok();
+    has_pulse_routing_env(
+        pulse_sink.as_deref(),
+        pipewire_node.as_deref(),
+        pulse_prop.as_deref(),
+    )
+}
+
 /// For the launcher (ipc.rs `state`): what the game runs under, Null on Windows.
 pub fn to_json() -> Json {
     match version() {
@@ -435,5 +472,26 @@ mod tests {
         assert_eq!(unix_to_dos("Z:/run/f.bin"), None);
         assert_eq!(unix_to_dos("//server/share/f.bin"), None);
         assert_eq!(unix_to_dos("relative/f.bin"), None);
+    }
+
+    #[test]
+    fn winepulse_routing_helpers_match_name_and_env() {
+        assert!(is_winepulse_default_render("PulseAudio Output"));
+        assert!(is_winepulse_default_render("pulseaudio output"));
+        assert!(!is_winepulse_default_render("HDMI / DisplayPort"));
+
+        assert!(!has_pulse_routing_env(None, None, None));
+        assert!(!has_pulse_routing_env(
+            Some("  "),
+            Some(""),
+            Some("other=1")
+        ));
+        assert!(has_pulse_routing_env(Some("sink"), None, None));
+        assert!(has_pulse_routing_env(None, Some("node"), None));
+        assert!(has_pulse_routing_env(
+            None,
+            None,
+            Some("peerparty.session=1 peerparty.slot=0")
+        ));
     }
 }

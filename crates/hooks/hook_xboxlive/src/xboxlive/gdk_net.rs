@@ -444,6 +444,11 @@ pub(super) fn url_host(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let host_port = authority.rsplit('@').next().unwrap_or_default();
+    if host_port.starts_with('[') {
+        return host_port
+            .find(']')
+            .map_or(host_port, |close| &host_port[..=close]);
+    }
     host_port.split(':').next().unwrap_or_default()
 }
 
@@ -717,6 +722,14 @@ mod tests {
             url_host("sessiondirectory.xboxlive.com"),
             "sessiondirectory.xboxlive.com"
         );
+        assert_eq!(url_host("https://[::1]:443/path"), "[::1]");
+        assert_eq!(url_host("wss://[::1]/ws"), "[::1]");
+        assert_eq!(
+            url_host("https://user@[2001:db8::1]:8443/people?a=1#frag"),
+            "[2001:db8::1]"
+        );
+        assert_eq!(url_host("[::1]:443"), "[::1]");
+        assert_eq!(url_host("https://[::1"), "[::1");
         assert_eq!(url_host(""), "");
     }
 
