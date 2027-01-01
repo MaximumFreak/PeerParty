@@ -549,3 +549,47 @@ fn relay_forward_invalid_dst_does_not_refresh_src_last_seen() {
     );
     assert_eq!(srv.regs.get(&(room, ta)).map(|e| e.last_seen), Some(before));
 }
+
+#[test]
+fn relay_step_drains_burst_in_single_call() {
+    let Ok(mut srv) = RelayServer::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))) else {
+        panic!("bind relay failed");
+    };
+    let Ok(srv_addr) = srv.local_addr() else {
+        panic!("relay local_addr failed");
+    };
+    let Ok(client) = UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))) else {
+        panic!("bind client failed");
+    };
+    if client
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .is_err()
+    {
+        panic!("set_read_timeout failed");
+    }
+
+    const BURST: u64 = 8;
+    for i in 0..BURST {
+        let req = encode_challenge_req(&i.to_le_bytes());
+        if client.send_to(&req, srv_addr).is_err() {
+            panic!("send_to failed");
+        }
+    }
+
+    let mut srv_buf = vec![0u8; 2048];
+    srv.step(&mut srv_buf);
+
+    let mut rx = [0u8; MAX_RELAY_PACKET];
+    let mut got = 0u64;
+    while let Ok((n, _)) = client.recv_from(&mut rx) {
+        if let Some(pkt) = rx.get(..n)
+            && matches!(decode(pkt), Some(Frame::ChallengeAck { .. }))
+        {
+            got += 1;
+        }
+        if got == BURST {
+            break;
+        }
+    }
+    assert_eq!(got, BURST, "single step() should drain full burst");
+}

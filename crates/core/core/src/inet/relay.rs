@@ -69,6 +69,8 @@ pub const MAX_PEERS_LIST: usize = 32;
 pub const REG_TTL: Duration = Duration::from_secs(120);
 /// Minimum interval between full expiry sweeps of the registration table.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
+/// Maximum datagrams drained per `RelayServer::step` wake during bursts.
+const RECV_BATCH: usize = super::dispatch::RECV_BATCH;
 /// Validity lifetime of issued challenge cookies.
 pub const CHALLENGE_TTL: Duration = Duration::from_secs(10);
 
@@ -404,6 +406,8 @@ pub struct RelayServer {
     per_ip: HashMap<IpAddr, usize>,
     last_sweep: Instant,
     reply_buf: Vec<u8>,
+    batch_bufs: Vec<Vec<u8>>,
+    batch: Vec<(usize, usize, SocketAddr)>,
     ctrl_limit: RateLimit,
     fwd_limit: RateLimit,
 }
@@ -424,6 +428,10 @@ impl RelayServer {
             per_ip: HashMap::new(),
             last_sweep: now,
             reply_buf: vec![0u8; MAX_RELAY_PACKET],
+            batch_bufs: (0..RECV_BATCH.saturating_sub(1))
+                .map(|_| vec![0u8; 2048])
+                .collect(),
+            batch: Vec::with_capacity(RECV_BATCH.saturating_sub(1)),
             ctrl_limit: RateLimit::new(32.0, 8.0),
             fwd_limit: RateLimit::new(512.0, 256.0),
         })
@@ -684,20 +692,35 @@ impl RelayServer {
         }
     }
 
-    /// Receives up to one datagram from the relay socket and sends any replies.
+    /// Receives up to `RECV_BATCH` datagrams from the relay socket (draining queued
+    /// packets without blocking) and sends any replies.
     pub fn step(&mut self, buf: &mut [u8]) {
-        if let Ok((n, from)) = self.sock.recv_from(buf)
-            && let Some(pkt) = buf.get(..n)
+        let Ok((n, from)) = self.sock.recv_from(buf) else {
+            return;
+        };
+        let mut reply_buf = std::mem::take(&mut self.reply_buf);
+        let mut batch_bufs = std::mem::take(&mut self.batch_bufs);
+        let mut batch = std::mem::take(&mut self.batch);
+        batch.clear();
+        crate::sys::recv_batch_nonblocking(&self.sock, &mut batch_bufs, 0, &mut batch);
+        let now = Instant::now();
+        if let Some(pkt) = buf.get(..n)
+            && let Some((to, len)) = self.handle_packet_into(from, pkt, now, &mut reply_buf)
+            && let Some(reply) = reply_buf.get(..len)
         {
-            let mut reply_buf = std::mem::take(&mut self.reply_buf);
-            if let Some((to, len)) =
-                self.handle_packet_into(from, pkt, Instant::now(), &mut reply_buf)
+            let _ = self.sock.send_to(reply, to);
+        }
+        for &(idx, pkt_len, pkt_from) in &batch {
+            if let Some(pkt) = batch_bufs.get(idx).and_then(|b| b.get(..pkt_len))
+                && let Some((to, len)) = self.handle_packet_into(pkt_from, pkt, now, &mut reply_buf)
                 && let Some(reply) = reply_buf.get(..len)
             {
                 let _ = self.sock.send_to(reply, to);
             }
-            self.reply_buf = reply_buf;
         }
+        self.reply_buf = reply_buf;
+        self.batch_bufs = batch_bufs;
+        self.batch = batch;
     }
 
     /// Runs the relay receive/reply loop until `stop` becomes `true`.
