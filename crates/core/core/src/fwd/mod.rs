@@ -99,6 +99,7 @@ const TCP_WRITE_BATCH: usize = 32;
 /// Maximum UDP datagrams drained per wake on a readable alias socket.
 const UDP_RECV_BATCH: usize = 8;
 const UDP_IDLE: Duration = Duration::from_secs(120);
+const UDP_TOUCH_THROTTLE_MS: u64 = 250;
 const UDP_SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_UDP_PER_PEER: usize = 64;
 const MAX_TCP_PER_PEER: usize = 32;
@@ -143,6 +144,11 @@ struct PacketCache {
 }
 
 impl PacketCache {
+    fn clear(&mut self) {
+        self.udp = None;
+        self.tcp = None;
+    }
+
     fn tcp_hit(&self, peer: PeerId, socket: &str) -> bool {
         self.tcp.as_ref().is_some_and(|t| {
             t.peer == peer && t.socket == socket && !t.closed.load(Ordering::Acquire)
@@ -500,15 +506,15 @@ impl Forwarder {
         // same stand-in, shows within that); a miss looks again after 200 ms at most.
         {
             let cache = self.peer_cache.read();
-            let age = cache.peers_at.map(|t| t.elapsed());
-            if let Some(p) = cache
-                .find(ip, vlan_lookup)
-                .filter(|_| age.is_some_and(|a| a < PEERS_FRESH))
-            {
-                return Some(p);
-            }
-            if age.is_some_and(|a| a < Duration::from_millis(200)) {
-                return cache.find(ip, vlan_lookup);
+            if let Some(t) = cache.peers_at {
+                let hit = cache.find(ip, vlan_lookup);
+                let age = t.elapsed();
+                if hit.is_some() && age < PEERS_FRESH {
+                    return hit;
+                }
+                if age < Duration::from_millis(200) {
+                    return hit;
+                }
             }
         }
         // Best first: `or_insert` keeps the first peer at an address (see the module docs).
@@ -802,7 +808,7 @@ impl Forwarder {
                 cache.udp = Some((key, a));
             }
             let Some((_, a)) = &cache.udp else { return };
-            a.touch();
+            a.touch(self.udp_touch_throttle_ms());
             let mut rewritten;
             let wire = if may_be_lan_beacon_reply(payload) {
                 rewritten = [0u8; MAX_LAN_BEACON_BYTES];
@@ -917,6 +923,7 @@ impl Forwarder {
             .spawn(move || {
                 let mut last_tick: Option<Instant> = None;
                 let mut batch = Vec::with_capacity(PUMP_BATCH);
+                let mut cache = PacketCache::default();
                 // One pass at a time with the forwarder in hand, let go before the sleep: a
                 // forwarder nobody else holds is dropped, and the pump ends.
                 while !pump.stop.load(Ordering::Acquire) {
@@ -944,13 +951,22 @@ impl Forwarder {
                     );
                     let busy = n > 0;
                     if busy {
-                        let mut cache = PacketCache::default();
                         for p in batch.drain(..) {
                             me.packet(p, &mut cache);
                         }
                     }
+                    let mut clear_cache = !busy;
                     for ev in &events {
+                        if matches!(
+                            ev,
+                            Event::ChanClosed { .. } | Event::PeerJoined(_) | Event::PeerLeft(_)
+                        ) {
+                            clear_cache = true;
+                        }
                         me.event(ev);
+                    }
+                    if clear_cache {
+                        cache.clear();
                     }
                     let lan = me.lan.clone();
                     drop(me);
