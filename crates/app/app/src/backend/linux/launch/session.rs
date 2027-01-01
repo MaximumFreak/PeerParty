@@ -754,8 +754,11 @@ pub fn start_session(
     let count = split.instances.clamp(1, SplitScreen::MAX_INSTANCES);
     let command = prepare_command(&t, &mut base_env);
 
-    let monitors = host::initial_session_monitors(split.monitor);
     let monitor_info = host::MonitorBounds::all_info();
+    let monitors = host::order_session_monitors(
+        monitor_info.iter().map(|m| m.bounds).collect(),
+        split.monitor,
+    );
     let mut monitor_names: Vec<Option<String>> = monitors
         .iter()
         .map(|b| {

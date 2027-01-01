@@ -139,13 +139,11 @@ pub fn run(
     host.run();
 }
 
-/// Enables DPI awareness and measures all connected monitors for a split-screen session,
-/// placing the requested `--monitor` (1-based, else primary) at index 0 while keeping the
-/// rest available for multi-monitor layouts and live Layout Studio monitor moves.
-pub fn initial_session_monitors(monitor: Option<u32>) -> Vec<MonitorBounds> {
-    desktop::dpi_aware();
-    let all = MonitorBounds::all();
-    let (chosen, why) = MonitorBounds::numbered(monitor);
+/// Orders an already-enumerated monitor list with the requested `--monitor` (1-based, else
+/// primary) at index 0 while keeping the rest available for multi-monitor layouts and live
+/// Layout Studio monitor moves.
+pub fn order_session_monitors(all: Vec<MonitorBounds>, monitor: Option<u32>) -> Vec<MonitorBounds> {
+    let (chosen, why) = MonitorBounds::select_from(&all, monitor);
     let n = if why.is_some() {
         1
     } else {
@@ -171,6 +169,14 @@ pub fn initial_session_monitors(monitor: Option<u32>) -> Vec<MonitorBounds> {
         }
     }
     ordered
+}
+
+/// Enables DPI awareness and measures all connected monitors for a split-screen session,
+/// placing the requested `--monitor` (1-based, else primary) at index 0 while keeping the
+/// rest available for multi-monitor layouts and live Layout Studio monitor moves.
+pub fn initial_session_monitors(monitor: Option<u32>) -> Vec<MonitorBounds> {
+    desktop::dpi_aware();
+    order_session_monitors(MonitorBounds::all(), monitor)
 }
 
 /// Performance and quality settings for a split-screen session.

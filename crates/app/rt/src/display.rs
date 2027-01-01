@@ -177,10 +177,9 @@ impl MonitorBounds {
         }
     }
 
-    /// Monitor `n` (from 1, as `all` numbers them), else the main one, with why when `n`
-    /// wasn't there.
-    pub fn numbered(n: Option<u32>) -> (MonitorBounds, Option<String>) {
-        let all = MonitorBounds::all();
+    /// Selects monitor `n` (from 1, as `all` numbers them) from an already-enumerated
+    /// `all` slice, else the first/primary one, with why when `n` wasn't there.
+    pub fn select_from(all: &[MonitorBounds], n: Option<u32>) -> (MonitorBounds, Option<String>) {
         let primary = all.first().copied().unwrap_or_else(MonitorBounds::primary);
         match n {
             None | Some(1) => (primary, None),
@@ -195,6 +194,13 @@ impl MonitorBounds {
                 ),
             },
         }
+    }
+
+    /// Monitor `n` (from 1, as `all` numbers them), else the main one, with why when `n`
+    /// wasn't there.
+    pub fn numbered(n: Option<u32>) -> (MonitorBounds, Option<String>) {
+        let all = MonitorBounds::all();
+        Self::select_from(&all, n)
     }
 }
 

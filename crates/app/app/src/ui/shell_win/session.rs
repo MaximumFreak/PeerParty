@@ -428,13 +428,15 @@ fn warmup_library_underlay(env: &SessionEnv<'_>, ctx: &egui::Context, shell: &mu
         }
         if pass == 0 {
             // Give background cover-art decoders up to ~45 ms to finish visible
-            // thumbnails before pass 1 settles Frame 0 layout.
-            while warm_start.elapsed() < Duration::from_millis(45) {
-                if !ctx.has_requested_repaint() && !env.state.repaint.swap(false, Ordering::AcqRel)
-                {
-                    break;
+            // thumbnails before pass 1 settles Frame 0 layout; exit immediately
+            // if no repaint is pending or once a background decode signals `repaint`.
+            if !env.state.repaint.swap(false, Ordering::AcqRel) && ctx.has_requested_repaint() {
+                while warm_start.elapsed() < Duration::from_millis(45) {
+                    if env.state.repaint.swap(false, Ordering::AcqRel) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(6));
                 }
-                std::thread::sleep(Duration::from_millis(6));
             }
         }
     }

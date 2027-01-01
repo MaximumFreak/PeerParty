@@ -50,6 +50,44 @@ fn monitors_numbered_main_first_then_left_to_right() {
 }
 
 #[test]
+fn select_from_matches_numbered_for_in_out_and_empty_slices() {
+    let first = MonitorBounds { x: 0, y: 0, ..HD };
+    let second = MonitorBounds {
+        x: 1920,
+        y: 0,
+        ..HD
+    };
+    let list = [first, second];
+    assert_eq!(MonitorBounds::select_from(&list, None), (first, None));
+    assert_eq!(MonitorBounds::select_from(&list, Some(1)), (first, None));
+    assert_eq!(MonitorBounds::select_from(&list, Some(2)), (second, None));
+    let (fallback, why) = MonitorBounds::select_from(&list, Some(3));
+    assert_eq!(fallback, first);
+    assert!(why.is_some_and(|w| w.contains("monitor 3") && w.contains("has 2")));
+
+    let all = MonitorBounds::all();
+    assert_eq!(
+        MonitorBounds::select_from(&all, None),
+        MonitorBounds::numbered(None)
+    );
+    assert_eq!(
+        MonitorBounds::select_from(&all, Some(1)),
+        MonitorBounds::numbered(Some(1))
+    );
+    assert_eq!(
+        MonitorBounds::select_from(&all, Some(99)),
+        MonitorBounds::numbered(Some(99))
+    );
+
+    let primary = MonitorBounds::primary();
+    assert_eq!(MonitorBounds::select_from(&[], None), (primary, None));
+    assert_eq!(MonitorBounds::select_from(&[], Some(1)), (primary, None));
+    let (empty_fb, empty_why) = MonitorBounds::select_from(&[], Some(2));
+    assert_eq!(empty_fb, primary);
+    assert!(empty_why.is_some_and(|w| w.contains("monitor 2") && w.contains("has 0")));
+}
+
+#[test]
 fn layouts_switch_live() {
     let mut c = CompositorWindow::new(LayoutPreset::Horizontal, HD, 2);
     assert_eq!(c.panes(), [r(0, 0, 960, 1080), r(960, 0, 960, 1080)]);

@@ -448,12 +448,21 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), ShellError> {
                 continue;
             }
 
+            let session_restored = state.session_restored.is_raised();
             // SAFETY: `IsIconic` only queries window state for `hwnd`.
-            if in_session || state.session_restored.is_raised() || unsafe { IsIconic(hwnd) } != 0 {
+            if in_session || session_restored || unsafe { IsIconic(hwnd) } != 0 {
                 // `HostWindow` owns `Gpu` and renders live gameplay on the compositor thread,
                 // the session is draining after `WM_APP_RESTORE_TO_SHELL` (do not flash
-                // `draw_launching_shell`), or the window is minimized.
-                let wait_ms = if in_session { 100 } else { 16 };
+                // `draw_launching_shell`), or the window is minimized. Session exit posts
+                // `WM_APP_REPAINT`, so idle/in-session waits can sleep much longer while
+                // keeping restore draining responsive at 16 ms.
+                let wait_ms = if in_session {
+                    500
+                } else if session_restored {
+                    16
+                } else {
+                    1000
+                };
                 // SAFETY: `nCount` is 0 and `pHandles` is null, so `MsgWaitForMultipleObjects`
                 // simply sleeps for up to `wait_ms` or until input arrives.
                 unsafe {
