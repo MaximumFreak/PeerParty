@@ -32,6 +32,7 @@ use super::{
 pub const POLL: Duration = Duration::from_millis(25);
 /// Pump thread poll interval for LAN events and incoming P2P packets.
 const PUMP_POLL: Duration = Duration::from_millis(20);
+const PUMP_BATCH: usize = 64;
 /// Maximum assembled WebSocket message size (1 MiB); larger closes with 1009.
 const MESSAGE_MAX: usize = 1 << 20;
 /// Maximum payload bytes for a single match/party/chat packet relayed over LAN.
@@ -271,15 +272,23 @@ pub fn ensure_pump() {
 
 fn pump_loop() {
     let mut last_mm_poll = Instant::now();
+    let mut pkts = Vec::with_capacity(PUMP_BATCH);
     loop {
         if let Some(lan) = crate::net::lan_if_started() {
             for ev in crate::net::take(Front::Nakama) {
                 handle_lan_event(lan, ev);
             }
-            while let Some(pkt) = lan.receive_where(None, |s| {
-                s == MATCH_SOCK || s == PARTY_SOCK || s == CHAT_SOCK
-            }) {
-                handle_lan_packet(lan, pkt.peer, &pkt.socket, &pkt.data);
+            pkts.clear();
+            while lan.receive_batch_where_channel(
+                PUMP_BATCH,
+                |_, s| s == MATCH_SOCK || s == PARTY_SOCK || s == CHAT_SOCK,
+                &mut pkts,
+            ) > 0
+            {
+                for pkt in pkts.drain(..) {
+                    handle_lan_packet(lan, pkt.peer, &pkt.socket, &pkt.data);
+                }
+                pkts.clear();
             }
             let due_leaves: Vec<String> = {
                 let now = Instant::now();

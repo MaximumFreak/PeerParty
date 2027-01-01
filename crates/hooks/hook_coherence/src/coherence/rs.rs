@@ -477,11 +477,8 @@ fn handle_normal_mode(tend: TendHeader, normal_payload: &[u8], sender_cid: Optio
 }
 
 /// Ingests a relayed Replication Server NormalMode packet from a remote PeerParty LAN peer.
-pub fn ingest_lan_rs_packet(from: PeerId, data: &[u8]) {
-    let Some(lan) = crate::net::lan_if_started() else {
-        return;
-    };
-    if !lan.peers().iter().any(|(p, _)| *p == from) {
+pub fn ingest_lan_rs_packet(peer_ids: &[PeerId], from: PeerId, data: &[u8]) {
+    if !peer_ids.contains(&from) {
         return;
     }
     if data.len() < 14 || data.len() > MAX_RS_PACKET + 13 {
