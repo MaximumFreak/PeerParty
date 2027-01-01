@@ -89,7 +89,7 @@ pub(super) fn sweep(lan: &Lan) {
 pub fn pump(lan: &Lan) {
     sweep(lan);
     // Whether each sender is someone a room takes anything from, asked once a pass.
-    let mut known: HashMap<PeerId, bool> = HashMap::new();
+    let mut known: Vec<(PeerId, bool)> = Vec::new();
     while let Some(p) = lan.receive_where(None, |s| s.starts_with(SOCKET_PREFIX)) {
         let room = &p.socket[SOCKET_PREFIX.len()..];
         let Some(&kind) = p.data.first() else {
@@ -97,8 +97,18 @@ pub fn pump(lan: &Lan) {
         };
         // Saying "join", or sending audio, used to be all it took to be sent the
         // room's microphones.
-        if kind != LEAVE && !*known.entry(p.peer).or_insert_with(|| lan.knows(p.peer)) {
-            continue;
+        if kind != LEAVE {
+            let is_known =
+                if let Some((_, k)) = known.iter().copied().find(|(peer, _)| *peer == p.peer) {
+                    k
+                } else {
+                    let k = lan.knows(p.peer);
+                    known.push((p.peer, k));
+                    k
+                };
+            if !is_known {
+                continue;
+            }
         }
         let mut reply = false;
         let mut left = false;

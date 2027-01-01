@@ -7,6 +7,7 @@ mod tests;
 #[cfg(windows)]
 mod winmm;
 
+use super::opus::{stereo_len, to_stereo_with};
 use super::*;
 
 #[cfg(all(windows, test))]
@@ -138,13 +139,20 @@ pub(super) fn play(room: &str, peer: PeerId, f: &Frame, gain: [f32; 2]) {
     if !WANT_OUT.load(Ordering::Relaxed) {
         return;
     }
-    let samples = to_stereo(f);
+    let n = stereo_len(f);
+    if n == 0 {
+        return;
+    }
     let sanitize = |g: f32| if g.is_finite() { g } else { 1.0 };
-    let (gl, gr) = (sanitize(gain[0]), sanitize(gain[1]));
+    let [g0, g1] = gain;
+    let (gl, gr) = (sanitize(g0), sanitize(g1));
     let scale = |s: i16, g: f32| (s as f32 * g).clamp(-32768.0, 32767.0) as i16;
     let mut q = crate::sys::lock(&QUEUES);
     let queue = q.entry((room.to_string(), peer)).or_default();
-    queue.extend(samples.iter().map(|[l, r]| [scale(*l, gl), scale(*r, gr)]));
+    queue.reserve(n);
+    to_stereo_with(f, |[l, r]| {
+        queue.push_back([scale(l, gl), scale(r, gr)]);
+    });
     while queue.len() > MAX_QUEUE {
         queue.pop_front();
     }
