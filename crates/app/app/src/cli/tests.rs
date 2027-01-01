@@ -333,8 +333,46 @@ fn guards_relay_server_optional_bind_arg() {
         parse(args(&["--relay-server", "-h"])),
         Ok(Command::Help)
     ));
-    assert!(parse(args(&["--relay-server", "127.0.0.1:3479", "extra"])).is_err());
-    assert!(parse(args(&["--relay-server", "--unknown"])).is_err());
+    let err = match parse(args(&["--relay-server", "127.0.0.1:3479", "extra"])) {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("expected error for trailing arg after --relay-server"),
+    };
+    assert!(
+        err.contains("--relay-server [HOST:PORT]"),
+        "unexpected --relay-server error: {err}"
+    );
+    let err = match parse(args(&["--relay-server", "--unknown"])) {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("expected error for unknown flag after --relay-server"),
+    };
+    assert!(
+        err.contains("--relay-server [HOST:PORT]"),
+        "unexpected --relay-server error: {err}"
+    );
+}
+
+#[test]
+fn validates_resume_handoff_standalone_flag() {
+    assert!(matches!(
+        parse(args(&["--resume-handoff"])),
+        Ok(Command::ResumeHandoff)
+    ));
+    let err = match parse(args(&["--resume-handoff=foo"])) {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("expected error for inline value on --resume-handoff"),
+    };
+    assert!(
+        err.contains("does not take a value"),
+        "unexpected --resume-handoff inline error: {err}"
+    );
+    let err = match parse(args(&["--resume-handoff", "extra"])) {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("expected error for trailing arg on --resume-handoff"),
+    };
+    assert!(
+        err.contains("--resume-handoff"),
+        "unexpected --resume-handoff trailing error: {err}"
+    );
 }
 
 #[test]

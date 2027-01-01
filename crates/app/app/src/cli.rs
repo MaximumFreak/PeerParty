@@ -726,7 +726,7 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
                             format!("0.0.0.0:{}", peerparty_core::inet::relay::DEFAULT_PORT)
                         })
                 };
-                reject_extra_arg("--relay-server", &mut args)?;
+                reject_extra_arg("--relay-server [HOST:PORT]", &mut args)?;
                 return Ok(Command::RelayServer(bind));
             }
             Some("--public") => {
@@ -773,7 +773,12 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
                     .collect();
                 return Ok(Command::Attach(rest));
             }
-            Some("--resume-handoff") => return Ok(Command::ResumeHandoff),
+            Some("--resume-handoff") => {
+                reject_inline_value("--resume-handoff", inline)?;
+                args.next();
+                reject_extra_arg("--resume-handoff", &mut args)?;
+                return Ok(Command::ResumeHandoff);
+            }
             // `/?` is accepted as a Windows help alias (intentionally omitted from USAGE).
             Some("-h" | "--help" | "/?") => return Ok(Command::Help),
             Some("--") => {
