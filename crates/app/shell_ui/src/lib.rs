@@ -13,34 +13,11 @@
     deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
 )]
 
-#[cfg(test)]
-use std::time::Instant;
-
-#[cfg(test)]
-use eframe::egui::{self, Rect};
 pub use idle_types::{
     IdleBottomBarFocus, IdleBottomBarModals, IdleBottomBarState, IdlePendingLaunch,
     IdleShortcutResult, IdleTopBarOutput, IdleTopBarState,
 };
 pub use lifecycle::ShellOpenArgs;
-#[cfg(all(test, unix))]
-use peerparty_display::unix::input;
-#[cfg(all(test, windows))]
-use peerparty_input::input;
-#[cfg(test)]
-use peerparty_input::input_hub::{KbmDeviceInfo, KbmKind};
-#[cfg(test)]
-use peerparty_input::pad::{DeviceInfo, Style};
-#[cfg(test)]
-use peerparty_input::stage::StageDevice;
-#[cfg(test)]
-use peerparty_layout::StudioInfo;
-#[cfg(test)]
-use peerparty_perf::PerfSnapshot;
-#[cfg(test)]
-use peerparty_rt::launch_types::InstanceInputs;
-#[cfg(test)]
-use peerparty_ui_kit::shell_chrome::TOP_BAR_H;
 pub use tick::{PreparedTick, ShellFinishTickArgs, ShellPrepareTickArgs, ShellTickArgs};
 
 mod app;

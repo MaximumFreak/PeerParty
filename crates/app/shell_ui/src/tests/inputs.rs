@@ -1,7 +1,17 @@
+use std::time::Instant;
+
 use crate::inputs::{layout_pane_chips, next_unassigned_pane, step_target_pane};
 use crate::*;
-use eframe::egui::{Modifiers, Pos2, pos2, vec2};
+use eframe::egui::{self, Modifiers, Pos2, Rect, pos2, vec2};
+#[cfg(unix)]
+use peerparty_display::unix::input;
+#[cfg(windows)]
+use peerparty_input::input;
+use peerparty_input::pad::Style;
+use peerparty_input::stage::StageDevice;
 use peerparty_layout::{StudioPad, StudioSync};
+use peerparty_perf::PerfSnapshot;
+use peerparty_rt::launch_types::InstanceInputs;
 type ShellUi = crate::ShellUi;
 use super::sample_inputs_view;
 
