@@ -285,10 +285,14 @@ impl MfHardwareEncoder {
         let Some(ev_gen) = self.event_gen.as_ref() else {
             return true;
         };
-        let deadline = if wait_ms > 0 {
-            Some(Instant::now() + Duration::from_millis(u64::from(wait_ms)))
+        let (deadline, spin_until) = if wait_ms > 0 {
+            let start = Instant::now();
+            (
+                Some(start + Duration::from_millis(u64::from(wait_ms))),
+                Some(start + Duration::from_micros(400)),
+            )
         } else {
-            None
+            (None, None)
         };
         let mut got_any = false;
         loop {
@@ -318,10 +322,21 @@ impl MfHardwareEncoder {
                     return true;
                 }
                 match deadline {
-                    Some(end) if Instant::now() < end => {
-                        std::thread::sleep(Duration::from_millis(1));
+                    Some(end) => {
+                        let now = Instant::now();
+                        if now >= end {
+                            return true;
+                        }
+                        // Spin-yield briefly before `sleep(1ms)` so sub-millisecond HW encodes
+                        // avoid a 15.6 ms Windows system timer-tick oversleep.
+                        if spin_until.is_some_and(|s| now < s) {
+                            std::hint::spin_loop();
+                            std::thread::yield_now();
+                        } else {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
                     }
-                    _ => return true,
+                    None => return true,
                 }
             }
         }
