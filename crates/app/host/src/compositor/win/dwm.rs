@@ -63,14 +63,20 @@ pub(in super::super) fn pane_labels(
 
 /// True if `candidate` sits above `anchor` in the Win32 Z-order.
 pub(super) fn is_above(candidate: HWND, anchor: HWND) -> bool {
+    const MAX_Z_WALK: usize = 512;
     // SAFETY: `GetWindow` accepts any HWND and returns null when reaching the top of the Z-order.
     let mut cur = unsafe { GetWindow(anchor, GW_HWNDPREV) };
+    let mut steps = 0usize;
     while !cur.is_null() {
+        if steps >= MAX_Z_WALK {
+            return false;
+        }
         if cur == candidate {
             return true;
         }
         // SAFETY: `cur` is a non-null HWND returned by the previous `GetWindow` call.
         cur = unsafe { GetWindow(cur, GW_HWNDPREV) };
+        steps += 1;
     }
     false
 }

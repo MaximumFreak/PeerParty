@@ -12,9 +12,13 @@ impl Blitter {
         let want_raw = raw_info.is_some();
         // Ensure neither in-flight frame is still referencing the old pane's buffers/image.
         if self.panes.get(i).is_some_and(Option::is_some) {
-            self.wait();
+            let idle = self.wait_all_idle();
             if let Some(old) = self.panes.get_mut(i).and_then(Option::take) {
-                self.drop_pane(old);
+                if idle {
+                    self.drop_pane(old);
+                } else {
+                    self.retired_panes.push(old);
+                }
             }
         }
         let (w, h) = (frames.width, frames.height);
@@ -344,7 +348,9 @@ impl Blitter {
             return true;
         }
         if self.overlay_stage.get(slot).is_some_and(Option::is_some) {
-            self.wait();
+            if !self.wait_all_idle() {
+                return false;
+            }
             if let Some(old) = self.overlay_stage.get_mut(slot).and_then(Option::take) {
                 self.destroy_overlay_stage(old);
             }
@@ -439,12 +445,19 @@ impl Blitter {
         // SAFETY: `self.queue`, `si` (and its semaphore/cmd slices), and `fence` are valid for this submission.
         let ok = unsafe { (self.fx.submit)(self.queue, 1, &si, fence) } == 0;
         #[cfg(unix)]
-        if !ok && let Some(sems) = self.slot_temp_sems.get_mut(s) {
-            // Submit failed so the GPU never consumed these temporary SYNC_FD semaphores;
-            // destroy rather than pool them because their temporary import state is indeterminate.
-            for sem in sems.drain(..) {
-                // SAFETY: Submission failed so `sem` is unused on the GPU and must be destroyed.
-                unsafe { (self.fx.destroy_semaphore)(self.dev, sem, 0) };
+        if !ok {
+            if let Some(sems) = self.slot_temp_sems.get_mut(s) {
+                // Submit failed so the GPU never consumed these temporary SYNC_FD semaphores;
+                // destroy rather than pool them because their temporary import state is indeterminate.
+                for sem in sems.drain(..) {
+                    // SAFETY: Submission failed so `sem` is unused on the GPU and must be destroyed.
+                    unsafe { (self.fx.destroy_semaphore)(self.dev, sem, 0) };
+                }
+            }
+            for dp in self.dmabuf_panes.iter_mut().flatten() {
+                if dp.last_used_in_slot == Some(s) {
+                    dp.last_used_in_slot = None;
+                }
             }
         }
         if let Some(in_flight) = self.in_flight.get_mut(s) {

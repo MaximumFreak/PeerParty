@@ -622,9 +622,13 @@ impl Blitter {
         }
         if !self.dmabuf_ext.can_import() || self.gfx.is_none() {
             if self.dmabuf_panes.get(i).is_some_and(Option::is_some) {
-                self.wait();
+                let idle = self.wait_all_idle();
                 if let Some(old) = self.dmabuf_panes.get_mut(i).and_then(Option::take) {
-                    self.drop_dmabuf_pane(old);
+                    if idle {
+                        self.drop_dmabuf_pane(old);
+                    } else {
+                        self.retired_dmabuf_panes.push(old);
+                    }
                 }
             }
             return false;
@@ -636,9 +640,13 @@ impl Blitter {
         }
         let Some(set) = dmabuf.surface() else {
             if self.dmabuf_panes.get(i).is_some_and(Option::is_some) {
-                self.wait();
+                let idle = self.wait_all_idle();
                 if let Some(old) = self.dmabuf_panes.get_mut(i).and_then(Option::take) {
-                    self.drop_dmabuf_pane(old);
+                    if idle {
+                        self.drop_dmabuf_pane(old);
+                    } else {
+                        self.retired_dmabuf_panes.push(old);
+                    }
                 }
             }
             if let Some(failed) = self.dmabuf_failed.get_mut(i) {
@@ -662,9 +670,13 @@ impl Blitter {
                 return false;
             }
             if self.dmabuf_panes.get(i).is_some_and(Option::is_some) {
-                self.wait();
+                let idle = self.wait_all_idle();
                 if let Some(old) = self.dmabuf_panes.get_mut(i).and_then(Option::take) {
-                    self.drop_dmabuf_pane(old);
+                    if idle {
+                        self.drop_dmabuf_pane(old);
+                    } else {
+                        self.retired_dmabuf_panes.push(old);
+                    }
                 }
             }
             match self.import_dmabuf_surface(i, dmabuf, &set) {
