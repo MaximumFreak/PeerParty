@@ -194,6 +194,39 @@ fn patch_wine_user_reg_x11_grab(contents: &str) -> std::borrow::Cow<'_, str> {
     const GRAB_FS: &str = r#""GrabFullscreen"="N""#;
     const GRAB_PTR: &str = r#""GrabPointer"="N""#;
 
+    enum RegLine {
+        Section { is_target: bool },
+        Key { is_fs: bool, is_exact: bool },
+        Other,
+    }
+
+    let parse_line = |line: &str, in_section: bool| -> RegLine {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix('[')
+            && let Some((sec, _)) = rest.split_once(']')
+        {
+            return RegLine::Section {
+                is_target: sec.eq_ignore_ascii_case(SECTION),
+            };
+        }
+        if in_section && let Some((k, _)) = trimmed.split_once('=') {
+            let k_trim = k.trim();
+            if k_trim.eq_ignore_ascii_case(r#""GrabFullscreen""#) {
+                return RegLine::Key {
+                    is_fs: true,
+                    is_exact: trimmed == GRAB_FS,
+                };
+            }
+            if k_trim.eq_ignore_ascii_case(r#""GrabPointer""#) {
+                return RegLine::Key {
+                    is_fs: false,
+                    is_exact: trimmed == GRAB_PTR,
+                };
+            }
+        }
+        RegLine::Other
+    };
+
     // Fast-path pre-scan: avoid allocating a Vec<String> for every line in a 1-5 MB
     // `user.reg` when `[Software\\Wine\\X11 Driver]` already disables both grabs.
     {
@@ -202,38 +235,30 @@ fn patch_wine_user_reg_x11_grab(contents: &str) -> std::borrow::Cow<'_, str> {
         let mut saw_ptr_n = false;
         let mut needs_patch = false;
         for line in contents.lines() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix('[')
-                && let Some((sec, _)) = rest.split_once(']')
-            {
-                if in_section && !(saw_fs_n && saw_ptr_n) {
-                    needs_patch = true;
-                    break;
+            match parse_line(line, in_section) {
+                RegLine::Section { is_target } => {
+                    if in_section && !(saw_fs_n && saw_ptr_n) {
+                        needs_patch = true;
+                        break;
+                    }
+                    in_section = is_target;
+                    if in_section {
+                        saw_fs_n = false;
+                        saw_ptr_n = false;
+                    }
                 }
-                in_section = sec.eq_ignore_ascii_case(SECTION);
-                if in_section {
-                    saw_fs_n = false;
-                    saw_ptr_n = false;
-                }
-                continue;
-            }
-            if in_section && let Some((k, _)) = trimmed.split_once('=') {
-                let k_trim = k.trim();
-                if k_trim.eq_ignore_ascii_case(r#""GrabFullscreen""#) {
-                    if trimmed == GRAB_FS {
+                RegLine::Key { is_fs, is_exact } => {
+                    if !is_exact {
+                        needs_patch = true;
+                        break;
+                    }
+                    if is_fs {
                         saw_fs_n = true;
                     } else {
-                        needs_patch = true;
-                        break;
-                    }
-                } else if k_trim.eq_ignore_ascii_case(r#""GrabPointer""#) {
-                    if trimmed == GRAB_PTR {
                         saw_ptr_n = true;
-                    } else {
-                        needs_patch = true;
-                        break;
                     }
                 }
+                RegLine::Other => {}
             }
         }
         if !needs_patch && saw_fs_n && saw_ptr_n {
@@ -264,36 +289,30 @@ fn patch_wine_user_reg_x11_grab(contents: &str) -> std::borrow::Cow<'_, str> {
     };
 
     for line in contents.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix('[')
-            && let Some((sec, _)) = rest.split_once(']')
-        {
-            if in_section {
-                flush_missing(&mut out, saw_grab_fs, saw_grab_ptr);
+        match parse_line(line, in_section) {
+            RegLine::Section { is_target } => {
+                if in_section {
+                    flush_missing(&mut out, saw_grab_fs, saw_grab_ptr);
+                }
+                in_section = is_target;
+                if in_section {
+                    found_section = true;
+                    saw_grab_fs = false;
+                    saw_grab_ptr = false;
+                }
+                out.push(line.to_string());
             }
-            in_section = sec.eq_ignore_ascii_case(SECTION);
-            if in_section {
-                found_section = true;
-                saw_grab_fs = false;
-                saw_grab_ptr = false;
+            RegLine::Key { is_fs, .. } => {
+                if is_fs {
+                    saw_grab_fs = true;
+                    out.push(GRAB_FS.to_string());
+                } else {
+                    saw_grab_ptr = true;
+                    out.push(GRAB_PTR.to_string());
+                }
             }
-            out.push(line.to_string());
-            continue;
+            RegLine::Other => out.push(line.to_string()),
         }
-        if in_section && let Some((k, _)) = trimmed.split_once('=') {
-            let k_trim = k.trim();
-            if k_trim.eq_ignore_ascii_case(r#""GrabFullscreen""#) {
-                saw_grab_fs = true;
-                out.push(GRAB_FS.to_string());
-                continue;
-            }
-            if k_trim.eq_ignore_ascii_case(r#""GrabPointer""#) {
-                saw_grab_ptr = true;
-                out.push(GRAB_PTR.to_string());
-                continue;
-            }
-        }
-        out.push(line.to_string());
     }
 
     if in_section {

@@ -164,6 +164,79 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// Encodes the x86 flat-API trampoline for method index `i` calling `target`.
+/// Copies a fixed 96 bytes (24 dwords) of stack arguments for the stand-in thiscall
+/// path—a simple trade-off that covers all known Steam flat signatures without
+/// per-method arity metadata, while `lea esp,[ebp-8]` restores the stack afterward.
+#[cfg(any(target_arch = "x86", test))]
+pub(super) fn encode_flat_thunk_x86(i: usize, target: u32) -> Vec<u8> {
+    const ARGS: u8 = 24; // 24 dwords = 96 bytes copied
+    // push ebp; mov ebp,esp; lea eax,[ebp+8]; push eax; push i; push dword [ebp+8]
+    let mut c: Vec<u8> = vec![0x55, 0x89, 0xE5, 0x8D, 0x45, 0x08, 0x50, 0x68];
+    c.extend((i as u32).to_le_bytes());
+    c.extend([0xFF, 0x75, 0x08]);
+    // mov eax, flat_target32; call eax; add esp,12
+    c.push(0xB8);
+    c.extend(target.to_le_bytes());
+    c.extend([0xFF, 0xD0, 0x83, 0xC4, 0x0C]);
+    // test eax,eax; jnz dispatch; xor edx,edx; mov esp,ebp; pop ebp; ret
+    // Returns 0 cleanly instead of jumping to 0x0 when resolution fails.
+    c.extend([0x85, 0xC0, 0x75, 0x06, 0x31, 0xD2, 0x89, 0xEC, 0x5D, 0xC3]);
+    // dispatch: test edx,edx; jnz member
+    c.extend([0x85, 0xD2, 0x75, 0x05]);
+    // steam_api's own: mov esp,ebp; pop ebp; jmp eax
+    c.extend([0x89, 0xEC, 0x5D, 0xFF, 0xE0]);
+    // member: push esi; push edi; sub esp,ARGS*4; lea esi,[ebp+12]; mov edi,esp;
+    // mov ecx,ARGS; rep movsd; mov ecx,[ebp+8]; call eax
+    c.extend([
+        0x56,
+        0x57,
+        0x83,
+        0xEC,
+        ARGS * 4,
+        0x8D,
+        0x75,
+        0x0C,
+        0x89,
+        0xE7,
+        0xB9,
+    ]);
+    c.extend((ARGS as u32).to_le_bytes());
+    c.extend([0xF3, 0xA5, 0x8B, 0x4D, 0x08, 0xFF, 0xD0]);
+    // lea esp,[ebp-8]; pop edi; pop esi; pop ebp; ret (eax, edx and st0 kept)
+    c.extend([0x8D, 0x65, 0xF8, 0x5F, 0x5E, 0x5D, 0xC3]);
+    c
+}
+
+/// Encodes the x64 flat-API trampoline for method index `i` calling `target`.
+#[cfg(any(not(target_arch = "x86"), test))]
+pub(super) fn encode_flat_thunk_x64(i: usize, target: u64) -> Vec<u8> {
+    let xmm = [(0x44u8, 0x20u8), (0x4C, 0x30), (0x54, 0x40), (0x5C, 0x50)];
+    // push rcx; push rdx; push r8; push r9; sub rsp,0x68 (aligned for the call)
+    let mut c: Vec<u8> = vec![0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x48, 0x83, 0xEC, 0x68];
+    // movdqu [rsp+0x20..0x50], xmm0-3
+    for (r, off) in xmm {
+        c.extend([0xF3, 0x0F, 0x7F, r, 0x24, off]);
+    }
+    // mov rdx, i; lea r8, [rsp+0x80] (the saved rcx); mov rax, flat_target; call rax
+    c.extend([0x48, 0xBA]);
+    c.extend((i as u64).to_le_bytes());
+    c.extend([0x4C, 0x8D, 0x84, 0x24, 0x80, 0x00, 0x00, 0x00]);
+    c.extend([0x48, 0xB8]);
+    c.extend(target.to_le_bytes());
+    c.extend([0xFF, 0xD0]);
+    for (r, off) in xmm {
+        c.extend([0xF3, 0x0F, 0x6F, r, 0x24, off]);
+    }
+    // add rsp,0x68; pop r9; pop r8; pop rdx; pop rcx;
+    // test rax,rax; jz +2; jmp rax; ret (returns 0 cleanly on null target)
+    c.extend([
+        0x48, 0x83, 0xC4, 0x68, 0x41, 0x59, 0x41, 0x58, 0x5A, 0x59, 0x48, 0x85, 0xC0, 0x74, 0x02,
+        0xFF, 0xE0, 0xC3,
+    ]);
+    c
+}
+
 /// x86: a flat function is cdecl (`self` and the arguments on the stack, the caller pops)
 /// and the C++ method thiscall (`this` in ecx, the method pops its arguments). The
 /// trampoline asks `flat_target32(self, i, &self)`; for steam_api's own function it
@@ -175,42 +248,9 @@ pub(super) unsafe fn make_flat_thunks(n: usize) -> usize {
     if n == 0 {
         return 0;
     }
-    const ARGS: u8 = 24; // dwords copied
+    let target = flat_target32 as *const () as usize as u32;
     // SAFETY: emits valid flat-API trampoline stubs into executable memory.
-    unsafe {
-        exec_block(n, FLAT_THUNK, |i| {
-            // push ebp; mov ebp,esp; lea eax,[ebp+8]; push eax; push i; push dword [ebp+8]
-            let mut c: Vec<u8> = vec![0x55, 0x89, 0xE5, 0x8D, 0x45, 0x08, 0x50, 0x68];
-            c.extend((i as u32).to_le_bytes());
-            c.extend([0xFF, 0x75, 0x08]);
-            // mov eax, flat_target32; call eax; add esp,12; test edx,edx; jnz member
-            c.push(0xB8);
-            c.extend((flat_target32 as *const () as usize as u32).to_le_bytes());
-            c.extend([0xFF, 0xD0, 0x83, 0xC4, 0x0C, 0x85, 0xD2, 0x75, 0x05]);
-            // steam_api's own: mov esp,ebp; pop ebp; jmp eax
-            c.extend([0x89, 0xEC, 0x5D, 0xFF, 0xE0]);
-            // member: push esi; push edi; sub esp,ARGS*4; lea esi,[ebp+12]; mov edi,esp;
-            // mov ecx,ARGS; rep movsd; mov ecx,[ebp+8]; call eax
-            c.extend([
-                0x56,
-                0x57,
-                0x83,
-                0xEC,
-                ARGS * 4,
-                0x8D,
-                0x75,
-                0x0C,
-                0x89,
-                0xE7,
-                0xB9,
-            ]);
-            c.extend((ARGS as u32).to_le_bytes());
-            c.extend([0xF3, 0xA5, 0x8B, 0x4D, 0x08, 0xFF, 0xD0]);
-            // lea esp,[ebp-8]; pop edi; pop esi; pop ebp; ret (eax, edx and st0 kept)
-            c.extend([0x8D, 0x65, 0xF8, 0x5F, 0x5E, 0x5D, 0xC3]);
-            c
-        })
-    }
+    unsafe { exec_block(n, FLAT_THUNK, |i| encode_flat_thunk_x86(i, target)) }
 }
 
 /// One trampoline per flat method: keep the argument registers (rcx, rdx, r8, r9,
@@ -221,33 +261,9 @@ pub(super) unsafe fn make_flat_thunks(n: usize) -> usize {
     if n == 0 {
         return 0;
     }
-    let xmm = [(0x44u8, 0x20u8), (0x4C, 0x30), (0x54, 0x40), (0x5C, 0x50)];
+    let target = flat_target as *const () as usize as u64;
     // SAFETY: emits valid flat-API trampoline stubs into executable memory.
-    unsafe {
-        exec_block(n, FLAT_THUNK, |i| {
-            // push rcx; push rdx; push r8; push r9; sub rsp,0x68 (aligned for the call)
-            let mut c: Vec<u8> = vec![0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x48, 0x83, 0xEC, 0x68];
-            // movdqu [rsp+0x20..0x50], xmm0-3
-            for (r, off) in xmm {
-                c.extend([0xF3, 0x0F, 0x7F, r, 0x24, off]);
-            }
-            // mov rdx, i; lea r8, [rsp+0x80] (the saved rcx); mov rax, flat_target; call rax
-            c.extend([0x48, 0xBA]);
-            c.extend((i as u64).to_le_bytes());
-            c.extend([0x4C, 0x8D, 0x84, 0x24, 0x80, 0x00, 0x00, 0x00]);
-            c.extend([0x48, 0xB8]);
-            c.extend((flat_target as *const () as usize as u64).to_le_bytes());
-            c.extend([0xFF, 0xD0]);
-            for (r, off) in xmm {
-                c.extend([0xF3, 0x0F, 0x6F, r, 0x24, off]);
-            }
-            // add rsp,0x68; pop r9; pop r8; pop rdx; pop rcx; jmp rax
-            c.extend([
-                0x48, 0x83, 0xC4, 0x68, 0x41, 0x59, 0x41, 0x58, 0x5A, 0x59, 0xFF, 0xE0,
-            ]);
-            c
-        })
-    }
+    unsafe { exec_block(n, FLAT_THUNK, |i| encode_flat_thunk_x64(i, target)) }
 }
 
 /// A flat method PeerParty answers that returns a CSteamID: the stand-in's method with

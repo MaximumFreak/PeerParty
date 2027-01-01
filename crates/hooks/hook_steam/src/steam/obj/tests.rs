@@ -778,3 +778,37 @@ fn read_context_init_header_reads_valid_struct_and_rejects_null() {
     let ptr = header.as_ptr() as usize;
     assert_eq!(read_context_init_header(ptr), Some((0x1234_5678, 7)));
 }
+
+#[test]
+fn flat_thunk_encoders_fit_slot_and_guard_null_target() {
+    let x64 = encode_flat_thunk_x64(42, 0x1122_3344_5566_7788);
+    assert!(
+        x64.len() <= FLAT_THUNK,
+        "x64 thunk {} exceeds FLAT_THUNK {FLAT_THUNK}",
+        x64.len()
+    );
+    assert_eq!(x64.len(), 106);
+    // Tail: test rax,rax; jz +2; jmp rax; ret
+    assert!(x64.ends_with(&[0x48, 0x85, 0xC0, 0x74, 0x02, 0xFF, 0xE0, 0xC3]));
+
+    let x86 = encode_flat_thunk_x86(42, 0x1122_3344);
+    assert!(
+        x86.len() <= FLAT_THUNK,
+        "x86 thunk {} exceeds FLAT_THUNK {FLAT_THUNK}",
+        x86.len()
+    );
+    assert_eq!(x86.len(), 73);
+    // Null guard after `call eax; add esp,12`:
+    // test eax,eax; jnz +6; xor edx,edx; mov esp,ebp; pop ebp; ret
+    let guard = [0x85, 0xC0, 0x75, 0x06, 0x31, 0xD2, 0x89, 0xEC, 0x5D, 0xC3];
+    assert!(x86.windows(guard.len()).any(|w| w == guard));
+    // Verify `jnz +6` lands on `test edx,edx; jnz +5`.
+    let idx = x86
+        .windows(guard.len())
+        .position(|w| w == guard)
+        .expect("x86 null guard");
+    assert_eq!(
+        &x86[idx + guard.len()..idx + guard.len() + 4],
+        &[0x85, 0xD2, 0x75, 0x05]
+    );
+}

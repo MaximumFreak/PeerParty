@@ -53,9 +53,34 @@ impl InviteDecision {
     }
 }
 
-/// Network / SDK front ends registered with the shared LAN event bus.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Front {
+macro_rules! define_fronts {
+    ($($(#[$doc:meta])* $variant:ident,)+) => {
+        /// Network / SDK front ends registered with the shared LAN event bus.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Front {
+            $(
+                $(#[$doc])*
+                $variant,
+            )+
+        }
+
+        impl Front {
+            /// All front ends in canonical registration order.
+            pub const ALL: [Front; 30] = [
+                $(Front::$variant,)+
+            ];
+
+            /// Its name in the overlay state's `sdks` and in the catalog (`catalog::FRONTS`).
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Front::$variant => stringify!($variant),)+
+                }
+            }
+        }
+    };
+}
+
+define_fronts! {
     /// Epic Online Services front end.
     Eos,
     /// Steamworks API front end.
@@ -119,76 +144,6 @@ pub enum Front {
 }
 
 impl Front {
-    /// All front ends in canonical registration order.
-    pub const ALL: [Front; 30] = [
-        Front::Eos,
-        Front::Steam,
-        Front::Party,
-        Front::PlayFab,
-        Front::PfLobby,
-        Front::Galaxy,
-        Front::Ugs,
-        Front::RallyHere,
-        Front::Nakama,
-        Front::AccelByte,
-        Front::Pros,
-        Front::Coherence,
-        Front::LootLocker,
-        Front::Beamable,
-        Front::Normcore,
-        Front::Colyseus,
-        Front::Pragma,
-        Front::BrainCloud,
-        Front::Hydra,
-        Front::Bethesda,
-        Front::Vivox,
-        Front::Odin,
-        Front::Agora,
-        Front::Gfwl,
-        Front::Shift,
-        Front::Blaze,
-        Front::Ubisoft,
-        Front::GameSpy,
-        Front::XboxLive,
-        Front::Discord,
-    ];
-
-    /// Its name in the overlay state's `sdks` and in the catalog (`catalog::FRONTS`).
-    pub fn name(self) -> &'static str {
-        match self {
-            Front::Eos => "Eos",
-            Front::Steam => "Steam",
-            Front::Party => "Party",
-            Front::PlayFab => "PlayFab",
-            Front::PfLobby => "PfLobby",
-            Front::Galaxy => "Galaxy",
-            Front::Ugs => "Ugs",
-            Front::RallyHere => "RallyHere",
-            Front::Nakama => "Nakama",
-            Front::AccelByte => "AccelByte",
-            Front::Pros => "Pros",
-            Front::Coherence => "Coherence",
-            Front::LootLocker => "LootLocker",
-            Front::Beamable => "Beamable",
-            Front::Normcore => "Normcore",
-            Front::Colyseus => "Colyseus",
-            Front::Pragma => "Pragma",
-            Front::BrainCloud => "BrainCloud",
-            Front::Hydra => "Hydra",
-            Front::Bethesda => "Bethesda",
-            Front::Vivox => "Vivox",
-            Front::Odin => "Odin",
-            Front::Agora => "Agora",
-            Front::Gfwl => "Gfwl",
-            Front::Shift => "Shift",
-            Front::Blaze => "Blaze",
-            Front::Ubisoft => "Ubisoft",
-            Front::GameSpy => "GameSpy",
-            Front::XboxLive => "XboxLive",
-            Front::Discord => "Discord",
-        }
-    }
-
     fn entry(self) -> &'static catalog::FrontEntry {
         // Every front end is in the catalog (verified by unit tests).
         #[expect(
