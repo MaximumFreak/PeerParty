@@ -44,6 +44,9 @@ const STUB_SHARE: u64 = 4;
 const COPY_SHARE: u64 = 8;
 
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
@@ -615,9 +618,10 @@ pub fn executables(folder: &Path) -> Vec<PathBuf> {
                 if depth < MAX_DEPTH && !is_not_game_dir(&name) {
                     stack.push((path, depth + 1));
                 }
-            } else if path
-                .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
+            } else if ft.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
             {
                 out.push(path);
             }
@@ -669,7 +673,11 @@ fn build(exe: &Path, len: u64) -> Option<Build> {
         && rd32(dirs.checked_sub(4)?)? > 4
         && {
             let (at, size) = (rd32(dirs.checked_add(32)?)?, rd32(dirs.checked_add(36)?)?);
-            size > 0 && u64::from(at) + u64::from(size) <= len
+            at >= 0x40
+                && size > 0
+                && u64::from(at)
+                    .checked_add(u64::from(size))
+                    .is_some_and(|end| end <= len)
         };
     Some(Build {
         machine: rd16(nt.checked_add(4)?)?,

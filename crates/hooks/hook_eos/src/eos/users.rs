@@ -154,9 +154,11 @@ fn me() -> Option<peerparty_core::PeerId> {
 const MAX_NAME_BYTES: usize = 64;
 
 fn name_of(peer: peerparty_core::PeerId) -> String {
-    let name = lan()
-        .and_then(|l| l.peer_name(peer))
-        .unwrap_or_else(|| format!("Player {}", &peer.hex()[..6]));
+    let name = lan().and_then(|l| l.peer_name(peer)).unwrap_or_else(|| {
+        let hex = peer.hex();
+        let short = hex.get(..6).unwrap_or(&hex);
+        format!("Player {short}")
+    });
     super::clamp(&name, MAX_NAME_BYTES).to_string()
 }
 

@@ -112,7 +112,7 @@ eos_fn! {
         if o.is_null() { return INVALID_PARAMETERS; }
         // SAFETY: `o` is checked non-null above.
         let n = unsafe { (*o).Value };
-        with_mod(h, |m| { m.edited.max_members = n.max(1); SUCCESS })
+        with_mod(h, |m| { m.edited.max_members = n.clamp(1, 256); SUCCESS })
     };
     pub(super) mod_set_invites(h: usize, o: *const abi::I32Options) -> i32 => {
         if o.is_null() { return INVALID_PARAMETERS; }
