@@ -84,7 +84,8 @@ pub struct FastMouseBlock {
     pub device_key_hi: AtomicU32,
     /// Monotonic generation bumped on every write (`0` means legacy header-only writer).
     pub generation: AtomicU32,
-    /// Cache-line padding to 64 bytes.
+    /// Sequence-bracket counters (`_pad[0]` = `write_begin`, `_pad[1]` = `write_end`,
+    /// updated with `SeqCst`) and cache-line padding (`_pad[2..6]`) to 64 bytes.
     pub _pad: [AtomicU32; 6],
 }
 
@@ -210,12 +211,18 @@ impl FastMouseBlock {
 
     /// Lock-free hot-path button update directly from the Raw Input thread.
     pub fn record_buttons(&self, down: u32, up: u32) {
+        if down == 0 && up == 0 {
+            bump_generation(&self.generation);
+            return;
+        }
+        begin_write(&self._pad);
         if down != 0 {
             self.buttons.fetch_or(down, Ordering::Release);
         }
         if up != 0 {
             self.buttons.fetch_and(!up, Ordering::Release);
         }
+        end_write(&self._pad);
         bump_generation(&self.generation);
     }
 
@@ -532,5 +539,25 @@ mod tests {
         if let Err(e) = kb_writer.join() {
             std::panic::resume_unwind(e);
         }
+    }
+
+    #[test]
+    fn record_buttons_brackets_write_sequence() {
+        // SAFETY: `FastMouseBlock` contains only atomic integer fields; zero bytes are valid.
+        let mouse: FastMouseBlock = unsafe { std::mem::zeroed() };
+        mouse.record_buttons(0b0101, 0);
+        assert_eq!(read_quiescent_bracket(&mouse._pad), Some((1, 1)));
+        assert_eq!(mouse.buttons.load(Ordering::Acquire), 0b0101);
+        assert_eq!(mouse.generation(), 1);
+
+        mouse.record_buttons(0b0010, 0b0001);
+        assert_eq!(read_quiescent_bracket(&mouse._pad), Some((2, 2)));
+        assert_eq!(mouse.buttons.load(Ordering::Acquire), 0b0110);
+        assert_eq!(mouse.generation(), 2);
+
+        // No-op button update skips the sequence bracket while still bumping generation.
+        mouse.record_buttons(0, 0);
+        assert_eq!(read_quiescent_bracket(&mouse._pad), Some((2, 2)));
+        assert_eq!(mouse.generation(), 3);
     }
 }

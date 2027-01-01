@@ -9,19 +9,6 @@ pub use std::sync::{MutexGuard, RwLockReadGuard, RwLockWriteGuard, WaitTimeoutRe
 
 static POISON_RECOVERY_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-/// Returns the total number of times a [`Mutex`], [`RwLock`], or [`Condvar`]
-/// recovered from a poisoned lock guard.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "telemetry accessor exposed for diagnostics and tests"
-    )
-)]
-pub fn poison_recovery_count() -> usize {
-    POISON_RECOVERY_COUNT.load(Ordering::Relaxed)
-}
-
 #[inline]
 fn recover_poison<T>(err: PoisonError<T>) -> T {
     if POISON_RECOVERY_COUNT.fetch_add(1, Ordering::Relaxed) == 0 {
@@ -235,9 +222,9 @@ mod tests {
         .join();
         assert!(res.is_err());
 
-        let before = poison_recovery_count();
+        let before = POISON_RECOVERY_COUNT.load(Ordering::Relaxed);
         let guard = mutex.lock();
         assert_eq!(*guard, 20);
-        assert!(poison_recovery_count() > before);
+        assert!(POISON_RECOVERY_COUNT.load(Ordering::Relaxed) > before);
     }
 }

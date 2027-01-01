@@ -80,11 +80,8 @@ impl Handshake {
 
 /// Tagged encoding for `SessionTx::path_v4`:
 /// - `PATH_V4_DIRECT | (ipv4 << 16) | port`: send directly to this IPv4 address (lock-free).
-/// - `PATH_V6_FALLBACK`: send directly to the IPv6 address stored in `path_cold`.
-/// - `PATH_RELAYED`: send via UDP relay using `(addr, relay_token)` stored in `path_cold`.
+/// - `0`: fall back to `path_cold` (IPv6 direct or relayed `(addr, relay_token)`).
 const PATH_V4_DIRECT: u64 = 1u64 << 48;
-const PATH_V6_FALLBACK: u64 = 1u64 << 49;
-const PATH_RELAYED: u64 = 1u64 << 50;
 
 /// Per-session datagram TX state shared with `bridge`'s `dgram_tx` closure so UDP datagrams
 /// allocate a unique AEAD nonce, encrypt, and call `sock.send_to` without acquiring
@@ -124,13 +121,13 @@ impl SessionTx {
         let mut cold = self.path_cold.lock();
         *cold = (path, relay_tok);
         let packed = if relay_tok.is_some() {
-            PATH_RELAYED
+            0
         } else {
             match path {
                 SocketAddr::V4(v4) => {
                     PATH_V4_DIRECT | (u64::from(u32::from(*v4.ip())) << 16) | u64::from(v4.port())
                 }
-                SocketAddr::V6(_) => PATH_V6_FALLBACK,
+                SocketAddr::V6(_) => 0,
             }
         };
         self.path_v4.store(packed, Ordering::Release);
