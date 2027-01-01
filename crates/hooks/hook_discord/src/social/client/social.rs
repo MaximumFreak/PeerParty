@@ -440,13 +440,16 @@ ffi_fn! {
         let boxed = CallbackBox::new(cb, free, ud);
         let Some(state) = client_state(client) else {
             if let Some(f) = boxed.func {
-                let mut res = ScopedResult::new(ClientResultData::err(
-                    ERROR_TYPE_CLIENT_NOT_READY,
-                    400,
-                    "no client",
-                ));
+                let mut res = Discord_ClientResult {
+                    opaque: box_opaque(ClientResultData::err(
+                        ERROR_TYPE_CLIENT_NOT_READY,
+                        400,
+                        "no client",
+                    )),
+                };
+                // Ownership of `res.opaque` transfers to the callback (`cdiscord.h`).
                 // SAFETY: `f` is the caller-supplied C callback expecting a valid result pointer and string.
-                unsafe { f(&mut res.0, Discord_String::default(), boxed.user_data()) };
+                unsafe { f(&mut res, Discord_String::default(), boxed.user_data()) };
             }
             return;
         };
@@ -466,13 +469,16 @@ ffi_fn! {
         let Some(secret) = secret else {
             st.push_cb(move || {
                 if let Some(f) = boxed.func {
-                    let mut res = ScopedResult::new(ClientResultData::err(
-                        ERROR_TYPE_NETWORK_ERROR,
-                        HTTP_STATUS_NOT_FOUND,
-                        "invite not found",
-                    ));
+                    let mut res = Discord_ClientResult {
+                        opaque: box_opaque(ClientResultData::err(
+                            ERROR_TYPE_NETWORK_ERROR,
+                            HTTP_STATUS_NOT_FOUND,
+                            "invite not found",
+                        )),
+                    };
+                    // Ownership of `res.opaque` transfers to the callback (`cdiscord.h`).
                     // SAFETY: `f` is the caller-supplied C callback expecting a valid result pointer and string.
-                    unsafe { f(&mut res.0, Discord_String::default(), boxed.user_data()) };
+                    unsafe { f(&mut res, Discord_String::default(), boxed.user_data()) };
                 }
             });
             return;
@@ -480,9 +486,12 @@ ffi_fn! {
         let s_cb = secret.clone();
         st.push_cb(move || {
             if let Some(f) = boxed.func {
-                let mut res = ScopedResult::new(ClientResultData::ok());
+                let mut res = Discord_ClientResult {
+                    opaque: box_opaque(ClientResultData::ok()),
+                };
+                // Ownership of `res.opaque` transfers to the callback (`cdiscord.h`).
                 // SAFETY: `f` is the caller-supplied C callback; `borrowed_string(&s_cb)` lives for the call.
-                unsafe { f(&mut res.0, borrowed_string(&s_cb), boxed.user_data()) };
+                unsafe { f(&mut res, borrowed_string(&s_cb), boxed.user_data()) };
             }
         });
         if let Some(join_cb) = st.on_activity_join.clone()

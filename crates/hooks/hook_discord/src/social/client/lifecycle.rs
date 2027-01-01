@@ -294,11 +294,14 @@ ffi_fn! {
         ud: *mut c_void,
     ) {
         dispatch_cb(client, "discord.social.auth", cb, free, ud, |f, ud| {
-            let mut res = ScopedResult::new(ClientResultData::ok());
+            let mut res = Discord_ClientResult {
+                opaque: box_opaque(ClientResultData::ok()),
+            };
+            // Ownership of `res.opaque` transfers to the callback (`cdiscord.h`).
             // SAFETY: `f` is the caller-supplied C callback; borrowed strings live for the duration of the call.
             unsafe {
                 f(
-                    &mut res.0,
+                    &mut res,
                     borrowed_string("peerparty-auth-code"),
                     borrowed_string("http://127.0.0.1/callback"),
                     ud,
@@ -454,11 +457,14 @@ ffi_fn! {
         ud: *mut c_void,
     ) {
         dispatch_cb(client, "discord.social.token", cb, free, ud, |f, ud| {
-            let mut res = ScopedResult::new(ClientResultData::ok());
+            let mut res = Discord_ClientResult {
+                opaque: box_opaque(ClientResultData::ok()),
+            };
+            // Ownership of `res.opaque` transfers to the callback (`cdiscord.h`).
             // SAFETY: `f` is the caller-supplied C callback; borrowed strings live for the duration of the call.
             unsafe {
                 f(
-                    &mut res.0,
+                    &mut res,
                     borrowed_string("peerparty-social-child-token"),
                     AUTH_TOKEN_BEARER,
                     86_400,
@@ -525,9 +531,12 @@ ffi_fn! {
             (my_social_user_id(), crate::discord::state::my_username())
         };
         dispatch_cb(client, "discord.social.user", cb, free, ud, move |f, ud| {
-            let mut res = ScopedResult::new(ClientResultData::ok());
+            let mut res = Discord_ClientResult {
+                opaque: box_opaque(ClientResultData::ok()),
+            };
+            // Ownership of `res.opaque` transfers to the callback (`cdiscord.h`).
             // SAFETY: `f` is the caller-supplied C callback; `borrowed_string(&name)` lives for the call.
-            unsafe { f(&mut res.0, uid, borrowed_string(&name), ud) };
+            unsafe { f(&mut res, uid, borrowed_string(&name), ud) };
         });
     }
 }
@@ -576,14 +585,15 @@ ffi_fn! {
             super::super::state::UserData::local(None, super::super::abi::STATUS_ONLINE, None)
         };
         dispatch_cb(client, "discord.social.user", cb, free, ud, move |f, ud| {
-            let mut res = ScopedResult::new(ClientResultData::ok());
-            let mut u = ScopedHandle::new(
-                user,
-                |opaque| Discord_UserHandle { opaque },
-                |h| &mut h.opaque,
-            );
+            let mut res = Discord_ClientResult {
+                opaque: box_opaque(ClientResultData::ok()),
+            };
+            let mut u = Discord_UserHandle {
+                opaque: box_opaque(user),
+            };
+            // Ownership of `res.opaque` and `u.opaque` transfers to the callback (`cdiscord.h`).
             // SAFETY: `f` is the caller-supplied C callback expecting valid result and user handle pointers.
-            unsafe { f(&mut res.0, &mut u.handle, ud) };
+            unsafe { f(&mut res, &mut u, ud) };
         });
     }
 }

@@ -74,7 +74,7 @@ mod social;
 mod voice;
 
 pub(super) use dispatch::client_state;
-use dispatch::{ScopedHandle, ScopedResult, dispatch_cb};
+use dispatch::{ScopedResult, dispatch_cb};
 
 pub use lifecycle::{
     Discord_Client_AbortAuthorize, Discord_Client_AbortGetTokenFromDevice,
