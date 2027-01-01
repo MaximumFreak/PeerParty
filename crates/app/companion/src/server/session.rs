@@ -424,9 +424,9 @@ pub(super) fn run_ws_session(
             let frame_wait = st.abr.next_frame_wait(now);
             let target = if frame_wait.is_zero() {
                 let base = active_source_poll_interval(st.cur_hz);
-                if st.tap_misses >= 8 {
+                if st.tap_misses >= 32 {
                     base.max(Duration::from_millis(12))
-                } else if st.tap_misses >= 4 {
+                } else if st.tap_misses >= 16 {
                     base.max(Duration::from_millis(8))
                 } else {
                     base

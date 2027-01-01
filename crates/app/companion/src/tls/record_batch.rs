@@ -53,7 +53,7 @@ pub(super) fn write_vectored_batched<W: Write>(
     let mut total_avail = 0usize;
     for buf in bufs {
         total_avail = total_avail.saturating_add(buf.len());
-        if total_avail >= MAX_RECORD_PLAINTEXT {
+        if total_avail >= MAX_BATCH_PLAINTEXT {
             break;
         }
     }
@@ -61,25 +61,47 @@ pub(super) fn write_vectored_batched<W: Write>(
         return Ok(0);
     }
     maybe_send_reciprocal_key_update(inner, cipher, scratch, key_update_requested)?;
-    let cap = total_avail.min(MAX_RECORD_PLAINTEXT);
+    let cap = total_avail.min(MAX_BATCH_PLAINTEXT);
+    let recs = cap.div_ceil(MAX_RECORD_PLAINTEXT);
     scratch.clear();
-    scratch.reserve(cap.saturating_add(22));
-    scratch.extend_from_slice(&[0u8; 5]);
+    scratch.reserve(cap.saturating_add(recs.saturating_mul(22)));
 
     let mut remaining = cap;
     let mut written = 0usize;
-    for buf in bufs {
-        if remaining == 0 {
-            break;
-        }
-        let take = buf.len().min(remaining);
-        if let Some(src) = buf.get(..take) {
+    let mut buf_iter = bufs.iter();
+    let mut cur: &[u8] = &[];
+    let mut exhausted = false;
+    while remaining > 0 && !exhausted {
+        let rec_cap = remaining.min(MAX_RECORD_PLAINTEXT);
+        let start = scratch.len();
+        scratch.extend_from_slice(&[0u8; 5]);
+        let mut rec_rem = rec_cap;
+        while rec_rem > 0 {
+            if cur.is_empty() {
+                let Some(next) = buf_iter.next() else {
+                    exhausted = true;
+                    break;
+                };
+                cur = next;
+                continue;
+            }
+            let take = cur.len().min(rec_rem);
+            let Some(src) = cur.get(..take) else {
+                exhausted = true;
+                break;
+            };
             scratch.extend_from_slice(src);
+            cur = cur.get(take..).unwrap_or_default();
             written = written.saturating_add(take);
             remaining = remaining.saturating_sub(take);
+            rec_rem = rec_rem.saturating_sub(take);
+        }
+        if scratch.len() > start.saturating_add(5) {
+            cipher.encrypt_record_at(REC_APP_DATA, scratch, start)?;
+        } else {
+            scratch.truncate(start);
         }
     }
-    cipher.encrypt_record_at(REC_APP_DATA, scratch, 0)?;
     inner.write_all(scratch)?;
     trim_scratch(scratch);
     Ok(written)
