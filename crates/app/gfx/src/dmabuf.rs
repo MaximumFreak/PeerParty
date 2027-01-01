@@ -74,6 +74,7 @@ mod imp {
         next_surface_epoch: AtomicU64,
         import_refs: Mutex<(u64, usize)>,
         latest_seq: AtomicU64,
+        has_surface: AtomicBool,
         surface: Mutex<Option<Arc<DmabufSurfaceSet>>>,
         latest_frame: Mutex<Option<(u64, DmabufFrame, Option<OwnedFd>)>>,
         ring: Mutex<Option<Arc<RingBlock>>>,
@@ -104,7 +105,11 @@ mod imp {
             self.send_buf.lock().clear_peer();
             *self.import_refs.lock() = (0, 0);
             self.imported.store(false, Ordering::Release);
-            *self.surface.lock() = None;
+            {
+                let mut surface = self.surface.lock();
+                *surface = None;
+                self.has_surface.store(false, Ordering::Release);
+            }
             *self.latest_frame.lock() = None;
             if let Some(ring) = self.ring.lock().as_ref()
                 && ring.header().set_flag(FLAG_DMABUF_ACTIVE, false)
@@ -194,6 +199,7 @@ mod imp {
                 next_surface_epoch: AtomicU64::new(0),
                 import_refs: Mutex::new((0, 0)),
                 latest_seq: AtomicU64::new(0),
+                has_surface: AtomicBool::new(false),
                 surface: Mutex::new(None),
                 latest_frame: Mutex::new(None),
                 ring: Mutex::new(None),
@@ -326,6 +332,11 @@ mod imp {
             *self.inner.wake.lock() = wake;
         }
 
+        /// Returns whether a DMA-BUF surface set is currently announced without locking.
+        pub fn has_surface(&self) -> bool {
+            self.inner.has_surface.load(Ordering::Acquire)
+        }
+
         /// Returns the latest announced DMA-BUF surface set, if any.
         pub fn surface(&self) -> Option<Arc<DmabufSurfaceSet>> {
             self.inner.surface.lock().clone()
@@ -394,6 +405,21 @@ mod imp {
             }
             let has_caps = caps.is_some();
             *guard = caps;
+            drop(guard);
+            if has_caps && let Some(peer) = self.inner.peer.lock().clone() {
+                send_latest_host_caps_on(&self.inner, &peer);
+            }
+        }
+
+        /// Like [`Self::set_host_caps`], but compares against a borrowed
+        /// `Option<DmabufHostCaps>` so callers skip cloning when capabilities are unchanged.
+        pub fn set_host_caps_ref(&self, caps: &Option<DmabufHostCaps>) {
+            let mut guard = self.inner.host_caps.lock();
+            if guard.as_ref() == caps.as_ref() {
+                return;
+            }
+            let has_caps = caps.is_some();
+            *guard = caps.clone();
             drop(guard);
             if has_caps && let Some(peer) = self.inner.peer.lock().clone() {
                 send_latest_host_caps_on(&self.inner, &peer);
@@ -557,12 +583,16 @@ mod imp {
                                 .wrapping_add(1)
                                 .max(1);
                             current_surface_epoch = surface_epoch;
-                            *inner.surface.lock() = Some(Arc::new(DmabufSurfaceSet {
-                                surface: s,
-                                fds: fds.into_vec(),
-                                surface_epoch,
-                                peer_id: peer.id,
-                            }));
+                            {
+                                let mut surface = inner.surface.lock();
+                                *surface = Some(Arc::new(DmabufSurfaceSet {
+                                    surface: s,
+                                    fds: fds.into_vec(),
+                                    surface_epoch,
+                                    peer_id: peer.id,
+                                }));
+                                inner.has_surface.store(true, Ordering::Release);
+                            }
                             inner.fire_wake();
                         }
                         DmabufMsg::Frame(f) => {
