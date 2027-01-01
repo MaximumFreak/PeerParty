@@ -1,5 +1,9 @@
 //! Native Wayland output enumeration via `wl_output` and `zxdg_output_v1`.
 
+use std::ffi::OsString;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
 use wayland_client::protocol::{wl_output, wl_registry};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
@@ -248,10 +252,102 @@ impl Dispatch<zxdg_output_v1::ZxdgOutputV1, usize> for ProbeState {
     }
 }
 
-fn probe() -> Option<Vec<WaylandOutputInfo>> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty()) {
+const PROBE_CACHE_TTL: Duration = Duration::from_millis(750);
+
+#[derive(Clone, Debug)]
+struct CachedOutput {
+    name: String,
+    phys_w: u32,
+    phys_h: u32,
+    refresh_hz: u32,
+    transform: u32,
+    int_scale: i32,
+    log_x: i32,
+    log_y: i32,
+    log_w: i32,
+    log_h: i32,
+    has_log_pos: bool,
+    geo_x: i32,
+    geo_y: i32,
+}
+
+impl CachedOutput {
+    fn from_info(o: &WaylandOutputInfo) -> Self {
+        Self {
+            name: o.name.clone(),
+            phys_w: o.phys_w,
+            phys_h: o.phys_h,
+            refresh_hz: o.refresh_hz,
+            transform: o.transform,
+            int_scale: o.int_scale,
+            log_x: o.log_x,
+            log_y: o.log_y,
+            log_w: o.log_w,
+            log_h: o.log_h,
+            has_log_pos: o.has_log_pos,
+            geo_x: o.geo_x,
+            geo_y: o.geo_y,
+        }
+    }
+
+    fn rotated_phys(&self) -> (u32, u32) {
+        if matches!(self.transform, 1 | 3 | 5 | 7) {
+            (self.phys_h, self.phys_w)
+        } else {
+            (self.phys_w, self.phys_h)
+        }
+    }
+}
+
+struct ProbeCache {
+    display: OsString,
+    probed_at: Instant,
+    outputs: Vec<CachedOutput>,
+}
+
+static PROBE_CACHE: Mutex<Option<ProbeCache>> = Mutex::new(None);
+
+fn lock_cache() -> std::sync::MutexGuard<'static, Option<ProbeCache>> {
+    PROBE_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn cache_lookup(
+    slot: &Option<ProbeCache>,
+    display: &OsString,
+    now: Instant,
+) -> Option<Vec<CachedOutput>> {
+    let entry = slot.as_ref()?;
+    if &entry.display != display
+        || now.saturating_duration_since(entry.probed_at) >= PROBE_CACHE_TTL
+    {
         return None;
     }
+    Some(entry.outputs.clone())
+}
+
+fn cache_store(
+    slot: &mut Option<ProbeCache>,
+    display: OsString,
+    now: Instant,
+    outputs: Option<Vec<CachedOutput>>,
+) {
+    match outputs {
+        Some(outputs) => {
+            *slot = Some(ProbeCache {
+                display,
+                probed_at: now,
+                outputs,
+            });
+        }
+        None => {
+            *slot = None;
+        }
+    }
+}
+
+fn probe_uncached() -> Option<Vec<CachedOutput>> {
     let conn = Connection::connect_to_env().ok()?;
     let mut queue = conn.new_event_queue::<ProbeState>();
     let qh = queue.handle();
@@ -277,7 +373,23 @@ fn probe() -> Option<Vec<WaylandOutputInfo>> {
         mgr.destroy();
     }
     let _ = conn.flush();
-    (!state.outputs.is_empty()).then_some(state.outputs)
+    let cached: Vec<CachedOutput> = state.outputs.iter().map(CachedOutput::from_info).collect();
+    (!cached.is_empty()).then_some(cached)
+}
+
+fn probe() -> Option<Vec<CachedOutput>> {
+    let display = std::env::var_os("WAYLAND_DISPLAY").filter(|v| !v.is_empty())?;
+    let now = Instant::now();
+    {
+        let guard = lock_cache();
+        if let Some(cached) = cache_lookup(&guard, &display, now) {
+            return Some(cached);
+        }
+    }
+    let fresh = probe_uncached();
+    let mut guard = lock_cache();
+    cache_store(&mut guard, display, Instant::now(), fresh.clone());
+    fresh
 }
 
 /// Queries `(connector_name, exact_fractional_scale)` for all active Wayland outputs.
@@ -371,4 +483,67 @@ fn sort_monitors_with_primary(out_list: &mut [MonitorInfo]) {
         first.primary = true;
     }
     out_list.sort_by_key(|m| (!m.primary, m.bounds.x, m.bounds.y));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_output(name: &str) -> CachedOutput {
+        CachedOutput {
+            name: name.to_string(),
+            phys_w: 1920,
+            phys_h: 1080,
+            refresh_hz: 60,
+            transform: 0,
+            int_scale: 1,
+            log_x: 0,
+            log_y: 0,
+            log_w: 1920,
+            log_h: 1080,
+            has_log_pos: true,
+            geo_x: 0,
+            geo_y: 0,
+        }
+    }
+
+    #[test]
+    fn probe_cache_hits_within_ttl_and_expires() {
+        let mut slot = None;
+        let display = OsString::from("wayland-0");
+        let t0 = Instant::now();
+        cache_store(
+            &mut slot,
+            display.clone(),
+            t0,
+            Some(vec![sample_output("DP-1")]),
+        );
+
+        let hit = cache_lookup(&slot, &display, t0 + Duration::from_millis(100));
+        assert_eq!(hit.as_ref().map(Vec::len), Some(1));
+        assert!(
+            cache_lookup(&slot, &display, t0 + PROBE_CACHE_TTL).is_none(),
+            "cache must expire at PROBE_CACHE_TTL"
+        );
+    }
+
+    #[test]
+    fn probe_cache_invalidates_on_error_and_display_change() {
+        let mut slot = None;
+        let d0 = OsString::from("wayland-0");
+        let d1 = OsString::from("wayland-1");
+        let t0 = Instant::now();
+
+        cache_store(
+            &mut slot,
+            d0.clone(),
+            t0,
+            Some(vec![sample_output("eDP-1")]),
+        );
+        assert!(cache_lookup(&slot, &d1, t0).is_none());
+
+        cache_store(&mut slot, d0.clone(), t0, None);
+        assert!(slot.is_none());
+        assert!(cache_lookup(&slot, &d0, t0).is_none());
+    }
 }
