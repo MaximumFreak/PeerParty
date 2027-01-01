@@ -294,7 +294,7 @@ pub(super) fn sync_auto_accept_from_env(prefs: &mut Prefs, env: &ChildEnv) {
 
 /// `--set key=value`: one setting for this run (`auto_accept=on`, `overlay=off`,
 /// `voice=off`, `steam_saves=off`, `public_voice=off`, `internet=off`,
-/// `language=de`, `effects=off`, `draw=window|ingame`, `mode.photon=official`, ...).
+/// `language=de`, `effects=off`, `draw=auto|window|ingame`, `mode.photon=official`, ...).
 pub fn apply_set(p: &mut Prefs, k: &str, v: &str) -> Result<(), String> {
     match k {
         "name" => p.name = v.to_string(),
@@ -322,10 +322,10 @@ pub fn apply_set(p: &mut Prefs, k: &str, v: &str) -> Result<(), String> {
         "draw" => {
             let mode = v.trim().to_ascii_lowercase();
             match mode.as_str() {
-                "window" | "ingame" => p.draw = mode,
+                "auto" | "window" | "ingame" => p.draw = mode,
                 _ => {
                     return Err(format!(
-                        "invalid value {v:?} for --set draw (expected window or ingame)"
+                        "invalid value {v:?} for --set draw (expected auto, window, or ingame)"
                     ));
                 }
             }
@@ -348,13 +348,12 @@ pub fn apply_set(p: &mut Prefs, k: &str, v: &str) -> Result<(), String> {
                         known.join(", ")
                     ));
                 }
-                let mode = v.trim().to_ascii_lowercase();
-                if !matches!(mode.as_str(), "lan" | "official" | "auto") {
+                let Some(mode) = penv::try_parse_mode(v) else {
                     return Err(format!(
-                        "invalid mode {v:?} for --set mode.{sdk} (expected lan, official, or auto)"
+                        "invalid mode {v:?} for --set mode.{sdk} (expected lan, official, online, or auto)"
                     ));
-                }
-                p.modes.insert(sdk_lc, mode);
+                };
+                p.modes.insert(sdk_lc, mode.as_str().to_string());
             } else {
                 return Err(format!("unknown setting {k}"));
             }
@@ -636,11 +635,15 @@ mod tests {
         assert_eq!(p.draw, "window");
         assert!(apply_set(&mut p, "draw", "INGAME").is_ok());
         assert_eq!(p.draw, "ingame");
+        assert!(apply_set(&mut p, "draw", " auto ").is_ok());
+        assert_eq!(p.draw, "auto");
         assert!(apply_set(&mut p, "draw", "fullscreen").is_err());
         // mode.<sdk>
         assert!(apply_set(&mut p, "mode.unknown_sdk", "lan").is_err());
         assert!(apply_set(&mut p, "mode.photon", "invalid_mode").is_err());
         assert!(apply_set(&mut p, "mode.photon", "official").is_ok());
+        assert_eq!(p.modes.get("photon").map(String::as_str), Some("official"));
+        assert!(apply_set(&mut p, "mode.photon", "online").is_ok());
         assert_eq!(p.modes.get("photon").map(String::as_str), Some("official"));
         assert!(apply_set(&mut p, "mode.photon", "lan").is_ok());
         assert!(apply_set(&mut p, "mode.photon", "auto").is_ok());
