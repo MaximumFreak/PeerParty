@@ -185,7 +185,8 @@ impl HostWindow {
             return;
         }
         // SAFETY: `GetForegroundWindow` takes no arguments and may return null.
-        let fg = unsafe { GetForegroundWindow() } as usize;
+        let fg_hwnd = unsafe { GetForegroundWindow() };
+        let fg = fg_hwnd as usize;
         let fg_changed = fg != self.last_fg;
         self.last_fg = fg;
         let periodic_z = self
@@ -266,8 +267,9 @@ impl HostWindow {
             self.push_panes();
         }
         self.label_panes(instances, waiting);
-        self.place_dialogs(bounds, instances);
-        self.keep_session_next(instances);
+        if !self.place_dialogs(bounds, instances, fg_hwnd) {
+            self.keep_session_next(instances, fg_hwnd);
+        }
     }
 
     /// A copy's own window in front that isn't its pane's (a splash screen, a launcher
@@ -279,14 +281,12 @@ impl HostWindow {
     /// copy's window went, with no mouse button, Alt or Windows key down, the session's
     /// window takes it back. A program the player switches to doesn't follow a copy's
     /// window going, so it's never taken from; nor is a copy's window in front.
-    fn keep_session_next(&mut self, instances: &[InstanceConn]) {
+    fn keep_session_next(&mut self, instances: &[InstanceConn], fg: HWND) {
         // Secondary WS_EX_TOOLWINDOW outputs never own taskbar focus; let Monitor 0
         // manage session foreground transitions cleanly.
         if self.is_secondary {
             return;
         }
-        // SAFETY: `GetForegroundWindow` takes no arguments and may return null.
-        let fg = unsafe { GetForegroundWindow() };
         if is_peer_compositor(fg as usize) {
             self.copy_front = None;
             return;
@@ -386,15 +386,20 @@ impl HostWindow {
     /// A copy's dialog boxes (a start-up prompt, a message box) aren't the game: they
     /// stay their own size, centred over the copy's pane and above the session's
     /// window, so the player answers them with the real mouse and keyboard. Looked for
-    /// every quarter second.
-    fn place_dialogs(&mut self, bounds: MonitorBounds, instances: &[InstanceConn]) {
+    /// every quarter second. Returns `true` when foreground focus was restored.
+    fn place_dialogs(
+        &mut self,
+        bounds: MonitorBounds,
+        instances: &[InstanceConn],
+        fg: HWND,
+    ) -> bool {
         let interval = if self.dialogs.is_empty() {
             Duration::from_millis(250)
         } else {
             Duration::from_millis(100)
         };
         if self.dialogs_checked.is_some_and(|t| t.elapsed() < interval) {
-            return;
+            return false;
         }
         self.dialogs_checked = Some(Instant::now());
         let mut active_pids: Vec<u32> = Vec::with_capacity(instances.len());
@@ -451,8 +456,7 @@ impl HostWindow {
                 // Windows doesn't let another program's window be raised over the
                 // active one (the session's, once a pane is clicked): the session's
                 // window goes just under the dialog instead, still active.
-                // SAFETY: `GetForegroundWindow` takes no arguments and may return null.
-                if !above && is_peer_compositor(unsafe { GetForegroundWindow() } as usize) {
+                if !above && is_peer_compositor(fg as usize) {
                     // SAFETY: `self.hwnd` is a live compositor window handle and `d` is a dialog HWND.
                     unsafe {
                         SetWindowPos(
@@ -491,9 +495,8 @@ impl HostWindow {
                 }
             }
         }
+        let mut restored_focus = false;
         if !self.dialogs.is_empty() {
-            // SAFETY: `GetForegroundWindow` takes no arguments and may return null.
-            let fg = unsafe { GetForegroundWindow() };
             let (fg_orphaned, own_game) = is_orphaned_foreground(fg, instances);
             let focus_hwnd = if self.is_secondary {
                 primary_compositor_hwnd().unwrap_or(self.hwnd as usize)
@@ -504,6 +507,7 @@ impl HostWindow {
                 dialog_closed_focus(&self.dialogs, &alive, fg as usize, fg_orphaned, focus_hwnd)
             {
                 restore_dialog_focus(target as HWND, fg, own_game);
+                restored_focus = true;
                 match next_pane {
                     Some(p) => self.notes.push((p, format!("session: startup dialog closed; focusing player {}'s remaining dialog box", p + 1))),
                     None => self.notes.push((0, "session: startup dialog closed; restored focus to the session's window".into())),
@@ -511,6 +515,7 @@ impl HostWindow {
             }
         }
         self.dialogs = alive.into_iter().map(|(_, h)| h).collect();
+        restored_focus
     }
 
     /// Says in each empty pane what's going on there (`pane_labels`), repainted when

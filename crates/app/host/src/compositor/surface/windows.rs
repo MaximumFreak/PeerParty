@@ -76,11 +76,15 @@ impl CachedPane {
     }
 }
 
-pub struct PlatformState;
+pub struct PlatformState {
+    waiting_scratch: Vec<PaneRect>,
+}
 
 impl PlatformState {
     pub fn new(_n_mon: usize) -> Self {
-        Self
+        Self {
+            waiting_scratch: Vec::new(),
+        }
     }
 
     pub fn resize_monitors(&mut self, _n_mon: usize) {}
@@ -581,6 +585,7 @@ impl CompositorOutput {
 }
 
 pub fn maintain_outputs(
+    platform: &mut PlatformState,
     outputs: &mut [Option<CompositorOutput>],
     monitors: &[MonitorBounds],
     shown: &[PaneRect],
@@ -593,26 +598,32 @@ pub fn maintain_outputs(
         .first()
         .and_then(Option::as_ref)
         .is_some_and(|w| w.0.is_minimized());
-    let mut waiting = Vec::new();
     for m in 0..outputs.len() {
         if outputs.get(m).is_none_or(Option::is_none) {
             continue;
         }
-        waiting.clear();
-        waiting.extend(
-            shown
-                .iter()
-                .enumerate()
-                .skip(instances.len())
-                .map(|(i, &p)| {
-                    if pending.contains(&(i as u32)) && pane_mons.get(i).copied().unwrap_or(0) == m
-                    {
-                        p
-                    } else {
-                        HIDDEN
-                    }
-                }),
-        );
+        let waiting: &[PaneRect] =
+            if pending.is_empty() {
+                &[]
+            } else {
+                platform.waiting_scratch.clear();
+                platform.waiting_scratch.extend(
+                    shown
+                        .iter()
+                        .enumerate()
+                        .skip(instances.len())
+                        .map(|(i, &p)| {
+                            if pending.contains(&(i as u32))
+                                && pane_mons.get(i).copied().unwrap_or(0) == m
+                            {
+                                p
+                            } else {
+                                HIDDEN
+                            }
+                        }),
+                );
+                &platform.waiting_scratch
+            };
         let Some(&bounds) = monitors.get(m) else {
             continue;
         };
@@ -623,7 +634,7 @@ pub fn maintain_outputs(
             w.0.set_parent_minimized(primary_minimized);
         }
         w.set_session_any_visible(any_visible);
-        w.0.maintain(bounds, instances, &waiting);
+        w.0.maintain(bounds, instances, waiting);
     }
 }
 

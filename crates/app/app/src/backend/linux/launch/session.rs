@@ -726,7 +726,6 @@ pub fn start_session(
     if is_unified_launch_canceled() {
         return Ok(Exited(Some(0)));
     }
-    let mut prewarmed_input = (count > 1).then(|| host::PrewarmedInput::prepare(&all_inputs));
     let simultaneous = count <= 1 || split.stagger == launch::StaggerMode::Fixed(0);
     let initial_count = if simultaneous { count } else { 1 };
 
@@ -743,22 +742,14 @@ pub fn start_session(
             .iter()
             .take(count as usize)
             .any(|s| !s.trim().is_empty());
-    let initial_audio_snap = (audio_routing_any || monitors.len() >= 2)
-        .then(crate::backend::linux::audio_map::resolve_live_snapshot);
     let use_dmabuf = !compositor.as_deref().is_some_and(|v| {
         matches!(
             v.trim().to_ascii_lowercase().as_str(),
             "pixels" | "dwm" | "off" | "none"
         )
     });
-    let vk_layer_dir = use_dmabuf
-        .then(|| {
-            crate::backend::linux::vk_layer::stage_layer(
-                env::current_exe().ok().as_deref(),
-                &crate::platform::data_dir(),
-            )
-        })
-        .flatten();
+    let current_exe = use_dmabuf.then(|| env::current_exe().ok()).flatten();
+    let data_dir = use_dmabuf.then(crate::platform::data_dir);
     let cpu_cores = if !split.no_cpu_balance && count >= 2 {
         let total = std::thread::available_parallelism()
             .map(|n| n.get() as u32)
@@ -768,10 +759,29 @@ pub fn start_session(
         None
     };
 
-    let host_dmabuf_caps = vk_layer_dir
-        .is_some()
-        .then(peerparty_gfx::vkblit::probe_host_dmabuf_caps)
-        .flatten();
+    let (mut prewarmed_input, initial_audio_snap, vk_layer_dir, host_dmabuf_caps) =
+        std::thread::scope(|s| {
+            let audio_h = audio_routing_any
+                .then(|| s.spawn(crate::backend::linux::audio_map::resolve_live_snapshot));
+            let layer_h = use_dmabuf.then(|| {
+                let exe_ref = current_exe.as_deref();
+                let data_ref = data_dir.as_deref();
+                s.spawn(move || {
+                    let dir = data_ref?;
+                    crate::backend::linux::vk_layer::stage_layer(exe_ref, dir)
+                })
+            });
+            let caps_h = use_dmabuf.then(|| s.spawn(peerparty_gfx::vkblit::probe_host_dmabuf_caps));
+            let prewarmed = (count > 1).then(|| host::PrewarmedInput::prepare(&all_inputs));
+            let audio_snap = audio_h.and_then(|h| h.join().ok());
+            let layer_dir = layer_h.and_then(|h| h.join().ok().flatten());
+            let dmabuf_caps = if layer_dir.is_some() {
+                caps_h.and_then(|h| h.join().ok().flatten())
+            } else {
+                None
+            };
+            (prewarmed, audio_snap, layer_dir, dmabuf_caps)
+        });
 
     let ctx = Arc::new(SlotSpawnContext {
         command,

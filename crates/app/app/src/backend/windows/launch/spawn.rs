@@ -47,7 +47,6 @@ pub fn start_session(
         0x014c => true,
         m => return Err(LaunchError::Machine(m)),
     };
-    let dll = crate::hooks::extract(x86).map_err(|e| LaunchError::Other(e.to_string()))?;
     let inherited = env::current_dir().ok().map(|p| strip_verbatim(&p));
     let (cwd, cwd_why) = working_dir(&exe, t.cwd.as_deref(), root, inherited.as_deref());
     if let Some(why) = cwd_why
@@ -109,9 +108,28 @@ pub fn start_session(
         })
         .collect();
 
-    // Fair-share CPU core partitioning (soft Windows CPU Sets + reported logical core cap)
-    // and GPU VRAM budget sharing, unless turned off in settings.
-    let (cpu_sets, cpu_cores) = compute_cpu_balance(split.no_cpu_balance, count);
+    let all_inputs: Vec<launch::SlotInput> = (0..count).map(|s| split.input(s)).collect();
+    if is_unified_launch_canceled() {
+        return Ok(Exited(Some(0)));
+    }
+    // Overlap independent pre-spawn init (hook DLL extraction, CPU set partitioning,
+    // and the initial controller scan) before launching copy 0 so every pre-created
+    // InputBlock carries its real pre-seated pad (with correlated `&IG_` hid_key)
+    // or cloaked standby anchor before instruction 0.
+    let (dll_res, (cpu_sets, cpu_cores), prewarmed) = std::thread::scope(|s| {
+        let dll_h =
+            s.spawn(|| crate::hooks::extract(x86).map_err(|e| LaunchError::Other(e.to_string())));
+        let cpu_h = s.spawn(|| compute_cpu_balance(split.no_cpu_balance, count));
+        let prewarmed = host::PrewarmedInput::prepare(&all_inputs);
+        let dll_res = match dll_h.join() {
+            Ok(res) => res,
+            Err(_) => Err(LaunchError::Other("hook extraction thread failed".into())),
+        };
+        let cpu_res = cpu_h.join().unwrap_or_default();
+        (dll_res, cpu_res, prewarmed)
+    });
+    let dll = dll_res?;
+    let mut prewarmed_input = Some(prewarmed);
 
     let ctx = SpawnCtx {
         exe: exe.clone(),
@@ -132,15 +150,6 @@ pub fn start_session(
         cpu_sets,
         cpu_cores,
     };
-
-    let all_inputs: Vec<launch::SlotInput> = (0..count).map(|s| split.input(s)).collect();
-    if is_unified_launch_canceled() {
-        return Ok(Exited(Some(0)));
-    }
-    // Run the initial controller scan synchronously before launching copy 0 so every
-    // pre-created InputBlock carries its real pre-seated pad (with correlated `&IG_`
-    // hid_key) or cloaked standby anchor before instruction 0.
-    let mut prewarmed_input = Some(host::PrewarmedInput::prepare(&all_inputs));
 
     let simultaneous = count <= 1 || split.stagger == launch::StaggerMode::Fixed(0);
     let initial_count = if simultaneous { count } else { 1 };

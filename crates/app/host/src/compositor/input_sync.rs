@@ -85,6 +85,7 @@ impl CompositorWindow {
         let shown = self.display_panes();
         let pane_mons: Vec<usize> = (0..shown.len()).map(|i| self.pane_monitor(i)).collect();
         surface::maintain_outputs(
+            &mut self.platform,
             &mut self.outputs,
             &self.monitors,
             &shown,

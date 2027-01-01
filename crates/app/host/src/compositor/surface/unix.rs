@@ -92,6 +92,8 @@ pub struct PlatformState {
     pub last_monitor_poll: std::time::Instant,
     pub unix_pressed_buttons: Vec<(u32, usize, i32, i32)>,
     pub unix_pressed_keys: Vec<(u8, usize)>,
+    pub last_session_pids: Vec<u32>,
+    pub scratch_session_pids: Vec<u32>,
 }
 
 impl PlatformState {
@@ -102,6 +104,8 @@ impl PlatformState {
             last_monitor_poll: std::time::Instant::now(),
             unix_pressed_buttons: Vec::new(),
             unix_pressed_keys: Vec::new(),
+            last_session_pids: Vec::new(),
+            scratch_session_pids: Vec::new(),
         }
     }
 
@@ -508,6 +512,7 @@ impl CompositorOutput {
 }
 
 pub fn maintain_outputs(
+    platform: &mut PlatformState,
     _outputs: &mut [Option<CompositorOutput>],
     _monitors: &[MonitorBounds],
     _shown: &[PaneRect],
@@ -515,12 +520,20 @@ pub fn maintain_outputs(
     instances: &[InstanceConn],
     _pending: &[u32],
 ) {
-    let pids: Vec<u32> = instances
-        .iter()
-        .filter(|i| !i.is_gone() && i.launch_pid() != 0)
-        .map(InstanceConn::launch_pid)
-        .collect();
-    crate::x11::set_session_pids(&pids);
+    platform.scratch_session_pids.clear();
+    platform.scratch_session_pids.extend(
+        instances
+            .iter()
+            .filter(|i| !i.is_gone() && i.launch_pid() != 0)
+            .map(InstanceConn::launch_pid),
+    );
+    if platform.scratch_session_pids != platform.last_session_pids {
+        crate::x11::set_session_pids(&platform.scratch_session_pids);
+        std::mem::swap(
+            &mut platform.last_session_pids,
+            &mut platform.scratch_session_pids,
+        );
+    }
 }
 
 pub fn cursor_screen(
