@@ -332,6 +332,43 @@ fn release_device(kb_key: Option<u64>, ms_key: Option<u64>) {
     }
 }
 
+fn dispatch_single_event(ev: RawEvent) {
+    let mut cleared_kb: Option<u64> = None;
+    {
+        let mut st = direct_state().lock();
+        refresh_routing(&mut st);
+        match ev {
+            RawEvent::Key { device, vk, down } => {
+                if matches!(
+                    st.engine.apply_keyboard(
+                        device,
+                        vk,
+                        down,
+                        |v| v == 0x09 || direct::is_watched_hotkey(u32::from(v)),
+                        release_held_keys_state
+                    ),
+                    KbStep::HotkeyTriggered
+                ) {
+                    cleared_kb = Some(device);
+                }
+            }
+            RawEvent::Motion { device, .. }
+            | RawEvent::Buttons { device, .. }
+            | RawEvent::Wheel { device, .. } => {
+                st.engine.apply_mouse(device, std::slice::from_ref(&ev));
+            }
+        }
+    }
+    let mut kbm = raw_kbm().lock();
+    if let Some(kb) = cleared_kb {
+        if let Some(state) = kbm.keyboards.get_mut(&kb) {
+            state.keys = [0u32; 8];
+        }
+        return;
+    }
+    kbm.apply(ev);
+}
+
 /// Feeds a shared-focus X11 key event when evdev keyboards are unavailable.
 pub fn feed_x11_key(vk: u8, down: bool) {
     {
@@ -340,14 +377,11 @@ pub fn feed_x11_key(vk: u8, down: bool) {
             *slot = down;
         }
     }
-    dispatch_events(
-        &[RawEvent::Key {
-            device: X11_FALLBACK_KB_KEY,
-            vk,
-            down,
-        }],
-        false,
-    );
+    dispatch_single_event(RawEvent::Key {
+        device: X11_FALLBACK_KB_KEY,
+        vk,
+        down,
+    });
 }
 
 /// Feeds a shared-focus X11 mouse motion delta when evdev mice are unavailable.
@@ -355,14 +389,11 @@ pub fn feed_x11_motion(dx: i32, dy: i32) {
     if dx == 0 && dy == 0 {
         return;
     }
-    dispatch_events(
-        &[RawEvent::Motion {
-            device: X11_FALLBACK_MS_KEY,
-            dx,
-            dy,
-        }],
-        false,
-    );
+    dispatch_single_event(RawEvent::Motion {
+        device: X11_FALLBACK_MS_KEY,
+        dx,
+        dy,
+    });
 }
 
 /// Feeds a shared-focus X11 mouse button transition when evdev mice are unavailable.
@@ -391,7 +422,7 @@ pub fn feed_x11_button(bit: u32, down: bool) {
             up: bit,
         }
     };
-    dispatch_events(&[ev], false);
+    dispatch_single_event(ev);
 }
 
 /// Feeds a shared-focus X11 mouse wheel delta when evdev mice are unavailable.
@@ -399,13 +430,10 @@ pub fn feed_x11_wheel(delta: i32) {
     if delta == 0 {
         return;
     }
-    dispatch_events(
-        &[RawEvent::Wheel {
-            device: X11_FALLBACK_MS_KEY,
-            delta,
-        }],
-        false,
-    );
+    dispatch_single_event(RawEvent::Wheel {
+        device: X11_FALLBACK_MS_KEY,
+        delta,
+    });
 }
 
 /// Releases every key and mouse button currently held via the X11 fallback path
