@@ -66,6 +66,8 @@ pub struct Overlay {
     pub single_copy: bool,
     /// Optional monitor badge (e.g. `"M2"`) when running across multiple monitors.
     pub monitor_label: Option<String>,
+    /// Reusable scratch buffer for frame row construction.
+    pub(crate) rows_buf: Vec<Row>,
 }
 
 impl Overlay {
@@ -98,6 +100,7 @@ impl Overlay {
             can_open_full_menu: false,
             single_copy: false,
             monitor_label: None,
+            rows_buf: Vec::new(),
         }
     }
 

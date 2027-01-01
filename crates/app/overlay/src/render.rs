@@ -42,7 +42,8 @@ impl Overlay {
         if replay {
             nav = Nav::default();
         }
-        let (rows, tabs, tab_i) = self.process_frame_nav_at(nav, prefs, out, now);
+        let mut rows = std::mem::take(&mut self.rows_buf);
+        let (tabs, tab_i) = self.process_frame_nav_at(&mut rows, nav, prefs, out, now);
         let sel_before = self.sel;
         let page_before = page_sig(&self.page);
 
@@ -88,6 +89,8 @@ impl Overlay {
         if !page_changed {
             self.sel_key = rows.get(self.sel).filter(|r| r.selectable).map(Row::key);
         }
+        rows.clear();
+        self.rows_buf = rows;
         if pending_action != Action::None {
             self.act(pending_action, prefs, out);
         }
@@ -100,19 +103,20 @@ impl Overlay {
 
     fn process_frame_nav_at(
         &mut self,
+        rows: &mut Vec<Row>,
         mut nav: Nav,
         prefs: &mut Prefs,
         out: &mut Vec<Cmd>,
         now: Instant,
-    ) -> (Vec<Row>, &'static [Page], usize) {
+    ) -> (&'static [Page], usize) {
         // Split screen's tab goes with the session's second player.
         if self.page == Page::SplitScreen && !self.split() {
             self.open(Page::Players, self.invite_mode());
         }
         // The rows are built once a frame, and again only when something this frame
         // changed them (another page opened, a row's action done).
-        let mut rows = self.rows();
-        self.follow_at(&rows, now);
+        self.rows_into(rows);
+        self.follow_at(rows, now);
         if self
             .sel_moved
             .is_some_and(|t| now.saturating_duration_since(t) < MOVED_HOLD)
@@ -140,7 +144,7 @@ impl Overlay {
         let tab_i = tabs.iter().position(|p| *p == self.page.tab()).unwrap_or(0);
         if nav.close {
             out.push(Cmd::Close);
-            return (rows, tabs, tab_i);
+            return (tabs, tab_i);
         }
         if nav.next_tab || nav.prev_tab {
             let n = tabs.len() as i32;
@@ -156,9 +160,9 @@ impl Overlay {
             }
         }
         if page_sig(&self.page) != page_before || self.players_mode != mode_before {
-            rows = self.rows();
+            self.rows_into(rows);
         }
-        let (next_sel, scrolled) = move_sel(&rows, self.sel, nav.dir.down, nav.dir.up);
+        let (next_sel, scrolled) = move_sel(rows, self.sel, nav.dir.down, nav.dir.up);
         self.sel = next_sel;
         if scrolled {
             self.scroll_to_sel = true;
@@ -179,24 +183,19 @@ impl Overlay {
                 nav_action = r.change.map(|c| c.1).unwrap_or(Action::None);
             }
         }
-        let rows = if nav_action != Action::None {
+        if nav_action != Action::None {
             let out_len_before = out.len();
             self.act(nav_action, prefs, out);
             let closing = out
                 .get(out_len_before..)
                 .is_some_and(|added| added.iter().any(|c| matches!(c, Cmd::Close)));
-            if closing {
-                rows
-            } else {
-                let rows = self.rows();
-                self.sel = clamp_sel(&rows, self.sel);
-                rows
+            if !closing {
+                self.rows_into(rows);
+                self.sel = clamp_sel(rows, self.sel);
             }
-        } else {
-            rows
-        };
+        }
         let tab_i = tabs.iter().position(|p| *p == self.page.tab()).unwrap_or(0);
-        (rows, tabs, tab_i)
+        (tabs, tab_i)
     }
 
     /// The panel's last rectangle in pixels (x, y, w, h).
@@ -388,7 +387,8 @@ mod tests {
             next_tab: true,
             ..Nav::default()
         };
-        o.process_frame_nav_at(nav, &mut prefs, &mut out, Instant::now());
+        let mut rows = Vec::new();
+        o.process_frame_nav_at(&mut rows, nav, &mut prefs, &mut out, Instant::now());
         assert_eq!(o.page, initial_page);
         assert!(out.iter().any(|c| matches!(c, Cmd::Close)));
     }

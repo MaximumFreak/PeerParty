@@ -384,10 +384,10 @@ impl Overlay {
     /// Players: what keeps them out, what there is to do now (a room code, inviting
     /// everyone, undoing a block, your microphone), then everyone once: invites first,
     /// then this PC's other copies, your network, the internet, dedicated servers.
-    pub(super) fn player_rows(&self) -> Vec<Row> {
+    pub(super) fn player_rows_into(&self, rows: &mut Vec<Row>) {
         let st = &self.state;
         let in_real_lobby = st.lobby.as_ref().is_some_and(|l| l.kind != "photon.room");
-        let mut rows: Vec<Row> = self.alert().into_iter().collect();
+        rows.extend(self.alert());
         if !self.split() && (self.can_open_full_menu || self.monitor_label.is_some()) {
             if self.can_open_full_menu {
                 rows.push(self.full_menu_row());
@@ -510,7 +510,6 @@ impl Overlay {
                 t!("overlay.no_players_detail"),
             ));
         }
-        rows
     }
 
     /// One-press toggle for this pane's game audio (WASAPI mute via `AudioMixer`).
@@ -564,11 +563,10 @@ impl Overlay {
 
     /// A split-screen session's players on this PC: Full Menu, Game Audio, Layout Studio,
     /// each player's controller (Swap, Free), and who has the keyboard and mouse.
-    pub(super) fn split_rows(&self) -> Vec<Row> {
+    pub(super) fn split_rows_into(&self, rows: &mut Vec<Row>) {
         let Some(s) = self.seats.as_ref().filter(|s| s.players.len() > 1) else {
-            return Vec::new();
+            return;
         };
-        let mut rows = Vec::new();
         if self.can_open_full_menu {
             rows.push(self.full_menu_row());
         }
@@ -652,6 +650,5 @@ impl Overlay {
                 .icon(Icon::Link, Tone::Plain),
             );
         }
-        rows
     }
 }
