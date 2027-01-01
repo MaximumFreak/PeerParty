@@ -129,6 +129,7 @@ impl Gpu {
             state_rev: std::sync::atomic::AtomicU64::new(0),
             hold_frame: AtomicBool::new(false),
             instant_present: AtomicBool::new(false),
+            display_changed: AtomicBool::new(false),
             quit: AtomicBool::new(false),
         });
         let (frames, wake) = (Arc::new(Handle(frames)), Arc::new(WakeHandle::new(wake)));
@@ -178,6 +179,14 @@ impl Gpu {
             // SAFETY: `self.wake.0` is a valid event handle owned by `self.wake`.
             unsafe { SetEvent(self.wake.0) };
         }
+    }
+
+    /// Wakes the background display probe thread to re-check HDR / SDR white-level
+    /// settings immediately after a display configuration change (`WM_DISPLAYCHANGE`).
+    pub fn notify_display_changed(&self) {
+        self.shared.display_changed.store(true, Ordering::Release);
+        // SAFETY: `self.wake.0` is a valid event handle owned by `self.wake`.
+        unsafe { SetEvent(self.wake.0) };
     }
 
     /// Whether DirectComposition transparency is needed for GDI labels or fallback DWM

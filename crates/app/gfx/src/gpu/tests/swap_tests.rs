@@ -351,6 +351,7 @@ fn swap_chain_switches_between_dcomp_and_hwnd_flip_cleanly() {
 #[test]
 fn set_failed_tracks_per_pane_and_device_failure_states() {
     let shared = Shared {
+        display_changed: std::sync::atomic::AtomicBool::new(false),
         want: Mutex::new((0, Vec::new())),
         want_rev: std::sync::atomic::AtomicU64::new(0),
         live: Mutex::new(Vec::new()),
@@ -434,6 +435,7 @@ fn atomic_underlay_with_size_override_clears_hold_and_updates_size() {
     let frames_evt = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
     assert!(!wake_evt.is_null() && !frames_evt.is_null());
     let shared = Arc::new(Shared {
+        display_changed: std::sync::atomic::AtomicBool::new(false),
         want: Mutex::new((0, Vec::new())),
         want_rev: std::sync::atomic::AtomicU64::new(0),
         live: Mutex::new(Vec::new()),

@@ -421,7 +421,11 @@ impl HostWindow {
 
     /// Returns and clears whether a `WM_DISPLAYCHANGE` notification was received.
     pub fn take_display_changed(&mut self) -> bool {
-        self.data().display_changed.swap(false, Ordering::AcqRel)
+        let changed = self.data().display_changed.swap(false, Ordering::AcqRel);
+        if changed && let Some(gpu) = &self.gpu {
+            gpu.notify_display_changed();
+        }
+        changed
     }
 
     /// Returns whether this compositor window is currently minimized.

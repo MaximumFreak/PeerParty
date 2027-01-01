@@ -5,6 +5,7 @@ fn sync_shared_want_releases_replaced_ring_and_preserves_swapped_rings() {
     use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, FLAG_HIDDEN, FLAG_SYNC_WANTED};
 
     let shared = Shared {
+        display_changed: std::sync::atomic::AtomicBool::new(false),
         want: Mutex::new((0, Vec::new())),
         want_rev: std::sync::atomic::AtomicU64::new(0),
         live: Mutex::new(Vec::new()),
@@ -373,6 +374,7 @@ fn dynamic_hud_and_toast_textures_reuse_allocation_when_size_matches() {
 #[test]
 fn sync_shared_ui_shares_arc_egui_layers_without_deep_clone() {
     let shared = Shared {
+        display_changed: std::sync::atomic::AtomicBool::new(false),
         want: Mutex::new((0, Vec::new())),
         want_rev: std::sync::atomic::AtomicU64::new(0),
         live: Mutex::new(Vec::new()),
@@ -444,6 +446,7 @@ fn sync_shared_ui_shares_arc_egui_layers_without_deep_clone() {
 #[test]
 fn atomic_rev_guards_skip_mutex_when_unchanged_and_sync_when_incremented() {
     let shared = Shared {
+        display_changed: std::sync::atomic::AtomicBool::new(false),
         want: Mutex::new((0, Vec::new())),
         want_rev: std::sync::atomic::AtomicU64::new(0),
         live: Mutex::new(Vec::new()),

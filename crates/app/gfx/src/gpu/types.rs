@@ -338,6 +338,7 @@ pub(super) struct Shared {
     /// (`Present(0, 0)` + `Commit()`) so a VSync-aligned fullscreen morph commits the new
     /// surface and `SetWindowPos` within the same DWM composition frame.
     pub(super) instant_present: AtomicBool,
+    pub(super) display_changed: AtomicBool,
     pub(super) quit: AtomicBool,
 }
 
