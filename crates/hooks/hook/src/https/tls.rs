@@ -35,7 +35,15 @@ pub(crate) use root_store::{arm_root_store, note_open_store};
 pub(crate) use stream::TlsStream;
 pub(super) use stream::{buf, desc, read_more};
 pub(crate) use trust::{arm_crypt32, curl_pin, is_peerparty, note_crypt32};
-pub(super) use types::*;
+#[cfg(test)]
+use types::{
+    CERT_STORE_PROV_MEMORY, CERT_STORE_PROV_SYSTEM_W, Cert, CertCache, MAX_DYNAMIC_CERTS, STATE,
+    X509_ASN_ENCODING,
+};
+pub(super) use types::{
+    MAX_HANDSHAKE, SEC_E_INCOMPLETE_MESSAGE, SEC_E_OK, SEC_I_CONTINUE_NEEDED, SECBUFFER_EMPTY,
+    SECBUFFER_EXTRA, SECBUFFER_TOKEN, SECPKG_ATTR_STREAM_SIZES, os_error,
+};
 
 pub fn ready() -> bool {
     cache::cert().is_some()
