@@ -165,6 +165,52 @@ pub fn tab_pill_in_strip(
     resp
 }
 
+const MAX_TAB_GALLEY_CACHE: usize = 64;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct TabGalleyKey {
+    text_hash: u64,
+    text_len: usize,
+    size_bits: u32,
+    ppp_bits: u32,
+    lang: &'static str,
+    font_gen: u64,
+}
+
+fn cached_tab_galley(ui: &egui::Ui, text: &str, size: f32) -> std::sync::Arc<egui::Galley> {
+    use std::collections::HashMap;
+    let key = TabGalleyKey {
+        text_hash: hash_str(text),
+        text_len: text.len(),
+        size_bits: size.to_bits(),
+        ppp_bits: ui.ctx().pixels_per_point().to_bits(),
+        lang: peerparty_rt::i18n::code(),
+        font_gen: theme::font_gen(),
+    };
+    let cache_id = egui::Id::unique("ui-kit-tab-pill-galleys");
+    if let Some(gal) = ui.ctx().data(|d| {
+        d.get_temp::<HashMap<TabGalleyKey, std::sync::Arc<egui::Galley>>>(cache_id)
+            .and_then(|m| m.get(&key).cloned())
+    }) {
+        return gal;
+    }
+    let gal =
+        ui.painter()
+            .layout_no_wrap(text.to_string(), theme::strong(size), Color32::PLACEHOLDER);
+    let cached = std::sync::Arc::clone(&gal);
+    ui.ctx().data_mut(|d| {
+        let mut map = d
+            .get_temp::<HashMap<TabGalleyKey, std::sync::Arc<egui::Galley>>>(cache_id)
+            .unwrap_or_default();
+        if map.len() >= MAX_TAB_GALLEY_CACHE {
+            map.clear();
+        }
+        map.insert(key, cached);
+        d.insert_temp(cache_id, map);
+    });
+    gal
+}
+
 fn tab_pill_inner(
     ui: &mut egui::Ui,
     icon: Option<Icon>,
@@ -184,22 +230,8 @@ fn tab_pill_inner(
     } else {
         TEXT2
     };
-    let label_gal =
-        ui.painter()
-            .layout_no_wrap(label.to_string(), theme::strong(12.5), Color32::PLACEHOLDER);
-    let badge_gal = badge.map(|b| {
-        let col = if !enabled && !active {
-            TEXT3
-        } else if active {
-            Color32::WHITE
-        } else if warn_badge {
-            WARN
-        } else {
-            TEXT2
-        };
-        ui.painter()
-            .layout_no_wrap(b.to_string(), theme::strong(10.5), col)
-    });
+    let label_gal = cached_tab_galley(ui, label, 12.5);
+    let badge_gal = badge.map(|b| cached_tab_galley(ui, b, 10.5));
     let icon_w = if icon.is_some() { 18.0 } else { 0.0 };
     let badge_w = badge_gal.as_ref().map_or(0.0, |g| g.size().x + 14.0);
     let pad_x = 11.0;
@@ -270,8 +302,17 @@ fn tab_pill_inner(
         } else {
             CARD_HI
         };
+        let badge_fg = if !enabled && !active {
+            TEXT3
+        } else if active {
+            Color32::WHITE
+        } else if warn_badge {
+            WARN
+        } else {
+            TEXT2
+        };
         p.rect_filled(br, CornerRadius::same(6), bfill);
-        p.galley(br.center() - bg.size() * 0.5, bg, Color32::WHITE);
+        p.galley(br.center() - bg.size() * 0.5, bg, badge_fg);
     }
     if enabled {
         widgets::ring(ui, &resp, 8.0);

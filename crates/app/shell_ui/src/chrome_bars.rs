@@ -195,14 +195,15 @@ impl ShellUi {
                                             .room_code
                                             .as_deref()
                                             .map(|code| t!("shell.room_pill", code = code));
-                                        let room_w = room_text.as_deref().map(|txt| {
-                                            shell_chrome::status_pill_width(ui, txt, true)
+                                        let room_pill = room_text.as_deref().map(|txt| {
+                                            shell_chrome::prepare_status_pill(ui, txt, true)
                                         });
                                         let gap = ui.spacing().item_spacing.x;
-                                        let room_fits =
-                                            room_w.is_some_and(|w| ui.available_width() >= w);
+                                        let room_fits = room_pill
+                                            .as_ref()
+                                            .is_some_and(|p| ui.available_width() >= p.width());
                                         let room_reserve = if room_fits {
-                                            room_w.map_or(0.0, |w| w + gap)
+                                            room_pill.as_ref().map_or(0.0, |p| p.width() + gap)
                                         } else {
                                             0.0
                                         };
@@ -227,11 +228,11 @@ impl ShellUi {
                                             self.switch_tab(ShellTab::Performance, false);
                                         }
                                         if room_fits
-                                            && let (Some(code), Some(txt)) =
-                                                (&view.session.room_code, room_text.as_deref())
-                                            && shell_chrome::status_pill(
+                                            && let (Some(code), Some(pill)) =
+                                                (&view.session.room_code, room_pill)
+                                            && shell_chrome::status_pill_prepared(
                                                 ui,
-                                                txt,
+                                                pill,
                                                 Some(ACCENT_HI),
                                                 true,
                                             )
