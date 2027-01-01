@@ -1,6 +1,6 @@
 //! Shared Input Stage model queries, KBM label resolution, pane stepping, and egui
-//! drawing primitives used by both the pre-launch Input Stage modal (`launcher`) and
-//! the in-game zoom-out Inputs tab (`shell_ui`).
+//! drawing primitives used by both the pre-launch Input Stage modal and
+//! the in-game zoom-out Inputs tab (`peerparty_shell_ui`).
 
 use std::collections::HashMap;
 

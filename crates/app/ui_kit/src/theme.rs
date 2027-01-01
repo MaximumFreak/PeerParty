@@ -139,8 +139,20 @@ pub fn have_icon_font() -> bool {
     ICON_FONT.load(Ordering::Relaxed)
 }
 
+const MAX_FONT_BYTES: u64 = 64 << 20;
+
 fn load(f: &crate::sys_fonts::FontFile) -> Option<egui::FontData> {
-    let bytes = std::fs::read(&f.path).ok()?;
+    use std::io::Read;
+    let file = std::fs::File::open(&f.path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_FONT_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(meta.len().min(MAX_FONT_BYTES) as usize);
+    file.take(MAX_FONT_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_FONT_BYTES {
+        return None;
+    }
     let mut d = egui::FontData::from_owned(bytes);
     d.index = f.index;
     Some(d)

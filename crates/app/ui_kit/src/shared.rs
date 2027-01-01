@@ -1,5 +1,5 @@
 //! Shared UI primitives, option tables, timers, and background helpers used by both the
-//! launcher window (`ui/`) and the in-game overlay host (`host/`).
+//! launcher window (`peerparty_shell_ui`) and the in-game overlay (`peerparty_overlay`).
 
 use std::time::{Duration, Instant};
 

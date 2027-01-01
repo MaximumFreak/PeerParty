@@ -61,6 +61,12 @@ pub(super) use win_dwm::{
 };
 
 pub(super) fn create_icon(size: usize) -> HICON {
+    let Some(pixel_count) = size.checked_mul(size).filter(|&n| n > 0) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(dim) = i32::try_from(size) else {
+        return std::ptr::null_mut();
+    };
     let rgba = peerparty_rt::icon_art::icon_rgba(size);
     let mut bgra = vec![0u8; rgba.len()];
     for (src, dst) in rgba
@@ -75,23 +81,26 @@ pub(super) fn create_icon(size: usize) -> HICON {
         dst[3] = src[3];
     }
     // SAFETY: `bgra` and `mask_bytes` are sized for `size * size` at 32bpp/1bpp respectively and
-    // stay alive during `CreateBitmap`; both bitmaps are deleted after `CreateIconIndirect`.
+    // stay alive during `CreateBitmap`; both bitmaps are deleted after `CreateIconIndirect` or
+    // on early failure if either allocation returns null.
     unsafe {
-        let color = windows_sys::Win32::Graphics::Gdi::CreateBitmap(
-            size as i32,
-            size as i32,
-            1,
-            32,
-            bgra.as_ptr().cast(),
-        );
-        let mask_bytes = vec![0u8; (size * size).div_ceil(8)];
+        let color =
+            windows_sys::Win32::Graphics::Gdi::CreateBitmap(dim, dim, 1, 32, bgra.as_ptr().cast());
+        if color.is_null() {
+            return std::ptr::null_mut();
+        }
+        let mask_bytes = vec![0u8; pixel_count.div_ceil(8)];
         let mask = windows_sys::Win32::Graphics::Gdi::CreateBitmap(
-            size as i32,
-            size as i32,
+            dim,
+            dim,
             1,
             1,
             mask_bytes.as_ptr().cast(),
         );
+        if mask.is_null() {
+            windows_sys::Win32::Graphics::Gdi::DeleteObject(color);
+            return std::ptr::null_mut();
+        }
         let ii = ICONINFO {
             fIcon: 1,
             xHotspot: 0,
@@ -141,15 +150,18 @@ pub(crate) fn read_clipboard_text(hwnd: HWND) -> Option<String> {
 
 pub(crate) fn write_clipboard_text(hwnd: HWND, text: &str) {
     let w: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    let Some(bytes) = w.len().checked_mul(std::mem::size_of::<u16>()) else {
+        return;
+    };
     // SAFETY: `OpenClipboard` accepts `hwnd` (or null) and returns 0 on failure.
     if unsafe { OpenClipboard(hwnd) } == 0 {
         return;
     }
-    // SAFETY: Clipboard is open; `h` is allocated with `GMEM_MOVEABLE` for `w.len() * 2` bytes,
-    // copied into while locked, unlocked, and freed if `SetClipboardData` fails to take ownership.
+    // SAFETY: Clipboard is open; `h` is allocated with `GMEM_MOVEABLE` for `bytes`
+    // (`w.len() * size_of::<u16>()`), copied into while locked, unlocked, and freed if
+    // `SetClipboardData` fails to take ownership.
     unsafe {
         EmptyClipboard();
-        let bytes = w.len() * 2;
         let h = GlobalAlloc(GMEM_MOVEABLE, bytes);
         if !h.is_null() {
             let dst = GlobalLock(h) as *mut u16;
@@ -192,7 +204,8 @@ pub(super) fn win32_cursor(icon: CursorIcon) -> *const u16 {
 }
 
 pub(super) fn lparam_pos(lp: LPARAM, ppp: f32) -> Pos2 {
+    let scale = ppp.max(0.75);
     let x = (lp & 0xffff) as i16 as f32;
     let y = ((lp >> 16) & 0xffff) as i16 as f32;
-    pos2(x / ppp, y / ppp)
+    pos2(x / scale, y / scale)
 }
