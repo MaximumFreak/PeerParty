@@ -75,11 +75,7 @@ pub fn mode_labels(sdk: &str) -> [&'static str; 3] {
 
 impl App {
     pub(super) fn settings_page(&mut self, ui: &mut egui::Ui) {
-        let before = self.settings.prefs.clone();
-        let (folders_before, after_before) = (
-            self.settings.folders.clone(),
-            self.settings.after_launch.clone(),
-        );
+        let mut dirty = false;
         ui.add_space(24.0);
         widgets::page_title(ui, t!("settings.title"), t!("settings.sub"));
         let show_bumpers = self.nav.pad_mode && !self.shell.embedded_live_session;
@@ -165,15 +161,17 @@ impl App {
                             // Never wider than the window (set_max_width can widen a Ui), with a gutter for the scroll bar.
                             ui.set_max_width((ui.available_width() - 26.0).min(860.0));
                             match self.views.settings_tab {
-                                Tab::General => self.general(ui),
-                                Tab::Overlay => overlay(
-                                    ui,
-                                    &mut self.settings.prefs,
-                                    &mut self.nav.focus_first,
-                                    &mut self.nav.recording,
-                                ),
-                                Tab::Library => self.library_settings(ui),
-                                Tab::Advanced => self.advanced_settings(ui),
+                                Tab::General => dirty |= self.general(ui),
+                                Tab::Overlay => {
+                                    dirty |= overlay(
+                                        ui,
+                                        &mut self.settings.prefs,
+                                        &mut self.nav.focus_first,
+                                        &mut self.nav.recording,
+                                    );
+                                }
+                                Tab::Library => dirty |= self.library_settings(ui),
+                                Tab::Advanced => dirty |= self.advanced_settings(ui),
                                 Tab::Help => self.help_settings(ui),
                                 Tab::About => self.about(ui),
                             }
@@ -181,16 +179,14 @@ impl App {
                         });
                 });
         });
-        if self.settings.prefs != before
-            || self.settings.folders != folders_before
-            || self.settings.after_launch != after_before
-        {
+        if dirty {
             self.save_settings();
         }
     }
 
-    fn general(&mut self, ui: &mut egui::Ui) {
+    fn general(&mut self, ui: &mut egui::Ui) -> bool {
         let ctx = ui.ctx().clone();
+        let mut dirty = false;
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
             let p = &mut self.settings.prefs;
@@ -220,6 +216,7 @@ impl App {
                         peerparty_rt::i18n::set(&p.language);
                         theme::install_fonts(&ctx);
                         ctx.request_repaint();
+                        dirty = true;
                     }
                 },
             );
@@ -233,6 +230,7 @@ impl App {
                     if widgets::switch(ui, &mut p.ui.effects).changed() {
                         theme::set_effects(p.ui.effects);
                         theme::apply(&ctx);
+                        dirty = true;
                     }
                 },
             );
@@ -248,6 +246,7 @@ impl App {
                         |ui| {
                             if widgets::switch(ui, &mut p.ui.haptics).changed() {
                                 changed = p.ui.haptics;
+                                dirty = true;
                             }
                         },
                     );
@@ -266,7 +265,7 @@ impl App {
                     t!("settings.audio_per_display"),
                     t!("settings.audio_per_display_sub"),
                     |ui| {
-                        widgets::switch(ui, &mut p.ui.audio_per_display);
+                        dirty |= widgets::switch(ui, &mut p.ui.audio_per_display).changed();
                     },
                 );
                 widgets::divider(ui);
@@ -285,8 +284,10 @@ impl App {
                             ("minimize", t!("settings.after_minimize")),
                             ("keep", t!("settings.after_keep")),
                         ],
-                    ) {
+                    ) && *after != v
+                    {
                         *after = v.to_string();
+                        dirty = true;
                     }
                 },
             );
@@ -295,6 +296,7 @@ impl App {
             ui.add_space(12.0);
             self.steamos_settings_card(ui);
         }
+        dirty
     }
 
     fn steamos_settings_card(&mut self, ui: &mut egui::Ui) {
@@ -353,10 +355,11 @@ impl App {
         }
     }
 
-    fn library_settings(&mut self, ui: &mut egui::Ui) {
+    fn library_settings(&mut self, ui: &mut egui::Ui) -> bool {
         let mut remove = None;
         let mut add = false;
         let mut rescan = false;
+        let mut dirty = false;
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
             widgets::card_title(
@@ -452,6 +455,7 @@ impl App {
         });
         if let Some(i) = remove {
             self.settings.folders.remove(i);
+            dirty = true;
             self.rescan();
         }
         if add {
@@ -465,13 +469,15 @@ impl App {
             self.lib.category = Category::Hidden;
             self.open_view(ShellTab::Library, false);
         }
+        dirty
     }
 
-    fn advanced_settings(&mut self, ui: &mut egui::Ui) {
+    fn advanced_settings(&mut self, ui: &mut egui::Ui) -> bool {
         let mut setup = false;
         let mut reset = false;
         let mut undo = false;
         let mut logs = false;
+        let mut dirty = false;
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
             widgets::card_title(
@@ -500,9 +506,10 @@ impl App {
                         && let Some(&val) = mode_values().get(i)
                     {
                         if val == default {
-                            p.modes.remove(sdk);
+                            dirty |= p.modes.remove(sdk).is_some();
                         } else {
-                            p.modes.insert(sdk.to_string(), val.to_string());
+                            dirty |= p.modes.insert(sdk.to_string(), val.to_string()).as_deref()
+                                != Some(val);
                         }
                     }
                 });
@@ -522,7 +529,7 @@ impl App {
                 t!("settings.steam_saves"),
                 t!("settings.steam_saves_sub"),
                 |ui| {
-                    widgets::switch(ui, &mut p.steam_saves);
+                    dirty |= widgets::switch(ui, &mut p.steam_saves).changed();
                 },
             );
         });
@@ -612,11 +619,14 @@ impl App {
             reset_to_recommended(&mut self.settings.prefs);
             theme::set_effects(self.settings.prefs.ui.effects);
             self.say(t!("settings.reset_done"), true);
+            dirty = true;
         }
         if undo && let Some(before) = self.settings_sync.reset_undo.take() {
             undo_reset(&mut self.settings.prefs, &before);
             theme::set_effects(self.settings.prefs.ui.effects);
+            dirty = true;
         }
+        dirty
     }
 
     fn about(&mut self, ui: &mut egui::Ui) {
