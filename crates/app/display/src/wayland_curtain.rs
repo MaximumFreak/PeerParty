@@ -154,27 +154,30 @@ pub fn render_curtain_xrgb_for(width: u32, height: u32, label: &str) -> Vec<u8> 
     let mut out = vec![0u8; byte_len];
     let cx = width as f32 * 0.5;
     let cy = height as f32 * 0.44;
+    let inv_rx = 1.0 / (width as f32 * 0.52);
+    let inv_ry = 1.0 / (height as f32 * 0.52);
+    let exp_x: Vec<f32> = (0..w)
+        .map(|x| {
+            let nx = (x as f32 + 0.5 - cx) * inv_rx;
+            (-nx * nx * 1.9).exp()
+        })
+        .collect();
 
-    for y in 0..h {
-        let fy = y as f32 + 0.5;
-        let ny = (fy - cy) / (height as f32 * 0.52);
-        let ny_sq = ny * ny;
-        for x in 0..w {
-            let fx = x as f32 + 0.5;
-            let nx = (fx - cx) / (width as f32 * 0.52);
-            // Soft centered radial glow over deep OLED-friendly slate (#0b0e15 -> #151e34).
-            let r2 = nx * nx + ny_sq;
-            let glow = (-r2 * 1.9).exp();
+    for (y, row) in out.as_chunks_mut::<4>().0.chunks_exact_mut(w).enumerate() {
+        let ny = (y as f32 + 0.5 - cy) * inv_ry;
+        let exp_y = (-ny * ny * 1.9).exp();
+        // Soft centered radial glow over deep OLED-friendly slate (#0b0e15 -> #151e34).
+        for (px, &ex) in row.iter_mut().zip(&exp_x) {
+            let glow = ex * exp_y;
             let r = 11.0 + glow * 13.0;
             let g = 14.0 + glow * 19.0;
             let b = 21.0 + glow * 34.0;
-            let off = (y * w + x) * 4;
-            if let Some([px_b, px_g, px_r, px_a]) = out.get_mut(off..off + 4) {
-                *px_b = b.round().clamp(0.0, 255.0) as u8;
-                *px_g = g.round().clamp(0.0, 255.0) as u8;
-                *px_r = r.round().clamp(0.0, 255.0) as u8;
-                *px_a = 0xff;
-            }
+            *px = [
+                b.round().clamp(0.0, 255.0) as u8,
+                g.round().clamp(0.0, 255.0) as u8,
+                r.round().clamp(0.0, 255.0) as u8,
+                0xff,
+            ];
         }
     }
 
