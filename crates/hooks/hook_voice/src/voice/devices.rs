@@ -20,6 +20,7 @@ static WANT_OUT: AtomicBool = AtomicBool::new(false);
 /// with bounded timeouts while waking immediately on state changes with no lost
 /// wakeups.
 pub(super) struct WakeSignal {
+    gen_atomic: std::sync::atomic::AtomicU64,
     gen_lock: Mutex<u64>,
     cv: peerparty_core::sync::Condvar,
 }
@@ -27,6 +28,7 @@ pub(super) struct WakeSignal {
 impl WakeSignal {
     pub(super) const fn new(name: &'static str) -> Self {
         Self {
+            gen_atomic: std::sync::atomic::AtomicU64::new(0),
             gen_lock: Mutex::new(name, 0),
             cv: peerparty_core::sync::Condvar::new(),
         }
@@ -34,13 +36,14 @@ impl WakeSignal {
 
     #[cfg(any(windows, test))]
     pub(super) fn generation(&self) -> u64 {
-        *self.gen_lock.lock()
+        self.gen_atomic.load(Ordering::Acquire)
     }
 
     pub(super) fn notify(&self) -> u64 {
         let mut g = self.gen_lock.lock();
         *g = g.wrapping_add(1);
         let next = *g;
+        self.gen_atomic.store(next, Ordering::Release);
         self.cv.notify_all();
         next
     }
@@ -49,6 +52,10 @@ impl WakeSignal {
     /// Returns `(current_generation, timed_out)`.
     #[cfg(any(windows, test))]
     pub(super) fn wait_timeout(&self, seen: u64, timeout: Duration) -> (u64, bool) {
+        let cur = self.gen_atomic.load(Ordering::Acquire);
+        if cur != seen {
+            return (cur, false);
+        }
         let guard = self.gen_lock.lock();
         if *guard != seen {
             return (*guard, false);
@@ -199,8 +206,16 @@ pub(super) fn seed_queue_for_test(room: &str, peer: PeerId) {
 pub(super) fn has_queued_for_test(room: &str, peer: PeerId) -> bool {
     crate::sys::lock(&QUEUES)
         .get(room)
-        .is_some_and(|peers| peers.contains_key(&peer))
+        .and_then(|peers| peers.get(&peer))
+        .is_some_and(|queue| !queue.is_empty())
 }
+
+/// Upper bounds for keeping drained queues/rooms warm so short pauses between words
+/// do not free and reallocate `VecDeque` buffers every 20 ms frame.
+#[cfg(any(windows, test))]
+const MAX_IDLE_QUEUES: usize = 64;
+#[cfg(any(windows, test))]
+const MAX_IDLE_ROOMS: usize = 16;
 
 /// One frame of everyone's voices, added together (interleaved stereo) into `dst`.
 #[cfg(any(windows, test))]
@@ -211,12 +226,14 @@ pub(super) fn mix_into(dst: &mut [i16; FRAME * 2]) {
         return;
     }
     let mut acc = [0i32; FRAME * 2];
+    let mut any = false;
     for peers in q.values_mut() {
         for queue in peers.values_mut() {
             let take = queue.len().min(FRAME);
             if take == 0 {
                 continue;
             }
+            any = true;
             let (first, second) = queue.as_slices();
             let mut out_iter = acc.as_chunks_mut::<2>().0.iter_mut();
             for (&[l, r], [ol, or]) in first
@@ -230,9 +247,17 @@ pub(super) fn mix_into(dst: &mut [i16; FRAME * 2]) {
             }
             queue.drain(..take);
         }
-        peers.retain(|_, v| !v.is_empty());
+        if peers.len() > MAX_IDLE_QUEUES {
+            peers.retain(|_, v| !v.is_empty());
+        }
     }
-    q.retain(|_, peers| !peers.is_empty());
+    if q.len() > MAX_IDLE_ROOMS {
+        q.retain(|_, peers| !peers.is_empty());
+    }
+    if !any {
+        dst.fill(0);
+        return;
+    }
     for (d, s) in dst.iter_mut().zip(acc.iter()) {
         *d = (*s).clamp(-32768, 32767) as i16;
     }

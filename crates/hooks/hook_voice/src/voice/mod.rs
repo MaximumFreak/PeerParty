@@ -209,6 +209,9 @@ pub(super) struct Room {
     /// Members the player blocked: no audio or data either way (EOS BlockParticipant).
     blocked: HashSet<PeerId>,
     opus: Opus,
+    /// Per-room decoder guarded separately from `S` so Opus decoding does not stall
+    /// capture, controls, or other rooms. Lock order: `S` -> `opus_dec` (never reverse).
+    opus_dec: std::sync::Arc<Mutex<Opus>>,
 }
 
 mod devices;
@@ -244,6 +247,7 @@ impl Room {
             greeted: HashSet::new(),
             blocked: HashSet::new(),
             opus: Opus::default(),
+            opus_dec: std::sync::Arc::new(Mutex::new("voice.opus_dec", Opus::default())),
         }
     }
 
@@ -284,6 +288,7 @@ impl Room {
 
     fn peer_left(&mut self, peer: PeerId) -> bool {
         self.opus.forget(&peer);
+        crate::sys::lock(&self.opus_dec).forget(&peer);
         self.peer_volume.remove(&peer);
         self.peer_pan.remove(&peer);
         self.muted.remove(&peer);
