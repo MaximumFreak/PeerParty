@@ -325,14 +325,15 @@ impl FrameTap {
         {
             if let Some(dmabuf) = source.dmabuf.as_ref()
                 && dmabuf.surface().is_some()
-                && let Some((width, height)) = self.grab_dmabuf(ring, dmabuf, source.owns_pane)
+                && let Some((width, height, is_bgra)) =
+                    self.grab_dmabuf(ring, dmabuf, source.owns_pane)
             {
                 return Some(CapturedFrameRef {
                     pixels: &self.scratch,
                     stride: width as usize * 4,
                     width,
                     height,
-                    is_bgra: true,
+                    is_bgra,
                 });
             }
             let pf = source.pixels.as_ref()?;
@@ -388,15 +389,23 @@ impl FrameTap {
         if self.scratch.len() != needed {
             self.scratch.resize(needed, 0);
         }
-        tonemap::to_bgra(
-            pf.format,
-            pf.color_space,
-            pf.slot(pub_frame.slot),
-            pf.stride as usize,
-            w,
-            h,
-            &mut self.scratch,
-        );
+        let src = pf.slot(pub_frame.slot);
+        let is_bgra = if is_sdr_4bpp(pf.format)
+            && copy_rows_4bpp(src, pf.stride as usize, w, h, &mut self.scratch)
+        {
+            is_bgra_4bpp(pf.format)
+        } else {
+            tonemap::to_bgra(
+                pf.format,
+                pf.color_space,
+                src,
+                pf.stride as usize,
+                w,
+                h,
+                &mut self.scratch,
+            );
+            true
+        };
         if owns_pane {
             hdr.stop_reading();
             hdr.presented();
@@ -407,7 +416,7 @@ impl FrameTap {
             stride: w * 4,
             width: pf.width,
             height: pf.height,
-            is_bgra: true,
+            is_bgra,
         })
     }
 
@@ -417,7 +426,7 @@ impl FrameTap {
         ring: &Arc<RingBlock>,
         dmabuf: &Arc<peerparty_gfx::dmabuf::DmabufReceiver>,
         owns_pane: bool,
-    ) -> Option<(u32, u32)> {
+    ) -> Option<(u32, u32, bool)> {
         use std::os::fd::AsRawFd;
 
         if !owns_pane {
@@ -525,7 +534,7 @@ impl FrameTap {
         // SAFETY: `mapped` is valid for `map_len` bytes for the lifetime of `self.dmabuf_maps`
         // (not mutated while `src` is live), and `offset + src_len == map_len`.
         let src = unsafe { std::slice::from_raw_parts(mapped.cast::<u8>().add(offset), src_len) };
-        if s.y_flip {
+        let is_bgra = if s.y_flip {
             tonemap::to_bgra_y_flip(
                 s.dxgi_format,
                 s.color_space,
@@ -535,6 +544,10 @@ impl FrameTap {
                 h,
                 &mut self.scratch,
             );
+            true
+        } else if is_sdr_4bpp(s.dxgi_format) && copy_rows_4bpp(src, stride, w, h, &mut self.scratch)
+        {
+            is_bgra_4bpp(s.dxgi_format)
         } else {
             tonemap::to_bgra(
                 s.dxgi_format,
@@ -545,15 +558,59 @@ impl FrameTap {
                 h,
                 &mut self.scratch,
             );
-        }
+            true
+        };
         #[cfg(target_os = "linux")]
         dmabuf_sync(raw_fd, false);
 
         dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
         ring.header().presented();
         ring.signal_pace();
-        Some((s.width, s.height))
+        Some((s.width, s.height, is_bgra))
     }
+}
+
+fn is_sdr_4bpp(format: u32) -> bool {
+    matches!(format, 87 | 91 | 88 | 93 | 28 | 29)
+}
+
+fn is_bgra_4bpp(format: u32) -> bool {
+    matches!(format, 87 | 91 | 88 | 93)
+}
+
+/// Copies `h` rows of `w * 4` bytes from `src` (row pitch `stride`) tightly into `dst`,
+/// skipping per-pixel alpha-forcing/channel-swapping for 8-bit SDR formats.
+fn copy_rows_4bpp(src: &[u8], stride: usize, w: usize, h: usize, dst: &mut [u8]) -> bool {
+    let Some(row_bytes) = w.checked_mul(4) else {
+        return false;
+    };
+    let Some(needed) = row_bytes.checked_mul(h) else {
+        return false;
+    };
+    if stride < row_bytes || dst.len() < needed {
+        return false;
+    }
+    if stride == row_bytes {
+        let (Some(src_slice), Some(dst_slice)) = (src.get(..needed), dst.get_mut(..needed)) else {
+            return false;
+        };
+        dst_slice.copy_from_slice(src_slice);
+        return true;
+    }
+    for y in 0..h {
+        let (Some(src_off), Some(dst_off)) = (y.checked_mul(stride), y.checked_mul(row_bytes))
+        else {
+            return false;
+        };
+        let (Some(src_row), Some(dst_row)) = (
+            src.get(src_off..src_off + row_bytes),
+            dst.get_mut(dst_off..dst_off + row_bytes),
+        ) else {
+            return false;
+        };
+        dst_row.copy_from_slice(src_row);
+    }
+    true
 }
 
 #[cfg(target_os = "linux")]
@@ -854,35 +911,36 @@ mod win_d3d {
             if dst.len() != needed {
                 dst.resize(needed, 0);
             }
-            let is_bgra = if peerparty_gfx::tonemap::supported(o.format) {
-                // SAFETY: `mapped.data` is valid for `pitch * h` bytes while mapped.
-                let src = unsafe { std::slice::from_raw_parts(mapped.data, src_len) };
-                peerparty_gfx::tonemap::to_bgra(o.format, o.color_space, src, pitch, w, h, dst);
-                true
-            } else {
-                if peerparty_protocol::frame_ring::bytes_per_pixel(o.format) != Some(4)
-                    || pitch < row_bytes
-                {
-                    return None;
-                }
-                if pitch == row_bytes {
-                    // SAFETY: `mapped.data` is valid for `pitch * h == needed` bytes while mapped.
-                    let src = unsafe { std::slice::from_raw_parts(mapped.data, needed) };
-                    dst.copy_from_slice(src);
+            let is_bgra =
+                if peerparty_gfx::tonemap::supported(o.format) && !super::is_sdr_4bpp(o.format) {
+                    // SAFETY: `mapped.data` is valid for `pitch * h` bytes while mapped.
+                    let src = unsafe { std::slice::from_raw_parts(mapped.data, src_len) };
+                    peerparty_gfx::tonemap::to_bgra(o.format, o.color_space, src, pitch, w, h, dst);
+                    true
                 } else {
-                    for y in 0..h {
-                        let src_off = y.checked_mul(pitch)?;
-                        let dst_off = y.checked_mul(row_bytes)?;
-                        // SAFETY: `src_off + row_bytes <= src_len` since `pitch >= row_bytes`.
-                        let row = unsafe {
-                            std::slice::from_raw_parts(mapped.data.add(src_off), row_bytes)
-                        };
-                        let dst_row = dst.get_mut(dst_off..dst_off + row_bytes)?;
-                        dst_row.copy_from_slice(row);
+                    if peerparty_protocol::frame_ring::bytes_per_pixel(o.format) != Some(4)
+                        || pitch < row_bytes
+                    {
+                        return None;
                     }
-                }
-                matches!(o.format, 87 | 91)
-            };
+                    if pitch == row_bytes {
+                        // SAFETY: `mapped.data` is valid for `pitch * h == needed` bytes while mapped.
+                        let src = unsafe { std::slice::from_raw_parts(mapped.data, needed) };
+                        dst.copy_from_slice(src);
+                    } else {
+                        for y in 0..h {
+                            let src_off = y.checked_mul(pitch)?;
+                            let dst_off = y.checked_mul(row_bytes)?;
+                            // SAFETY: `src_off + row_bytes <= src_len` since `pitch >= row_bytes`.
+                            let row = unsafe {
+                                std::slice::from_raw_parts(mapped.data.add(src_off), row_bytes)
+                            };
+                            let dst_row = dst.get_mut(dst_off..dst_off + row_bytes)?;
+                            dst_row.copy_from_slice(row);
+                        }
+                    }
+                    super::is_bgra_4bpp(o.format)
+                };
             drop(_unmap);
             // Signal the release fence only after all validation checks and copy/tonemap
             // succeed so returning `None` never desynchronizes `hdr.release(...)` from
