@@ -337,9 +337,8 @@ pub fn start(
                     }
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                        let _ = group
-                            .exit_signal
-                            .wait_until(Instant::now() + DRAIN_POLL_INTERVAL);
+                        group.exit_signal.wait();
+                        break;
                     }
                 }
             }
@@ -432,6 +431,15 @@ impl ExitSignal {
         let mut done = lock.lock().unwrap_or_else(PoisonError::into_inner);
         *done = true;
         cvar.notify_all();
+    }
+
+    /// Waits indefinitely until signaled by `notify`.
+    pub(super) fn wait(&self) {
+        let (lock, cvar) = &*self.0;
+        let done = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = cvar
+            .wait_while(done, |signaled| !*signaled)
+            .unwrap_or_else(PoisonError::into_inner);
     }
 
     /// Waits until signaled or `deadline` passes. Returns `true` if signaled.
