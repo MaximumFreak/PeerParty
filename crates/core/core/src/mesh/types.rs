@@ -8,9 +8,14 @@ use std::time::Duration;
 use crate::id::PeerId;
 use crate::wire::VERSION;
 
+#[cfg(test)]
+use crate::inet::dgram_wire::datagram_head;
 pub(super) use crate::inet::dgram_wire::{
-    CAP_SEQ, DGRAM_HEADER, DGRAM_MSG, DGRAM_PING, DGRAM_PONG, DGRAM_SEQ, SEQ_HEADER, datagram_head,
+    CAP_SEQ, DGRAM_HEADER, DGRAM_MSG, DGRAM_PING, DGRAM_PONG, DGRAM_SEQ, SEQ_HEADER,
 };
+/// Maximum wire length of a `DGRAM_PING` or `DGRAM_PONG` datagram: header (21) +
+/// `CAP_SEQ` (1) + sender epoch (4) + optional echoed epoch (4).
+pub(super) const PING_MAX_DATAGRAM: usize = DGRAM_HEADER + 9;
 /// Biggest datagram we send: under a typical 1500-byte MTU with room for headers.
 pub(super) const MAX_DATAGRAM: usize = 1200;
 /// Sequence numbers this far behind the newest are too old to deliver.
@@ -146,6 +151,7 @@ impl PeerSeq {
 
 /// A ping body (`echo` None) or a pong body (`echo` = the epoch of the ping it answers):
 /// our capabilities and epoch.
+#[cfg(test)]
 pub(super) fn caps_body(epoch: u32, echo: Option<u32>) -> Vec<u8> {
     let mut b = Vec::with_capacity(if echo.is_some() { 9 } else { 5 });
     b.push(CAP_SEQ);
@@ -156,10 +162,40 @@ pub(super) fn caps_body(epoch: u32, echo: Option<u32>) -> Vec<u8> {
     b
 }
 
+#[cfg(test)]
 pub(super) fn datagram(kind: u8, from: PeerId, body: &[u8]) -> Vec<u8> {
     let mut d = datagram_head(kind, from, body.len());
     d.extend_from_slice(body);
     d
+}
+
+/// Encodes a `DGRAM_PING` or `DGRAM_PONG` datagram into `out` with zero heap allocations,
+/// returning the populated byte length (`21`, `26`, or `30` bytes).
+pub(super) fn encode_ping_pong(
+    kind: u8,
+    from: PeerId,
+    caps: Option<(u32, Option<u32>)>,
+    out: &mut [u8; PING_MAX_DATAGRAM],
+) -> usize {
+    let mut pos = 0;
+    let mut put = |bytes: &[u8]| {
+        if let Some(dst) = out.get_mut(pos..pos + bytes.len()) {
+            dst.copy_from_slice(bytes);
+        }
+        pos += bytes.len();
+    };
+    put(b"PP");
+    put(&VERSION.to_le_bytes());
+    put(&[kind]);
+    put(&from.0);
+    if let Some((epoch, echo)) = caps {
+        put(&[CAP_SEQ]);
+        put(&epoch.to_le_bytes());
+        if let Some(e) = echo {
+            put(&e.to_le_bytes());
+        }
+    }
+    pos
 }
 
 /// Encodes a `Msg::ChanData` datagram directly into `out`, returning the written length

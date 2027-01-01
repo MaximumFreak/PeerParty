@@ -38,8 +38,9 @@ pub use windows::poll_tcp_pair;
 #[cfg(windows)]
 pub(crate) use windows::{
     default_gateway, has_visible_window, ipv4_networks, keepalive, lock_exclusive, open_board,
-    os_data_dir, process_exe, recv_batch_nonblocking, remove_if_unheld, send_batch,
-    shared_udp_socket, sockets_of, udp_buffers, user_name, wait_listener_readable,
+    os_data_dir, process_exe, recv_batch_nonblocking, recv_batch_nonblocking_with_headroom,
+    remove_if_unheld, send_batch, shared_udp_socket, sockets_of, udp_buffers, user_name,
+    wait_listener_readable,
 };
 
 #[cfg(unix)]
@@ -49,8 +50,9 @@ pub use unix::poll_tcp_pair;
 #[cfg(unix)]
 pub(crate) use unix::{
     default_gateway, has_visible_window, ipv4_networks, keepalive, lock_exclusive, open_board,
-    os_data_dir, process_exe, recv_batch_nonblocking, remove_if_unheld, send_batch,
-    shared_udp_socket, sockets_of, udp_buffers, user_name, wait_listener_readable,
+    os_data_dir, process_exe, recv_batch_nonblocking, recv_batch_nonblocking_with_headroom,
+    remove_if_unheld, send_batch, shared_udp_socket, sockets_of, udp_buffers, user_name,
+    wait_listener_readable,
 };
 
 #[cfg(any(unix, test))]
