@@ -61,26 +61,23 @@ fn is_companion_strip<T: Copy + Into<u32>>(entry: &[T]) -> bool {
         .any(|&strip| entry_matches_key(entry, strip))
 }
 
-/// Case-insensitive ASCII/Unicode key sort for Win32 environment blocks (`CreateProcessW`
+/// Case-insensitive ASCII/Unicode key comparison for Win32 environment blocks (`CreateProcessW`
 /// expects entries sorted alphabetically by variable name).
-fn env_key_upper<T: Copy + Into<u32>>(entry: &[T]) -> Vec<u32> {
-    let eq = entry
-        .iter()
-        .position(|&c| c.into() == b'=' as u32)
-        .unwrap_or(entry.len());
-    entry
-        .get(..eq)
-        .unwrap_or(entry)
-        .iter()
-        .map(|&c| {
-            let u = c.into();
-            if u < 128 {
-                (u as u8).to_ascii_uppercase() as u32
-            } else {
-                u
-            }
-        })
-        .collect()
+fn cmp_env_key<T: Copy + Into<u32>>(a: &[T], b: &[T]) -> std::cmp::Ordering {
+    fn key_iter<T: Copy + Into<u32>>(entry: &[T]) -> impl Iterator<Item = u32> + '_ {
+        entry
+            .iter()
+            .take_while(|&&c| c.into() != u32::from(b'='))
+            .map(|&c| {
+                let u = c.into();
+                if u < 128 {
+                    (u as u8).to_ascii_uppercase() as u32
+                } else {
+                    u
+                }
+            })
+    }
+    key_iter(a).cmp(key_iter(b))
 }
 
 /// Copies an environment block, dropping entries for which `drop_entry` returns `true`,
@@ -119,8 +116,9 @@ unsafe fn rewrite_env_block<T: Copy + Into<u32> + From<u8>>(
         push(v, &mut line);
         entries.push(line);
     }
-    entries.sort_by_key(|a| env_key_upper(a));
-    let mut out = Vec::new();
+    entries.sort_by(|a, b| cmp_env_key(a, b));
+    let total: usize = entries.iter().map(|e| e.len() + 1).sum();
+    let mut out = Vec::with_capacity(if total == 0 { 2 } else { total + 1 });
     for entry in entries {
         out.extend_from_slice(&entry);
         out.push(T::from(0));

@@ -40,7 +40,8 @@ impl fmt::Debug for RoomCode {
 
 impl fmt::Display for RoomCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut chars = encode(&self.secret);
+        let mut chars = Vec::with_capacity(DATA_CHARS + CHECK_CHARS);
+        encode(&self.secret, &mut chars);
         chars.extend_from_slice(&check(&self.secret));
         f.write_str(PREFIX)?;
         for group in chars.chunks(4) {
@@ -60,8 +61,8 @@ fn decode_char(c: u8) -> Option<u8> {
     ALPHABET.iter().position(|&a| a == c).map(|p| p as u8)
 }
 
-fn encode(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
+fn encode(bytes: &[u8], out: &mut Vec<u8>) {
+    out.reserve((bytes.len() * 8).div_ceil(5));
     let (mut acc, mut bits) = (0u32, 0u32);
     for &b in bytes {
         acc = (acc << 8) | b as u32;
@@ -78,7 +79,6 @@ fn encode(bytes: &[u8]) -> Vec<u8> {
     {
         out.push(ch);
     }
-    out
 }
 
 /// The two check characters: the first 10 bits of a hash of the secret.
@@ -109,13 +109,18 @@ impl RoomCode {
     /// Reads a code as typed: any case, with or without the prefix, dashes or spaces, and
     /// O for 0 or I and L for 1. `None` for anything else, including a failed typo check.
     pub fn parse(text: &str) -> Option<RoomCode> {
-        let chars: Vec<u8> = text
+        let mut buf = [0u8; 3 + DATA_CHARS + CHECK_CHARS];
+        let mut len = 0usize;
+        for c in text
             .bytes()
             .filter(|c| !matches!(c, b'-' | b' ' | b'_' | b'\t' | b'\r' | b'\n'))
-            .collect();
+        {
+            *buf.get_mut(len)? = c;
+            len += 1;
+        }
         // The "PP1" prefix is optional, and its 1 may be typed as l or I too. An earlier
         // prefix, "LB1", still reads.
-        let chars = match chars.as_slice() {
+        let chars = match buf.get(..len)? {
             [l, b, one, rest @ ..]
                 if rest.len() == DATA_CHARS + CHECK_CHARS
                     && matches!(
@@ -128,12 +133,12 @@ impl RoomCode {
             }
             all => all,
         };
-        let mut vals = Vec::with_capacity(DATA_CHARS + CHECK_CHARS);
-        for &c in chars {
-            vals.push(decode_char(c)?);
-        }
-        if vals.len() != DATA_CHARS + CHECK_CHARS {
+        if chars.len() != DATA_CHARS + CHECK_CHARS {
             return None;
+        }
+        let mut vals = [0u8; DATA_CHARS + CHECK_CHARS];
+        for (dst, &c) in vals.iter_mut().zip(chars) {
+            *dst = decode_char(c)?;
         }
         let mut secret = [0u8; SECRET_LEN];
         let (mut acc, mut bits, mut i) = (0u32, 0u32, 0usize);
@@ -226,12 +231,16 @@ impl RoomCode {
     /// scope solely by the 120-bit room secret so matching server/client/launcher exes
     /// with different derived game keys can find each other.
     pub(crate) fn topic(&self, game: &str, slot: u64) -> [u8; 20] {
-        let mut m = b"peerparty/1/room/".to_vec();
+        let game_bytes = if self.is_public() {
+            game.as_bytes()
+        } else {
+            &[]
+        };
+        let mut m = Vec::with_capacity(17 + 32 + 1 + game_bytes.len() + 1 + 8);
+        m.extend_from_slice(b"peerparty/1/room/");
         m.extend_from_slice(&self.key(b"topic"));
         m.push(0);
-        if self.is_public() {
-            m.extend_from_slice(game.as_bytes());
-        }
+        m.extend_from_slice(game_bytes);
         m.push(0);
         m.extend_from_slice(&slot.to_be_bytes());
         peerparty_base::sha1::sha1(&m)
