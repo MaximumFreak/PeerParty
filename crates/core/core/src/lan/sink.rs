@@ -377,16 +377,6 @@ impl Inner {
                         ));
                         continue;
                     }
-                    if !s.chans.contains_key(by(&(conn.peer, socket)))
-                        && s.peer_chan_count(conn.peer) >= PUBLIC_CHANNELS
-                    {
-                        drops.push((
-                            conn.peer,
-                            "channels".to_owned(),
-                            "a new one ignored: this public player has as many open as one may have",
-                        ));
-                        continue;
-                    }
                 }
                 let Some(p) = s.peers.get(&conn.peer) else {
                     continue;
@@ -398,19 +388,27 @@ impl Inner {
                 {
                     continue;
                 }
+                let is_stranger = p.stranger;
                 let (dropped, over) = (s.inbox.dropped, s.inbox.over_share);
-                if s.handle_chan_data_at(
+                match s.handle_chan_data_at(
                     super::channel::IncomingChanData {
                         from: conn.peer,
                         socket,
                         channel: item.channel,
                         data: item.data,
                         ordered: false,
+                        is_stranger,
                     },
                     now,
                     false,
                 ) {
-                    pushed = true;
+                    super::channel::ChanDataOutcome::Pushed => pushed = true,
+                    super::channel::ChanDataOutcome::PublicCapHit => drops.push((
+                        conn.peer,
+                        "channels".to_owned(),
+                        "a new one ignored: this public player has as many open as one may have",
+                    )),
+                    super::channel::ChanDataOutcome::Ignored => {}
                 }
                 if s.inbox.dropped != dropped || s.inbox.over_share != over {
                     inbox_logs.push((

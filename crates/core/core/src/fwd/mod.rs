@@ -158,19 +158,19 @@ enum Proto {
 
 #[derive(Default)]
 struct PeerCache {
-    peers: Vec<(Ipv4Addr, PeerId)>,
-    vlan_peers: Vec<(Ipv4Addr, PeerId)>,
+    peers: HashMap<Ipv4Addr, PeerId>,
+    vlan_peers: HashMap<Ipv4Addr, PeerId>,
     peers_at: Option<Instant>,
 }
 
 impl PeerCache {
     fn find(&self, ip: Ipv4Addr, vlan_lookup: bool) -> Option<PeerId> {
-        let list = if vlan_lookup {
+        let map = if vlan_lookup {
             &self.vlan_peers
         } else {
             &self.peers
         };
-        list.iter().find(|(a, _)| *a == ip).map(|(_, p)| *p)
+        map.get(&ip).copied()
     }
 }
 
@@ -511,11 +511,15 @@ impl Forwarder {
                 return cache.find(ip, vlan_lookup);
             }
         }
-        // Best first: `find` takes the first peer at an address (see the module docs).
+        // Best first: `or_insert` keeps the first peer at an address (see the module docs).
         let ids = self.lan.peers_by_standing();
         self.update_relay_flags(&ids);
-        let peers = ids.iter().map(|id| (stand_in(&id.0), *id)).collect();
-        let vlan_peers = ids.into_iter().map(|id| (vlan_ip(&id.0), id)).collect();
+        let mut peers = HashMap::with_capacity(ids.len());
+        let mut vlan_peers = HashMap::with_capacity(ids.len());
+        for id in ids {
+            peers.entry(stand_in(&id.0)).or_insert(id);
+            vlan_peers.entry(vlan_ip(&id.0)).or_insert(id);
+        }
         let mut cache = self.peer_cache.write();
         cache.peers = peers;
         cache.vlan_peers = vlan_peers;

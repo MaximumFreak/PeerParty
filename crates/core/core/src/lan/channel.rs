@@ -11,7 +11,7 @@ mod ops;
 mod state;
 
 pub use ops::SendOpts;
-pub(in crate::lan) use state::IncomingChanData;
+pub(in crate::lan) use state::{ChanDataOutcome, IncomingChanData};
 
 /// A `(T, String)` map key looked up as `(T, &str)` (`by`): channels and inbox queues
 /// are found once a packet, and a lookup that built the `String` allocated each time.
