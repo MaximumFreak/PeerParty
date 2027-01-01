@@ -14,8 +14,8 @@ use crate::sys::win::LastErrorGuard;
 
 use super::gdk_common::{E_FAIL, method};
 use super::gdk_net::{
-    E_INVALIDARG, HRESULT_INSUFFICIENT_BUFFER, arm_opt, read_url_with_kind, run_local_async,
-    url_host,
+    E_INVALIDARG, HRESULT_INSUFFICIENT_BUFFER, arm_async_aw, arm_opt, read_url_with_kind,
+    run_local_async, url_host,
 };
 
 /// `XUserCheckPrivilege(this, user, options, privilege, hasPrivilege, reason)`.
@@ -117,52 +117,31 @@ pub(super) unsafe fn hook_xuser(obj: usize) {
     }
     if !USER_TOKEN_A.is_armed() {
         // SAFETY: Caller guarantees `obj` implements `IXUserImpl`.
-        let (f_a, f_a_sz, f_a_res, f_w, f_w_sz, f_w_res) = unsafe {
-            (
-                method(obj, SLOT_USER_GET_TOKEN_A),
-                method(obj, SLOT_USER_GET_TOKEN_A_SIZE),
-                method(obj, SLOT_USER_GET_TOKEN_A_RESULT),
-                method(obj, SLOT_USER_GET_TOKEN_W),
-                method(obj, SLOT_USER_GET_TOKEN_W_SIZE),
-                method(obj, SLOT_USER_GET_TOKEN_W_RESULT),
-            )
-        };
-        if f_a.is_some() && f_a_sz.is_some() && f_a_res.is_some() {
-            // SAFETY: `method` verified every address lies inside `xgameruntime.dll`.
-            unsafe {
-                arm_opt(&USER_TOKEN_A, f_a, None, user_token_a, "UserGetTokenA");
-                arm_opt(
-                    &USER_TOKEN_A_SIZE,
-                    f_a_sz,
-                    None,
-                    user_token_a_size,
-                    "UserGetTokenASize",
-                );
-                arm_opt(
-                    &USER_TOKEN_A_RESULT,
-                    f_a_res,
-                    None,
-                    user_token_a_result,
-                    "UserGetTokenAResult",
-                );
-            }
-        }
-        // SAFETY: `method` verified every address lies inside `xgameruntime.dll`.
         unsafe {
-            arm_opt(&USER_TOKEN_W, f_w, f_a, user_token_w, "UserGetTokenW");
-            arm_opt(
-                &USER_TOKEN_W_SIZE,
-                f_w_sz,
-                f_a_sz,
-                user_token_w_size,
-                "UserGetTokenWSize",
-            );
-            arm_opt(
-                &USER_TOKEN_W_RESULT,
-                f_w_res,
-                f_a_res,
-                user_token_w_result,
-                "UserGetTokenWResult",
+            arm_async_aw(
+                obj,
+                (
+                    SLOT_USER_GET_TOKEN_A,
+                    SLOT_USER_GET_TOKEN_A_SIZE,
+                    SLOT_USER_GET_TOKEN_A_RESULT,
+                ),
+                (
+                    SLOT_USER_GET_TOKEN_W,
+                    SLOT_USER_GET_TOKEN_W_SIZE,
+                    SLOT_USER_GET_TOKEN_W_RESULT,
+                ),
+                (&USER_TOKEN_A, &USER_TOKEN_A_SIZE, &USER_TOKEN_A_RESULT),
+                (&USER_TOKEN_W, &USER_TOKEN_W_SIZE, &USER_TOKEN_W_RESULT),
+                (user_token_a, user_token_a_size, user_token_a_result),
+                (user_token_w, user_token_w_size, user_token_w_result),
+                (
+                    "UserGetTokenA",
+                    "UserGetTokenASize",
+                    "UserGetTokenAResult",
+                    "UserGetTokenW",
+                    "UserGetTokenWSize",
+                    "UserGetTokenWResult",
+                ),
             );
         }
     }
