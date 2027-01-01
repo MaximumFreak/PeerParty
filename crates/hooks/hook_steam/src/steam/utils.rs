@@ -79,10 +79,23 @@ pub(super) unsafe fn take_polled_result(
     expected: i32,
     failed: *mut bool,
 ) -> bool {
-    if crate::sys::lock(&STATE.completed).contains_key(&call) {
+    let mut completed = crate::sys::lock(&STATE.completed);
+    if let std::collections::hash_map::Entry::Occupied(entry) = completed.entry(call) {
+        if entry.get().0 != expected {
+            drop(completed);
+            if !failed.is_null() {
+                // SAFETY: caller guarantees non-null `failed` is writable.
+                unsafe { *failed = true };
+            }
+            return false;
+        }
+        let (_, data) = entry.remove();
+        drop(completed);
         // SAFETY: forwarded from caller's `take_polled_result` contract.
-        return unsafe { take_result(call, buf, cub, expected, failed) };
+        unsafe { copy_result(&data, buf, cub, failed) };
+        return true;
     }
+    drop(completed);
     let Some(p) = pop_injected(call) else {
         return false;
     };
