@@ -177,7 +177,7 @@ struct GlState {
     gl_active: AtomicBool,
     /// Paced-swap counter used to throttle lazy `dwmapi!DwmFlush` hooking until installed.
     dwm_check_counter: AtomicU32,
-    swap_control: OnceLock<Option<SwapControl>>,
+    swap_control: OnceLock<SwapControl>,
 }
 
 impl GlState {

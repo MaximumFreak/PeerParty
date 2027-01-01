@@ -168,18 +168,18 @@ impl<T: retour::Function + Copy + Send + Sync + 'static> ExportDetour<T> {
     }
 
     #[inline]
-    pub(super) fn get(&self) -> Option<&retour::GenericDetour<T>> {
+    pub(super) fn get(&self) -> Option<&crate::sys::detour::Detour<T>> {
         self.slot.get()
     }
 
     #[inline]
-    pub(super) fn as_once_lock(&self) -> &OnceLock<retour::GenericDetour<T>> {
+    pub(super) fn as_once_lock(&self) -> &OnceLock<crate::sys::detour::Detour<T>> {
         self.slot.as_once_lock()
     }
 
     /// Returns the detour trampoline when `pfn` is the loader export patched by this slot.
     #[inline]
-    pub(super) fn detour_for(&self, pfn: Pfn) -> Option<&retour::GenericDetour<T>> {
+    pub(super) fn detour_for(&self, pfn: Pfn) -> Option<&crate::sys::detour::Detour<T>> {
         if pfn != 0 && self.patched_addr.load(Ordering::Acquire) == pfn {
             self.slot.get()
         } else {
@@ -330,10 +330,10 @@ struct PendingExport {
 /// Enables a prepared `retour::GenericDetour<T>` stored behind a type-erased pointer.
 ///
 /// # Safety
-/// `hook` must point to a live, initialized `retour::GenericDetour<T>` for the same `T`.
+/// `hook` must point to a live, initialized `crate::sys::detour::Detour<T>` for the same `T`.
 unsafe fn enable_export<T: retour::Function>(hook: *const ()) -> retour::Result<()> {
-    // SAFETY: Caller guarantees `hook` points to a valid `retour::GenericDetour<T>`.
-    unsafe { (&*hook.cast::<retour::GenericDetour<T>>()).enable() }
+    // SAFETY: Caller guarantees `hook` points to a valid `crate::sys::detour::Detour<T>`.
+    unsafe { (&*hook.cast::<crate::sys::detour::Detour<T>>()).enable() }
 }
 
 fn prepare_patch<T>(
@@ -348,7 +348,7 @@ where
     // SAFETY: `addr` is a resolved Vulkan loader export matching signature `T`.
     let target: T = unsafe { T::from_ptr(addr as *const ()) };
     // SAFETY: `target` and `detour` share the exact FFI signature `T`.
-    let h = unsafe { retour::GenericDetour::new(target, detour) }.ok()?;
+    let h = unsafe { crate::sys::detour::create(target, detour) }.ok()?;
     if slot.as_once_lock().set(h).is_err() {
         return None; // patched already
     }
@@ -358,7 +358,7 @@ where
     slot.patched_addr.store(addr, Ordering::Release);
     Some(PendingExport {
         addr,
-        hook: (detour as *const retour::GenericDetour<T>).cast(),
+        hook: (detour as *const crate::sys::detour::Detour<T>).cast(),
         enable: enable_export::<T>,
         patched_addr: &slot.patched_addr,
     })
@@ -372,7 +372,7 @@ where
     // SAFETY: `addr` is a resolved Vulkan loader export matching signature `T`.
     let target: T = unsafe { T::from_ptr(addr as *const ()) };
     // SAFETY: `target` and `detour` share the exact FFI signature `T`.
-    let Ok(h) = (unsafe { retour::GenericDetour::new(target, detour) }) else {
+    let Ok(h) = (unsafe { crate::sys::detour::create(target, detour) }) else {
         return 0;
     };
     if slot.as_once_lock().set(h).is_err() {
@@ -707,41 +707,36 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+fn call_mem_props2(
+    dispatch: DispatchFn,
+    phys: usize,
+    props: *mut super::super::vram::VkMemoryProperties2,
+) {
+    let pfn = real_for(None, dispatch);
+    if pfn == 0 {
+        return;
+    }
+    if let Some(detour) = HOOKS.detours.get_mem_props2.detour_for(pfn) {
+        // SAFETY: Calling the saved `vkGetPhysicalDeviceMemoryProperties2` export detour trampoline.
+        unsafe { detour.call(phys, props) };
+    } else {
+        // SAFETY: `pfn` was captured from Vulkan for the matching memory properties query.
+        let real: GetMemProps2 = unsafe { std::mem::transmute(pfn) };
+        // SAFETY: Forwarding original Vulkan arguments unchanged.
+        unsafe { real(phys, props) };
+    }
+    let _ = std::panic::catch_unwind(|| super::super::vram::clamp_vulkan_budget(props));
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn get_mem_props2(phys: usize, props: *mut super::super::vram::VkMemoryProperties2) {
-        let pfn = real_for(None, DispatchFn::GetMemProps2);
-        if pfn == 0 {
-            return;
-        }
-        if let Some(detour) = HOOKS.detours.get_mem_props2.detour_for(pfn) {
-            // SAFETY: Calling the saved `vkGetPhysicalDeviceMemoryProperties2` export detour trampoline.
-            unsafe { detour.call(phys, props) };
-        } else {
-            // SAFETY: `pfn` was captured from Vulkan for `vkGetPhysicalDeviceMemoryProperties2`.
-            let real: GetMemProps2 = unsafe { std::mem::transmute(pfn) };
-            // SAFETY: Forwarding original Vulkan arguments unchanged.
-            unsafe { real(phys, props) };
-        }
-        let _ = std::panic::catch_unwind(|| super::super::vram::clamp_vulkan_budget(props));
+        call_mem_props2(DispatchFn::GetMemProps2, phys, props);
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn get_mem_props2_khr(phys: usize, props: *mut super::super::vram::VkMemoryProperties2) {
-        let pfn = real_for(None, DispatchFn::GetMemProps2Khr);
-        if pfn == 0 {
-            return;
-        }
-        if let Some(detour) = HOOKS.detours.get_mem_props2.detour_for(pfn) {
-            // SAFETY: Calling the saved `vkGetPhysicalDeviceMemoryProperties2` export detour trampoline.
-            unsafe { detour.call(phys, props) };
-        } else {
-            // SAFETY: `pfn` was captured from Vulkan for `vkGetPhysicalDeviceMemoryProperties2KHR`.
-            let real: GetMemProps2 = unsafe { std::mem::transmute(pfn) };
-            // SAFETY: Forwarding original Vulkan arguments unchanged.
-            unsafe { real(phys, props) };
-        }
-        let _ = std::panic::catch_unwind(|| super::super::vram::clamp_vulkan_budget(props));
+        call_mem_props2(DispatchFn::GetMemProps2Khr, phys, props);
     }
 }
 

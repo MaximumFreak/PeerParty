@@ -201,6 +201,9 @@ impl Drop for StateGuard<'_> {
                     uavs,
                     cnts,
                 );
+            } else {
+                self.ctx
+                    .om_set_render_targets(&self.om.rtvs, self.om.dsv.as_ref());
             }
         } else {
             self.ctx
@@ -428,8 +431,14 @@ impl Renderer {
             .ok()
     }
 
+    /// Releases cached render target views across swapchain resize or device reset.
+    pub(super) fn clear_rtv_cache(&mut self) {
+        self.rtv_cache = [const { None }; 4];
+        self.rtv_cache_next = 0;
+    }
+
     /// Draws `f` over back-buffer `texture` (`w` x `h` pixels), reusing cached RTVs keyed
-    /// by `(tex.as_raw(), typed_format)` so steady-state overlay frames skip `GetDesc()`
+    /// by `(tex.as_raw(), actual_format)` so steady-state overlay frames skip `GetDesc()`
     /// and `CreateRenderTargetView`/`Release`. Returns `false` if RTV creation failed.
     pub(super) fn draw_tex(
         &mut self,
@@ -441,27 +450,29 @@ impl Renderer {
     ) -> bool {
         let tex_raw = texture.as_raw();
         let typed_format = typed_rtv_format(format);
-        let slot_idx = match self.rtv_cache.iter().position(
-            |entry| matches!(entry, Some((raw, fmt, _)) if *raw == tex_raw && *fmt == typed_format),
-        ) {
-            Some(idx) => idx,
-            None => {
-                let desc = texture.desc();
-                let actual_format = typed_rtv_format(desc.format);
-                let Some(rtv) =
-                    self.rtv_for_tex_desc(texture, actual_format, desc.sample_count > 1)
-                else {
-                    return false;
-                };
-                let idx = self.rtv_cache_next % self.rtv_cache.len();
-                self.rtv_cache_next = idx.wrapping_add(1);
-                let Some(slot) = self.rtv_cache.get_mut(idx) else {
-                    return false;
-                };
-                *slot = Some((tex_raw, typed_format, rtv));
-                idx
-            }
-        };
+        let (slot_idx, rtv_format) =
+            match self.rtv_cache.iter().enumerate().find_map(|(idx, entry)| {
+                let (raw, fmt, _) = entry.as_ref()?;
+                (*raw == tex_raw && *fmt == typed_format).then_some((idx, *fmt))
+            }) {
+                Some(hit) => hit,
+                None => {
+                    let desc = texture.desc();
+                    let actual_format = typed_rtv_format(desc.format);
+                    let Some(rtv) =
+                        self.rtv_for_tex_desc(texture, actual_format, desc.sample_count > 1)
+                    else {
+                        return false;
+                    };
+                    let idx = self.rtv_cache_next % self.rtv_cache.len();
+                    self.rtv_cache_next = idx.wrapping_add(1);
+                    let Some(slot) = self.rtv_cache.get_mut(idx) else {
+                        return false;
+                    };
+                    *slot = Some((tex_raw, actual_format, rtv));
+                    (idx, actual_format)
+                }
+            };
         if !self.ensure_texture(f.w, f.h) {
             return true;
         }
@@ -469,7 +480,7 @@ impl Renderer {
         if self.seq.is_none() {
             return true;
         }
-        let target = target_of(typed_format, self.hdr10);
+        let target = target_of(rtv_format, self.hdr10);
         if !self.ensure_pixel_shader(target) {
             return true;
         }

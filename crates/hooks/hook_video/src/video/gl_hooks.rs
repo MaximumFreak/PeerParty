@@ -212,41 +212,50 @@ pub(super) struct SwapControl {
     get: Option<unsafe extern "system" fn() -> i32>,
 }
 
+fn resolve_swap_control() -> Option<SwapControl> {
+    let m = com::module("opengl32.dll");
+    type GetProc = unsafe extern "system" fn(*const u8) -> usize;
+    // SAFETY: `wglGetProcAddress` in `opengl32.dll` matches `GetProc`.
+    let get_proc: GetProc =
+        unsafe { std::mem::transmute::<usize, GetProc>(com::proc(m, c"wglGetProcAddress")?) };
+    let ext = |n: &std::ffi::CStr| {
+        // SAFETY: `n` is a valid NUL-terminated C string and an OpenGL context is current.
+        let p = unsafe { get_proc(n.as_ptr().cast()) };
+        (p > 3 && p != usize::MAX).then_some(p)
+    };
+    // SAFETY: `wglSwapIntervalEXT` matches `fn(i32) -> i32`.
+    let set = unsafe {
+        std::mem::transmute::<usize, unsafe extern "system" fn(i32) -> i32>(ext(
+            c"wglSwapIntervalEXT",
+        )?)
+    };
+    // SAFETY: `wglGetSwapIntervalEXT` matches `fn() -> i32`.
+    let get = ext(c"wglGetSwapIntervalEXT")
+        .map(|p| unsafe { std::mem::transmute::<usize, unsafe extern "system" fn() -> i32>(p) });
+    Some(SwapControl { set, get })
+}
+
+fn cache_swap_control(
+    cell: &std::sync::OnceLock<SwapControl>,
+    resolve: impl FnOnce() -> Option<SwapControl>,
+) -> Option<&SwapControl> {
+    if let Some(cached) = cell.get() {
+        return Some(cached);
+    }
+    let resolved = resolve()?;
+    let _ = cell.set(resolved);
+    cell.get()
+}
+
 fn swap_control(g: &Gl) -> Option<&'static SwapControl> {
     if let Some(cached) = STATE.swap_control.get() {
-        return cached.as_ref();
+        return Some(cached);
     }
     // SAFETY: `wglGetCurrentContext` has no preconditions.
     if unsafe { (g.get_context)() } == 0 {
         return None;
     }
-    STATE
-        .swap_control
-        .get_or_init(|| {
-            let m = com::module("opengl32.dll");
-            type GetProc = unsafe extern "system" fn(*const u8) -> usize;
-            // SAFETY: `wglGetProcAddress` in `opengl32.dll` matches `GetProc`.
-            let get_proc: GetProc = unsafe {
-                std::mem::transmute::<usize, GetProc>(com::proc(m, c"wglGetProcAddress")?)
-            };
-            let ext = |n: &std::ffi::CStr| {
-                // SAFETY: `n` is a valid NUL-terminated C string and an OpenGL context is current.
-                let p = unsafe { get_proc(n.as_ptr().cast()) };
-                (p > 3 && p != usize::MAX).then_some(p)
-            };
-            // SAFETY: `wglSwapIntervalEXT` matches `fn(i32) -> i32`.
-            let set = unsafe {
-                std::mem::transmute::<usize, unsafe extern "system" fn(i32) -> i32>(ext(
-                    c"wglSwapIntervalEXT",
-                )?)
-            };
-            // SAFETY: `wglGetSwapIntervalEXT` matches `fn() -> i32`.
-            let get = ext(c"wglGetSwapIntervalEXT").map(|p| unsafe {
-                std::mem::transmute::<usize, unsafe extern "system" fn() -> i32>(p)
-            });
-            Some(SwapControl { set, get })
-        })
-        .as_ref()
+    cache_swap_control(&STATE.swap_control, resolve_swap_control)
 }
 
 /// Computes whether `wglSwapIntervalEXT` should be updated to prevent double-VSync
@@ -595,5 +604,35 @@ crate::sys::ffi::ffi_fn! {
             // SAFETY: Forwards `DwmFlush` call to the original trampoline.
             unsafe { d.call() }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe extern "system" fn dummy_set(_: i32) -> i32 {
+        1
+    }
+
+    #[test]
+    fn swap_control_does_not_latch_none() {
+        let cell = std::sync::OnceLock::new();
+        assert!(cache_swap_control(&cell, || None).is_none());
+        assert!(cell.get().is_none());
+        let first = cache_swap_control(&cell, || {
+            Some(SwapControl {
+                set: dummy_set,
+                get: None,
+            })
+        });
+        assert!(first.is_some());
+        let mut called = false;
+        let second = cache_swap_control(&cell, || {
+            called = true;
+            None
+        });
+        assert!(second.is_some());
+        assert!(!called);
     }
 }

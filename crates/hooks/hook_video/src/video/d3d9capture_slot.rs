@@ -53,4 +53,41 @@ impl<T> CaptureSlot<T> {
         self.seq = self.seq.wrapping_add(1);
         self.active.take()
     }
+
+    pub(super) fn clear_active_gen_if(&mut self, predicate: impl FnOnce(&T) -> bool) -> Option<T> {
+        if self.active.as_ref().is_some_and(predicate) {
+            self.clear_active_gen()
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_active_gen_if_only_clears_matching_owner() {
+        let mut slot = CaptureSlot::new();
+        slot.active = Some(0x1000usize);
+        let key = CaptureKey {
+            device: 0x1000,
+            size: (640, 480),
+            pixels: false,
+            epoch: 1,
+        };
+        slot.mark_failed(key);
+        let seq_before = slot.seq;
+
+        assert_eq!(slot.clear_active_gen_if(|&dev| dev == 0x2000), None);
+        assert_eq!(slot.active, Some(0x1000));
+        assert_eq!(slot.seq, seq_before);
+        assert!(slot.is_failed(key));
+
+        assert_eq!(slot.clear_active_gen_if(|&dev| dev == 0x1000), Some(0x1000));
+        assert_eq!(slot.active, None);
+        assert_eq!(slot.seq, seq_before.wrapping_add(1));
+        assert!(!slot.is_failed(key));
+    }
 }

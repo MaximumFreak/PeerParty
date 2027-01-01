@@ -576,8 +576,11 @@ pub(super) fn prepare_resize(state: &DxgiState, swap: usize) {
         };
         if s.in_present == 0 || std::time::Instant::now() >= deadline {
             s.resize_gen = s.resize_gen.wrapping_add(1);
-            let stale = s.drawer.take();
+            let mut stale = s.drawer.take();
             drop(st);
+            if let Some(Drawer::D3d11(ref mut r)) = stale {
+                r.clear_rtv_cache();
+            }
             // `d3d12::Renderer::drop` calls `release_buffers()` (`buffers.clear()` + `flush()`).
             drop(stale);
             return;

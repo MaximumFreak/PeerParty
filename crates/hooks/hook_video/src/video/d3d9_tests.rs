@@ -78,6 +78,13 @@ fn secondary_swapchain_only_presents_before_implicit_swapchain() {
 }
 
 #[test]
+fn release_for_device_matches_owner_or_wildcard() {
+    assert!(should_release_for_device(0x1000, 0));
+    assert!(should_release_for_device(0x1000, 0x1000));
+    assert!(!should_release_for_device(0x1000, 0x2000));
+}
+
+#[test]
 fn implicit_presented_is_tracked_per_device() {
     let state = D3d9State::new();
     let dev_a = 0x1000;

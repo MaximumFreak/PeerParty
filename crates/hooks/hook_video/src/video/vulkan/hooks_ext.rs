@@ -432,6 +432,9 @@ crate::sys::ffi::ffi_fn! {
             && count
                 .checked_mul(size_of::<VkHdrMetadataEXT>())
                 .is_some_and(|n| crate::sys::win::readable(metadata as usize, n));
+        if !meta_ok {
+            return;
+        }
         let filtered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let w = crate::sys::lock(&STATE.world);
             let mut saw_virtual = false;
@@ -444,7 +447,7 @@ crate::sys::ffi::ffi_fn! {
                 if is_virtual {
                     if !saw_virtual {
                         saw_virtual = true;
-                        if i > 0 && meta_ok {
+                        if i > 0 {
                             let mut scs = Vec::with_capacity(count - 1);
                             let mut meta = Vec::with_capacity(count - 1);
                             for j in 0..i {
@@ -457,7 +460,7 @@ crate::sys::ffi::ffi_fn! {
                             real_meta = Some(meta);
                         }
                     }
-                } else if saw_virtual && meta_ok {
+                } else if saw_virtual {
                     real_scs
                         .get_or_insert_with(|| Vec::with_capacity(count - i))
                         .push(sc);

@@ -101,6 +101,13 @@ pub(super) fn preferred_present_mode(dev: usize, surface: u64, given_mode: u32) 
     }
 }
 
+fn retire_virtual_swapchain(handle: u64) {
+    let mut w = crate::sys::lock(&STATE.world);
+    if let Some(old_vsc) = w.virtual_swaps.get_mut(&handle) {
+        old_vsc.retire();
+    }
+}
+
 /// Makes the swap chain with COLOR_ATTACHMENT (the overlay draws into its images) and,
 /// for a copy whose frames the session draws, TRANSFER_SRC, as far as the surface
 /// supports them. Tried once when the surface says what it supports, or when the game
@@ -119,19 +126,12 @@ pub(in crate::video::vulkan) fn creating_swapchain(
     }
     // SAFETY: Caller checked `info` is non-null.
     let given = unsafe { *info };
-    // Retire any virtual oldSwapchain up front; if we fall back to a real WSI swapchain,
-    // clear `old` so the Vulkan driver never receives our synthetic handle.
+    // Remember if `oldSwapchain` is virtual so we keep it out of real WSI calls,
+    // and only retire it once replacement creation succeeds.
     let old_was_virtual =
-        if given.old != 0 && virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) {
-            let mut w = crate::sys::lock(&STATE.world);
-            if let Some(old_vsc) = w.virtual_swaps.get_mut(&given.old) {
-                old_vsc.retire();
-                true
-            } else {
-                false
-            }
-        } else {
-            false
+        given.old != 0 && virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && {
+            let w = crate::sys::lock(&STATE.world);
+            w.virtual_swaps.contains_key(&given.old)
         };
 
     if !out.is_null() && virtual_swapchain::should_try() {
@@ -165,6 +165,9 @@ pub(in crate::video::vulkan) fn creating_swapchain(
         .ok()
         .flatten();
         if let Some((handle, images, deferred_report)) = created {
+            if old_was_virtual {
+                retire_virtual_swapchain(given.old);
+            }
             let _ = std::panic::catch_unwind(|| {
                 if let Some(report) = deferred_report {
                     report.report("vulkan");
@@ -226,6 +229,9 @@ pub(in crate::video::vulkan) fn creating_swapchain(
         };
         r = real(dev, &copy, alloc, out);
         if r == 0 {
+            if old_was_virtual {
+                retire_virtual_swapchain(given.old);
+            }
             if !out.is_null() {
                 // SAFETY: Caller checked `out` is non-null and `real` succeeded.
                 let _ = std::panic::catch_unwind(|| note_swapchain(dev, unsafe { *out }, &copy));

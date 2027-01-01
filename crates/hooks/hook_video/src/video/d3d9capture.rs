@@ -740,13 +740,19 @@ pub(super) fn capture_swap(
     }
 }
 
-/// Before Reset: default-pool surfaces must go. Waits (bounded) for an in-flight
-/// `capture_swap` on another thread to drop its capture first.
-pub(super) fn release_all() {
+/// Before Reset: default-pool surfaces for `dev` (or any device when `dev == 0`) must go.
+/// Waits (bounded) for an in-flight `capture_swap` on another thread to drop its capture first.
+pub(super) fn release_device(dev: usize) {
     let me = std::thread::current().id();
     let mut slot = crate::sys::lock(&STATE.slot);
-    let removed = slot.clear_active_gen();
-    if slot.in_use_by.is_some_and(|owner| owner != me) {
+    let removed = if dev == 0 {
+        slot.clear_active_gen()
+    } else {
+        slot.clear_active_gen_if(|c| c.device.as_raw() == dev)
+    };
+    if (removed.is_some() || slot.active.is_none())
+        && slot.in_use_by.is_some_and(|owner| owner != me)
+    {
         let (g, _) =
             slot.wait_timeout_while(&STATE.slot_cv, std::time::Duration::from_secs(1), |s| {
                 s.in_use_by.is_some_and(|owner| owner != me)
@@ -755,6 +761,10 @@ pub(super) fn release_all() {
     }
     drop(slot);
     drop(removed);
+}
+
+pub(super) fn release_all() {
+    release_device(0);
 }
 
 /// The device's frames go through Vulkan underneath (DXVK) and are copied there: this
