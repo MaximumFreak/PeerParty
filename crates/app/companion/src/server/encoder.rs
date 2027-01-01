@@ -32,6 +32,8 @@ pub(super) struct SessionEncoder {
     fmp4: Option<Fmp4Muxer>,
     #[cfg(windows)]
     fps: u32,
+    #[cfg(windows)]
+    last_bitrate_kbps: Option<u32>,
     codec_changed: bool,
 }
 
@@ -80,6 +82,7 @@ impl SessionEncoder {
                 want_hw,
                 fmp4,
                 fps,
+                last_bitrate_kbps: None,
                 codec_changed: false,
             };
             if enc.want_hw {
@@ -129,6 +132,7 @@ impl SessionEncoder {
                 self.fps = clamped;
                 // Release the current HW session so the next frame reconfigures GOP/timestamps.
                 self.mf = None;
+                self.last_bitrate_kbps = None;
             }
         }
         #[cfg(not(windows))]
@@ -167,6 +171,7 @@ impl SessionEncoder {
             self.tiles.reset_history();
         }
         self.codec_changed = true;
+        self.last_bitrate_kbps = None;
         if self.want_hw {
             self.mf = crate::encoder::mf_win::MfHardwareEncoder::new(
                 HwCodec::H264,
@@ -200,6 +205,7 @@ impl SessionEncoder {
                 // Drop any previous hardware encoder session BEFORE activating the new one
                 // so GPUs near their concurrent NVENC/AMF session limit never fail resize.
                 self.mf = None;
+                self.last_bitrate_kbps = None;
                 self.mf = crate::encoder::mf_win::MfHardwareEncoder::new(
                     self.mf_codec,
                     ew,
@@ -215,6 +221,7 @@ impl SessionEncoder {
                             mux.reset(ew16, eh16, self.fps);
                         } else {
                             self.mf = None;
+                            self.last_bitrate_kbps = None;
                             self.want_hw = false;
                             self.codec = ActiveCodec::DeltaTiles;
                             self.fmp4 = None;
@@ -231,7 +238,10 @@ impl SessionEncoder {
                 }
             }
             if let Some(mf) = self.mf.as_mut() {
-                mf.set_bitrate_kbps(bitrate_kbps);
+                if self.last_bitrate_kbps != Some(bitrate_kbps) {
+                    mf.set_bitrate_kbps(bitrate_kbps);
+                    self.last_bitrate_kbps = Some(bitrate_kbps);
+                }
                 match mf.encode_rgba(pixels, stride, is_bgra, force_keyframe) {
                     crate::encoder::mf_win::MfEncodeOutcome::Frames(units) => {
                         let mut pkts = Vec::with_capacity(units.len() * 2);
@@ -262,6 +272,7 @@ impl SessionEncoder {
                     crate::encoder::mf_win::MfEncodeOutcome::NeedMoreInput => return Vec::new(),
                     crate::encoder::mf_win::MfEncodeOutcome::Fault => {
                         self.mf = None;
+                        self.last_bitrate_kbps = None;
                         self.want_hw = false;
                         self.codec = ActiveCodec::DeltaTiles;
                         self.fmp4 = None;
