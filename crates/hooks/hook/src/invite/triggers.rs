@@ -48,18 +48,6 @@ fn front_slot() -> *mut u32 {
     }
 }
 
-/// Triggers act in the game in front: `--invite` reaches every copy.
-fn in_front() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowThreadProcessId,
-    };
-    let mut pid = 0u32;
-    // SAFETY: `GetForegroundWindow` returns a window handle or null (accepted by
-    // `GetWindowThreadProcessId`), and `&mut pid` is a valid aligned `u32` out-pointer.
-    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
-    pid == std::process::id()
-}
-
 /// Starts the trigger thread (once).
 pub(super) fn start(on_trigger: fn() -> usize) {
     if !net::enabled() {
@@ -108,7 +96,7 @@ fn run(on_trigger: fn() -> usize) {
             }
             // SAFETY: `event` is a non-null open event handle.
             let set = unsafe { WaitForSingleObject(event, 0) } == WAIT_OBJECT_0;
-            let in_front = in_front();
+            let in_front = super::game_in_front();
             if in_front && !front.is_null() {
                 // SAFETY: `front` is a non-null 4-byte aligned mapping view kept mapped for the process lifetime.
                 unsafe { front.write_volatile(me) };

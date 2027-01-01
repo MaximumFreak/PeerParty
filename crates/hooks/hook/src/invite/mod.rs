@@ -214,5 +214,17 @@ pub fn to(target: Option<PeerId>) -> usize {
     n
 }
 
+/// Whether a window belonging to this process currently has keyboard focus.
+pub(super) fn game_in_front() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
+    let mut pid = 0u32;
+    // SAFETY: `GetForegroundWindow` returns a window handle or null (accepted by
+    // `GetWindowThreadProcessId`), and `&mut pid` is a valid aligned `u32` out-pointer.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
+    pid == std::process::id()
+}
+
 #[cfg(test)]
 mod tests;

@@ -198,31 +198,13 @@ impl SharedD3d11Ring {
     }
 
     pub(super) fn report_replacing(&self, replacing: Option<u32>, color_space: u32) {
-        if self.handles.len() < SLOTS + 2 {
-            return;
-        }
         let kind = CaptureKind {
             width: self.width,
             height: self.height,
             format: self.format,
             color_space,
         };
-        let (Some(tex), Some(&content), Some(&release)) = (
-            self.handles.get(..SLOTS),
-            self.handles.get(SLOTS),
-            self.handles.get(SLOTS + 1),
-        ) else {
-            return;
-        };
-        capture::report_replacing(
-            replacing,
-            self.generation,
-            tex,
-            content,
-            release,
-            kind,
-            "d3d11",
-        );
+        capture::report_ring_handles(replacing, self.generation, &self.handles, kind, "d3d11");
     }
 }
 
