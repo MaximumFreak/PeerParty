@@ -86,8 +86,8 @@ pub fn redirect(host: &str) -> Option<String> {
     if !is_host(host) || !wanted() {
         return None;
     }
-    let h = host.trim_end_matches('.').to_ascii_lowercase();
     let ip = crate::https::server()?;
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
     start(ip);
     state().set_active();
     crate::log::throttled_key(("demonware redirect", &h), 2, |n| {

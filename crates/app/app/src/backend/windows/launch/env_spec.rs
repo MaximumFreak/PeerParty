@@ -162,7 +162,8 @@ pub(super) fn unity_log_for(
     if copies < 2 {
         return None;
     }
-    let stem = exe.file_stem()?.to_string_lossy().into_owned();
+    let os_stem = exe.file_stem()?;
+    let stem = os_stem.to_string_lossy();
     if !exe.parent()?.join(format!("{stem}_Data")).is_dir() {
         return None;
     }
