@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -22,10 +23,16 @@ pub(super) fn gamepad_index(this: usize, sibling: &str, input: u64) -> Option<i3
             input
         ));
     }
-    let flat = format!(
-        "{}GetGamepadIndexForController",
-        &sibling[..sibling.len() - method_of(sibling).len()]
-    );
+    let prefix = sibling.strip_suffix(method_of(sibling)).unwrap_or("");
+    let flat: Cow<'_, str> = match prefix {
+        "SteamAPI_ISteamInput_" => {
+            Cow::Borrowed("SteamAPI_ISteamInput_GetGamepadIndexForController")
+        }
+        "SteamAPI_ISteamController_" => {
+            Cow::Borrowed("SteamAPI_ISteamController_GetGamepadIndexForController")
+        }
+        _ => Cow::Owned(format!("{prefix}GetGamepadIndexForController")),
+    };
     let f = flat_beside(sibling, &flat)?;
     // SAFETY: `f` is the resolved `GetGamepadIndexForController` flat export.
     let f: unsafe extern "C" fn(usize, u64) -> i32 = unsafe { std::mem::transmute(f) };
@@ -81,10 +88,16 @@ pub(super) fn connected_handles(this: usize, sibling: &str) -> Vec<u64> {
             handles.as_mut_ptr()
         )
     } else {
-        let flat = format!(
-            "{}GetConnectedControllers",
-            &sibling[..sibling.len() - method_of(sibling).len()]
-        );
+        let prefix = sibling.strip_suffix(method_of(sibling)).unwrap_or("");
+        let flat: Cow<'_, str> = match prefix {
+            "SteamAPI_ISteamInput_" => {
+                Cow::Borrowed("SteamAPI_ISteamInput_GetConnectedControllers")
+            }
+            "SteamAPI_ISteamController_" => {
+                Cow::Borrowed("SteamAPI_ISteamController_GetConnectedControllers")
+            }
+            _ => Cow::Owned(format!("{prefix}GetConnectedControllers")),
+        };
         let Some(f) = real(&flat).or_else(|| flat_beside(sibling, &flat)) else {
             return Vec::new();
         };
