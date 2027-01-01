@@ -103,7 +103,7 @@ pub(super) fn eval(e: &Expr, col: &dyn Fn(&str) -> V) -> V {
         },
         Expr::Like(a, p, negated) => match (eval(a, col), eval(p, col)) {
             (V::Null, _) | (_, V::Null) => V::Null,
-            (a, p) => bool_v(Some(like(&text(&a), &text(&p)) != *negated)),
+            (a, p) => bool_v(Some(like(text(&a).as_ref(), text(&p).as_ref()) != *negated)),
         },
         Expr::In(a, items, negated) => {
             let a = eval(a, col);
@@ -166,16 +166,16 @@ pub(super) fn eval(e: &Expr, col: &dyn Fn(&str) -> V) -> V {
                 }
                 ("MIN", v) if v.len() > 1 => v
                     .iter()
-                    .cloned()
                     .min_by(|a, b| a.order(b))
+                    .cloned()
                     .unwrap_or(V::Null),
                 ("MAX", v) if v.len() > 1 => {
                     if v.contains(&V::Null) {
                         V::Null
                     } else {
                         v.iter()
-                            .cloned()
                             .max_by(|a, b| a.order(b))
+                            .cloned()
                             .unwrap_or(V::Null)
                     }
                 }
@@ -197,11 +197,13 @@ pub(super) fn eval(e: &Expr, col: &dyn Fn(&str) -> V) -> V {
     }
 }
 
-fn text(v: &V) -> String {
+fn text(v: &V) -> std::borrow::Cow<'_, str> {
     match v {
-        V::Null => String::new(),
-        V::Num(n) if n.fract() == 0.0 && n.abs() < 1e15 => format!("{}", *n as i64),
-        V::Num(n) => n.to_string(),
-        V::Text(t) => t.clone(),
+        V::Null => std::borrow::Cow::Borrowed(""),
+        V::Num(n) if n.fract() == 0.0 && n.abs() < 1e15 => {
+            std::borrow::Cow::Owned(format!("{}", *n as i64))
+        }
+        V::Num(n) => std::borrow::Cow::Owned(n.to_string()),
+        V::Text(t) => std::borrow::Cow::Borrowed(t.as_str()),
     }
 }
