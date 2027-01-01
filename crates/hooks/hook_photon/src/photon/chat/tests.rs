@@ -516,3 +516,33 @@ fn subscribe_initial_props_and_private_messages_enforce_size_caps() {
     assert_eq!(r_priv, -6);
     assert!(e_priv.is_empty());
 }
+
+#[test]
+fn add_friends_only_emits_status_for_newly_inserted_up_to_cap() {
+    let mut chat = Chat::default();
+    chat.signed_in(1, "app", "ann", None);
+
+    let list: Vec<String> = (0..300).map(|i| format!("f{i}")).collect();
+    let (r, e) = chat.op(
+        1,
+        &req(op::ADD_FRIENDS, vec![(key::FRIENDS, Value::Strs(list))]),
+    );
+    assert_eq!(r, 0);
+    assert_eq!(e.len(), 256);
+    assert!(
+        e.iter()
+            .all(|(c, ev)| *c == 1 && ev.code == ev::STATUS_UPDATE)
+    );
+    assert_eq!(chat.users.get(&1).map(|u| u.friends.len()), Some(256));
+
+    // Duplicates and extras past MAX_FRIENDS emit no additional status events.
+    let (r2, e2) = chat.op(
+        1,
+        &req(
+            op::ADD_FRIENDS,
+            vec![(key::FRIENDS, Value::Strs(vec!["f0".into(), "f999".into()]))],
+        ),
+    );
+    assert_eq!(r2, 0);
+    assert!(e2.is_empty());
+}

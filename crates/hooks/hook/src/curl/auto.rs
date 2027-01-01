@@ -1,24 +1,9 @@
 //! Automatic discovery of statically-linked libcurl / OpenSSL TLS hooks in x64 PE modules.
-//!
-//! Many games statically link libcurl with OpenSSL and configure a custom
-//! `CURLOPT_SSL_CTX_FUNCTION` (e.g., custom CA pinning via `SSL_CTX_set_verify`),
-//! bypassing both CryptoAPI (`ROOT`) and `SSL_CERT_FILE`. Even in packed/obfuscated
-//! binaries where `Curl_vsetopt` is virtualized, libcurl's `ossl_connect_step1` and
-//! `ossl_connect_step2` (`lib/vtls/openssl.c`) call five OpenSSL functions right around
-//! well-known diagnostic strings:
-//! - `SSL_CTX_load_verify_locations` before `"error setting certificate verify locations:"`
-//! - `SSL_CTX_set_verify` before `"error signaled by ssl ctx callback"`
-//! - `SSL_new` before `"SSL: couldn't create a context (handle)!"`
-//! - `SSL_ctrl` before `"WARNING: failed to configure server name indication (SNI) TLS extension\n"`
-//! - `SSL_connect` at the top of `ossl_connect_step2` (found via `"SSL certificate problem: %s"`)
-//!
-//! For SNI hosts answered locally by PeerParty (`net::dns::answered_here`), PeerParty:
-//! 1. Loads its per-process session Root CA into `SSL_CTX` via `SSL_CTX_load_verify_locations`.
-//! 2. Wraps any custom `SSL_CTX_set_verify` callback so that during `SSL_connect` for a
-//!    PeerParty-answered host, OpenSSL's real `preverify_ok` result (verified against
-//!    PeerParty's session Root CA + SAN) is returned without running the game's CA pin.
-//!
-//! External hosts normally get their own `SSL_CTX` (`libcurl` creates a fresh one per connection) with the original `SSL_CTX_set_verify` callback untouched. A caller reusing one `SSL_CTX` across PeerParty and external hosts will inherit the loaded CA on that context.
+//! Even in packed binaries where `Curl_vsetopt` is virtualized, `ossl_connect_step1` / `step2`
+//! call `SSL_CTX_load_verify_locations`, `SSL_CTX_set_verify`, `SSL_new`, `SSL_ctrl`, and
+//! `SSL_connect` near diagnostic strings. For PeerParty-answered SNI hosts, PeerParty loads its
+//! session Root CA into `SSL_CTX` and bypasses the game's custom verify callback on real
+//! `preverify_ok`. External hosts normally use a separate `SSL_CTX` with the original callback.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -279,6 +264,21 @@ impl Tracked {
         self.peerparty_ssls_order.push_back(ssl);
         self.peerparty_ssls.insert(ssl);
     }
+
+    fn clear_peerparty_ssl(&mut self, ssl: usize) {
+        if self.peerparty_ssls.remove(&ssl) {
+            self.peerparty_ssls_order.retain(|&s| s != ssl);
+        }
+    }
+
+    fn finish_ssl_connect(&mut self, ssl: usize, rc: i32) {
+        // Clear only on terminal outcomes (1 = ok, 0 = clean failure);
+        // rc < 0 may be non-blocking WANT_READ/WANT_WRITE retries.
+        if rc >= 0 {
+            self.clear_peerparty_ssl(ssl);
+            self.ssl_app_verify.remove(&ssl);
+        }
+    }
 }
 
 fn track_fifo<V>(map: &mut HashMap<usize, V>, order: &mut VecDeque<usize>, key: usize, val: V) {
@@ -524,18 +524,18 @@ fn handle_ssl_new(index: usize, ctx: usize) -> usize {
         } else {
             t.ssl_app_verify.remove(&ssl);
         }
-        t.peerparty_ssls.remove(&ssl);
+        t.clear_peerparty_ssl(ssl);
     }
     ssl
 }
 
 fn handle_ssl_ctrl(index: usize, ssl: usize, cmd: i32, larg: isize, parg: usize) -> isize {
-    if cmd == SSL_CTRL_SET_TLSEXT_HOSTNAME
-        && larg == TLSEXT_NAMETYPE_HOST_NAME
-        && ssl != 0
-        && parg != 0
-    {
-        maybe_trust_peerparty_ca(index, ssl, parg);
+    if cmd == SSL_CTRL_SET_TLSEXT_HOSTNAME && larg == TLSEXT_NAMETYPE_HOST_NAME && ssl != 0 {
+        if parg == 0 {
+            crate::sys::lock(&OSSL.tracked).clear_peerparty_ssl(ssl);
+        } else {
+            maybe_trust_peerparty_ca(index, ssl, parg);
+        }
     }
     let Some(orig) = OSSL.copies.get(index).and_then(|c| c.ssl_ctrl.get()) else {
         return 0;
@@ -566,15 +566,20 @@ fn handle_ssl_connect(index: usize, ssl: usize) -> i32 {
     let _guard = ConnectGuard::enter_with_ext(is_peerparty, game_cb, app_verify, ext_app_verify);
     // SAFETY: Forwarding `ssl` to the original `SSL_connect`.
     let rc = unsafe { orig.call(ssl) };
-    if rc == 1 {
-        let mut t = crate::sys::lock(&OSSL.tracked);
-        t.peerparty_ssls.remove(&ssl);
-        t.ssl_app_verify.remove(&ssl);
-    }
+    crate::sys::lock(&OSSL.tracked).finish_ssl_connect(ssl, rc);
     rc
 }
 
 fn maybe_trust_peerparty_ca(index: usize, ssl: usize, host_ptr: usize) {
+    let Some(host) = crate::sys::read::utf8(host_ptr, 512) else {
+        crate::sys::lock(&OSSL.tracked).clear_peerparty_ssl(ssl);
+        return;
+    };
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || !super::hooks::answered_here(&host) {
+        crate::sys::lock(&OSSL.tracked).clear_peerparty_ssl(ssl);
+        return;
+    }
     let (ctx, already_loaded) = {
         let t = crate::sys::lock(&OSSL.tracked);
         let Some(ctx) = t.ssl_to_ctx.get(&ssl).copied() else {
@@ -582,13 +587,6 @@ fn maybe_trust_peerparty_ca(index: usize, ssl: usize, host_ptr: usize) {
         };
         (ctx, t.ctx_ca_loaded.contains_key(&ctx))
     };
-    let Some(host) = crate::sys::read::utf8(host_ptr, 512) else {
-        return;
-    };
-    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    if host.is_empty() || !super::hooks::answered_here(&host) {
-        return;
-    }
     if already_loaded {
         let mut t = crate::sys::lock(&OSSL.tracked);
         t.ssl_to_ctx.remove(&ssl);

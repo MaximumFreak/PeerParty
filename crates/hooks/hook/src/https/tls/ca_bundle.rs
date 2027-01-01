@@ -124,18 +124,31 @@ fn read_windows_root_store_ders() -> Vec<Vec<u8>> {
     ders
 }
 
+/// Sets a process environment variable in the Win32 PEB environment block only.
+/// Safe to call under the loader lock (`DllMain` / `attach_crypt32`).
+fn set_process_env_peb(name: &str, value: &str) {
+    use windows_sys::Win32::System::Environment::SetEnvironmentVariableW;
+
+    let name_w = wide(name);
+    let value_w = wide(value);
+    // SAFETY: `name_w` and `value_w` are NUL-terminated UTF-16 strings.
+    unsafe {
+        SetEnvironmentVariableW(name_w.as_ptr(), value_w.as_ptr());
+    }
+}
+
 /// Sets a process environment variable in both the Win32 PEB environment block and
 /// (when `ucrtbase.dll` is loaded) the C runtime's cached `_environ` table so
 /// statically-linked OpenSSL/libcurl calling `getenv()` sees the value immediately.
+/// Call only outside the loader lock.
 fn set_process_env(name: &str, value: &str) {
-    use windows_sys::Win32::System::Environment::SetEnvironmentVariableW;
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 
+    set_process_env_peb(name, value);
     let name_w = wide(name);
     let value_w = wide(value);
     // SAFETY: `name_w`, `value_w`, and `ucrt_name` are NUL-terminated UTF-16; `_wputenv_s` matches `extern "C" fn(*const u16, *const u16) -> i32`.
     unsafe {
-        SetEnvironmentVariableW(name_w.as_ptr(), value_w.as_ptr());
         let ucrt_name = wide("ucrtbase.dll");
         let ucrt = GetModuleHandleW(ucrt_name.as_ptr());
         if !ucrt.is_null()
@@ -162,7 +175,8 @@ fn ca_bundle_path() -> std::path::PathBuf {
 /// later `SetEnvironmentVariableW` / `ucrtbase!_wputenv_s` updates.
 ///
 /// Safe to call under the loader lock (`DllMain` / `attach_crypt32`): only reads
-/// `GetTempPathW` / `GetCurrentProcessId` and sets process environment variables.
+/// `GetTempPathW` / `GetCurrentProcessId` and updates the PEB environment block
+/// via `SetEnvironmentVariableW` (`_wputenv_s` is deferred to `export_ca_bundle`).
 pub fn preseed_ca_bundle_env() {
     let target = ca_bundle_path();
     let target_str = target.to_string_lossy().into_owned();
@@ -177,8 +191,8 @@ pub fn preseed_ca_bundle_env() {
         }
         None
     });
-    set_process_env("SSL_CERT_FILE", &target_str);
-    set_process_env("CURL_CA_BUNDLE", &target_str);
+    set_process_env_peb("SSL_CERT_FILE", &target_str);
+    set_process_env_peb("CURL_CA_BUNDLE", &target_str);
 }
 
 fn read_existing_ca_bundle_env() -> Option<String> {

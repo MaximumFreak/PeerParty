@@ -355,18 +355,21 @@ impl Chat {
         let friends = param(p, key::FRIENDS)
             .and_then(Value::as_strs)
             .unwrap_or_default();
+        let mut added = Vec::new();
         if let Some(u) = self.users.get_mut(&conn) {
             const MAX_FRIENDS: usize = 256;
-            for f in &friends {
+            for f in friends {
                 if u.friends.len() >= MAX_FRIENDS {
                     break;
                 }
-                u.friends.insert(f.clone());
+                if u.friends.insert(f.clone()) {
+                    added.push(f);
+                }
             }
         }
         // Friends already online say so at once; offline friends report OFFLINE (0).
-        for f in &friends {
-            if let Some(c) = self.conns_of(app, f).first()
+        for f in added {
+            if let Some(c) = self.conns_of(app, &f).first()
                 && let Some(fu) = self.users.get(c)
             {
                 out.push((conn, Self::status_event(fu, fu.status, fu.message.as_ref())));
@@ -376,7 +379,7 @@ impl Chat {
                     event(
                         ev::STATUS_UPDATE,
                         vec![
-                            (key::SENDER, Value::Str(f.clone())),
+                            (key::SENDER, Value::Str(f)),
                             (key::STATUS, Value::Int(OFFLINE)),
                         ],
                     ),

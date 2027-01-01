@@ -590,9 +590,24 @@ fn checked_slice_len_rejects_overflow_and_isize_max() {
 
 #[test]
 fn try_reserve_slot_enforces_cap() {
-    let counter = AtomicUsize::new(0);
+    let counter = std::sync::atomic::AtomicUsize::new(0);
     assert!(try_reserve_slot(&counter, 2));
     assert!(try_reserve_slot(&counter, 2));
     assert!(!try_reserve_slot(&counter, 2));
     assert_eq!(counter.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn curl_state_try_claim_copy_reclaims_released_slots_out_of_order() {
+    let state = CurlState::new();
+    let slots: Vec<usize> = (0..COPIES_MAX)
+        .filter_map(|_| state.try_claim_copy())
+        .collect();
+    assert_eq!(slots, (0..COPIES_MAX).collect::<Vec<_>>());
+    assert_eq!(state.try_claim_copy(), None);
+
+    // Releasing an earlier slot makes it reusable even while later slots stay occupied.
+    state.copies[1].occupied.store(false, Ordering::Release);
+    assert_eq!(state.try_claim_copy(), Some(1));
+    assert_eq!(state.try_claim_copy(), None);
 }
