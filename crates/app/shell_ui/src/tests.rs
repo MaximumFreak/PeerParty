@@ -5,9 +5,18 @@ mod session;
 
 use super::chrome::draw_gpu_cursor;
 use super::*;
-use eframe::egui::{Pos2, pos2, vec2};
-use peerparty_layout::{StudioPad, StudioSync};
+use eframe::egui::{self, Pos2, Rect, pos2, vec2};
+#[cfg(unix)]
+use peerparty_display::unix::input;
+#[cfg(windows)]
+use peerparty_input::input;
+use peerparty_input::input_hub::{KbmDeviceInfo, KbmKind};
+use peerparty_input::pad::{DeviceInfo, Style};
+use peerparty_layout::{StudioInfo, StudioPad, StudioSync};
+use peerparty_perf::PerfSnapshot;
 use peerparty_protocol::session::PaneSlot;
+use peerparty_rt::launch_types::InstanceInputs;
+use peerparty_ui_kit::shell_chrome::TOP_BAR_H;
 type ShellUi = super::ShellUi;
 
 #[test]

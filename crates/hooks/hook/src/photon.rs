@@ -11,7 +11,7 @@ pub(crate) static DNS: crate::service_types::DnsService = crate::service_types::
 };
 
 pub(crate) mod wss {
-    pub(crate) use peerparty_hook_photon::wss::*;
+    pub(crate) use peerparty_hook_photon::wss::tcp_target;
 
     /// Photon's hosts on the local HTTPS server.
     pub(crate) static HTTPS: crate::service_types::HttpsService =

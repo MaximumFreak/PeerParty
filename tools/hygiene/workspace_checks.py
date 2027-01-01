@@ -560,6 +560,13 @@ def _ratchet_module_cycles(
             else ""
         )
         max_allowed_size = max((len(s) for s in allowed), default=0)
+        max_actual_size = max((len(s) for s in sccs), default=0)
+        if allowed and max_actual_size > max_allowed_size:
+            largest = next(s for s in sorted(sccs) if len(s) == max_actual_size)
+            errors.append(
+                f"{crate}: max {label} SCC size grew from {max_allowed_size} to "
+                f"{max_actual_size} ({' <-> '.join(largest)}; baseline {baseline_rel})"
+            )
         for scc in sorted(sccs - allowed):
             scc_set = frozenset(scc)
             grown_from = [base_scc for base_scc, base_set in allowed_sets if base_set < scc_set]

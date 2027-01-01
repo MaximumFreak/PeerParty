@@ -134,6 +134,23 @@ pub(crate) static SCHANNEL: &[&SchannelService] = &[
             count_errs = wc.check_parent_child_cycles(root, ["crates/demo"], baseline_path=bp)
             self.assertTrue(any("count" in e or "other" in e for e in count_errs), count_errs)
 
+            # Replacing a smaller baselined SCC with a larger non-superset SCC must fail max-size check.
+            (src / "other" / "d.rs").write_text(
+                "use super::Z;\npub const D: i32 = 4;\n", encoding="utf-8"
+            )
+            (src / "other" / "mod.rs").write_text(
+                "pub mod c;\npub mod d;\nuse c::C;\nuse d::D;\n", encoding="utf-8"
+            )
+            bp.write_text(json.dumps({"crates/demo": [["parent", "parent::a"]]}), encoding="utf-8")
+            (src / "parent" / "mod.rs").write_text("pub mod a;\n", encoding="utf-8")
+            max_errs = wc.check_parent_child_cycles(root, ["crates/demo"], baseline_path=bp)
+            self.assertTrue(
+                any(
+                    "max parent-child module cycle SCC size grew from 2 to 3" in e for e in max_errs
+                ),
+                max_errs,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

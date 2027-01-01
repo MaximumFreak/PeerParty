@@ -3,7 +3,7 @@
 //! Read a number with `as_u64` / `as_i64` (ids, counts) or `as_f64` (any number), never by
 //! matching `Json::Num`, which holds only fractions and exponents.
 
-pub use peerparty_protocol::json::*;
+pub use peerparty_protocol::json::{Json, MAX_DEPTH, ToJson};
 
 /// Appends `s` as an RFC 8259 JSON-quoted string literal to `out`, escaping `"`, `\`,
 /// `\b`, `\f`, `\n`, `\r`, `\t`, and remaining control characters `< 0x20` as `\u00xx`.
