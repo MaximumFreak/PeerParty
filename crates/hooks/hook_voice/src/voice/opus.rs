@@ -8,6 +8,7 @@ pub struct Opus {
     enc: Option<((u32, u32), Box<rusty_opus::OpusEncoder>)>,
     pub(super) dec: HashMap<PeerId, ((u32, u32), Box<rusty_opus::OpusDecoder>)>,
     enc_pcm: Vec<f32>,
+    enc_buf: Vec<u8>,
     dec_pcm: Vec<f32>,
 }
 
@@ -74,25 +75,31 @@ impl Opus {
             self.enc = Some((shape, Box::new(e)));
         }
         let (_, e) = self.enc.as_mut()?;
-        let mut out = [0u8; 8 + 1275 * 3];
-        out[0] = OPUS;
-        if let Some(dst) = out.get_mut(1..5) {
+        if self.enc_buf.is_empty() {
+            self.enc_buf.resize(8 + 1275 * 3, 0);
+        }
+        if let Some(tag) = self.enc_buf.first_mut() {
+            *tag = OPUS;
+        }
+        if let Some(dst) = self.enc_buf.get_mut(1..5) {
             dst.copy_from_slice(&f.rate.to_le_bytes());
         }
-        out[5] = f.channels as u8;
-        if let Some(dst) = out.get_mut(6..8) {
+        if let Some(ch) = self.enc_buf.get_mut(5) {
+            *ch = f.channels as u8;
+        }
+        if let Some(dst) = self.enc_buf.get_mut(6..8) {
             dst.copy_from_slice(&(n as u16).to_le_bytes());
         }
         const INV_I16_SCALE: f32 = 1.0 / 32768.0;
         self.enc_pcm.clear();
         self.enc_pcm
             .extend(f.samples.iter().map(|&s| f32::from(s) * INV_I16_SCALE));
-        let enc_dst = out.get_mut(8..)?;
+        let enc_dst = self.enc_buf.get_mut(8..)?;
         let Ok(len) = e.encode(&self.enc_pcm, n, enc_dst) else {
             self.enc = None;
             return None;
         };
-        out.get(..8 + len).map(<[u8]>::to_vec)
+        self.enc_buf.get(..8 + len).map(<[u8]>::to_vec)
     }
 
     /// A speaker's OPUS message as a frame. Anything off (a format or length Opus has
