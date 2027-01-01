@@ -290,7 +290,7 @@ impl Overlay {
                 )
             };
             rows.push(Row {
-                id: "block".into(),
+                id: std::borrow::Cow::Borrowed("block"),
                 ..row.icon(Icon::Shield, Tone::Warn)
             });
         }

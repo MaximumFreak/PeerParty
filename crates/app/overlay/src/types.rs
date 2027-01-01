@@ -226,7 +226,7 @@ pub(crate) struct Row {
     pub(crate) tone: Tone,
     /// What the row is about, when its title doesn't say it alone (two invites or two
     /// players can read the same): see `key`.
-    pub(crate) id: String,
+    pub(crate) id: std::borrow::Cow<'static, str>,
 }
 
 impl Row {
@@ -247,7 +247,7 @@ impl Row {
             note: false,
             icon: None,
             tone: Tone::Plain,
-            id: String::new(),
+            id: std::borrow::Cow::Borrowed(""),
         }
     }
 
@@ -258,7 +258,7 @@ impl Row {
         if self.id.is_empty() {
             format!("{}\u{1f}{}", self.title, self.main_label)
         } else {
-            self.id.clone()
+            self.id.to_string()
         }
     }
 

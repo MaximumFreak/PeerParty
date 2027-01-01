@@ -1,8 +1,44 @@
+use std::borrow::Cow;
+
 use super::*;
 use peerparty_rt::t;
 use peerparty_ui_kit::icons::Icon;
 
 mod pages;
+
+const SEAT_IDS: [&str; 16] = [
+    "seat 0", "seat 1", "seat 2", "seat 3", "seat 4", "seat 5", "seat 6", "seat 7", "seat 8",
+    "seat 9", "seat 10", "seat 11", "seat 12", "seat 13", "seat 14", "seat 15",
+];
+
+fn seat_row_id(slot: usize) -> Cow<'static, str> {
+    SEAT_IDS
+        .get(slot)
+        .map_or_else(|| Cow::Owned(format!("seat {slot}")), |&s| Cow::Borrowed(s))
+}
+
+fn layer_off_row_id(layer: &str) -> Cow<'static, str> {
+    match layer {
+        "steam" => Cow::Borrowed("layer off steam"),
+        "eos" => Cow::Borrowed("layer off eos"),
+        "galaxy" => Cow::Borrowed("layer off galaxy"),
+        "photon" => Cow::Borrowed("layer off photon"),
+        "playfab" => Cow::Borrowed("layer off playfab"),
+        "party" => Cow::Borrowed("layer off party"),
+        "ugs" => Cow::Borrowed("layer off ugs"),
+        "voice" => Cow::Borrowed("layer off voice"),
+        "lan" => Cow::Borrowed("layer off lan"),
+        "relay" => Cow::Borrowed("layer off relay"),
+        "saves" => Cow::Borrowed("layer off saves"),
+        "xbox" => Cow::Borrowed("layer off xbox"),
+        "discord" => Cow::Borrowed("layer off discord"),
+        "vivox" => Cow::Borrowed("layer off vivox"),
+        "agora" => Cow::Borrowed("layer off agora"),
+        "odin" => Cow::Borrowed("layer off odin"),
+        "nakama" => Cow::Borrowed("layer off nakama"),
+        other => Cow::Owned(format!("layer off {other}")),
+    }
+}
 
 impl Overlay {
     /// Problems that keep other players out: the firewall (fixed from here), players on
@@ -42,7 +78,7 @@ impl Overlay {
         rows.extend(self.state.layers_off.iter().map(|l| {
             let (title, detail) = layer_off_text(l);
             Row {
-                id: format!("layer off {l}"),
+                id: layer_off_row_id(l),
                 ..Row::info(title, detail).icon(Icon::Warning, Tone::Warn)
             }
         }));
@@ -376,7 +412,7 @@ impl Overlay {
             Icon::Home
         };
         Row {
-            id: format!("peer {}", p.id),
+            id: Cow::Owned(format!("peer {}", p.id)),
             ..r.icon(icon, if p.with_me { Tone::Good } else { Tone::Plain })
         }
     }
@@ -470,7 +506,7 @@ impl Overlay {
                 }
             };
             rows.push(Row {
-                id: format!("invite {}", inv.id),
+                id: Cow::Owned(format!("invite {}", inv.id)),
                 ..row.icon(Icon::Bell, Tone::Good)
             });
         }
@@ -534,7 +570,7 @@ impl Overlay {
             _ => t!("studio.tip_mute").to_string(),
         };
         Row {
-            id: "game_audio".into(),
+            id: Cow::Borrowed("game_audio"),
             value: state.into(),
             main: Action::ToggleGameAudioMute,
             main_label: t!("overlay.change"),
@@ -546,7 +582,7 @@ impl Overlay {
     /// One-press escape hatch to the full Unified Shell (`ShellUi`) in composited sessions.
     pub(super) fn full_menu_row(&self) -> Row {
         Row {
-            id: "full_menu".into(),
+            id: Cow::Borrowed("full_menu"),
             ..Row::action(
                 t!("overlay.full_menu"),
                 if self.single_copy {
@@ -620,7 +656,7 @@ impl Overlay {
                 row = row.second(Action::AddPadSlot(k), t!("overlay.seat_add_pad"));
             }
             rows.push(Row {
-                id: format!("seat {k}"),
+                id: seat_row_id(k),
                 ..row.icon(Icon::Gamepad, Tone::Plain)
             });
         }
@@ -650,5 +686,43 @@ impl Overlay {
                 .icon(Icon::Link, Tone::Plain),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seat_row_id_matches_format_and_borrows_static_slots() {
+        for slot in 0..16 {
+            let id = seat_row_id(slot);
+            assert!(
+                matches!(id, Cow::Borrowed(_)),
+                "slot {slot} should be borrowed"
+            );
+            assert_eq!(id.as_ref(), format!("seat {slot}"));
+        }
+        let overflow = seat_row_id(16);
+        assert!(matches!(overflow, Cow::Owned(_)));
+        assert_eq!(overflow.as_ref(), "seat 16");
+    }
+
+    #[test]
+    fn layer_off_row_id_matches_format_and_borrows_known_layers() {
+        for layer in [
+            "steam", "eos", "galaxy", "photon", "playfab", "party", "ugs", "voice", "lan", "relay",
+            "saves", "xbox", "discord", "vivox", "agora", "odin", "nakama",
+        ] {
+            let id = layer_off_row_id(layer);
+            assert!(
+                matches!(id, Cow::Borrowed(_)),
+                "layer {layer} should be borrowed"
+            );
+            assert_eq!(id.as_ref(), format!("layer off {layer}"));
+        }
+        let custom = layer_off_row_id("custom_layer");
+        assert!(matches!(custom, Cow::Owned(_)));
+        assert_eq!(custom.as_ref(), "layer off custom_layer");
     }
 }
