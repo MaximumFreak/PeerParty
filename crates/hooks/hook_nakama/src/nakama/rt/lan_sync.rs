@@ -666,7 +666,7 @@ pub(super) fn handle_lan_packet(lan: &Lan, peer: PeerId, socket: &str, data: &[u
         let Some((channel_id, message_id, content)) = decode_chat_packet(data) else {
             return;
         };
-        if !lan.peers().iter().any(|(p, _)| *p == peer) {
+        if !lan.peer_ids().contains(&peer) {
             return;
         }
         // For lobby/match/party-scoped channels (e.g. `<type>.<lobby_id>`), require the

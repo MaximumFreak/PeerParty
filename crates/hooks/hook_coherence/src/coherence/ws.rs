@@ -31,6 +31,7 @@ pub use super::hub::{broadcast_push, format_ws_frame, register_search_waiter};
 /// Poll interval for coherence Cloud WebSocket event checks.
 pub const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(20);
+const PUMP_BATCH: usize = 64;
 const MESSAGE_MAX: usize = 1 << 20;
 
 /// Ensures the background `Front::Coherence` LAN event/packet pump thread is running.
@@ -48,6 +49,7 @@ pub fn ensure_pump() {
 }
 
 fn pump_loop() {
+    let mut pkts = Vec::with_capacity(PUMP_BATCH);
     loop {
         let mut had_work = false;
         if let Some(lan) = crate::net::lan_if_started() {
@@ -55,11 +57,18 @@ fn pump_loop() {
                 had_work = true;
                 handle_lan_event(lan, ev);
             }
-            while let Some(pkt) = lan.receive_where(None, |s| {
-                s == RS_SOCK || s == SIG_SOCK || s == CHAT_SOCK || s == INVITE_SOCK
-            }) {
+            pkts.clear();
+            let drained = lan.receive_batch_where_channel(
+                PUMP_BATCH,
+                |_, s| s == RS_SOCK || s == SIG_SOCK || s == CHAT_SOCK || s == INVITE_SOCK,
+                &mut pkts,
+            );
+            if drained > 0 {
                 had_work = true;
-                handle_lan_packet(pkt.peer, &pkt.socket, &pkt.data);
+                let peer_ids = lan.peer_ids();
+                for pkt in pkts.drain(..) {
+                    handle_lan_packet(lan, &peer_ids, pkt.peer, &pkt.socket, &pkt.data);
+                }
             }
         }
         if !had_work {
@@ -114,18 +123,15 @@ fn rewrite_play_push_endpoint(text: &str, rs_ip: &str, rs_port: u16) -> Option<S
 
 const MAX_RELAY_BYTES: usize = 64 * 1024;
 
-fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
+fn handle_lan_packet(_lan: &Lan, peer_ids: &[PeerId], from: PeerId, socket: &str, data: &[u8]) {
     if data.is_empty() {
         return;
     }
-    let Some(lan) = crate::net::lan_if_started() else {
-        return;
-    };
-    if !lan.peers().iter().any(|(p, _)| *p == from) {
+    if !peer_ids.contains(&from) {
         return;
     }
     if socket == RS_SOCK {
-        rs::ingest_lan_rs_packet(from, data);
+        rs::ingest_lan_rs_packet(peer_ids, from, data);
         return;
     }
     if data.len() > MAX_RELAY_BYTES {
