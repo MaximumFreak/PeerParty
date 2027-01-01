@@ -755,8 +755,8 @@ crate::sys::ffi::ffi_fn! {
             // SAFETY: Null buffer/size arguments are forwarded to the real `GetRawInputBuffer`.
             return unsafe { d.call(data, size, header) };
         }
-        let pol = policy();
-        if matches!(pol, Policy::PassThrough) && !has_overlay_hotkeys() {
+        let kbm_pol = kbm::kbm_policy();
+        if matches!(kbm_pol, kbm::KbmPolicy::PassThrough) && !has_overlay_hotkeys() {
             // SAFETY: Passthrough forwards directly to the real `GetRawInputBuffer`.
             return unsafe { d.call(data, size, header) };
         }
@@ -765,6 +765,7 @@ crate::sys::ffi::ffi_fn! {
         let capacity = unsafe { *size };
         let layout = batch_layout();
         let mut noted = false;
+        let mut hid_pol: Option<Policy> = None;
         let res = drain_filtered_batches(
             capacity,
             MAX_BUFFER_DRAIN_ITERS,
@@ -784,7 +785,7 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: `data` holds `capacity` bytes populated with `n` `RAWINPUT` blocks by the real call.
                 unsafe {
                     filter_batch(data, capacity as usize, n, layout, |report, hdr| {
-                        keep_raw_with(report, hdr, &pol)
+                        keep_raw_batch_report(report, hdr, &kbm_pol, &mut hid_pol, policy)
                     })
                 }
             },
@@ -793,6 +794,26 @@ crate::sys::ffi::ffi_fn! {
             err.disarm();
         }
         res
+    }
+}
+
+fn keep_raw_batch_report(
+    report: &mut [u8],
+    header: usize,
+    kbm_pol: &kbm::KbmPolicy,
+    hid_pol: &mut Option<Policy>,
+    fetch_policy: impl FnOnce() -> Policy,
+) -> bool {
+    let Some(kind) = report.first_chunk::<4>().copied().map(u32::from_le_bytes) else {
+        return true;
+    };
+    if report.len() < header {
+        return true;
+    }
+    match kind {
+        RIM_TYPEKEYBOARD | RIM_TYPEMOUSE => keep_raw_kbm(report, header, kind, kbm_pol),
+        RIM_TYPEHID => keep_raw_with(report, header, hid_pol.get_or_insert_with(fetch_policy)),
+        _ => true,
     }
 }
 
@@ -806,7 +827,7 @@ pub(super) unsafe fn filter_batch(
     room: usize,
     n: u32,
     (header, align): (usize, usize),
-    keep: impl Fn(&mut [u8], usize) -> bool,
+    mut keep: impl FnMut(&mut [u8], usize) -> bool,
 ) -> u32 {
     let base = data as usize;
     // The next block's offset: the end of this one, aligned as an address.

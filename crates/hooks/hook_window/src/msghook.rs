@@ -91,6 +91,8 @@ struct MsgHookState {
     any: AtomicBool,
     /// Whether any low-level (`WH_KEYBOARD_LL` / `WH_MOUSE_LL`) hooks are noted.
     any_ll: AtomicBool,
+    /// Whether any thread-level mouse (`WH_MOUSE`) hooks are noted.
+    any_thread_mouse: AtomicBool,
     /// Monotonic counter for synthetic `HHOOK` handles.
     next_synth: AtomicIsize,
     /// Bitmask of hook kinds already logged once (`1` kb, `2` mouse, `4` kb_ll, `8` mouse_ll).
@@ -106,6 +108,7 @@ impl MsgHookState {
             noted: Mutex::new("msghook.noted", Vec::new()),
             any: AtomicBool::new(false),
             any_ll: AtomicBool::new(false),
+            any_thread_mouse: AtomicBool::new(false),
             next_synth: AtomicIsize::new(1),
             told: AtomicU8::new(0),
         }
@@ -277,6 +280,9 @@ fn sync_flags(noted: &[Noted]) {
         noted.iter().any(|x| is_low_level(x.kind)),
         Ordering::Release,
     );
+    STATE
+        .any_thread_mouse
+        .store(noted.iter().any(|x| x.kind == WH_MOUSE), Ordering::Release);
 }
 
 fn note(hook: isize, kind: i32, proc_: usize, thread: u32, synthetic: bool) {
@@ -398,6 +404,11 @@ pub fn any() -> bool {
 /// Whether the game installed a low-level (`WH_KEYBOARD_LL` or `WH_MOUSE_LL`) hook.
 pub fn any_ll() -> bool {
     STATE.any_ll.load(Ordering::Acquire)
+}
+
+/// Whether the game installed a thread-level mouse (`WH_MOUSE`) hook.
+pub fn any_thread_mouse() -> bool {
+    STATE.any_thread_mouse.load(Ordering::Acquire)
 }
 
 /// Calls the game's hooks of `kind` on this thread as Windows does for real input.
@@ -757,5 +768,22 @@ mod tests {
             "synthetic LL hook must survive thread-level hook eviction"
         );
         drop(guards);
+    }
+
+    #[test]
+    fn any_thread_mouse_tracks_only_wh_mouse() {
+        let _lock = TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ll = set_hook(None, WH_MOUSE_LL, 0x3000, 0, 0);
+        let _ll_guard = NotedGuard(ll);
+        assert!(any());
+        assert!(any_ll());
+        assert!(!any_thread_mouse());
+
+        let th = 9001isize;
+        note(th, WH_MOUSE, 0x4000, 77, false);
+        let _th_guard = NotedGuard(th);
+        assert!(any_thread_mouse());
     }
 }
