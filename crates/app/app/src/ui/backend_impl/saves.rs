@@ -48,11 +48,16 @@ fn game_saves_for(
 }
 
 const BACKUP_SIZE_CACHE_CAP: usize = 512;
-type BackupSizeCache = HashMap<PathBuf, (Option<SystemTime>, u64)>;
+
+#[derive(Default)]
+struct BackupSizeCache {
+    entries: HashMap<PathBuf, (Option<SystemTime>, u64)>,
+    order: std::collections::VecDeque<PathBuf>,
+}
 
 fn backup_size_cache() -> &'static Mutex<BackupSizeCache> {
     static CACHE: OnceLock<Mutex<BackupSizeCache>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+    CACHE.get_or_init(|| Mutex::new(BackupSizeCache::default()))
 }
 
 fn backup_dir_size(path: &Path) -> u64 {
@@ -65,7 +70,7 @@ fn backup_dir_size(path: &Path) -> u64 {
 fn backup_dir_size_with_mtime(path: &Path, mtime: Option<SystemTime>) -> u64 {
     if mtime.is_some()
         && let Ok(cache) = backup_size_cache().lock()
-        && let Some(&(cached_mtime, cached_size)) = cache.get(path)
+        && let Some(&(cached_mtime, cached_size)) = cache.entries.get(path)
         && cached_mtime == mtime
     {
         return cached_size;
@@ -74,10 +79,16 @@ fn backup_dir_size_with_mtime(path: &Path, mtime: Option<SystemTime>) -> u64 {
     if mtime.is_some()
         && let Ok(mut cache) = backup_size_cache().lock()
     {
-        if cache.len() >= BACKUP_SIZE_CACHE_CAP && !cache.contains_key(path) {
-            cache.clear();
+        if !cache.entries.contains_key(path) {
+            while cache.entries.len() >= BACKUP_SIZE_CACHE_CAP {
+                let Some(oldest) = cache.order.pop_front() else {
+                    break;
+                };
+                cache.entries.remove(&oldest);
+            }
+            cache.order.push_back(path.to_path_buf());
         }
-        cache.insert(path.to_path_buf(), (mtime, total));
+        cache.entries.insert(path.to_path_buf(), (mtime, total));
     }
     total
 }
