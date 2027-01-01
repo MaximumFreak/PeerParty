@@ -611,3 +611,11 @@ fn curl_state_try_claim_copy_reclaims_released_slots_out_of_order() {
     assert_eq!(state.try_claim_copy(), Some(1));
     assert_eq!(state.try_claim_copy(), None);
 }
+
+#[test]
+fn copy_can_reclaim_rejects_slot_with_populated_what() {
+    let copy = Copy::new();
+    assert!(copy.can_reclaim());
+    let _ = copy.what.set((Kind::XCurl, "XCurl.dll".into()));
+    assert!(!copy.can_reclaim());
+}
