@@ -43,9 +43,9 @@ pub(crate) mod raw_win {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DefWindowProcW, MSG, PM_REMOVE, PeekMessageW, PostMessageW, WM_CHAR, WM_DEVICECHANGE,
-        WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-        WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
-        WM_XBUTTONDOWN, WM_XBUTTONUP,
+        WM_INPUT, WM_INPUTLANGCHANGE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+        WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
+        WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
     };
 
     use super::direct::{
@@ -143,6 +143,7 @@ pub(crate) mod raw_win {
         pub(crate) engine: DirectEngine,
         mouse_move_posted: HashMap<u64, (u32, Instant)>,
         high_priority: bool,
+        cached_hkl: Option<isize>,
         raw_burst: Vec<RAWINPUT>,
         kbm_burst: Vec<PendingKbm>,
         wake_burst: Vec<std::sync::Arc<peerparty_base::wake::WakeHandle>>,
@@ -426,8 +427,15 @@ pub(crate) mod raw_win {
                 // SAFETY: `MapVirtualKeyW` accepts any virtual-key code with no pointer args.
                 unsafe { MapVirtualKeyW(u32::from(vk), 0) }
             };
-            // SAFETY: Passing 0 queries the current thread's active keyboard layout handle.
-            let layout = unsafe { GetKeyboardLayout(0) };
+            let layout = match st.cached_hkl {
+                Some(hkl) => hkl as _,
+                None => {
+                    // SAFETY: Passing 0 queries the current thread's active keyboard layout handle.
+                    let hkl = unsafe { GetKeyboardLayout(0) };
+                    st.cached_hkl = Some(hkl as isize);
+                    hkl
+                }
+            };
             // SAFETY: `state` is 256 bytes and `chars` has length matching `chars.len()`.
             let n = unsafe {
                 ToUnicodeEx(
@@ -824,6 +832,12 @@ pub(crate) mod raw_win {
             TLS.with(|cell| {
                 if let Ok(mut st) = cell.try_borrow_mut() {
                     refresh_routing(&mut st);
+                }
+            });
+        } else if m == WM_INPUTLANGCHANGE {
+            TLS.with(|cell| {
+                if let Ok(mut st) = cell.try_borrow_mut() {
+                    st.cached_hkl = None;
                 }
             });
         } else if m == WM_INPUT {
