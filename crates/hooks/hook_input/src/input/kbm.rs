@@ -96,6 +96,7 @@ pub(super) fn hook_kbm() -> usize {
 }
 
 /// Pure helper: answers `GetAsyncKeyState(vkey)` from a `Virtual` snapshot.
+#[cfg(test)]
 pub(crate) fn virtual_async_key_state(vkey: i32, snap: &InputSnapshot) -> i16 {
     virtual_kbm_key_state(vkey, &snap.keyboard, &snap.mouse)
 }
@@ -380,8 +381,8 @@ crate::sys::ffi::ffi_fn! {
         if out.is_null() {
             return 0;
         }
-        match policy() {
-            Policy::PassThrough => {
+        match kbm_policy() {
+            KbmPolicy::PassThrough => {
                 // SAFETY: Forwards the caller's 256-byte `GetKeyboardState` buffer pointer verbatim.
                 let rc = GLOBALS.detours.kbm.keyboard_state.call_or(0, |h| unsafe { h.call(out) });
                 if rc != 0 {
@@ -390,7 +391,7 @@ crate::sys::ffi::ffi_fn! {
                 }
                 rc
             }
-            Policy::BlockAll => {
+            KbmPolicy::BlockAll => {
                 if shm::attached() {
                     // SAFETY: `out` is non-null and writable for 256 bytes per `GetKeyboardState` contract.
                     unsafe { std::ptr::write_bytes(out, 0, 256) };
@@ -420,14 +421,19 @@ crate::sys::ffi::ffi_fn! {
                     rc
                 }
             }
-            Policy::Virtual(snap) => {
+            KbmPolicy::Virtual(kb, mouse) => {
                 if !KBM_STATE.told_keyboard_state.swap(true, Ordering::Relaxed) {
-                    log!("input: the game reads GetKeyboardState (keyboard active={})", snap.keyboard.active);
+                    log!("input: the game reads GetKeyboardState (keyboard active={})", kb.active);
                 }
                 // SAFETY: `out` is non-null and writable for 256 bytes per `GetKeyboardState` contract.
                 let buf = unsafe { std::slice::from_raw_parts_mut(out, 256) };
                 for (vk, slot) in buf.iter_mut().enumerate() {
-                    *slot = if virtual_async_key_state(vk as i32, &snap) < 0 { 0x80 } else { 0 } | toggle_of(vk as i32) as u8;
+                    *slot = if virtual_kbm_key_state(vk as i32, &kb, &mouse) < 0 { 0x80 } else { 0 };
+                }
+                for vk in [0x14usize, 0x90, 0x91] {
+                    if let Some(slot) = buf.get_mut(vk) {
+                        *slot |= toggle_of(vk as i32) as u8;
+                    }
                 }
                 mask_keyboard_state_hotkeys(buf, real_shift_down);
                 1

@@ -58,27 +58,36 @@ pub(super) fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
     };
     match (kind, p) {
         (Kind::Keyboard, Policy::Virtual(snap)) => {
-            let real_down = buf.iter().filter(|&&b| b & 0x80 != 0).count();
-            let snap_down = snap
-                .keyboard
-                .keys
-                .iter()
-                .map(|w| w.count_ones())
-                .sum::<u32>();
-            apply_keyboard_state(buf, &snap.keyboard);
-            let out_down = buf.iter().filter(|&&b| b & 0x80 != 0).count();
             if !STATE.log_once.state_kb.swap(true, Ordering::Relaxed) {
                 log!(
                     "input: the game reads DirectInput keyboard (GetDeviceState, size={size}, active={})",
                     snap.keyboard.active
                 );
             }
-            if snap.keyboard.active && (real_down > 0 || snap_down > 0) {
+            if snap.keyboard.active {
+                let mut applied = false;
                 crate::log_throttled!(4, |n| {
-                    log!(
-                        "input: DirectInput keyboard key read n={n} (size={size}, real_down={real_down}, snap_down={snap_down}, out_down={out_down})"
-                    );
+                    let real_down = buf.iter().filter(|&&b| b & 0x80 != 0).count();
+                    let snap_down = snap
+                        .keyboard
+                        .keys
+                        .iter()
+                        .map(|w| w.count_ones())
+                        .sum::<u32>();
+                    apply_keyboard_state(buf, &snap.keyboard);
+                    applied = true;
+                    if real_down > 0 || snap_down > 0 {
+                        let out_down = buf.iter().filter(|&&b| b & 0x80 != 0).count();
+                        log!(
+                            "input: DirectInput keyboard key read n={n} (size={size}, real_down={real_down}, snap_down={snap_down}, out_down={out_down})"
+                        );
+                    }
                 });
+                if !applied {
+                    apply_keyboard_state(buf, &snap.keyboard);
+                }
+            } else {
+                apply_keyboard_state(buf, &snap.keyboard);
             }
         }
         (Kind::Mouse, Policy::Virtual(snap)) => {
