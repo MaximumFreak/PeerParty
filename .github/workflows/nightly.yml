@@ -306,11 +306,55 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  supply-chain-gate:
+    name: Supply Chain Gate
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-deny
+        uses: ./.github/actions/install-cached-tool
+        with:
+          tool: cargo-deny@0.22.3
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Setup pinned Linux Rust toolchain
+        uses: ./.github/actions/setup-rust-linux
+        with:
+          set-minimal-profile: "true"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run cargo-deny on workspace and fuzz
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo-deny --log-level warn --manifest-path ./Cargo.toml --locked check licenses bans sources advisories
+          # fuzz/deny.toml mirrors root deny.toml, adds NCSA strictly for libfuzzer-sys,
+          # and skips the fuzz-only windows-link@0.2.1 / windows-sys@0.61.2 duplicates pulled via rustix 1.1.7.
+          cargo-deny --log-level warn --manifest-path fuzz/Cargo.toml --config fuzz/deny.toml --locked check advisories bans licenses sources
+
+      - name: Run notices and vendor patch checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/check_notices.py --strict-metadata --allow-network
+          python3 tools/check_vendor_retour.py
+
   publish:
     name: Package & Update Rolling Nightly Pre-release
-    needs: [build-windows, build-linux]
+    needs: [supply-chain-gate, build-windows, build-linux]
     if: >-
       always() &&
+      needs.supply-chain-gate.result == 'success' &&
       needs.build-windows.result == 'success' &&
       needs.build-linux.result == 'success'
     runs-on: ubuntu-latest

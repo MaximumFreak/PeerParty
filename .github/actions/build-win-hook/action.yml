@@ -6,7 +6,7 @@ inputs:
     description: Target architecture ('x64' or 'x86')
     required: true
   profile:
-    description: Cargo build profile ('testexe' or 'release')
+    description: Cargo build profile ('testexe', 'nightly', or 'release')
     required: true
 
 runs:
@@ -27,6 +27,10 @@ runs:
           $outName = "peerparty_hook32.dll"
         } else {
           throw "Unsupported arch '$env:HOOK_ARCH' (expected 'x64' or 'x86')"
+        }
+
+        if ($env:HOOK_PROFILE -notin @("testexe", "nightly", "release")) {
+          throw "Unsupported profile '$env:HOOK_PROFILE' (expected 'testexe', 'nightly', or 'release')"
         }
 
         # CFG and static CRT are also configured in .cargo/config.toml for local builds;
