@@ -109,6 +109,26 @@ fn apply_steam_env(env: &mut ChildEnv, packaged: bool, resolved: Option<&str>) {
     }
 }
 
+/// Resolves a game's Steam app id while avoiding the directory walk when a quick
+/// lookup (Steam manifest or adjacent `steam_appid.txt`) already answers it.
+/// Returns `(appid, uses_steam)` so callers can still warn when a fallback walk finds
+/// `steam_api*.dll` without an app id.
+fn resolve_steam_app_id(
+    id_known: bool,
+    exe: &Path,
+    root: Option<&Path>,
+    quick: impl FnOnce(&Path) -> Option<String>,
+    slow: impl FnOnce(&Path, Option<&Path>) -> (Option<String>, bool),
+) -> (Option<String>, bool) {
+    if id_known {
+        return (None, false);
+    }
+    if let Some(id) = quick(exe) {
+        return (Some(id), false);
+    }
+    slow(exe, root)
+}
+
 /// Starts the game `l` names with PeerParty, hosts it, and returns how it ended.
 pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     let mut env = ChildEnv::default();
@@ -131,13 +151,18 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     let log_dir = l.log_dir.or(outside).unwrap_or_else(platform::logs_dir);
     fs::create_dir_all(&log_dir).map_err(|e| format!("{}: {e}", log_dir.display()))?;
     if !custom_log_dir {
-        let removed = prune_logs(&log_dir, MAX_KEPT_LOGS);
-        if removed > 0 {
-            shell_note(&format!(
-                "pruned {removed} old log file(s) in {}",
-                log_dir.display()
-            ));
-        }
+        let log_dir_clone = log_dir.clone();
+        let _ = std::thread::Builder::new()
+            .name("peerparty-prune-logs".into())
+            .spawn(move || {
+                let removed = prune_logs(&log_dir_clone, MAX_KEPT_LOGS);
+                if removed > 0 {
+                    shell_note(&format!(
+                        "pruned {removed} old log file(s) in {}",
+                        log_dir_clone.display()
+                    ));
+                }
+            });
     }
     // Where the game's saves with PeerParty's stand-ins go, when not the usual place.
     if let Some(line) = peerparty_rt::portable::describe(&platform::data_dir()) {
@@ -175,14 +200,18 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     };
     // Steam sets SteamAppId itself; started outside Steam, the game needs it (steamid.rs).
     let id_known = packaged || non_empty_trimmed(env.get("SteamAppId")).is_some();
-    let steam = if id_known {
-        steamid::Game::none()
-    } else {
-        steamid::Game::look(&exe, root.as_deref())
-    };
-    let appid = if id_known { None } else { steam.app_id(&exe) };
+    let (appid, uses_steam) = resolve_steam_app_id(
+        id_known,
+        &exe,
+        root.as_deref(),
+        steamid::quick_app_id,
+        |e, r| {
+            let steam = steamid::Game::look(e, r);
+            (steam.app_id(e), steam.uses_steam)
+        },
+    );
     apply_steam_env(&mut env, packaged, appid.as_deref());
-    if appid.is_none() && !id_known && steam.uses_steam {
+    if appid.is_none() && !id_known && uses_steam {
         shell_note(&format!(
             "this game uses Steam, but its Steam app id wasn't found (it isn't in a Steam library, and no steam_appid.txt is in its folder): Steam may refuse to start it, or it plays without Steam multiplayer. Put a steam_appid.txt holding the id (the number in the address of its Steam store page) next to {}",
             exe.display()
