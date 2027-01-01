@@ -126,7 +126,7 @@ crate::sys::ffi::ffi_fn! {
             // Defer TCP `bind(0.0.0.0:0)` (ConnectEx prerequisite) until connect/listen so
             // external ConnectEx binds `0.0.0.0:0` normally.
             if !is_udp && ip.is_unspecified() && port == 0 {
-                RUNTIME.sockets.write().insert(s, SockKind::DeferredTcp { v6 });
+                insert_socket(s, SockKind::DeferredTcp { v6 });
                 return 0;
             }
             mark_lan_wanted();
@@ -138,7 +138,7 @@ crate::sys::ffi::ffi_fn! {
                 let _err = LastErrorGuard::new();
                 // SAFETY: `s` is a valid bound socket handle.
                 let bound_port = if port != 0 { port } else { unsafe { real_sockname(s) }.map(|(a, _)| a.port()).unwrap_or(0) };
-                RUNTIME.sockets.write().insert(s, SockKind::VlanBound { is_udp, port: bound_port, v6, mcast_loop: false });
+                insert_socket(s, SockKind::VlanBound { is_udp, port: bound_port, v6, mcast_loop: false });
                 crate::net::ipfwd::note_local_port(s, bound_port);
                 board_port_op(st, is_udp, false, bound_port, true);
                 crate::log::throttled_key(("vlan bind", &is_udp, &bound_port), 2, |n| {
@@ -173,7 +173,7 @@ crate::sys::ffi::ffi_fn! {
                 if ip == Ipv4Addr::LOCALHOST && port == 0 && bound_port != 0 {
                     note_native_loopback_port(is_udp, bound_port);
                 }
-                RUNTIME.sockets.write().insert(
+                insert_socket(
                     s,
                     SockKind::NativeLoopback {
                         is_udp,
@@ -198,7 +198,7 @@ crate::sys::ffi::ffi_fn! {
                 let _err = LastErrorGuard::new();
                 // SAFETY: `s` is a valid bound socket handle.
                 let bound_port = if port != 0 { port } else { unsafe { real_sockname(s) }.map(|(a, _)| a.port()).unwrap_or(0) };
-                RUNTIME.sockets.write().insert(s, SockKind::LoopbackBound { is_udp, orig_ip: ip, port: bound_port });
+                insert_socket(s, SockKind::LoopbackBound { is_udp, orig_ip: ip, port: bound_port });
                 crate::net::ipfwd::note_local_port(s, bound_port);
                 if ip == Ipv4Addr::LOCALHOST {
                     board_port_op(st, is_udp, true, bound_port, true);
@@ -470,6 +470,7 @@ crate::sys::ffi::ffi_fn! {
             let removed = {
                 let mut m = RUNTIME.sockets.write();
                 let k = m.remove(&s);
+                update_native_loopback_live(k, None);
                 let still_held = match k {
                     Some(SockKind::VlanBound { is_udp, port, .. }) => m
                         .values()
