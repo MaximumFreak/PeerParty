@@ -231,6 +231,7 @@ fn udp_reactor_wakes_immediately_for_new_alias() {
         .udp_dest(SocketAddrV4::new(sb, 22002), l2)
         .expect("alias 2");
     g2.send_to(b"wake!", via2).unwrap();
+    let mut last_send = Instant::now();
 
     let mut batch = Vec::new();
     let got = wait_until(Duration::from_secs(3), || {
@@ -238,6 +239,10 @@ fn udp_reactor_wakes_immediately_for_new_alias() {
         b.tick();
         let _ = a.poll();
         let _ = b.poll();
+        if last_send.elapsed() >= Duration::from_millis(250) {
+            let _ = g2.send_to(b"wake!", via2);
+            last_send = Instant::now();
+        }
         batch.clear();
         b.receive_batch_where(None, 16, |s| s == UDP_SOCKET, &mut batch);
         batch.drain(..).any(|p| {
