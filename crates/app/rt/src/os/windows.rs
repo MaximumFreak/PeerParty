@@ -25,7 +25,11 @@ pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
 
 /// `wide`'s units as bytes, for writing into another process.
 pub fn wide_bytes(s: &OsStr) -> Vec<u8> {
-    wide(s).iter().flat_map(|u| u.to_le_bytes()).collect()
+    let mut out = Vec::with_capacity((s.len() + 1) * 2);
+    for u in s.encode_wide().chain(Some(0)) {
+        out.extend_from_slice(&u.to_le_bytes());
+    }
+    out
 }
 
 /// "`what` failed: " and Windows' last error.
@@ -105,8 +109,17 @@ pub fn owner_only() -> Option<Descriptor> {
 /// Administrators group).
 pub fn owner_and(others: &[&str]) -> Option<Descriptor> {
     let sid = user_sid()?;
-    let more: String = others.iter().map(|o| format!("(A;;GA;;;{o})")).collect();
-    let sddl = wide(format!("D:P(A;;GA;;;{sid})(A;;GA;;;SY){more}"));
+    let mut sddl_str =
+        String::with_capacity(26 + sid.len() + others.iter().map(|o| 10 + o.len()).sum::<usize>());
+    sddl_str.push_str("D:P(A;;GA;;;");
+    sddl_str.push_str(&sid);
+    sddl_str.push_str(")(A;;GA;;;SY)");
+    for o in others {
+        sddl_str.push_str("(A;;GA;;;");
+        sddl_str.push_str(o);
+        sddl_str.push(')');
+    }
+    let sddl = wide(sddl_str);
     let mut sd = ptr::null_mut();
     // SAFETY: `sddl` is a NUL-terminated UTF-16 string and `sd` is a valid out-pointer;
     // on success, `Descriptor::drop` frees `sd` via `LocalFree`.

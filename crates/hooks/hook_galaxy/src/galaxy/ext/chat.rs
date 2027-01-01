@@ -106,7 +106,8 @@ vtable_group! {
             let to = crate::galaxy::lock_sdk(&X, "galaxy.ext.x").rooms.get(&room).copied();
             let sent = match (lan(), to.and_then(peer_of)) {
                 (Some(lan), Some(peer)) => {
-                    let mut packet = room.to_le_bytes().to_vec();
+                    let mut packet = Vec::with_capacity(8 + text.len());
+                    packet.extend_from_slice(&room.to_le_bytes());
                     packet.extend_from_slice(text.as_bytes());
                     let r = lan.send(
                         peer,
