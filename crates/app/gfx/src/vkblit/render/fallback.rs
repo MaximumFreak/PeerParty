@@ -145,6 +145,7 @@ impl Blitter {
             for px in dst.as_chunks_mut::<4>().0 {
                 *px = [0, 0, 0, 255];
             }
+            let mut lut_scratch = std::mem::take(&mut self.cpu_lut_scratch);
             for &i in &self.drawn_indices_scratch {
                 let (Some(p), Some(pane)) =
                     (self.panes.get(i).and_then(Option::as_ref), panes.get(i))
@@ -161,7 +162,7 @@ impl Blitter {
                 };
                 // SAFETY: `p.buffers[p.staged_buf]` is persistently mapped for at least `src_len` bytes.
                 let src = unsafe { std::slice::from_raw_parts(buf.2, src_len) };
-                blit_bgra_cpu(
+                blit_bgra_cpu_with_scratch(
                     dst,
                     CpuBlitArgs {
                         src,
@@ -173,8 +174,10 @@ impl Blitter {
                         dh: size.1 as usize,
                         dest: pane.dest,
                     },
+                    &mut lut_scratch,
                 );
             }
+            self.cpu_lut_scratch = lut_scratch;
             if let Some(ov) = valid_ov {
                 blend_overlay_rgba_over_bgra(ov, dst, size.0 as usize, size.1 as usize);
             }

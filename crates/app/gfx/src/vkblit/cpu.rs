@@ -13,7 +13,17 @@ pub(super) struct CpuBlitArgs<'a> {
     pub dest: PaneRect,
 }
 
+#[cfg(test)]
 pub(super) fn blit_bgra_cpu(dst: &mut [u8], args: CpuBlitArgs<'_>) {
+    let mut lut_scratch = Vec::new();
+    blit_bgra_cpu_with_scratch(dst, args, &mut lut_scratch);
+}
+
+pub(super) fn blit_bgra_cpu_with_scratch(
+    dst: &mut [u8],
+    args: CpuBlitArgs<'_>,
+    lut_scratch: &mut Vec<usize>,
+) {
     let CpuBlitArgs {
         src,
         sw,
@@ -51,15 +61,14 @@ pub(super) fn blit_bgra_cpu(dst: &mut [u8], args: CpuBlitArgs<'_>) {
     let dw_bytes = dw * 4;
     let x0_bytes = x0 * 4;
     let x1_bytes = x1 * 4;
+    lut_scratch.clear();
     if rot == 0 || rot == 2 {
         let flip = rot == 2;
-        let xs: Vec<usize> = (x0..x1)
-            .map(|x| {
-                let nx = ((x as f32 - dx0 + 0.5) / rw).clamp(0.0, 1.0);
-                let ru = if flip { 1.0 - nx } else { nx };
-                (((u0 + ru * u_span) * sw_f) as usize).min(sw - 1) * 4
-            })
-            .collect();
+        lut_scratch.extend((x0..x1).map(|x| {
+            let nx = ((x as f32 - dx0 + 0.5) / rw).clamp(0.0, 1.0);
+            let ru = if flip { 1.0 - nx } else { nx };
+            (((u0 + ru * u_span) * sw_f) as usize).min(sw - 1) * 4
+        }));
         for y in y0..y1 {
             let ny = ((y as f32 - dy0 + 0.5) / rh).clamp(0.0, 1.0);
             let rv = if flip { 1.0 - ny } else { ny };
@@ -72,7 +81,12 @@ pub(super) fn blit_bgra_cpu(dst: &mut [u8], args: CpuBlitArgs<'_>) {
             else {
                 continue;
             };
-            for (dst_px, &sx) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(&xs) {
+            for (dst_px, &sx) in dst_row
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(lut_scratch.iter())
+            {
                 if let Some(src_px) = src_row.get(sx..sx + 4) {
                     dst_px.copy_from_slice(src_px);
                 }
@@ -81,13 +95,11 @@ pub(super) fn blit_bgra_cpu(dst: &mut [u8], args: CpuBlitArgs<'_>) {
         return;
     }
     let rot90 = rot == 1;
-    let row_offs: Vec<usize> = (x0..x1)
-        .map(|x| {
-            let nx = ((x as f32 - dx0 + 0.5) / rw).clamp(0.0, 1.0);
-            let rv = if rot90 { 1.0 - nx } else { nx };
-            (((v0 + rv * v_span) * sh_f) as usize).min(sh - 1) * sw_bytes
-        })
-        .collect();
+    lut_scratch.extend((x0..x1).map(|x| {
+        let nx = ((x as f32 - dx0 + 0.5) / rw).clamp(0.0, 1.0);
+        let rv = if rot90 { 1.0 - nx } else { nx };
+        (((v0 + rv * v_span) * sh_f) as usize).min(sh - 1) * sw_bytes
+    }));
     for y in y0..y1 {
         let ny = ((y as f32 - dy0 + 0.5) / rh).clamp(0.0, 1.0);
         let ru = if rot90 { ny } else { 1.0 - ny };
@@ -96,7 +108,12 @@ pub(super) fn blit_bgra_cpu(dst: &mut [u8], args: CpuBlitArgs<'_>) {
         let Some(dst_row) = dst.get_mut(dst_row_start + x0_bytes..dst_row_start + x1_bytes) else {
             continue;
         };
-        for (dst_px, &row_off) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(&row_offs) {
+        for (dst_px, &row_off) in dst_row
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(lut_scratch.iter())
+        {
             let s = row_off + sx_bytes;
             if let Some(src_px) = src.get(s..s + 4) {
                 dst_px.copy_from_slice(src_px);
