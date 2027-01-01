@@ -825,8 +825,8 @@ unsafe fn queue_present_batch(
         .has_virtual_swapchain
         .load(Ordering::Acquire)
         .then(|| state.queue_lock(queue));
-    let mut virtual_items: Vec<PresentBatchItem> = Vec::new();
-    let mut real_indices: Vec<usize> = Vec::new();
+    let mut virtual_items: Vec<PresentBatchItem> = Vec::with_capacity(count);
+    let mut real_indices: Vec<usize> = Vec::with_capacity(count);
     let (queue_family, real_checkout) = {
         let mut inner = state.inner.lock();
         let mut first_real: Option<(vk::VkSwapchainKHR, usize)> = None;
