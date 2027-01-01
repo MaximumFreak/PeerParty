@@ -499,6 +499,42 @@ fn resolve_shortcut_target(
 }
 
 #[cfg(windows)]
+fn par_filter_map_lnk<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> Option<R> + Sync) -> Vec<R> {
+    let workers = scan_workers(items.len());
+    if workers <= 1 {
+        return items.iter().filter_map(f).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let mut results = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(idx) else {
+                        break;
+                    };
+                    if let Some(val) = f(item) {
+                        local.push((idx, val));
+                    }
+                }
+                local
+            }));
+        }
+        let mut all = Vec::new();
+        for handle in handles {
+            if let Ok(mut batch) = handle.join() {
+                all.append(&mut batch);
+            }
+        }
+        all
+    });
+    results.sort_by_key(|(idx, _)| *idx);
+    results.into_iter().map(|(_, val)| val).collect()
+}
+
+#[cfg(windows)]
 fn collect_windows_shortcuts(folders: &[PathBuf]) -> HashSet<String> {
     let prefixes = folder_prefixes(folders);
     if prefixes.is_empty() {
@@ -531,8 +567,7 @@ fn collect_windows_shortcuts(folders: &[PathBuf]) -> HashSet<String> {
             }
         }
     }
-    let resolved =
-        crate::scan::par_filter_map(&lnk_paths, |path| resolve_shortcut_target(path, &prefixes));
+    let resolved = par_filter_map_lnk(&lnk_paths, |path| resolve_shortcut_target(path, &prefixes));
     let mut targets = HashSet::with_capacity(resolved.len());
     for (norm, canon) in resolved {
         targets.insert(norm);
