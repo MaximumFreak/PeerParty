@@ -176,6 +176,7 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: `axes` is non-null and holds `n_axes` `f64` values per `GetCurrentReading`.
                 let now = unsafe { std::slice::from_raw_parts(axes, n_axes as usize) };
                 record_rest_samples(&mut rest, this, now);
+                STATE.rest_gen.fetch_add(1, std::sync::atomic::Ordering::Release);
             }
             return hr;
         }
@@ -276,16 +277,17 @@ crate::sys::ffi::ffi_fn! {
         if !axes.is_null() && n_axes > 0 && n_axes <= 64 {
             // SAFETY: `axes` is non-null and writable for `n_axes` `f64` values per `GetCurrentReading`.
             let now = unsafe { std::slice::from_raw_parts_mut(axes, n_axes as usize) };
-            // Both read under their locks (axes, then rest) rather than copied out: a held
-            // controller is polled every frame.
+            // Read under `axes`, locking `rest` only when `rest_gen` has advanced since this
+            // controller's held baseline was last resolved (or on first sight / axis-count change).
             let mut held = super::super::lock_state(&STATE.axes, "wgi::axes");
-            let at = match held.iter().position(|(c, _)| *c == this) {
+            let at = match held.iter().position(|(c, _, _)| *c == this) {
                 Some(i) if held.get(i).is_some_and(|e| e.1.len() == now.len()) => i,
                 Some(i) => {
                     // Pointer reused for a controller with a different axis count: refresh
                     // the baseline instead of leaking live axes.
                     if let Some(entry) = held.get_mut(i) {
                         entry.1 = now.to_vec();
+                        entry.2 = 0;
                     }
                     i
                 }
@@ -295,20 +297,26 @@ crate::sys::ffi::ffi_fn! {
                     if held.len() >= MAX_HELD_RAW {
                         held.remove(0);
                     }
-                    held.push((this, now.to_vec()));
+                    held.push((this, now.to_vec(), 0));
                     held.len() - 1
                 }
             };
-            if let Some((_, at_open)) = held.get(at) {
-                let rest = STATE.rest.lock();
-                let learnt = rest
-                    .iter()
-                    .find(|(c, r)| *c == this && r.len() == now.len())
-                    .map(|(_, r)| r);
-                for (i, v) in now.iter_mut().enumerate() {
-                    let known_rest = learnt.and_then(|r| r.get(i)).and_then(Rest::rest);
-                    let open_val = at_open.get(i).copied().unwrap_or(0.0);
-                    *v = held_axis(known_rest, open_val);
+            if let Some((_, cached, settled_gen)) = held.get_mut(at) {
+                let cur_gen = STATE.rest_gen.load(std::sync::atomic::Ordering::Acquire);
+                if *settled_gen != cur_gen {
+                    let rest = STATE.rest.lock();
+                    let learnt = rest
+                        .iter()
+                        .find(|(c, r)| *c == this && r.len() == now.len())
+                        .map(|(_, r)| r);
+                    for (i, v) in cached.iter_mut().enumerate() {
+                        let known_rest = learnt.and_then(|r| r.get(i)).and_then(Rest::rest);
+                        *v = held_axis(known_rest, *v);
+                    }
+                    *settled_gen = cur_gen;
+                }
+                if cached.len() == now.len() {
+                    now.copy_from_slice(cached);
                 }
             }
         }

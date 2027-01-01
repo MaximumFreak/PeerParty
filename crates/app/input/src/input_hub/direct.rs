@@ -130,17 +130,23 @@ pub(crate) fn note_activity(key: u64, label: &str) {
         return;
     }
     let now = mono_ms();
-    // Throttle high-rate mouse motion ("Moving" at 1000-8000 Hz) to ~30 Hz per thread
-    // and reuse existing String allocations in-place (zero allocs on mouse movement).
-    if label == "Moving" {
+    // Throttle high-rate mouse motion ("Moving" at 1000-8000 Hz) and wheel scrolling
+    // ("Scroll") to ~30 Hz per thread, reusing existing String allocations in-place.
+    if label == "Moving" || label == "Scroll" {
         thread_local! {
             static LAST_MOVE: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+            static LAST_SCROLL: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
         }
-        let (prev_key, prev_ms) = LAST_MOVE.get();
+        let cell = if label == "Moving" {
+            &LAST_MOVE
+        } else {
+            &LAST_SCROLL
+        };
+        let (prev_key, prev_ms) = cell.get();
         if prev_key == key && now.saturating_sub(prev_ms) < 32 {
             return;
         }
-        LAST_MOVE.set((key, now));
+        cell.set((key, now));
     }
     if let Some(mut map) = activity_store().try_lock() {
         if let Some(entry) = map.entries.get_mut(&key) {
@@ -186,23 +192,44 @@ pub(crate) fn populate_device_activities(devices: &mut [KbmDeviceInfo]) {
 }
 
 /// Short human-readable label for Touch-to-Identify activity readouts.
-pub(crate) fn vk_short_label(vk: u8) -> String {
+pub(crate) fn vk_short_label(vk: u8) -> std::borrow::Cow<'static, str> {
+    use std::borrow::Cow;
     match vk {
-        0x30..=0x39 | 0x41..=0x5A => (vk as char).to_string(),
-        0x20 => "Space".into(),
-        0x0D => "Enter".into(),
-        0x1B => "Esc".into(),
-        0x09 => "Tab".into(),
-        0x08 => "Bksp".into(),
-        0x25 => "Left".into(),
-        0x26 => "Up".into(),
-        0x27 => "Right".into(),
-        0x28 => "Down".into(),
-        0xA0 | 0xA1 | 0x10 => "Shift".into(),
-        0xA2 | 0xA3 | 0x11 => "Ctrl".into(),
-        0xA4 | 0xA5 | 0x12 => "Alt".into(),
-        0x70..=0x7B => format!("F{}", vk - 0x6F),
-        _ => format!("Key {vk:#04X}"),
+        b'0'..=b'9' => {
+            let i = usize::from(vk - b'0');
+            Cow::Borrowed("0123456789".get(i..i + 1).unwrap_or("?"))
+        }
+        b'A'..=b'Z' => {
+            let i = usize::from(vk - b'A');
+            Cow::Borrowed("ABCDEFGHIJKLMNOPQRSTUVWXYZ".get(i..i + 1).unwrap_or("?"))
+        }
+        0x20 => Cow::Borrowed("Space"),
+        0x0D => Cow::Borrowed("Enter"),
+        0x1B => Cow::Borrowed("Esc"),
+        0x09 => Cow::Borrowed("Tab"),
+        0x08 => Cow::Borrowed("Bksp"),
+        0x25 => Cow::Borrowed("Left"),
+        0x26 => Cow::Borrowed("Up"),
+        0x27 => Cow::Borrowed("Right"),
+        0x28 => Cow::Borrowed("Down"),
+        0xA0 | 0xA1 | 0x10 => Cow::Borrowed("Shift"),
+        0xA2 | 0xA3 | 0x11 => Cow::Borrowed("Ctrl"),
+        0xA4 | 0xA5 | 0x12 => Cow::Borrowed("Alt"),
+        0x70..=0x7B => Cow::Borrowed(match vk {
+            0x70 => "F1",
+            0x71 => "F2",
+            0x72 => "F3",
+            0x73 => "F4",
+            0x74 => "F5",
+            0x75 => "F6",
+            0x76 => "F7",
+            0x77 => "F8",
+            0x78 => "F9",
+            0x79 => "F10",
+            0x7A => "F11",
+            _ => "F12",
+        }),
+        _ => Cow::Owned(format!("Key {vk:#04X}")),
     }
 }
 

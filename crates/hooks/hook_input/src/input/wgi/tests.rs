@@ -465,7 +465,7 @@ fn state_reset_clears_runtime_state() {
         g.1.push((0x10, 0, now));
     }
     s.stamps.lock().push((0x10, VirtualPad::default(), 99));
-    s.axes.lock().push((0x30, vec![0.5]));
+    s.axes.lock().push((0x30, vec![0.5], 1));
     s.rest.lock().push((0x30, vec![Rest::default()]));
     s.counters.tried.store(7, Ordering::Relaxed);
     s.counters.reads.store(12, Ordering::Relaxed);
