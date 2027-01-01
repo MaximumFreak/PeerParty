@@ -154,9 +154,18 @@ def check_repo(
         )
 
     if check_git_tracked:
-        tracked = subprocess.check_output(
-            ["git", "-C", str(root), "ls-files"], text=True
-        ).splitlines()
+        try:
+            tracked = subprocess.check_output(
+                ["git", "-C", str(root), "ls-files"], text=True, timeout=30
+            ).splitlines()
+        except subprocess.TimeoutExpired:
+            record(
+                "banned-extensions",
+                "Timed out listing tracked files with git ls-files",
+                ["git ls-files timed out after 30s"],
+                "Retry hygiene check or inspect git repository health",
+            )
+            tracked = []
         bad = [p for p in tracked if pathlib.Path(p).suffix.lower() in BANNED_EXTENSIONS]
         if bad:
             record(

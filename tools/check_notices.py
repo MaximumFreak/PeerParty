@@ -495,6 +495,7 @@ def _check_notices_details(
     *,
     strict_metadata: bool = False,
     allow_network: bool = False,
+    lockfile_only: bool = False,
 ) -> tuple[int, list[str], str]:
     """Return `(entry_count, errors, resolution_mode)` while reading notices once."""
     lock_path = root / "Cargo.lock"
@@ -549,7 +550,9 @@ def _check_notices_details(
         # non-shipped-target crates do not produce false positives. When
         # `strict_metadata` is set, fail closed instead of falling back to Cargo.lock BFS.
         md_errors: list[str] | None = [] if strict_metadata else None
-        if strict_metadata or allow_network:
+        if lockfile_only:
+            reachable = None
+        elif strict_metadata or allow_network:
             reachable = _cargo_metadata_runtime_deps(
                 root,
                 allow_network=allow_network,
@@ -559,7 +562,7 @@ def _check_notices_details(
             reachable = _cargo_metadata_runtime_deps(root)
         if reachable is not None:
             resolution_mode = "cargo-metadata"
-        elif strict_metadata:
+        elif strict_metadata and not lockfile_only:
             resolution_mode = "cargo-metadata-failed"
             detail = "; ".join(md_errors) if md_errors else "unknown cargo metadata error"
             errors.append(f"check_notices.py: --strict-metadata failed: {detail}")
@@ -603,12 +606,14 @@ def check_notices(
     *,
     strict_metadata: bool = False,
     allow_network: bool = False,
+    lockfile_only: bool = False,
 ) -> list[str]:
     """Return a list of violation strings (empty when THIRD-PARTY-NOTICES.md is fresh)."""
     return _check_notices_details(
         root,
         strict_metadata=strict_metadata,
         allow_network=allow_network,
+        lockfile_only=lockfile_only,
     )[1]
 
 
@@ -626,10 +631,16 @@ def main(argv: list[str] | None = None) -> int:
         dest="as_json",
         help="Emit structured {ok, count, resolution_mode, errors} JSON output to stdout",
     )
-    parser.add_argument(
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
         "--strict-metadata",
         action="store_true",
         help="Fail closed if `cargo metadata` cannot resolve runtime dependencies instead of falling back to Cargo.lock BFS",
+    )
+    mode_group.add_argument(
+        "--lockfile-only",
+        action="store_true",
+        help="Skip `cargo metadata` completely and resolve strictly via Cargo.lock BFS (for --no-cargo runs)",
     )
     parser.add_argument(
         "--allow-network",
@@ -641,6 +652,7 @@ def main(argv: list[str] | None = None) -> int:
         args.root.resolve(),
         strict_metadata=args.strict_metadata,
         allow_network=args.allow_network,
+        lockfile_only=args.lockfile_only,
     )
     if args.as_json:
         print(

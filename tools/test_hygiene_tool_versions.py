@@ -34,6 +34,35 @@ class ToolVersionsHygieneTests(unittest.TestCase):
             )
             self.assertTrue(any("does not contain pinned version '1.2.3'" in e for e in errs), errs)
 
+    def test_check_typos_paths_parity(self) -> None:
+        from hygiene.ci_checks import check_typos_paths_parity
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tools" / "verify").mkdir(parents=True)
+            (root / ".github" / "workflows").mkdir(parents=True)
+            (root / "tools" / "verify" / "plan.py").write_text(
+                '_TYPOS_PATHS = (\n    "crates/",\n    "docs/",\n    "README.md",\n)\n',
+                encoding="utf-8",
+            )
+            (root / ".github" / "workflows" / "ci.yml").write_text(
+                '          if [ "$RUN_TYPOS" = "true" ]; then\n'
+                '            start "Typo check (typos)" typos \\\n'
+                "              crates/ docs/ README.md\n"
+                "          fi\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(check_typos_paths_parity(root), [])
+
+            (root / "tools" / "verify" / "plan.py").write_text(
+                '_TYPOS_PATHS = (\n    "crates/",\n    "docs/",\n    "EXTRA.md",\n)\n',
+                encoding="utf-8",
+            )
+            errs = check_typos_paths_parity(root)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("EXTRA.md", errs[0])
+            self.assertIn("README.md", errs[0])
+
 
 if __name__ == "__main__":
     unittest.main()
