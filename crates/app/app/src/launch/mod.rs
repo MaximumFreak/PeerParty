@@ -308,6 +308,10 @@ fn attach_kill_on_close_job(child: &std::process::Child) -> windows_sys::Win32::
     // SAFETY: Creating an anonymous job object with no name or security attributes.
     let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if job.is_null() {
+        shell_note(&format!(
+            "companion job object CreateJobObjectW failed: {}",
+            std::io::Error::last_os_error()
+        ));
         return std::ptr::null_mut();
     }
     // SAFETY: `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` is a plain Win32 C struct where all-zeros is valid.
@@ -323,15 +327,23 @@ fn attach_kill_on_close_job(child: &std::process::Child) -> windows_sys::Win32::
         )
     };
     if set_ok == 0 {
+        let err = std::io::Error::last_os_error();
         // SAFETY: `job` is owned here and unused.
         unsafe { CloseHandle(job) };
+        shell_note(&format!(
+            "companion job object SetInformationJobObject failed: {err}"
+        ));
         return std::ptr::null_mut();
     }
     // SAFETY: `child` is still owned by the caller and its raw handle is valid.
     let assigned = unsafe { AssignProcessToJobObject(job, child.as_raw_handle()) };
     if assigned == 0 {
+        let err = std::io::Error::last_os_error();
         // SAFETY: `job` is owned here and failed to assign.
         unsafe { CloseHandle(job) };
+        shell_note(&format!(
+            "companion job object AssignProcessToJobObject failed: {err}"
+        ));
         return std::ptr::null_mut();
     }
     job
@@ -401,6 +413,9 @@ impl Drop for CompanionGuard {
         }
         #[cfg(unix)]
         {
+            if matches!(self.child.try_wait(), Ok(Some(_)) | Err(_)) {
+                return;
+            }
             let pid = self.child.id();
             let group = -(pid as libc::pid_t);
             signal_proc_descendants(pid, libc::SIGTERM);

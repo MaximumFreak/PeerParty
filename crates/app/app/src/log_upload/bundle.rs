@@ -38,8 +38,11 @@ pub(super) fn collect_log_paths(log_dir: &Path) -> Vec<(PathBuf, SystemTime, u64
         if path.extension().and_then(|e| e.to_str()) != Some("log") {
             continue;
         }
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
         let Ok(meta) = entry.metadata() else { continue };
-        if !meta.is_file() || meta.len() == 0 {
+        if meta.len() == 0 {
             continue;
         }
         let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
@@ -118,6 +121,15 @@ pub(super) fn build_bundle(log_dir: &Path) -> Result<LogBundle, LogUploadError> 
 fn read_tail(path: &Path, max_bytes: usize) -> std::io::Result<(Vec<u8>, bool)> {
     use std::io::{Read, Seek, SeekFrom};
 
+    #[cfg(unix)]
+    let mut f = {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?
+    };
+    #[cfg(not(unix))]
     let mut f = fs::File::open(path)?;
     let len = f.metadata()?.len();
     let cap = max_bytes as u64;
@@ -169,9 +181,9 @@ fn safe_gist_filename(path: &Path, existing: &BTreeMap<String, String>) -> Strin
 fn system_info_text(manifest: &[String]) -> String {
     let mut out = String::new();
     let sha = if BUILD_SHA.is_empty() {
-        "dev"
+        "dev".to_string()
     } else {
-        &BUILD_SHA[..BUILD_SHA.len().min(7)]
+        BUILD_SHA.chars().take(7).collect::<String>()
     };
     if crate::update::is_nightly_build() {
         out.push_str(&format!(

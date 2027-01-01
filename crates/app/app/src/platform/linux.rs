@@ -48,10 +48,9 @@ fn point_on_monitors(x: f32, y: f32, mons: &[peerparty_host::MonitorBounds], sca
     let px = px as i32;
     let py = py as i32;
     mons.iter().any(|m| {
-        px >= m.x
-            && py >= m.y
-            && px < m.x.saturating_add(m.width as i32)
-            && py < m.y.saturating_add(m.height as i32)
+        let w = i32::try_from(m.width).unwrap_or(i32::MAX);
+        let h = i32::try_from(m.height).unwrap_or(i32::MAX);
+        px >= m.x && py >= m.y && px < m.x.saturating_add(w) && py < m.y.saturating_add(h)
     })
 }
 
@@ -321,11 +320,14 @@ fn desktop_entry_text(exe: &Path) -> String {
 fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let pid = std::process::id();
-    let mut seq = 0u32;
+    let mut attempts = 0u32;
     let (tmp_path, mut file) = loop {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let candidate = parent.join(format!(".{name}.tmp.{pid}.{seq}"));
         match std::fs::OpenOptions::new()
             .write(true)
@@ -335,8 +337,8 @@ fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             .open(&candidate)
         {
             Ok(f) => break (candidate, f),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && seq < 16 => {
-                seq += 1;
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempts < 16 => {
+                attempts += 1;
             }
             Err(e) => return Err(e),
         }
