@@ -615,7 +615,7 @@ mod win {
                 let changed = if is_empty {
                     !last_was_empty
                 } else {
-                    last_was_empty || pads_changed_quantized(&prev_out, &out)
+                    last_was_empty || super::pads_changed_quantized(&prev_out, &out)
                 };
                 if changed {
                     *list.lock() = Arc::new(out.clone());
