@@ -209,17 +209,19 @@ impl WlState {
     }
 
     pub(super) fn sync_cursor_visibility(&mut self) {
+        if self.pointer.is_none()
+            || self.pointer_enter_serial.is_none()
+            || self.cursor_shape_dev.is_none()
+        {
+            return;
+        }
         let want_hidden = should_hide_x11_cursor(
             self.shared.hide_cursor.load(Ordering::Acquire),
             self.shared.idle_hide_cursor.load(Ordering::Acquire),
             self.last_mouse_at.elapsed(),
         );
-        let (next_hidden, action) = cursor_visibility_action(
-            want_hidden,
-            self.cur_cursor_hidden,
-            self.pointer.is_some() && self.pointer_enter_serial.is_some(),
-            self.cursor_shape_dev.is_some(),
-        );
+        let (next_hidden, action) =
+            cursor_visibility_action(want_hidden, self.cur_cursor_hidden, true, true);
         self.cur_cursor_hidden = next_hidden;
         if let (Some(hide), Some(ptr), Some(serial)) =
             (action, &self.pointer, self.pointer_enter_serial)

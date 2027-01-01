@@ -186,6 +186,7 @@ pub struct Blitter {
     drawn_indices_scratch: Vec<usize>,
     pane_snapshots_scratch: Vec<render::PaneSnapshot>,
     dirty_flags_scratch: Vec<bool>,
+    cpu_lut_scratch: Vec<usize>,
     destroy_instance: unsafe extern "system" fn(usize, usize),
 }
 
@@ -429,6 +430,7 @@ impl Blitter {
             drawn_indices_scratch: Vec::with_capacity(8),
             pane_snapshots_scratch: Vec::with_capacity(8),
             dirty_flags_scratch: Vec::with_capacity(8),
+            cpu_lut_scratch: Vec::new(),
             destroy_instance,
         })
     }
