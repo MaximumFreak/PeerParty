@@ -57,7 +57,7 @@ impl SessionHost {
                         for (dst, src) in buf.iter_mut().zip(monitors.iter().copied()) {
                             *dst = to_rect(src);
                         }
-                        self.overlay.gamebar.open_any(&buf[..n])
+                        self.overlay.gamebar.open_any(buf.get(..n).unwrap_or(&[]))
                     } else {
                         let rects: Vec<Rect> = monitors.iter().copied().map(to_rect).collect();
                         self.overlay.gamebar.open_any(&rects)
