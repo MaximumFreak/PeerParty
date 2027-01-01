@@ -142,6 +142,7 @@ fn create_window_ex_impl<C: Copy + PartialEq + From<u8>>(
     let defer_visible = should_defer_create_visible(is_contained, style, has_comp)
         || ((style & WS_VISIBLE) != 0
             && parent != HWND_MESSAGE
+            && !(parent != 0 && is_dialog(parent as HWND))
             && should_sink_helper_window(
                 is_contained,
                 is_dlg,

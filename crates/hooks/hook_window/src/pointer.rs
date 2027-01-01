@@ -392,8 +392,8 @@ fn info_now() -> PointerInfo {
     unsafe { QueryPerformanceCounter(&mut count) };
     // HIMETRIC: hundredths of a millimetre, at 96 pixels to the inch.
     let himetric = [
-        ((p.x as i64) * 2540 / 96) as i32,
-        ((p.y as i64) * 2540 / 96) as i32,
+        ((p.x as i64) * 2540 / 96).clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+        ((p.y as i64) * 2540 / 96).clamp(i32::MIN as i64, i32::MAX as i64) as i32,
     ];
     PointerInfo {
         kind: PT_MOUSE,

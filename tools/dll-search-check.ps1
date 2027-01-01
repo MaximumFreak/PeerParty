@@ -90,7 +90,7 @@ foreach ($mode in $modes) {
             try { Copy-Item -LiteralPath $m (Join-Path $scratch (Split-Path $m -Leaf)); $planted++ } catch {}
         }
         $second = Get-Loaded (Start-Copy $copy $mode $scratch) $mode
-        $here = @($second | Where-Object { $_ -like "$scratch\*" -and $_ -ne $copy } | ForEach-Object { Split-Path $_ -Leaf })
+        $here = @($second | Where-Object { $_.StartsWith("$scratch\", [StringComparison]::OrdinalIgnoreCase) -and $_ -ne $copy } | ForEach-Object { Split-Path $_ -Leaf })
         Write-Host ("{0}: {1} DLLs beside the exe, {2} taken from there" -f $mode, $planted, $here.Count)
         $taken += $here | ForEach-Object { "$_ ($mode)" }
     } finally {

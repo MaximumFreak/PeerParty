@@ -25,6 +25,8 @@ so it lacks some older versions the other families' tables have: generate only t
 families it adds, and keep the rest.
 """
 
+import ast
+import operator
 import os
 import re
 import sys
@@ -75,6 +77,63 @@ FAMILIES = {
 DEFINED = {"STEAM_WIN32", "_WIN32", "WIN32", "STEAMNETWORKINGSOCKETS_ENABLE_SDR"}
 
 
+_CMP_OPS = {
+    ast.Eq: operator.eq,
+    ast.NotEq: operator.ne,
+    ast.Lt: operator.lt,
+    ast.LtE: operator.le,
+    ast.Gt: operator.gt,
+    ast.GtE: operator.ge,
+}
+_BIN_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.BitAnd: operator.and_,
+    ast.BitOr: operator.or_,
+    ast.BitXor: operator.xor,
+    ast.LShift: operator.lshift,
+    ast.RShift: operator.rshift,
+}
+
+
+def _eval_node(node):
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, bool)):
+        return int(node.value)
+    if isinstance(node, ast.UnaryOp):
+        val = _eval_node(node.operand)
+        if isinstance(node.op, ast.Not):
+            return int(not val)
+        if isinstance(node.op, ast.UAdd):
+            return +val
+        if isinstance(node.op, ast.USub):
+            return -val
+        raise ValueError(f"unsupported unary op: {type(node.op).__name__}")
+    if isinstance(node, ast.BoolOp):
+        if isinstance(node.op, ast.And):
+            return int(all(_eval_node(v) for v in node.values))
+        if isinstance(node.op, ast.Or):
+            return int(any(_eval_node(v) for v in node.values))
+        raise ValueError(f"unsupported bool op: {type(node.op).__name__}")
+    if isinstance(node, ast.Compare):
+        left = _eval_node(node.left)
+        for op, comparator in zip(node.ops, node.comparators, strict=True):
+            fn = _CMP_OPS.get(type(op))
+            if fn is None:
+                raise ValueError(f"unsupported compare op: {type(op).__name__}")
+            right = _eval_node(comparator)
+            if not fn(left, right):
+                return 0
+            left = right
+        return 1
+    if isinstance(node, ast.BinOp):
+        fn = _BIN_OPS.get(type(node.op))
+        if fn is None:
+            raise ValueError(f"unsupported bin op: {type(node.op).__name__}")
+        return int(fn(_eval_node(node.left), _eval_node(node.right)))
+    raise ValueError(f"unsupported AST node: {type(node).__name__}")
+
+
 def condition(expr):
     """An #if / #elif expression, as the C preprocessor reads it: defined(X) and
     defined X against DEFINED, numbers, !, &&, ||, comparisons and parentheses; any
@@ -93,8 +152,9 @@ def condition(expr):
     if not re.fullmatch(r"[\d\s()<>=!andortn]*", e):
         return False
     try:
-        return bool(eval(e, {"__builtins__": {}}, {}))
-    except Exception:
+        tree = ast.parse(e, mode="eval")
+        return bool(_eval_node(tree.body))
+    except (SyntaxError, ValueError, TypeError, ZeroDivisionError, OverflowError):
         return False
 
 
