@@ -644,7 +644,7 @@ pub(super) fn capture_swap(
         let prev_gen = stale.as_ref().and_then(D3d9Capture::generation);
         drop(stale);
         let created = need_new
-            .then(|| D3d9Capture::new(&dev_ref, d.width, d.height, prev_gen))
+            .then(|| D3d9Capture::new(dev_ref, d.width, d.height, prev_gen))
             .flatten();
         let mut slot = crate::sys::lock(&STATE.slot);
         if slot.in_use_by.is_some() {
@@ -731,10 +731,10 @@ pub(super) fn capture_swap(
         let guard = InUseGuard { seq, armed: true };
         let mut c = c;
         if matches!(c.way, Way::On12 { .. }) {
-            c.capture_on12(&back);
+            c.capture_on12(back);
         } else {
             c.collect();
-            c.start(&back);
+            c.start(back);
         }
         guard.finish(c);
     }
