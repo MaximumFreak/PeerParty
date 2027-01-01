@@ -41,7 +41,7 @@ pub(super) struct ActiveSession {
         Vec<peerparty_protocol::session::PaneSlot>,
         bool,
     )>,
-    pub(super) lib_count: usize,
+    pub(super) lib_badge: Option<String>,
     pub(super) overlay_scale: f32,
     pub(super) done_rx: std::sync::mpsc::Receiver<SessionOutcome>,
     pub(super) join: Option<std::thread::JoinHandle<()>>,
@@ -53,7 +53,7 @@ struct LaunchMorphInfo<'a> {
     split_players: u8,
     launching_slots: &'a [peerparty_protocol::session::PaneSlot],
     staggered: bool,
-    lib_count: usize,
+    lib_badge: Option<&'a str>,
     overlay_scale: f32,
     target_bounds: peerparty_host::MonitorBounds,
 }
@@ -92,6 +92,7 @@ pub(super) fn start_inprocess_session(
     let (key, name, args, split_players) = launch;
     mark_launch_start();
     let lib_count = shell.desktop().library_count();
+    let lib_badge = (lib_count > 0).then(|| lib_count.to_string());
     let overlay_scale = shell.desktop().overlay_scale();
     let target_bounds = target_monitor_from_args(&args);
     let launching_slots =
@@ -118,7 +119,7 @@ pub(super) fn start_inprocess_session(
             split_players,
             launching_slots: &launching_slots,
             staggered,
-            lib_count,
+            lib_badge: lib_badge.as_deref(),
             overlay_scale,
             target_bounds,
         };
@@ -146,7 +147,7 @@ pub(super) fn start_inprocess_session(
         Ok(handle) => Some(ActiveSession {
             launch_meta,
             cached_meta: None,
-            lib_count,
+            lib_badge,
             overlay_scale,
             done_rx: rx,
             join: Some(handle),
@@ -640,7 +641,7 @@ pub(super) fn draw_launching_frame(
                 player_count: usize::from(*cur_players),
                 slots: cur_slots,
                 staggered: *cur_staggered,
-                lib_count: sess.lib_count,
+                lib_badge: sess.lib_badge.as_deref(),
                 maximized,
                 show_window_controls: show_controls,
             },
@@ -745,7 +746,7 @@ fn morph_for_launch(env: &SessionEnv<'_>, ctx: &egui::Context, info: &LaunchMorp
                     player_count: usize::from(info.split_players),
                     slots: info.launching_slots,
                     staggered: info.staggered,
-                    lib_count: info.lib_count,
+                    lib_badge: info.lib_badge,
                     maximized: false,
                     show_window_controls: false,
                 },
