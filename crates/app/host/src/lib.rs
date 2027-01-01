@@ -198,7 +198,8 @@ pub use session_companion::{
 use session_launch::usable_hotkeys;
 pub use session_launch::{
     PendingSpawner, PrewarmedInput, SessionLaunch, SessionLook, SessionPerf,
-    create_input_block_for_slot, initial_session_monitors, run, run_session,
+    create_input_block_for_slot, initial_session_monitors, order_session_monitors, run,
+    run_session,
 };
 pub use session_launch::{RECORD_FOR, SessionSpawnError};
 
