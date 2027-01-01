@@ -207,14 +207,7 @@ pub fn segmented_wide<T: PartialEq + Clone>(
         };
         // A long label (a longer language) is set smaller, down to 11 points.
         let room = w - 22.0 - 16.0;
-        let mut size = 13.5;
-        let galley = loop {
-            let g = p.layout_no_wrap(label.to_string(), theme::strong(size), color);
-            if g.size().x <= room || size <= 11.0 {
-                break g;
-            }
-            size -= 0.5;
-        };
+        let galley = super::fit_label_galley(ui, label, room, 13.5);
         let x = r.center().x - (22.0 + galley.size().x.min(room)) / 2.0;
         icon.paint(&p, pos2(x + 7.0, r.center().y), 14.0, color);
         p.with_clip_rect(r).galley(
