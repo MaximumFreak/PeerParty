@@ -269,6 +269,14 @@ impl Shared {
     }
 
     pub(super) fn cx(&self) -> Ctx<'_> {
+        self.cx_with_relay(true)
+    }
+
+    pub(super) fn cx_direct(&self) -> Ctx<'_> {
+        self.cx_with_relay(false)
+    }
+
+    fn cx_with_relay(&self, need_relay: bool) -> Ctx<'_> {
         Ctx {
             sock: &self.sock,
             sock6: self.sock6.as_ref(),
@@ -284,9 +292,12 @@ impl Shared {
                 (None, Some(r)) => Some(&*r.key),
                 (None, None) => None,
             },
-            relay: self
-                .relay_addr()
-                .map(|a| (a, self.relay_room_tag, self.relay_token)),
+            relay: if need_relay {
+                self.relay_addr()
+                    .map(|a| (a, self.relay_room_tag, self.relay_token))
+            } else {
+                None
+            },
             tx: None,
         }
     }
