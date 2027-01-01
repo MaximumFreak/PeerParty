@@ -460,23 +460,28 @@ fn cached_control_galley(
         font_gen: theme::font_gen(),
     };
     let cache_id = egui::Id::unique("ui-kit-controls-galley-cache");
-    if let Some(hit) = ctx.data(|d| {
-        d.get_temp::<HashMap<ControlsGalleyKey, std::sync::Arc<egui::Galley>>>(cache_id)
-            .and_then(|m| m.get(&key).cloned())
+    if let Some(hit) = ctx.data_mut(|d| {
+        d.get_temp_mut_or_insert_with::<HashMap<ControlsGalleyKey, std::sync::Arc<egui::Galley>>>(
+            cache_id,
+            HashMap::new,
+        )
+        .get(&key)
+        .cloned()
     }) {
         return hit;
     }
     let gal = painter.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
     let cached = std::sync::Arc::clone(&gal);
     ctx.data_mut(|d| {
-        let mut map = d
-            .get_temp::<HashMap<ControlsGalleyKey, std::sync::Arc<egui::Galley>>>(cache_id)
-            .unwrap_or_default();
+        let map = d
+            .get_temp_mut_or_insert_with::<HashMap<ControlsGalleyKey, std::sync::Arc<egui::Galley>>>(
+                cache_id,
+                HashMap::new,
+            );
         if map.len() >= MAX_CONTROLS_GALLEY_CACHE {
             map.clear();
         }
         map.insert(key, cached);
-        d.insert_temp(cache_id, map);
     });
     gal
 }
