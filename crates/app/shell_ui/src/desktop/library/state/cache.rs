@@ -162,38 +162,61 @@ impl LibraryCache {
             added,
         };
         if self.counts_sig != Some(sig) {
-            let mut counts: [(Category, usize); 10] = [
-                (Category::All, 0),
-                (Category::Recent, 0),
-                (Category::Multiplayer, 0),
-                (Category::Source(Source::Steam), 0),
-                (Category::Source(Source::Epic), 0),
-                (Category::Source(Source::Gog), 0),
-                (Category::Source(Source::Xbox), 0),
-                (Category::Source(Source::Folder), 0),
-                (Category::Source(Source::Added), 0),
-                (Category::Hidden, 0),
-            ];
+            let mut all = 0usize;
+            let mut recent = 0usize;
+            let mut multiplayer = 0usize;
+            let mut steam = 0usize;
+            let mut epic = 0usize;
+            let mut gog = 0usize;
+            let mut xbox = 0usize;
+            let mut folder = 0usize;
+            let mut added_count = 0usize;
+            let mut hidden_count = 0usize;
             for (i, g) in lib.entries.iter().enumerate() {
                 let Some(key) = self.entry_keys.get(i).map(AsRef::as_ref) else {
                     continue;
                 };
-                for (c, n) in counts.iter_mut() {
-                    if in_category_cached(
-                        g,
-                        key,
-                        *c,
-                        &self.hidden_keys,
-                        &self.added_keys,
-                        &lib.recent,
-                        &lib.compat,
-                    ) {
-                        *n += 1;
+                if self.hidden_keys.contains(key) {
+                    hidden_count += 1;
+                    continue;
+                }
+                all += 1;
+                if lib.recent.contains_key(key) {
+                    recent += 1;
+                }
+                if lib
+                    .compat
+                    .get(key)
+                    .is_some_and(CompatInfo::is_multiplayer_ready)
+                {
+                    multiplayer += 1;
+                }
+                match g.source {
+                    Source::Steam => steam += 1,
+                    Source::Epic => epic += 1,
+                    Source::Gog => gog += 1,
+                    Source::Xbox => xbox += 1,
+                    Source::Folder => folder += 1,
+                    Source::Added => {
+                        if self.added_keys.contains(key) {
+                            added_count += 1;
+                        }
                     }
                 }
             }
             self.categories.clear();
-            for &(c, n) in &counts {
+            for (c, n) in [
+                (Category::All, all),
+                (Category::Recent, recent),
+                (Category::Multiplayer, multiplayer),
+                (Category::Source(Source::Steam), steam),
+                (Category::Source(Source::Epic), epic),
+                (Category::Source(Source::Gog), gog),
+                (Category::Source(Source::Xbox), xbox),
+                (Category::Source(Source::Folder), folder),
+                (Category::Source(Source::Added), added_count),
+                (Category::Hidden, hidden_count),
+            ] {
                 if matches!(c, Category::All | Category::Recent) || n > 0 {
                     self.categories.push((c, n));
                 }

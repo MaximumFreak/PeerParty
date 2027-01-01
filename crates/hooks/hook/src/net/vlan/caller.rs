@@ -130,20 +130,30 @@ pub(super) fn public_synthetic_hostname(peer: &PeerId) -> Option<String> {
     if crate::config::HookConfig::global().net.public != Some(true) {
         return None;
     }
-    let raw = std::env::var(peerparty_protocol::env::PUBLIC_NAME)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("player-{}", &peer.hex()[..6]));
-    let clean: String = raw
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-        .take(24)
-        .collect();
-    Some(if clean.is_empty() {
-        format!("player-{}", &peer.hex()[..6])
-    } else {
-        clean
-    })
+    if let Ok(raw) = std::env::var(peerparty_protocol::env::PUBLIC_NAME)
+        && !raw.trim().is_empty()
+    {
+        let clean: String = raw
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .take(24)
+            .collect();
+        if !clean.is_empty() {
+            return Some(clean);
+        }
+    }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(13);
+    out.push_str("player-");
+    for &b in peer.0.iter().take(3) {
+        if let Some(&hi) = HEX.get((b >> 4) as usize) {
+            out.push(hi as char);
+        }
+        if let Some(&lo) = HEX.get((b & 0x0f) as usize) {
+            out.push(lo as char);
+        }
+    }
+    Some(out)
 }
 
 pub(super) fn real_hostname() -> String {

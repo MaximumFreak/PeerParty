@@ -46,10 +46,7 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, initial: Vec<
         );
         return;
     };
-    let host = req
-        .header("host")
-        .unwrap_or("normcore-matcher.normcore.io")
-        .to_string();
+    let host = req.header("host").unwrap_or("normcore-matcher.normcore.io");
     if stream.write_all(handshake.as_bytes()).is_err() || stream.flush().is_err() {
         return;
     }
@@ -70,7 +67,7 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, initial: Vec<
         |s, op, data| {
             if (op == OP_TEXT || op == OP_BINARY)
                 && let Ok(text) = std::str::from_utf8(data)
-                && let Some(reply) = handle_matcher_message(text, &host)
+                && let Some(reply) = handle_matcher_message(text, host)
                 && !write_text_frame(s, &reply)
             {
                 return FrameAction::Stop;
