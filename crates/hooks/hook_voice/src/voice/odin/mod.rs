@@ -44,7 +44,10 @@ mod x64 {
     use std::ffi::CString;
 
     pub(super) fn to_cstring(s: &str) -> CString {
-        let clean: String = s.chars().filter(|&c| c != '\0').collect();
+        if !s.as_bytes().contains(&0) {
+            return CString::new(s).unwrap_or_default();
+        }
+        let clean: Vec<u8> = s.bytes().filter(|&b| b != 0).collect();
         CString::new(clean).unwrap_or_default()
     }
 

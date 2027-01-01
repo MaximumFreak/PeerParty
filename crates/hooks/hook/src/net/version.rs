@@ -120,24 +120,19 @@ pub fn build_id() -> String {
     let Ok(exe) = std::env::current_exe() else {
         return String::new();
     };
-    let dir = exe
-        .parent()
-        .map(std::path::Path::to_path_buf)
-        .unwrap_or_default();
+    let dir = exe.parent().unwrap_or(std::path::Path::new(""));
     let stem = exe
         .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
+        .map(|s| s.to_string_lossy())
         .unwrap_or_default();
-    let files = [
-        exe.clone(),
-        dir.join("GameAssembly.dll"),
-        dir.join(format!("{stem}_Data"))
-            .join("Managed")
-            .join("Assembly-CSharp.dll"),
-    ];
+    let ga = dir.join("GameAssembly.dll");
+    let ac = dir
+        .join(format!("{stem}_Data"))
+        .join("Managed")
+        .join("Assembly-CSharp.dll");
     let mut h = peerparty_core::hash::Fnv1a64::new();
-    for f in files {
-        let len = std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0);
+    for f in [exe.as_path(), ga.as_path(), ac.as_path()] {
+        let len = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
         h.write_bytes(&len.to_le_bytes());
     }
     format!("{:016x}", h.finish_u64())

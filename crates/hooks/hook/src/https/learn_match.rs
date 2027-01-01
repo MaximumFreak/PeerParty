@@ -15,10 +15,9 @@ pub fn sanitize_learned_host(raw: &str) -> Option<String> {
     if h.is_empty() || h.len() > MAX_HOST_LEN || !h.contains('.') {
         return None;
     }
-    if h.contains('*')
-        || !h
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+    if !h
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
     {
         return None;
     }

@@ -65,8 +65,14 @@ vtable_group! {
 /// An http(s) address with nothing a shell could read as more than one: no spaces,
 /// quotes or control characters.
 pub(super) fn web_url(u: &str) -> bool {
-    let lower = u.to_ascii_lowercase();
-    (lower.starts_with("https://") || lower.starts_with("http://"))
+    let bytes = u.as_bytes();
+    let is_http = bytes
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
+        || bytes
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"http://"));
+    is_http
         && u.len() > "http://".len()
         && !u
             .chars()
