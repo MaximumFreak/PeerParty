@@ -510,7 +510,9 @@ fn sync_overlays_shares_arc_egui_layers_without_deep_clone() {
 
     // Delta-only push with bumped overlay_stage_rev marks dirty without changing layer rev.
     let mut delta = peerparty_gfx::gpu_egui::TexturesDelta::default();
-    delta.free.insert(peerparty_gfx::gpu_egui::TextureId::Managed(42));
+    delta
+        .free
+        .insert(peerparty_gfx::gpu_egui::TextureId::Managed(42));
     {
         let mut os = lock(&shared.overlay_stage);
         os.egui_overlay.push_delta(delta);
