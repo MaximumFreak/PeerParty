@@ -185,17 +185,20 @@ pub(super) fn why_not_for(
         return InviteBlock::PhotonRoom(room);
     }
     let carried = fronts.iter().any(|f| f.carries_invites());
-    let off: Vec<&str> = off
-        .iter()
-        .copied()
-        .filter(|l| peerparty_protocol::catalog::carries_lobbies(l))
-        .collect();
-    if !off.is_empty() && !carried {
-        return InviteBlock::LayersOff(names(&off));
-    }
-    if !fronts.is_empty() && !carried {
-        let labels: Vec<&str> = fronts.iter().map(|f| f.label()).collect();
-        return InviteBlock::Unsupported(names(&labels));
+    if !carried {
+        let off: Vec<String> = off
+            .iter()
+            .copied()
+            .filter(|l| peerparty_protocol::catalog::carries_lobbies(l))
+            .map(str::to_string)
+            .collect();
+        if !off.is_empty() {
+            return InviteBlock::LayersOff(off);
+        }
+        if !fronts.is_empty() {
+            let labels: Vec<String> = fronts.iter().map(|f| f.label().to_string()).collect();
+            return InviteBlock::Unsupported(labels);
+        }
     }
     if in_lobby {
         return InviteBlock::LearnFirst;

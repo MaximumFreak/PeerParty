@@ -32,8 +32,10 @@ pub(super) fn strip_ansi_escapes(s: &str) -> String {
 }
 
 pub(super) fn is_internal_connector_name(name: &str) -> bool {
-    let up = name.to_ascii_uppercase();
-    up.starts_with("EDP") || up.starts_with("DSI") || up.starts_with("LVDS")
+    let b = name.as_bytes();
+    b.get(..3)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"EDP") || p.eq_ignore_ascii_case(b"DSI"))
+        || b.get(..4).is_some_and(|p| p.eq_ignore_ascii_case(b"LVDS"))
 }
 
 /// Mode override chosen for an external connector during handheld multi-display handoff.
@@ -67,16 +69,16 @@ pub fn select_preferred_60hz_modes(
         return Vec::new();
     }
 
-    let mut cur_output: Option<String> = None;
+    let mut cur_output: Option<&str> = None;
     let mut in_modes = false;
-    let mut mode_entries: Vec<(String, String, u32, u32, f32, bool, bool)> = Vec::new();
+    let mut mode_entries: Vec<(&str, &str, u32, u32, f32, bool, bool)> = Vec::new();
     let mut overrides = Vec::new();
 
-    let flush = |out_name: &Option<String>,
-                 entries: &mut Vec<(String, String, u32, u32, f32, bool, bool)>,
+    let flush = |out_name: &Option<&str>,
+                 entries: &mut Vec<(&str, &str, u32, u32, f32, bool, bool)>,
                  overrides: &mut Vec<KscreenModeOverride>| {
         if let Some(name) = out_name
-            && wanted.contains(&name.as_str())
+            && wanted.contains(name)
             && !entries.is_empty()
         {
             // Current (`*`), else preferred (`!`), else first listed mode.
@@ -100,9 +102,9 @@ pub fn select_preferred_60hz_modes(
                     });
                 if let Some((id, label, w, _, _, _, _)) = best {
                     overrides.push(KscreenModeOverride {
-                        connector: name.clone(),
-                        mode_id: id.clone(),
-                        label: label.clone(),
+                        connector: (*name).to_string(),
+                        mode_id: (*id).to_string(),
+                        label: (*label).to_string(),
                         width: *w,
                     });
                 }
@@ -115,7 +117,7 @@ pub fn select_preferred_60hz_modes(
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("Output:") {
             flush(&cur_output, &mut mode_entries, &mut overrides);
-            let name = rest.split_whitespace().nth(1).map(str::to_string);
+            let name = rest.split_whitespace().nth(1);
             cur_output = name;
             in_modes = false;
             continue;
@@ -160,7 +162,7 @@ pub fn select_preferred_60hz_modes(
                 continue;
             };
             if w > 0 && h > 0 && hz.is_finite() && hz > 0.0 {
-                mode_entries.push((id.to_string(), spec.to_string(), w, h, hz, is_cur, is_pref));
+                mode_entries.push((id, spec, w, h, hz, is_cur, is_pref));
             }
         }
     }
