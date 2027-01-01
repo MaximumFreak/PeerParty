@@ -271,9 +271,11 @@ impl Aes {
 
     /// AES-GCM with a 96-bit nonce: the ciphertext followed by the 16-byte tag.
     pub fn gcm_seal(&self, nonce: &[u8; 12], aad: &[u8], data: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(data.len() + 16);
+        let mut out = Vec::with_capacity(data.len().saturating_add(16));
         out.extend_from_slice(data);
-        self.gcm_ctr(nonce, &mut out);
+        if !self.gcm_ctr(nonce, &mut out) {
+            return Vec::new();
+        }
         let tag = self.gcm_tag(nonce, aad, &out);
         out.extend_from_slice(&tag);
         out
@@ -289,22 +291,28 @@ impl Aes {
             return None;
         }
         let mut out = ct.to_vec();
-        self.gcm_ctr(nonce, &mut out);
+        if !self.gcm_ctr(nonce, &mut out) {
+            return None;
+        }
         Some(out)
     }
 
-    /// Counter mode from inc32(J0).
-    fn gcm_ctr(&self, nonce: &[u8; 12], data: &mut [u8]) {
+    /// Counter mode from inc32(J0). Returns `false` if the 32-bit GCM counter would overflow.
+    fn gcm_ctr(&self, nonce: &[u8; 12], data: &mut [u8]) -> bool {
         let mut ctr = [0u8; 16];
         ctr[..12].copy_from_slice(nonce);
         for (i, chunk) in data.chunks_mut(16).enumerate() {
+            let Some(counter) = u32::try_from(i).ok().and_then(|x| x.checked_add(2)) else {
+                return false;
+            };
             let mut ks = ctr;
-            ks[12..].copy_from_slice(&(i as u32 + 2).to_be_bytes());
+            ks[12..].copy_from_slice(&counter.to_be_bytes());
             self.encrypt_block(&mut ks);
             for (d, k) in chunk.iter_mut().zip(ks) {
                 *d ^= k;
             }
         }
+        true
     }
 
     fn gcm_tag(&self, nonce: &[u8; 12], aad: &[u8], ct: &[u8]) -> [u8; 16] {

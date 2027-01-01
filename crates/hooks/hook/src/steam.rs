@@ -10,7 +10,11 @@ static SESSION_MATCHER: OnceLock<fn(peerparty_core::PeerId) -> bool> = OnceLock:
 
 /// Registers the cross-SDK session membership predicate wired by the hub composition root.
 pub(crate) fn set_session_matcher(f: fn(peerparty_core::PeerId) -> bool) {
-    let _ = SESSION_MATCHER.set(f);
+    if SESSION_MATCHER.set(f).is_err() {
+        crate::log!(
+            "warning: steam::set_session_matcher called more than once; ignoring duplicate"
+        );
+    }
 }
 
 pub(crate) fn attach(sdk: Sdk, exports: &[Export]) -> Typed {

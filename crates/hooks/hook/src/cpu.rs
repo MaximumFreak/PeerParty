@@ -444,7 +444,7 @@ pub fn clamp_logical_processor_info_ex(buf: &mut [u8], cap: u32) -> usize {
             break;
         };
         let size = size_u32 as usize;
-        if size < EX_HEADER_SIZE || off + size > buf.len() {
+        if size < EX_HEADER_SIZE || off.checked_add(size).is_none_or(|end| end > buf.len()) {
             break;
         }
         let Some(rec) = buf.get(off..off + size) else {
@@ -494,7 +494,7 @@ pub fn clamp_logical_processor_info_ex(buf: &mut [u8], cap: u32) -> usize {
                 break;
             };
             let size = size_u32 as usize;
-            if size < EX_HEADER_SIZE || scan + size > buf.len() {
+            if size < EX_HEADER_SIZE || scan.checked_add(size).is_none_or(|end| end > buf.len()) {
                 break;
             }
             if rel == RELATION_PROCESSOR_CORE {
@@ -560,7 +560,7 @@ pub fn clamp_logical_processor_info_ex(buf: &mut [u8], cap: u32) -> usize {
             break;
         };
         let size = size_u32 as usize;
-        if size < EX_HEADER_SIZE || read_off + size > buf.len() {
+        if size < EX_HEADER_SIZE || read_off.checked_add(size).is_none_or(|end| end > buf.len()) {
             break;
         }
 
