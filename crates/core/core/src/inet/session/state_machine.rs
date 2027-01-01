@@ -133,7 +133,7 @@ impl SessionTx {
         self.path_v4.store(packed, Ordering::Release);
     }
 
-    fn route(&self) -> (SocketAddr, Option<[u8; 16]>) {
+    pub(crate) fn route(&self) -> (SocketAddr, Option<[u8; 16]>) {
         let raw = self.path_v4.load(Ordering::Acquire);
         if raw & PATH_V4_DIRECT != 0 {
             let ip = Ipv4Addr::from((raw >> 16) as u32);
@@ -153,7 +153,24 @@ impl SessionTx {
         self.last_tx_ms.fetch_max(ms, Ordering::Relaxed);
     }
 
+    #[cfg(test)]
     pub(in crate::inet) fn send_dgram(&self, keys: &Keys, cx: &mut Ctx, data: &[u8], now: Instant) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
+        let (to, relay_tok) = self.route();
+        self.send_dgram_to(keys, cx, to, relay_tok, data, now);
+    }
+
+    pub(in crate::inet) fn send_dgram_to(
+        &self,
+        keys: &Keys,
+        cx: &mut Ctx<'_>,
+        to: SocketAddr,
+        relay_tok: Option<[u8; 16]>,
+        data: &[u8],
+        now: Instant,
+    ) {
         if self.closed.load(Ordering::Acquire) {
             return;
         }
@@ -162,7 +179,6 @@ impl SessionTx {
         let ad = HEAD + 8;
         let plain_len = 3 + payload_len;
         let total = ad + plain_len + 16;
-        let (to, relay_tok) = self.route();
         let fill = |buf: &mut [u8]| -> Option<()> {
             buf.get_mut(..HEAD)?.copy_from_slice(&head(T_DATA));
             buf.get_mut(HEAD..ad)?.copy_from_slice(&c.to_le_bytes());
@@ -174,7 +190,23 @@ impl SessionTx {
             Some(())
         };
         let mut stack = [0u8; 2048];
-        if total <= stack.len() {
+        if let (Some(dst), Some((r_addr, r_tag, src))) = (relay_tok, cx.relay)
+            && total + relay::FORWARD_HEAD_LEN <= relay::MAX_RELAY_PACKET.min(stack.len())
+            && let Some(body) = stack.get_mut(relay::FORWARD_HEAD_LEN..)
+        {
+            if fill(body).is_none() {
+                return;
+            }
+            let Some(n) = keys.seal_in_place_slice(c, body, ad, plain_len) else {
+                return;
+            };
+            if relay::encode_forward_header_into(&r_tag, &src, &dst, &mut stack).is_none() {
+                return;
+            }
+            if let Some(pkt) = stack.get(..relay::FORWARD_HEAD_LEN + n) {
+                cx.send(r_addr, pkt);
+            }
+        } else if total <= stack.len() {
             if fill(&mut stack).is_none() {
                 return;
             }

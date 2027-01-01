@@ -542,7 +542,13 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
             if sh.stop.load(Ordering::Relaxed) {
                 return;
             }
-            tx_state.send_dgram(&keys, &mut sh.cx(), data, Instant::now());
+            let (to, relay_tok) = tx_state.route();
+            let mut cx = if relay_tok.is_some() {
+                sh.cx()
+            } else {
+                sh.cx_direct()
+            };
+            tx_state.send_dgram_to(&keys, &mut cx, to, relay_tok, data, Instant::now());
         })
     };
     let direct = DirectTunnel {
