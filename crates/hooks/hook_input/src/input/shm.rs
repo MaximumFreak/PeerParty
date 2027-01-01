@@ -183,6 +183,101 @@ pub fn read_kbm_fast() -> Option<(
     Some((mode, flags, kb, mouse))
 }
 
+/// Reads only `flags` and `PaneProjection` from `header` without copying `VirtualPad`,
+/// `VirtualKeyboard`, `VirtualWheel`, or `MultiPadsBlock`. Returns `None` if the writer
+/// holds or bumps `header.seq` so the caller can fall back to `read_from(header)`.
+fn read_flags_and_pane(
+    header: &InputHeader,
+) -> Option<(u32, peerparty_protocol::input_shm::PaneProjection)> {
+    let at = header as *const InputHeader as usize;
+    let s0 = header.seq.load(Ordering::Acquire);
+    if s0 & 1 != 0 {
+        return None;
+    }
+    if let Some((h, s, snap)) = SEEN.try_with(std::cell::Cell::get).ok().flatten()
+        && h == at
+        && s == s0
+    {
+        return Some((snap.flags, snap.pane));
+    }
+    let flags = header.flags.load(Ordering::Relaxed);
+    let pn = &header.pane;
+    let [u0, u1, u2, u3] = &pn.uv_bits;
+    let pane = peerparty_protocol::input_shm::PaneProjection {
+        dest_x: pn.dest_x.load(Ordering::Relaxed) as i32,
+        dest_y: pn.dest_y.load(Ordering::Relaxed) as i32,
+        dest_w: pn.dest_w.load(Ordering::Relaxed),
+        dest_h: pn.dest_h.load(Ordering::Relaxed),
+        uv_bits: [
+            u0.load(Ordering::Relaxed),
+            u1.load(Ordering::Relaxed),
+            u2.load(Ordering::Relaxed),
+            u3.load(Ordering::Relaxed),
+        ],
+        compositor_hwnd: u64::from(pn.compositor_hwnd_lo.load(Ordering::Relaxed))
+            | (u64::from(pn.compositor_hwnd_hi.load(Ordering::Relaxed)) << 32),
+        flags: pn.flags.load(Ordering::Relaxed),
+    };
+    std::sync::atomic::fence(Ordering::Acquire);
+    if header.seq.load(Ordering::Relaxed) == s0 {
+        Some((flags, pane))
+    } else {
+        None
+    }
+}
+
+/// Lightweight cursor reader for `GetCursorPos` / `on_forwarded_mouse_move`: reads only
+/// mode, `flags`, `PaneProjection`, and `FastMouseBlock` (no `VirtualPad[8]` copy, no
+/// `MultiPadsBlock` read, no `VirtualKeyboard` copy, and no seat hashing).
+pub fn read_cursor_fast() -> Option<(
+    InputMode,
+    u32,
+    peerparty_protocol::input_shm::VirtualMouse,
+    peerparty_protocol::input_shm::PaneProjection,
+)> {
+    if !attached() {
+        return None;
+    }
+    let v = SHM.view.load(Ordering::Acquire);
+    if v.is_null() {
+        return None;
+    }
+    // SAFETY: Views are heap-allocated once and never freed during process lifetime.
+    let (base, size) = unsafe { ((*v).base, (*v).size) };
+    // SAFETY: `open` validated the mapping alignment, size, and magic.
+    let header = unsafe { InputHeader::from_raw(base as *const u8, size) }?;
+    let mode = header.mode();
+    if mode != InputMode::Virtual {
+        return Some((mode, 0, Default::default(), Default::default()));
+    }
+    let mut full = None;
+    let (mode, flags, pane) = if let Some((flags, pane)) = read_flags_and_pane(header) {
+        (mode, flags, pane)
+    } else {
+        let s = full.insert(read_from(header)?);
+        if s.mode != InputMode::Virtual {
+            return Some((s.mode, s.flags, Default::default(), Default::default()));
+        }
+        (s.mode, s.flags, s.pane)
+    };
+    let mouse = if size >= FAST_MOUSE_OFFSET + FAST_MOUSE_SIZE
+        // SAFETY: Mapping stays live for process lifetime and size covers `FastMouseBlock`.
+        && let Some(fm) = unsafe { FastMouseBlock::from_mapping(base as *const u8, size) }
+        && let Some(m) = fm.read()
+    {
+        m
+    } else if let Some(ref s) = full {
+        s.mouse
+    } else {
+        let s = read_from(header)?;
+        if s.mode != InputMode::Virtual {
+            return Some((s.mode, s.flags, Default::default(), Default::default()));
+        }
+        s.mouse
+    };
+    Some((mode, flags, mouse, pane))
+}
+
 /// Fast lock-free check: whether an input SHM block is mapped.
 pub fn attached() -> bool {
     SHM.attached.load(Ordering::Acquire)
