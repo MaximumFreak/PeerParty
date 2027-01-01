@@ -371,10 +371,14 @@ pub(super) fn open(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, probed: 
                 EvdevReadStep::Retry => continue,
                 EvdevReadStep::Stop => break,
             };
+            let mut latest = None;
             for e in events(buf.get(..n).unwrap_or(&buf)) {
                 if let Some(s) = t.apply(e) {
-                    publish_state(&state, s);
+                    latest = Some(s);
                 }
+            }
+            if let Some(s) = latest {
+                publish_state(&state, s);
             }
         }
         // Clear any held buttons/axes before marking dead so sleep/wake or sudden
@@ -479,11 +483,15 @@ pub(super) fn attach_deck_steam_companion(
                 EvdevReadStep::Retry => continue,
                 EvdevReadStep::Stop => break,
             };
+            let mut latest = None;
             for e in events(buf.get(..n).unwrap_or(&buf)) {
                 if let Some(s) = t.apply(e) {
-                    let out = blender.lock().on_steam(s);
-                    publish_state(&state, out);
+                    latest = Some(s);
                 }
+            }
+            if let Some(s) = latest {
+                let out = blender.lock().on_steam(s);
+                publish_state(&state, out);
             }
         }
         crate::steamdeck_hid::release_steam_companion(&vpath);

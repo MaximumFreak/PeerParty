@@ -35,9 +35,10 @@ pub(crate) mod raw_win {
         GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTHEADER, RID_INPUT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, PostMessageW, WM_CHAR, WM_DEVICECHANGE, WM_INPUT, WM_KEYDOWN, WM_KEYUP,
-        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-        WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
+        DefWindowProcW, MSG, PM_REMOVE, PeekMessageW, PostMessageW, WM_CHAR, WM_DEVICECHANGE,
+        WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+        WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+        WM_XBUTTONDOWN, WM_XBUTTONUP,
     };
 
     use super::direct::{
@@ -114,6 +115,18 @@ pub(crate) mod raw_win {
         });
     }
 
+    const MAX_WM_INPUT_BURST: usize = 64;
+
+    #[derive(Clone, Copy)]
+    enum PendingKbm {
+        Key {
+            device: u64,
+            ev: RawEvent,
+            hotkey_triggered: bool,
+        },
+        Event(RawEvent),
+    }
+
     /// Per-thread state on the dedicated `peerparty-rawinput` thread (zero locks on hot path!).
     #[derive(Default)]
     pub(crate) struct ThreadState {
@@ -123,6 +136,8 @@ pub(crate) mod raw_win {
         pub(crate) engine: DirectEngine,
         mouse_move_posted: HashMap<u64, (u32, Instant)>,
         high_priority: bool,
+        raw_burst: Vec<RAWINPUT>,
+        kbm_burst: Vec<PendingKbm>,
     }
 
     thread_local! {
@@ -569,6 +584,173 @@ pub(crate) mod raw_win {
         })
     }
 
+    /// Reads one `WM_INPUT` payload into `raw` and returns `true` when at least a header was read.
+    unsafe fn read_raw_input(lparam: LPARAM, raw: &mut RAWINPUT) -> bool {
+        let mut size = size_of::<RAWINPUT>() as u32;
+        // SAFETY: `raw` is a properly sized mutable `RAWINPUT` buffer matching `&mut size`.
+        let got = unsafe {
+            GetRawInputData(
+                lparam as HRAWINPUT,
+                RID_INPUT,
+                (raw as *mut RAWINPUT).cast(),
+                &mut size,
+                size_of::<RAWINPUTHEADER>() as u32,
+            )
+        };
+        got != u32::MAX && got as usize >= size_of::<RAWINPUTHEADER>()
+    }
+
+    /// Processes a `WM_INPUT` message together with up to `MAX_WM_INPUT_BURST - 1` queued
+    /// `WM_INPUT` messages using reusable scratch buffers on `ThreadState`. Calls
+    /// `DefWindowProcW` only for the extra drained messages; the caller must call
+    /// `DefWindowProcW` for the initial message.
+    ///
+    /// # Safety
+    /// Must only be invoked on the `peerparty-rawinput` message-loop thread with a valid
+    /// `WM_INPUT` message handle/HWND.
+    pub(super) unsafe fn handle_wm_input_burst(
+        first_hwnd: HWND,
+        _first_wparam: WPARAM,
+        first_lparam: LPARAM,
+    ) {
+        TLS.with(|cell| {
+            let Ok(mut st) = cell.try_borrow_mut() else {
+                return;
+            };
+            let mut raw_burst = std::mem::take(&mut st.raw_burst);
+            let mut kbm_burst = std::mem::take(&mut st.kbm_burst);
+            raw_burst.clear();
+            kbm_burst.clear();
+
+            // SAFETY: `RAWINPUT` is a plain C struct where all-zero bytes are valid.
+            let mut raw: RAWINPUT = unsafe { std::mem::zeroed() };
+            // SAFETY: Caller guarantees `first_lparam` is a valid `HRAWINPUT`.
+            if unsafe { read_raw_input(first_lparam, &mut raw) } {
+                raw_burst.push(raw);
+            }
+
+            // SAFETY: `MSG` is a plain C struct where all-zero bytes are valid.
+            let mut next: MSG = unsafe { std::mem::zeroed() };
+            while raw_burst.len() < MAX_WM_INPUT_BURST {
+                // SAFETY: `next` is a valid mutable `MSG` buffer; filtering to `WM_INPUT`
+                // with `PM_REMOVE` drains queued raw packets without dispatching other messages.
+                let has_next = unsafe {
+                    PeekMessageW(&mut next, first_hwnd, WM_INPUT, WM_INPUT, PM_REMOVE) != 0
+                };
+                if !has_next {
+                    break;
+                }
+                // SAFETY: `RAWINPUT` is a plain C struct where all-zero bytes are valid.
+                let mut extra: RAWINPUT = unsafe { std::mem::zeroed() };
+                // SAFETY: `next.lParam` came from a live queued `WM_INPUT` message.
+                if unsafe { read_raw_input(next.lParam, &mut extra) } {
+                    raw_burst.push(extra);
+                }
+                // SAFETY: `DefWindowProcW` performs required cleanup for drained `WM_INPUT`.
+                unsafe { DefWindowProcW(next.hwnd, next.message, next.wParam, next.lParam) };
+            }
+
+            if raw_burst.is_empty() {
+                st.raw_burst = raw_burst;
+                st.kbm_burst = kbm_burst;
+                return;
+            }
+
+            let session = super::session_raw_active();
+            if st.high_priority != session {
+                st.high_priority = session;
+                let prio = if session {
+                    THREAD_PRIORITY_HIGHEST
+                } else {
+                    THREAD_PRIORITY_NORMAL
+                };
+                // SAFETY: `GetCurrentThread()` returns a valid pseudo-handle for this thread.
+                unsafe { SetThreadPriority(GetCurrentThread(), prio) };
+            }
+            refresh_routing(&mut st);
+
+            for raw in raw_burst.drain(..) {
+                let device = resolve_key(&mut st, raw.header.hDevice as isize);
+                match raw.header.dwType {
+                    RIM_TYPEKEYBOARD => {
+                        // SAFETY: `dwType == RIM_TYPEKEYBOARD` guarantees `data.keyboard` is active.
+                        let k = unsafe { raw.data.keyboard };
+                        if let Some(ev) = key_event(device, k.VKey, k.MakeCode, k.Flags) {
+                            let mut hotkey_triggered = false;
+                            if let RawEvent::Key { vk, down, .. } = ev {
+                                if down {
+                                    note_activity(device, &vk_short_label(vk));
+                                }
+                                if session {
+                                    hotkey_triggered = direct_keyboard(
+                                        &mut st, device, vk, k.MakeCode, k.Flags, down,
+                                    );
+                                }
+                            }
+                            if session {
+                                kbm_burst.push(PendingKbm::Key {
+                                    device,
+                                    ev,
+                                    hotkey_triggered,
+                                });
+                            }
+                        }
+                    }
+                    RIM_TYPEMOUSE => {
+                        // SAFETY: `dwType == RIM_TYPEMOUSE` guarantees `data.mouse` is active.
+                        let ms = unsafe { raw.data.mouse };
+                        // SAFETY: `RAWMOUSE::Anonymous::Anonymous` is the active union member for button flags/data.
+                        let b = unsafe { ms.Anonymous.Anonymous };
+                        let events = mouse_events(
+                            device,
+                            ms.usFlags,
+                            b.usButtonFlags,
+                            b.usButtonData,
+                            ms.lLastX,
+                            ms.lLastY,
+                        );
+                        if !events.is_empty() {
+                            for &ev in events.as_slice() {
+                                match ev {
+                                    RawEvent::Buttons { down, .. } if down != 0 => {
+                                        note_activity(device, mouse_button_label(down));
+                                    }
+                                    RawEvent::Motion { .. } => note_activity(device, "Moving"),
+                                    RawEvent::Wheel { .. } => note_activity(device, "Scroll"),
+                                    _ => {}
+                                }
+                            }
+                            if session {
+                                direct_mouse(&mut st, device, events.as_slice());
+                                for &ev in events.as_slice() {
+                                    kbm_burst.push(PendingKbm::Event(ev));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            if !kbm_burst.is_empty() {
+                let mut kbm = super::raw_kbm().lock();
+                for item in kbm_burst.drain(..) {
+                    match item {
+                        PendingKbm::Key {
+                            device,
+                            ev,
+                            hotkey_triggered,
+                        } => apply_kbm_keyboard_event(&mut kbm, device, ev, hotkey_triggered),
+                        PendingKbm::Event(ev) => kbm.apply(ev),
+                    }
+                }
+            }
+
+            st.raw_burst = raw_burst;
+            st.kbm_burst = kbm_burst;
+        });
+    }
+
     unsafe fn proc_inner(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         if m == WM_DEVICECHANGE && is_relevant_device_change(w) {
             DEVICE_CHANGED.store(true, Ordering::Release);
@@ -581,103 +763,8 @@ pub(crate) mod raw_win {
                 }
             });
         } else if m == WM_INPUT {
-            // SAFETY: `RAWINPUT` is a plain C struct where all-zero bytes are valid.
-            let mut raw: RAWINPUT = unsafe { std::mem::zeroed() };
-            let mut size = size_of::<RAWINPUT>() as u32;
-            // SAFETY: `raw` is a properly sized mutable `RAWINPUT` buffer matching `&mut size`.
-            let got = unsafe {
-                GetRawInputData(
-                    l as HRAWINPUT,
-                    RID_INPUT,
-                    (&mut raw as *mut RAWINPUT).cast(),
-                    &mut size,
-                    size_of::<RAWINPUTHEADER>() as u32,
-                )
-            };
-            if got != u32::MAX && got as usize >= size_of::<RAWINPUTHEADER>() {
-                let hdev = raw.header.hDevice as isize;
-                let dw_type = raw.header.dwType;
-                TLS.with(|cell| {
-                    let Ok(mut st) = cell.try_borrow_mut() else {
-                        return;
-                    };
-                    let session = super::session_raw_active();
-                    if st.high_priority != session {
-                        st.high_priority = session;
-                        let prio = if session {
-                            THREAD_PRIORITY_HIGHEST
-                        } else {
-                            THREAD_PRIORITY_NORMAL
-                        };
-                        // SAFETY: `GetCurrentThread()` returns a valid pseudo-handle for this thread.
-                        unsafe { SetThreadPriority(GetCurrentThread(), prio) };
-                    }
-                    refresh_routing(&mut st);
-                    let device = resolve_key(&mut st, hdev);
-                    match dw_type {
-                        RIM_TYPEKEYBOARD => {
-                            // SAFETY: `dw_type == RIM_TYPEKEYBOARD` guarantees `data.keyboard` is active.
-                            let k = unsafe { raw.data.keyboard };
-                            if let Some(ev) = key_event(device, k.VKey, k.MakeCode, k.Flags) {
-                                let mut hotkey_triggered = false;
-                                if let RawEvent::Key { vk, down, .. } = ev {
-                                    if down {
-                                        note_activity(device, &vk_short_label(vk));
-                                    }
-                                    if session {
-                                        hotkey_triggered = direct_keyboard(
-                                            &mut st, device, vk, k.MakeCode, k.Flags, down,
-                                        );
-                                    }
-                                }
-                                if session {
-                                    let mut kbm = super::raw_kbm().lock();
-                                    apply_kbm_keyboard_event(
-                                        &mut kbm,
-                                        device,
-                                        ev,
-                                        hotkey_triggered,
-                                    );
-                                }
-                            }
-                        }
-                        RIM_TYPEMOUSE => {
-                            // SAFETY: `dw_type == RIM_TYPEMOUSE` guarantees `data.mouse` is active.
-                            let ms = unsafe { raw.data.mouse };
-                            // SAFETY: `RAWMOUSE::Anonymous::Anonymous` is the active union member for button flags/data.
-                            let b = unsafe { ms.Anonymous.Anonymous };
-                            let events = mouse_events(
-                                device,
-                                ms.usFlags,
-                                b.usButtonFlags,
-                                b.usButtonData,
-                                ms.lLastX,
-                                ms.lLastY,
-                            );
-                            if !events.is_empty() {
-                                for &ev in events.as_slice() {
-                                    match ev {
-                                        RawEvent::Buttons { down, .. } if down != 0 => {
-                                            note_activity(device, mouse_button_label(down));
-                                        }
-                                        RawEvent::Motion { .. } => note_activity(device, "Moving"),
-                                        RawEvent::Wheel { .. } => note_activity(device, "Scroll"),
-                                        _ => {}
-                                    }
-                                }
-                                if session {
-                                    direct_mouse(&mut st, device, events.as_slice());
-                                    let mut kbm = super::raw_kbm().lock();
-                                    for &ev in events.as_slice() {
-                                        kbm.apply(ev);
-                                    }
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                });
-            }
+            // SAFETY: Caller guarantees valid Win32 `WM_INPUT` parameters.
+            unsafe { handle_wm_input_burst(h, w, l) };
         }
         // SAFETY: Forwarding to `DefWindowProcW` is valid for any WNDPROC call.
         unsafe { DefWindowProcW(h, m, w, l) }
