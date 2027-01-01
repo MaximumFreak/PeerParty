@@ -300,12 +300,13 @@ const MAX_CONTAINED_TRACKED: usize = 32;
 /// tracking, and one-shot user32/DPI initialization.
 ///
 /// Lock discipline:
-/// - `spec`, `contained_at_create`, `wrapped`, and `raw_devnotify_hwnds` are independent
-///   leaf mutexes (`peerparty_core::sync::traced::Mutex`); never hold more than one at once, and
-///   never hold any of them across Win32 calls or graphics/input subsystem locks.
+/// - `spec`, `primary_lock`, `contained_at_create`, `wrapped`, and `raw_devnotify_hwnds` are
+///   independent leaf mutexes (`peerparty_core::sync::traced::Mutex`); never hold more than one
+///   at once, and never hold any of them across Win32 calls or graphics/input subsystem locks.
 /// - `viewport_active`, `focus_spoof`, `primary_hwnd`, `primary_drawn`,
 ///   `raw_sinks_upgraded`, `told_display_mode`, and the one-shot/throttled log counters
-///   are lock-free atomics preserving the existing fast paths on every window message.
+///   are lock-free atomics preserving the existing fast paths on every window message;
+///   paired writes to `primary_hwnd` and `primary_drawn` serialize under `primary_lock`.
 /// - `install`, `dpi_done`, and `devnotify_tx` are one-shot `Once`/`OnceLock` guards.
 pub(super) struct WindowState {
     pub(super) told_display_mode: AtomicBool,
@@ -323,6 +324,7 @@ pub(super) struct WindowState {
     /// Cached `spec.slot` (`u64::MAX` when unset) so `session_slot()` is lock-free and
     /// safe to call from higher-rank `LockLevel::SdkState` holders (e.g. `hook_voice`).
     session_slot: AtomicU64,
+    primary_lock: traced::Mutex<()>,
     pub(super) primary_hwnd: AtomicUsize,
     /// Whether `primary_hwnd` was confirmed by graphics hooks (`note_game_window`), rather
     /// than tentatively chosen when a window was created (`note_created_window`).
@@ -358,6 +360,7 @@ impl WindowState {
             viewport_active: AtomicBool::new(false),
             focus_spoof: AtomicBool::new(false),
             session_slot: AtomicU64::new(u64::MAX),
+            primary_lock: traced::Mutex::new("window.primary", ()),
             primary_hwnd: AtomicUsize::new(0),
             primary_drawn: AtomicBool::new(false),
             contained_at_create: traced::Mutex::new("window.contained_at_create", Vec::new()),
@@ -387,8 +390,11 @@ impl WindowState {
         self.viewport_active.store(false, Ordering::Relaxed);
         self.focus_spoof.store(false, Ordering::Relaxed);
         self.session_slot.store(u64::MAX, Ordering::Relaxed);
-        self.primary_hwnd.store(0, Ordering::Relaxed);
-        self.primary_drawn.store(false, Ordering::Relaxed);
+        {
+            let _guard = self.primary_lock.lock();
+            self.primary_hwnd.store(0, Ordering::Release);
+            self.primary_drawn.store(false, Ordering::Release);
+        }
         self.contained_at_create.lock().clear();
         self.wrapped.lock().clear();
         self.raw_devnotify_hwnds.lock().clear();
@@ -534,20 +540,25 @@ pub fn note_game_window(hwnd: usize) {
 }
 
 fn set_primary_window(hwnd: usize, drawn: bool) {
-    if hwnd != 0 {
-        let prev = STATE.primary_hwnd.swap(hwnd, Ordering::Release);
+    if hwnd == 0 {
+        return;
+    }
+    let prev = {
+        let _guard = lock_ordered(&STATE.primary_lock, LockLevel::Window, "window.primary");
+        let prev = STATE.primary_hwnd.swap(hwnd, Ordering::AcqRel);
         if drawn {
             STATE.primary_drawn.store(true, Ordering::Release);
         }
-        if prev != hwnd && prev != 0 {
-            log!("window: the game draws in window 0x{hwnd:x} now (0x{prev:x} before)");
-        }
-        if wants_hooks() && (prev == 0 || !STATE.raw_sinks_upgraded.load(Ordering::Relaxed)) {
-            upgrade_registered_raw_input_sinks(hwnd as isize);
-        }
-        if prev != hwnd && STATE.focus_spoof.load(Ordering::Relaxed) {
-            keep_focus(hwnd);
-        }
+        prev
+    };
+    if prev != hwnd && prev != 0 {
+        log!("window: the game draws in window 0x{hwnd:x} now (0x{prev:x} before)");
+    }
+    if wants_hooks() && (prev == 0 || !STATE.raw_sinks_upgraded.load(Ordering::Relaxed)) {
+        upgrade_registered_raw_input_sinks(hwnd as isize);
+    }
+    if prev != hwnd && STATE.focus_spoof.load(Ordering::Relaxed) {
+        keep_focus(hwnd);
     }
 }
 
@@ -574,12 +585,15 @@ fn forget_window(hwnd: usize) {
         "window.raw_devnotify_hwnds",
     )
     .retain(|&x| x != hwnd);
-    if STATE
-        .primary_hwnd
-        .compare_exchange(hwnd, 0, Ordering::Relaxed, Ordering::Relaxed)
-        .is_ok()
     {
-        STATE.primary_drawn.store(false, Ordering::Release);
+        let _guard = lock_ordered(&STATE.primary_lock, LockLevel::Window, "window.primary");
+        if STATE
+            .primary_hwnd
+            .compare_exchange(hwnd, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            STATE.primary_drawn.store(false, Ordering::Release);
+        }
     }
 }
 

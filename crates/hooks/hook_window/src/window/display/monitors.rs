@@ -524,7 +524,10 @@ pub(super) fn pane_mode(
             DEVMODEA_FULL,
         )
     };
-    // SAFETY: `dm` is non-null and Win32 `DEVMODE*` holds `dmSize` at `off_size`.
+    if !crate::sys::read::readable(dm as usize, off_size + 2) {
+        return None;
+    }
+    // SAFETY: `crate::sys::read::readable` verified `dm[off_size..off_size + 2]` is readable.
     let dm_size = unsafe { (dm.add(off_size) as *const u16).read_unaligned() } as usize;
     if dm_size < off_h + 4 {
         return None;

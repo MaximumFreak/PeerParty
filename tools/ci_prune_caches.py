@@ -23,7 +23,7 @@ from typing import Any
 #   v0-rust-ci-<shared-key>-<OS>-<Arch>-<envHash>-<lockHash>
 # Grouping by everything before `-<lockHash>` preserves the newest cache per
 # `(shared-key, OS, Arch, envHash)` while pruning superseded rolling buckets.
-_WS_CACHE_RE = re.compile(r"^(v0-rust-ci-[^-]+(?:-[^-]+)*-ws-v\d+-.+)-[0-9a-f]{8}$")
+_WS_CACHE_RE = re.compile(r"^(v0-rust-ci-.+-ws-v\d+-.+)-[0-9a-f]{8}$")
 _KEEP_LEGACY_SUBSTRINGS = ("-release-check-v1-",)
 
 

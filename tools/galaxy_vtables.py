@@ -17,6 +17,7 @@ The ListenerType enum is listed per version too, since listeners are registered 
 import os
 import re
 import sys
+from collections import Counter
 from typing import Any
 
 from _vtable_common import (
@@ -156,10 +157,11 @@ def main(root):
                 for n, sig, at in ms
             )
             if cls in NUMBERED:
+                counts = Counter(names)
                 seen: dict[str, int] = {}
                 numbered_out: list[str] = []
                 for n in names:
-                    if names.count(n) > 1:
+                    if counts[n] > 1:
                         seen[n] = seen.get(n, 0) + 1
                         n = "%s#%d" % (n, seen[n])
                     numbered_out.append(n)

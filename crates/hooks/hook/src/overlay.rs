@@ -140,7 +140,7 @@ pub fn hid_reports_fresh() -> bool {
 }
 
 pub fn visible() -> bool {
-    STATE.visible.load(Ordering::Relaxed)
+    STATE.visible.load(Ordering::Acquire)
 }
 
 /// Whether controllers are held back from the game: while the overlay shows, and after
@@ -149,7 +149,7 @@ pub fn pads_held_back() -> bool {
     if visible() {
         return true;
     }
-    if !STATE.held.load(Ordering::Relaxed) {
+    if !STATE.held.load(Ordering::Acquire) {
         return false;
     }
     if crate::sys::lock(&STATE.hold).on(Instant::now()) {
@@ -187,7 +187,7 @@ pub fn test_turn() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 pub fn set_visible_for_test(on: bool) {
     crate::register_host_services();
-    STATE.visible.store(on, Ordering::Relaxed);
+    STATE.visible.store(on, Ordering::Release);
 }
 
 /// The launcher showed or hid the overlay.
@@ -199,18 +199,32 @@ pub fn set_visible(on: bool) {
 /// until `pads_released` (or PADS_HELD_FOR); or it opened with them down, so a
 /// controller the game reads directly is held at a report taken once they're up.
 pub fn set_visible_holding(on: bool, pads_held: bool) {
-    // Held before VISIBLE goes false, so no read in between gets through.
-    if !on && pads_held && visible() {
-        crate::sys::lock(&STATE.hold).start(Instant::now());
-        STATE.held.store(true, Ordering::Relaxed);
-    }
-    if on && pads_held && !visible() {
+    let (was_visible, ended_hold_on_open, still_held_on_close) = {
+        let mut hold = crate::sys::lock(&STATE.hold);
+        let was_visible = STATE.visible.load(Ordering::Acquire);
+        // Held before visible goes false, so no read in between gets through.
+        if !on && pads_held && was_visible {
+            hold.start(Instant::now());
+            STATE.held.store(true, Ordering::Release);
+        }
+        STATE.visible.store(on, Ordering::Release);
+        let ended_hold_on_open = if on && !was_visible {
+            let ended = hold.end();
+            STATE.held.store(false, Ordering::Release);
+            ended
+        } else {
+            false
+        };
+        let still_held_on_close = STATE.held.load(Ordering::Acquire);
+        (was_visible, ended_hold_on_open, still_held_on_close)
+    };
+    if on && pads_held && !was_visible {
         crate::sys::lock(&STATE.fresh).start(Instant::now());
     }
     if !on {
         crate::sys::lock(&STATE.fresh).end();
     }
-    if STATE.visible.swap(on, Ordering::Relaxed) == on {
+    if was_visible == on {
         return;
     }
     let note = match (on, pads_held) {
@@ -221,13 +235,13 @@ pub fn set_visible_holding(on: bool, pads_held: bool) {
     log!("overlay {}{note}", if on { "shown" } else { "hidden" });
     if on {
         // A hold from the last close that timed out: its state goes before this opening.
-        if end_hold() {
+        if ended_hold_on_open {
             crate::input::hidden();
         }
         crate::input::install();
     } else {
         *crate::sys::lock(&STATE.dialog) = None;
-        if !STATE.held.load(Ordering::Relaxed) {
+        if !still_held_on_close {
             crate::input::hidden();
         }
     }
@@ -252,8 +266,10 @@ pub fn pads_released() {
 }
 
 fn end_hold() -> bool {
-    STATE.held.store(false, Ordering::Relaxed);
-    crate::sys::lock(&STATE.hold).end()
+    let mut hold = crate::sys::lock(&STATE.hold);
+    let ended = hold.end();
+    STATE.held.store(false, Ordering::Release);
+    ended
 }
 
 /// Asks the launcher to close the overlay (a game's "hide the friends list").
