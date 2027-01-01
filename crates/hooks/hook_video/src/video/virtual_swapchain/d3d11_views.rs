@@ -10,7 +10,7 @@
 //! resources reject those calls with `E_INVALIDARG`; these hooks preserve exact DXGI
 //! backbuffer view-creation semantics.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use peerparty_base::com::ComPtr;
 use peerparty_base::com::d3d11::ID3D11Device;
@@ -59,12 +59,64 @@ struct BackbufferMeta {
     is_msaa: bool,
 }
 
+const MAX_FAST_SLOTS: usize = 8;
+/// Non-zero sentinel bit packed with `(typed_format, is_msaa)` so an empty or clearing slot
+/// always reads as `0`.
+const META_VALID_BIT: u64 = 1u64 << 33;
+const META_MSAA_BIT: u64 = 1u64 << 32;
+
 static SRV_HOOK: DetourSlot<CreateSrvFn> = DetourSlot::new();
 static UAV_HOOK: DetourSlot<CreateUavFn> = DetourSlot::new();
 static RTV_HOOK: DetourSlot<CreateRtvFn> = DetourSlot::new();
 static HAS_BACKBUFFERS: AtomicBool = AtomicBool::new(false);
+static FAST_OVERFLOW: AtomicBool = AtomicBool::new(false);
+static FAST_SLOTS: [(AtomicUsize, AtomicU64); MAX_FAST_SLOTS] =
+    [const { (AtomicUsize::new(0), AtomicU64::new(0)) }; MAX_FAST_SLOTS];
 static BACKBUFFERS: Mutex<Vec<(usize, BackbufferMeta)>> =
     Mutex::new("video.virtual_swapchain.d3d11_backbuffers", Vec::new());
+
+#[inline]
+const fn pack_meta(meta: BackbufferMeta) -> u64 {
+    (meta.typed_format as u64) | if meta.is_msaa { META_MSAA_BIT } else { 0 } | META_VALID_BIT
+}
+
+#[inline]
+const fn unpack_meta(packed: u64) -> BackbufferMeta {
+    BackbufferMeta {
+        typed_format: packed as u32,
+        is_msaa: (packed & META_MSAA_BIT) != 0,
+    }
+}
+
+/// Synchronizes `FAST_SLOTS` from `table` while holding `BACKBUFFERS`.
+/// Updates write `ptr = 0` before `meta` and publish `ptr = new_ptr` last so a concurrent
+/// reader performing `p1 -> meta -> p2` with `Acquire`/`Release` ordering can never observe
+/// a torn `(ptr, meta)` pair.
+fn sync_fast_slots(table: &[(usize, BackbufferMeta)]) {
+    let mut entries = table.iter();
+    for (slot_ptr, slot_meta) in &FAST_SLOTS {
+        match entries.next() {
+            Some(&(ptr, meta)) => {
+                let packed = pack_meta(meta);
+                let cur_ptr = slot_ptr.load(Ordering::Relaxed);
+                let cur_meta = slot_meta.load(Ordering::Relaxed);
+                if cur_ptr != ptr || cur_meta != packed {
+                    slot_ptr.store(0, Ordering::Release);
+                    slot_meta.store(packed, Ordering::Release);
+                    slot_ptr.store(ptr, Ordering::Release);
+                }
+            }
+            None => {
+                if slot_ptr.load(Ordering::Relaxed) != 0 || slot_meta.load(Ordering::Relaxed) != 0 {
+                    slot_ptr.store(0, Ordering::Release);
+                    slot_meta.store(0, Ordering::Release);
+                }
+            }
+        }
+    }
+    FAST_OVERFLOW.store(table.len() > MAX_FAST_SLOTS, Ordering::Release);
+    HAS_BACKBUFFERS.store(!table.is_empty(), Ordering::Release);
+}
 
 /// Maps 8-bit `UNORM` / `UNORM_SRGB` swapchain formats to their `_TYPELESS` family so
 /// callers can create either `_UNORM` or `_UNORM_SRGB` views on the backbuffer.
@@ -90,7 +142,7 @@ pub(super) fn register(ptr: usize, typed_format: u32, is_msaa: bool) {
     } else {
         table.push((ptr, meta));
     }
-    HAS_BACKBUFFERS.store(true, Ordering::Release);
+    sync_fast_slots(&table);
 }
 
 pub(super) fn unregister(ptr: usize) {
@@ -99,15 +151,31 @@ pub(super) fn unregister(ptr: usize) {
     }
     let mut table = crate::sys::lock(&BACKBUFFERS);
     table.retain(|(p, _)| *p != ptr);
-    HAS_BACKBUFFERS.store(!table.is_empty(), Ordering::Release);
+    sync_fast_slots(&table);
+}
+
+fn lookup_slow(ptr: usize) -> Option<BackbufferMeta> {
+    let table = crate::sys::lock(&BACKBUFFERS);
+    table.iter().find(|(p, _)| *p == ptr).map(|(_, meta)| *meta)
 }
 
 fn lookup(ptr: usize) -> Option<BackbufferMeta> {
     if !HAS_BACKBUFFERS.load(Ordering::Acquire) {
         return None;
     }
-    let table = crate::sys::lock(&BACKBUFFERS);
-    table.iter().find(|(p, _)| *p == ptr).map(|(_, meta)| *meta)
+    for (slot_ptr, slot_meta) in &FAST_SLOTS {
+        if slot_ptr.load(Ordering::Acquire) == ptr {
+            let packed = slot_meta.load(Ordering::Acquire);
+            if slot_ptr.load(Ordering::Acquire) == ptr && packed != 0 {
+                return Some(unpack_meta(packed));
+            }
+            return lookup_slow(ptr);
+        }
+    }
+    if !FAST_OVERFLOW.load(Ordering::Acquire) {
+        return None;
+    }
+    lookup_slow(ptr)
 }
 
 /// Returns `true` when all three `ID3D11Device` view-creation hooks are armed.
