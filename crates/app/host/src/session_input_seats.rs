@@ -27,9 +27,21 @@ impl InputRoutingState {
         instances: &[InstanceConn],
         has_compositor: bool,
     ) -> Option<Vec<pad::Open>> {
+        let mut open = Vec::new();
+        self.fill_seat_open_into(stagger_total, instances, has_compositor, &mut open)
+            .then_some(open)
+    }
+
+    fn fill_seat_open_into(
+        &self,
+        stagger_total: usize,
+        instances: &[InstanceConn],
+        has_compositor: bool,
+        open: &mut Vec<pad::Open>,
+    ) -> bool {
         let total = stagger_total.max(instances.len());
         if !has_compositor || !session_input::seats_held_open(total, &self.profiles) {
-            return None;
+            return false;
         }
         let flat_count = self
             .seat_map
@@ -38,7 +50,8 @@ impl InputRoutingState {
             .max()
             .map_or(0, |m| m + 1)
             .max(total);
-        let mut open = vec![pad::Open::No; flat_count];
+        open.clear();
+        open.resize(flat_count, pad::Open::No);
         for (k, ports) in self.seat_map.iter().enumerate() {
             if instances.get(k).is_some_and(|i| i.is_gone()) {
                 continue;
@@ -64,7 +77,7 @@ impl InputRoutingState {
                 }
             }
         }
-        Some(open)
+        true
     }
 
     /// Maps a flattened `Pads` seat index back to `(instance_idx, pad_port_idx)`.
@@ -92,25 +105,26 @@ impl InputRoutingState {
             input,
             pads_out,
         } = args;
-        let open = self.seat_open(stagger_total, instances, has_compositor);
+        let mut open_buf = std::mem::take(&mut self.open_buf);
+        let has_open =
+            self.fill_seat_open_into(stagger_total, instances, has_compositor, &mut open_buf);
         let dev_changed = input.take_device_changed();
         let pads = input.pads();
         if dev_changed {
             pads.wake_xinput();
         }
-        if let Some(open) = open {
-            pads.set_open(open);
+        if has_open {
+            pads.set_open_slice(&open_buf);
         }
+        self.open_buf = open_buf;
         let all = pads.poll();
         let seated = std::mem::take(&mut pads.newly_seated);
         let confirmed = std::mem::take(&mut pads.newly_confirmed);
         let notes = std::mem::take(&mut pads.notes);
-        *pads_out = PadFrame {
-            all,
-            per: pads.per.clone(),
-            spare: pads.spare,
-            homes: std::mem::take(&mut pads.homes),
-        };
+        pads_out.all = all;
+        pads_out.per.clone_from(&pads.per);
+        pads_out.spare = pads.spare;
+        pads_out.homes = std::mem::take(&mut pads.homes);
         let view_changed = dev_changed || !seated.is_empty() || !confirmed.is_empty();
         if dev_changed {
             self.kbm_devices_at = None;

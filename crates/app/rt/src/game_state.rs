@@ -657,6 +657,9 @@ impl GameState {
     }
 }
 
+#[path = "game_state_proto.rs"]
+mod game_state_proto;
+
 /// The notice for someone new in the game: a player "is playing too", a dedicated
 /// server "is running", and nothing for another copy on this PC (the player's own).
 pub fn arrival_text(p: &Peer) -> Option<String> {

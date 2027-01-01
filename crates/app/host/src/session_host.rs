@@ -346,9 +346,11 @@ impl SessionHost {
         let shell_on = self.shell.ui.is_visible();
         let shell_mon = self.shell.monitor.unwrap_or(0);
         let focus = *self.focus;
-        let blocked: Vec<bool> = (0..self.instances.len())
-            .map(|i| self.pane_blocked_by_ui(i))
-            .collect();
+        let mut blocked = std::mem::take(&mut self.scratch.blocked);
+        blocked.clear();
+        for i in 0..self.instances.len() {
+            blocked.push(self.pane_blocked_by_ui(i));
+        }
         self.input.sync_direct_routing(
             crate::session_input::DirectRoutingArgs {
                 front,
@@ -360,6 +362,7 @@ impl SessionHost {
             },
             |i| blocked.get(i).copied().unwrap_or(false),
         );
+        self.scratch.blocked = blocked;
     }
 
     pub(crate) fn set_kbm_off(&mut self, off: bool) {
