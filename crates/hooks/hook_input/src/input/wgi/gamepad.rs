@@ -226,10 +226,21 @@ crate::sys::ffi::ffi_fn! {
     /// player has nothing to shake).
     pub(super) unsafe extern "system" fn put_vibration(this: usize, v: Vibration) -> i32 {
         let Some(h) = STATE.detours.vibration.get() else { return 0 };
-        let blocked = policy() == Policy::BlockAll;
-        let Policy::Virtual(snap) = topology() else {
-            // SAFETY: Forwards the caller's `IGamepad::put_Vibration` arguments to the real method.
-            return unsafe { h.call(this, effective_vibration(v, blocked)) };
+        let pol = policy();
+        let blocked = pol == Policy::BlockAll;
+        let snap = match pol {
+            Policy::Virtual(snap) => snap,
+            Policy::BlockAll => match topology() {
+                Policy::Virtual(snap) => snap,
+                _ => {
+                    // SAFETY: Forwards the caller's `IGamepad::put_Vibration` arguments to the real method.
+                    return unsafe { h.call(this, effective_vibration(v, blocked)) };
+                }
+            },
+            Policy::PassThrough => {
+                // SAFETY: Forwards the caller's `IGamepad::put_Vibration` arguments to the real method.
+                return unsafe { h.call(this, effective_vibration(v, blocked)) };
+            }
         };
         let motor = |x: f64| (x.clamp(0.0, 1.0) * 65535.0) as u16;
         if snap.effective_pad_count() > 1 {
