@@ -274,9 +274,13 @@ pub(super) fn fit_label_galley(
         font_gen: theme::font_gen(),
     };
     let cache_id = egui::Id::unique("ui-kit-wide-label-galleys");
-    if let Some(gal) = ui.ctx().data(|d| {
-        d.get_temp::<HashMap<WideLabelCacheKey, std::sync::Arc<egui::Galley>>>(cache_id)
-            .and_then(|m| m.get(&key).cloned())
+    if let Some(gal) = ui.ctx().data_mut(|d| {
+        d.get_temp_mut_or_insert_with::<HashMap<WideLabelCacheKey, std::sync::Arc<egui::Galley>>>(
+            cache_id,
+            HashMap::new,
+        )
+        .get(&key)
+        .cloned()
     }) {
         return gal;
     }
@@ -295,14 +299,15 @@ pub(super) fn fit_label_galley(
     };
     let cached = std::sync::Arc::clone(&galley);
     ui.ctx().data_mut(|d| {
-        let mut map = d
-            .get_temp::<HashMap<WideLabelCacheKey, std::sync::Arc<egui::Galley>>>(cache_id)
-            .unwrap_or_default();
+        let map = d
+            .get_temp_mut_or_insert_with::<HashMap<WideLabelCacheKey, std::sync::Arc<egui::Galley>>>(
+                cache_id,
+                HashMap::new,
+            );
         if map.len() >= MAX_GALLEY_CACHE {
             map.clear();
         }
         map.insert(key, cached);
-        d.insert_temp(cache_id, map);
     });
     galley
 }
