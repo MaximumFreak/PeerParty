@@ -20,6 +20,7 @@
 //! Package names come from the install folder's appxmanifest.xml (Identity, Application
 //! Id); the full and family names are computed by Windows (`PackageFullNameFromId`).
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -368,9 +369,19 @@ pub fn wait_for_game(pkg: &Package, helper: u32) -> Option<(HANDLE, u32)> {
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     };
     let want = pkg.game.to_string_lossy();
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(120);
+    let mut checked: HashSet<u32> = HashSet::new();
+    let mut live: HashSet<u32> = HashSet::new();
     while Instant::now() < deadline {
-        for pid in processes() {
+        let pids = processes();
+        live.clear();
+        live.extend(pids.iter().copied());
+        checked.retain(|pid| live.contains(pid));
+        for pid in pids {
+            if checked.contains(&pid) {
+                continue;
+            }
             // The process started may be the game itself (no launch helper in between):
             // then it's the one, not one to pass over.
             if image(pid).is_some_and(|p| p.eq_ignore_ascii_case(&want)) {
@@ -386,8 +397,17 @@ pub fn wait_for_game(pkg: &Package, helper: u32) -> Option<(HANDLE, u32)> {
                     return Some((h, pid));
                 }
             }
+            checked.insert(pid);
         }
-        std::thread::sleep(Duration::from_millis(250));
+        let elapsed = started.elapsed();
+        let sleep_for = if elapsed < Duration::from_secs(1) {
+            Duration::from_millis(25)
+        } else if elapsed < Duration::from_secs(3) {
+            Duration::from_millis(50)
+        } else {
+            Duration::from_millis(250)
+        };
+        std::thread::sleep(sleep_for);
     }
     // SAFETY: `OpenProcess` takes plain integer access flags and `helper` PID; result is null-checked.
     let h = unsafe {
