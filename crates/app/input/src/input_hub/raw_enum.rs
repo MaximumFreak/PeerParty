@@ -348,8 +348,8 @@ pub(super) fn run_raw_input_loop() {
         RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE, RegisterRawInputDevices,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG,
-        RegisterClassW, WNDCLASSW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+        HWND_MESSAGE, MSG, RegisterClassW, WM_INPUT, WNDCLASSW,
     };
     const DBT_DEVTYP_DEVICEINTERFACE: u32 = 5;
     const DEVICE_NOTIFY_WINDOW_HANDLE: u32 = 0x0000_0000;
@@ -456,8 +456,16 @@ pub(super) fn run_raw_input_loop() {
         if gm <= 0 {
             break;
         }
-        // SAFETY: `msg` was just populated by `GetMessageW`.
-        unsafe { DispatchMessageW(&msg) };
+        if msg.message == WM_INPUT {
+            // SAFETY: `msg` was just populated by `GetMessageW` for our `peerparty-rawinput` HWND.
+            unsafe {
+                super::raw_win::handle_wm_input_burst(msg.hwnd, msg.wParam, msg.lParam);
+                DefWindowProcW(msg.hwnd, msg.message, msg.wParam, msg.lParam);
+            }
+        } else {
+            // SAFETY: `msg` was just populated by `GetMessageW`.
+            unsafe { DispatchMessageW(&msg) };
+        }
     }
     RAW_HWND.store(0, Ordering::Release);
     HOTPLUG_ACTIVE.store(false, Ordering::Release);

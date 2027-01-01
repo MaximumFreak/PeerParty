@@ -182,6 +182,7 @@ pub(in crate::pad) fn open_ig_hid(
     }
     let read = move || {
         let mut buf = vec![0u8; len.max(64)];
+        let mut prev_report = Vec::new();
         while !stop.stopping() {
             let mut got = 0u32;
             // SAFETY: `h_raw` is owned by this reader thread and `buf` has at least `len` bytes.
@@ -197,10 +198,15 @@ pub(in crate::pad) fn open_ig_hid(
             if ok == 0 || got == 0 {
                 break;
             }
-            if let Some(report) = buf.get(..got as usize)
-                && let Some(s) = parse_generic(pre, ranges, report)
-            {
-                *reader_state.lock() = s;
+            if let Some(report) = buf.get(..got as usize) {
+                if prev_report.as_slice() == report {
+                    continue;
+                }
+                prev_report.clear();
+                prev_report.extend_from_slice(report);
+                if let Some(s) = parse_generic(pre, ranges, report) {
+                    *reader_state.lock() = s;
+                }
             }
         }
         reader_alive.store(false, Ordering::Relaxed);
