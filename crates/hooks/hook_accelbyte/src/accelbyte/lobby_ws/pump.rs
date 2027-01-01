@@ -17,8 +17,8 @@ use super::super::auth::{active_namespace, peer_user_id};
 use super::super::{CHAT_SOCK, GAME_SESSION_NS, MM_NS, NOTIF_SOCK, PARTY_NS, SIG_SOCK};
 use super::{
     MAX_PENDING_SEARCHES, MAX_RELAY_PAYLOAD, MM_LEAVE_GRACE, MM_POLL_EVERY, MatchTicket, PUMP_POLL,
-    broadcast_raw, encode_lobby_message, generate_join_code, note_joined_lobby, push_message_notif,
-    searches, state,
+    broadcast_raw, encode_lobby_message, generate_join_code, joins, note_joined_lobby,
+    push_message_notif, searches, state,
 };
 
 /// Ensures the background `Front::AccelByte` LAN pump thread is running.
@@ -95,16 +95,7 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
             }
         }
         Event::JoinDone { lobby, result } => {
-            let waiters = {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-                st.join_waiter_order.retain(|k| k != &lobby);
-                st.join_waiters.remove(&lobby)
-            };
-            if let Some(list) = waiters {
-                for (_, tx) in list {
-                    let _ = tx.send(result);
-                }
-            }
+            joins().complete(&lobby, result);
             if result == JoinResult::Ok {
                 notify_lobby_updated(lan, &lobby);
             }

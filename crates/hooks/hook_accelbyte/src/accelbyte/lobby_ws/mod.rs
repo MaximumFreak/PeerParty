@@ -1,19 +1,19 @@
 //! AccelByte Lobby WebSocket (`/lobby/`), newline-delimited `key: value\n` text protocol,
 //! and background LAN event/packet/matchmaking pump (`Front::AccelByte`).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use peerparty_core::JoinResult;
 use peerparty_core::sync::traced::Mutex;
 
 use crate::https::Request;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
-use crate::util::baas::{SearchHub, SearchWaiter};
+pub use crate::util::baas::JoinWaiter;
+use crate::util::baas::{JoinHub, SearchHub, SearchWaiter};
 use crate::util::encoding::{base64, random_text, uuid};
 use crate::util::json::Json;
 use crate::util::time::now_iso;
@@ -37,8 +37,6 @@ const MAX_RELAY_PAYLOAD: usize = 64 * 1024;
 /// Bounds for internal state tables.
 const MAX_SOCKETS: usize = 32;
 const SOCKET_QUEUE_CAP: usize = 128;
-const MAX_PENDING_JOINS: usize = 64;
-const MAX_WAITERS_PER_LOBBY: usize = 16;
 const MAX_PENDING_SEARCHES: usize = 128;
 const MAX_TICKETS: usize = 32;
 const MAX_TRACKED_LOBBIES: usize = 64;
@@ -77,10 +75,6 @@ pub struct MatchTicket {
 #[derive(Default)]
 struct LobbyState {
     sockets: HashMap<u64, SyncSender<Out>>,
-    /// One-shot waiters for HTTP `POST .../join` waiting on `Event::JoinDone`.
-    join_waiters: HashMap<String, VecDeque<(u64, Sender<JoinResult>)>>,
-    /// FIFO insertion order for `join_waiters` keys.
-    join_waiter_order: VecDeque<String>,
     /// Search IDs initiated by the background matchmaker pump.
     mm_searches: HashSet<u64>,
     /// Active Match2 tickets keyed by `ticket_id`.
@@ -148,6 +142,11 @@ fn state() -> &'static Mutex<LobbyState> {
         };
         Mutex::new("accelbyte.lobby_ws", s)
     })
+}
+
+fn joins() -> &'static JoinHub {
+    static HUB: OnceLock<JoinHub> = OnceLock::new();
+    HUB.get_or_init(|| JoinHub::new("accelbyte.lobby_ws.join"))
 }
 
 fn searches() -> &'static SearchHub {
@@ -263,60 +262,9 @@ pub fn push_message_notif(topic: &str, payload: &Json) {
     broadcast_raw(msg);
 }
 
-/// RAII guard for a pending `Event::JoinDone` waiter; removes the waiter on drop so
-/// timeouts or `join_by_id` errors never leak entries.
-pub struct JoinWaiter {
-    lobby_id: String,
-    token: u64,
-    rx: Receiver<JoinResult>,
-}
-
-impl JoinWaiter {
-    /// Waits up to `timeout` for the matching `Event::JoinDone` result.
-    pub fn recv_timeout(&self, timeout: Duration) -> Result<JoinResult, mpsc::RecvTimeoutError> {
-        self.rx.recv_timeout(timeout)
-    }
-}
-
-impl Drop for JoinWaiter {
-    fn drop(&mut self) {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-        if let Some(list) = st.join_waiters.get_mut(&self.lobby_id) {
-            list.retain(|(tok, _)| *tok != self.token);
-            if list.is_empty() {
-                st.join_waiters.remove(&self.lobby_id);
-                st.join_waiter_order.retain(|k| k != &self.lobby_id);
-            }
-        }
-    }
-}
-
 /// Registers a bounded one-shot waiter for `Event::JoinDone` on `lobby_id`.
 pub fn register_join_waiter(lobby_id: &str) -> JoinWaiter {
-    let token = next_conn_id();
-    let (tx, rx) = mpsc::channel();
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-    let list = if let Some(list) = st.join_waiters.get_mut(lobby_id) {
-        list
-    } else {
-        while st.join_waiters.len() >= MAX_PENDING_JOINS {
-            let Some(oldest) = st.join_waiter_order.pop_front() else {
-                break;
-            };
-            st.join_waiters.remove(&oldest);
-        }
-        st.join_waiter_order.push_back(lobby_id.to_string());
-        st.join_waiters.entry(lobby_id.to_string()).or_default()
-    };
-    if list.len() >= MAX_WAITERS_PER_LOBBY {
-        list.pop_front();
-    }
-    list.push_back((token, tx));
-    JoinWaiter {
-        lobby_id: lobby_id.to_string(),
-        token,
-        rx,
-    }
+    joins().register(lobby_id)
 }
 
 /// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.

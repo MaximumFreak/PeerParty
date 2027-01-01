@@ -224,21 +224,11 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        let run = move || {
-            if let Some(f) = boxed.func {
-                let mut res = Discord_ClientResult {
-                    opaque: box_opaque(ClientResultData::ok()),
-                };
-                // SAFETY: `f` is the caller-supplied C callback expecting a valid result pointer and span.
-                unsafe { f(&mut res, Discord_GuildMinimalSpan::default(), boxed.user_data()) };
-            }
-        };
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.guilds").push_cb(run);
-        } else {
-            run();
-        }
+        dispatch_cb(client, "discord.social.guilds", cb, free, ud, |f, ud| {
+            let mut res = ScopedResult::new(ClientResultData::ok());
+            // SAFETY: `f` is the caller-supplied C callback expecting a valid result pointer and span.
+            unsafe { f(&mut res.0, Discord_GuildMinimalSpan::default(), ud) };
+        });
     }
 }
 
@@ -250,21 +240,11 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        let run = move || {
-            if let Some(f) = boxed.func {
-                let mut res = Discord_ClientResult {
-                    opaque: box_opaque(ClientResultData::ok()),
-                };
-                // SAFETY: `f` is the caller-supplied C callback expecting a valid result pointer and span.
-                unsafe { f(&mut res, Discord_GuildChannelSpan::default(), boxed.user_data()) };
-            }
-        };
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.guilds").push_cb(run);
-        } else {
-            run();
-        }
+        dispatch_cb(client, "discord.social.guilds", cb, free, ud, |f, ud| {
+            let mut res = ScopedResult::new(ClientResultData::ok());
+            // SAFETY: `f` is the caller-supplied C callback expecting a valid result pointer and span.
+            unsafe { f(&mut res.0, Discord_GuildChannelSpan::default(), ud) };
+        });
     }
 }
 
@@ -280,21 +260,11 @@ ffi_fn! {
         ud: *mut c_void,
     ) {
         let _merge = CallbackBox::new(_merge_cb, merge_free, merge_ud);
-        let boxed = CallbackBox::new(cb, free, ud);
-        let run = move || {
-            if let Some(f) = boxed.func {
-                let mut res = Discord_ClientResult {
-                    opaque: box_opaque(ClientResultData::ok()),
-                };
-                // SAFETY: `f` is the caller-supplied C callback expecting a valid result pointer and string.
-                unsafe { f(&mut res, Discord_String::default(), boxed.user_data()) };
-            }
-        };
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.guilds").push_cb(run);
-        } else {
-            run();
-        }
+        dispatch_cb(client, "discord.social.guilds", cb, free, ud, |f, ud| {
+            let mut res = ScopedResult::new(ClientResultData::ok());
+            // SAFETY: `f` is the caller-supplied C callback expecting a valid result pointer and string.
+            unsafe { f(&mut res.0, Discord_String::default(), ud) };
+        });
     }
 }
 

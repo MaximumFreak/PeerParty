@@ -6,14 +6,13 @@ use std::time::Duration;
 use peerparty_core::{Event, JoinResult, Lan, MemberStatus, PeerId};
 
 use crate::net::Front;
-use crate::sys::lock_order::{LockLevel, lock_ordered};
 
 use super::super::auth::peer_user_id;
 use super::super::presence;
 use super::{
     CHAT_SOCK, INVITE_SOCK, MAX_RELAY_PAYLOAD, PARTY_NS, PUSH_MSG_PRESENCE_PARTY_UPDATE,
     PUSH_MSG_PRESENCE_SESSION_UPDATE, PUSH_MSG_PRESENCE_USER_UPDATE, PUSH_MSG_SIGNALING,
-    SESSION_NS, SIG_SOCK, broadcast_push, ensure_signaling_sender, searches, state,
+    SESSION_NS, SIG_SOCK, broadcast_push, ensure_signaling_sender, joins, searches,
 };
 
 /// Background LAN pump interval.
@@ -72,16 +71,7 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
             }
         }
         Event::JoinDone { lobby, result } => {
-            let waiters = {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
-                st.join_waiter_order.retain(|k| k != &lobby);
-                st.join_waiters.remove(&lobby)
-            };
-            if let Some(list) = waiters {
-                for (_, tx) in list {
-                    let _ = tx.send(result);
-                }
-            }
+            joins().complete(&lobby, result);
             if result == JoinResult::Ok {
                 notify_lobby_updated(lan, &lobby);
             }
