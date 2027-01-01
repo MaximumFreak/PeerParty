@@ -157,6 +157,7 @@ fn state_reset_clears_own_devices_and_counters() {
     {
         let mut own = STATE.own.lock();
         own.primary = Some((stamp, 0x1111, 2));
+        STATE.own_primary.write(stamp, 0x1111);
         own.sync_extra_stamp(stamp);
         own.extra.push((1, 0x2222, 0));
     }

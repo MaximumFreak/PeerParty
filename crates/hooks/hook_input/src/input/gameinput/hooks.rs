@@ -210,8 +210,15 @@ pub(super) fn hook_found(found: &[Found]) -> usize {
     for f in found {
         if matches!(f.api, Api::V0 | Api::V1To3 | Api::V4) {
             let mut prev = DETOURS.prev_vtables.lock();
-            if !prev.contains(&(f.vt as usize)) {
-                prev.push(f.vt as usize);
+            let vt = f.vt as usize;
+            if !prev.contains(&vt) {
+                let idx = prev.len();
+                prev.push(vt);
+                if let Some(slot) = DETOURS.prev_vtables_fast.get(idx) {
+                    slot.store(vt, Ordering::Release);
+                } else {
+                    DETOURS.prev_vtables_overflow.store(true, Ordering::Release);
+                }
             }
         }
     }
