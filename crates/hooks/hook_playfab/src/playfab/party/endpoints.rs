@@ -730,7 +730,7 @@ crate::sys::ffi::ffi_fn! {
             };
             data.extend_from_slice(chunk);
         }
-        let socket = format!("{SOCKET_PREFIX}{}", n.guid);
+        let socket = &*n.socket;
         // Sequential messages must reach each target in the order they were sent, relative
         // to all its other sequential messages, guaranteed or not. Datagrams can't keep that:
         // one sent right after a guaranteed message overtakes it (the datagram leaves at once,
@@ -748,17 +748,18 @@ crate::sys::ffi::ffi_fn! {
             format!("to={count} bytes={bytes} options={options:#x} ordered={ordered}")
         });
         let mut sent = 0;
+        let mut not_sent = 0;
         let mut send_one = |p: PeerId| {
             // Held counts as sent: it goes as soon as the channel opens.
             match lan.send(
                 p,
-                &socket,
+                socket,
                 0,
                 &data,
                 peerparty_core::SendOpts::reliable(ordered),
             ) {
                 SendResult::Sent | SendResult::Held => sent += 1,
-                SendResult::Dropped | SendResult::NoChannel => s.traffic.not_sent += 1,
+                SendResult::Dropped | SendResult::NoChannel => not_sent += 1,
             }
         };
         match targets {
@@ -771,6 +772,7 @@ crate::sys::ffi::ffi_fn! {
             }
         }
         s.traffic.sent += sent;
+        s.traffic.not_sent += not_sent;
         s.traffic.sent_bytes += bytes * sent;
         if ordered {
             s.traffic.sent_ordered += sent;

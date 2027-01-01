@@ -142,9 +142,9 @@ impl Classic {
             .iter_mut()
             .filter(|(_, c)| c.pid != 0 && c.pid != TRACKING_PID && c.last.is_some())
             .max_by_key(|(_, c)| c.last.as_ref().map(|(at, _)| *at))?;
-        let (_, last) = conn.last.clone()?;
         let request = super::super::invites::next_request(conn.calls + 1)
             .or_else(|| matches::added::next_request(conn.calls + 1))?;
+        let (_, last) = conn.last.clone()?;
         conn.calls += 1;
         Some((*peer, conn.send(&last, &request)))
     }
