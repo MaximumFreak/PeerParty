@@ -14,7 +14,7 @@ use windows_sys::Win32::Foundation::{HANDLE, HWND};
 
 pub(super) use peerparty_base::com::dxgi::Luid;
 
-use super::types::{SharedSurface, system_proc};
+use super::types::{SharedSurface, WakeHandle, system_proc};
 
 // --- The drawing thread ----------------------------------------------------------------
 
@@ -285,33 +285,132 @@ pub(super) struct Opened {
     pub(super) last: Option<(usize, u32)>,
 }
 
+#[derive(Default)]
+pub(super) struct DisplayProbeScratch {
+    paths: Vec<windows_sys::Win32::Devices::Display::DISPLAYCONFIG_PATH_INFO>,
+    modes: Vec<windows_sys::Win32::Devices::Display::DISPLAYCONFIG_MODE_INFO>,
+}
+
 pub(super) struct DisplayProbe {
     pub(super) monitor: std::sync::atomic::AtomicUsize,
     pub(super) dirty: std::sync::atomic::AtomicBool,
+    paused: std::sync::atomic::AtomicBool,
+    stop: std::sync::atomic::AtomicBool,
+    probe_now: std::sync::atomic::AtomicBool,
+    wake: Mutex<Option<Arc<WakeHandle>>>,
+    wake_lock: std::sync::Mutex<()>,
+    wake_cv: std::sync::Condvar,
     pub(super) seen: Mutex<Option<(usize, Display)>>,
 }
 
+impl Drop for DisplayProbe {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 impl DisplayProbe {
+    #[expect(dead_code, reason = "used by callers without a wake handle")]
     pub(super) fn start(monitor: usize) -> Arc<DisplayProbe> {
+        DisplayProbe::start_with_wake(monitor, Display::SDR, None)
+    }
+
+    pub(super) fn start_with_wake(
+        monitor: usize,
+        initial: Display,
+        wake: Option<Arc<WakeHandle>>,
+    ) -> Arc<DisplayProbe> {
         let p = Arc::new(DisplayProbe {
             monitor: monitor.into(),
             dirty: std::sync::atomic::AtomicBool::new(false),
+            paused: std::sync::atomic::AtomicBool::new(false),
+            stop: std::sync::atomic::AtomicBool::new(false),
+            probe_now: std::sync::atomic::AtomicBool::new(false),
+            wake: Mutex::new(wake),
+            wake_lock: std::sync::Mutex::new(()),
+            wake_cv: std::sync::Condvar::new(),
             seen: Mutex::new(None),
         });
         let weak = Arc::downgrade(&p);
         let _ = std::thread::Builder::new()
             .name("peerparty-display-probe".into())
             .spawn(move || {
+                let mut scratch = DisplayProbeScratch::default();
+                let mut last = Some((monitor, initial));
                 loop {
-                    std::thread::sleep(std::time::Duration::from_secs(1));
                     let Some(p) = weak.upgrade() else { break };
+                    {
+                        let guard = match p.wake_lock.lock() {
+                            Ok(g) => g,
+                            Err(e) => e.into_inner(),
+                        };
+                        let _ = p.wake_cv.wait_timeout_while(
+                            guard,
+                            std::time::Duration::from_secs(1),
+                            |_| {
+                                !p.stop.load(std::sync::atomic::Ordering::Acquire)
+                                    && !p.probe_now.load(std::sync::atomic::Ordering::Acquire)
+                            },
+                        );
+                    }
+                    if p.stop.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
+                    let forced = p.probe_now.swap(false, std::sync::atomic::Ordering::AcqRel);
+                    if !forced && p.paused.load(std::sync::atomic::Ordering::Acquire) {
+                        continue;
+                    }
                     let m = p.monitor.load(std::sync::atomic::Ordering::Acquire);
-                    let d = display_of(m);
-                    *p.seen.lock() = Some((m, d));
-                    p.dirty.store(true, std::sync::atomic::Ordering::Release);
+                    let d = display_of_with(m, &mut scratch);
+                    if last != Some((m, d)) {
+                        last = Some((m, d));
+                        *p.seen.lock() = Some((m, d));
+                        p.dirty.store(true, std::sync::atomic::Ordering::Release);
+                        let wake = p.wake.lock().clone();
+                        if let Some(w) = wake {
+                            w.signal();
+                        }
+                    }
                 }
             });
         p
+    }
+
+    pub(super) fn set_paused(&self, paused: bool) {
+        let was = self
+            .paused
+            .swap(paused, std::sync::atomic::Ordering::AcqRel);
+        if was && !paused {
+            self.probe_now
+                .store(true, std::sync::atomic::Ordering::Release);
+            let _guard = match self.wake_lock.lock() {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+            self.wake_cv.notify_all();
+        }
+    }
+
+    pub(super) fn set_monitor(&self, monitor: usize) {
+        self.monitor
+            .store(monitor, std::sync::atomic::Ordering::Release);
+        self.probe_now
+            .store(true, std::sync::atomic::Ordering::Release);
+        let _guard = match self.wake_lock.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        self.wake_cv.notify_all();
+    }
+
+    pub(super) fn stop(&self) {
+        *self.wake.lock() = None;
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        let _guard = match self.wake_lock.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        self.wake_cv.notify_all();
     }
 
     /// The newest look at `monitor` since the last call, if there is one.
@@ -392,6 +491,12 @@ pub(super) fn query_allow_tearing(factory: &ComPtr<IDXGIFactory1>) -> bool {
 /// What `monitor` shows, from a fresh factory (an old one's outputs keep the colour space
 /// they had when it was made).
 pub(super) fn display_of(monitor: usize) -> Display {
+    let mut scratch = DisplayProbeScratch::default();
+    display_of_with(monitor, &mut scratch)
+}
+
+/// What `monitor` shows, reusing `scratch` buffers across polls.
+pub(super) fn display_of_with(monitor: usize, scratch: &mut DisplayProbeScratch) -> Display {
     let Some(f) = factory() else {
         return Display::SDR;
     };
@@ -420,7 +525,7 @@ pub(super) fn display_of(monitor: usize) -> Display {
     let hdr = d.color_space == peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
     // 200 nits when Windows won't say: about where it puts SDR content by default.
     let sdr_white = if hdr {
-        sdr_white_level(&d.device_name).unwrap_or(2.5)
+        sdr_white_level_into(&d.device_name, scratch).unwrap_or(2.5)
     } else {
         1.0
     };
@@ -451,30 +556,46 @@ fn refresh_hz_of(device: &[u16; 32]) -> Option<u32> {
 }
 
 /// Windows' SDR white level on the display `device` (`\\.\DISPLAY1`), in scRGB.
+#[expect(dead_code, reason = "thin wrapper around sdr_white_level_into")]
 pub(super) fn sdr_white_level(device: &[u16; 32]) -> Option<f32> {
+    let mut scratch = DisplayProbeScratch::default();
+    sdr_white_level_into(device, &mut scratch)
+}
+
+/// Windows' SDR white level on `device` (`\\.\DISPLAY1`), reusing `scratch` buffers.
+pub(super) fn sdr_white_level_into(
+    device: &[u16; 32],
+    scratch: &mut DisplayProbeScratch,
+) -> Option<f32> {
     use windows_sys::Win32::Devices::Display::{
         DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-        DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SDR_WHITE_LEVEL,
-        DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
-        QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+        DISPLAYCONFIG_SDR_WHITE_LEVEL, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+        DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS,
+        QueryDisplayConfig,
     };
     let (mut np, mut nm) = (0u32, 0u32);
     // SAFETY: Out-pointers reference initialized stack locals.
     if unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm) } != 0 {
         return None;
     }
-    // SAFETY: `DISPLAYCONFIG_PATH_INFO` and `DISPLAYCONFIG_MODE_INFO` are POD structs.
-    let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = vec![unsafe { std::mem::zeroed() }; np as usize];
+    scratch.paths.clear();
+    // SAFETY: `DISPLAYCONFIG_PATH_INFO` is a POD struct where all-zero is valid.
+    scratch
+        .paths
+        .resize(np as usize, unsafe { std::mem::zeroed() });
+    scratch.modes.clear();
     // SAFETY: `DISPLAYCONFIG_MODE_INFO` is a POD struct where all-zero is valid.
-    let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = vec![unsafe { std::mem::zeroed() }; nm as usize];
-    // SAFETY: `paths` and `modes` are sized according to `np` and `nm`.
+    scratch
+        .modes
+        .resize(nm as usize, unsafe { std::mem::zeroed() });
+    // SAFETY: `scratch.paths` and `scratch.modes` are sized according to `np` and `nm`.
     if unsafe {
         QueryDisplayConfig(
             QDC_ONLY_ACTIVE_PATHS,
             &mut np,
-            paths.as_mut_ptr(),
+            scratch.paths.as_mut_ptr(),
             &mut nm,
-            modes.as_mut_ptr(),
+            scratch.modes.as_mut_ptr(),
             std::ptr::null_mut(),
         )
     } != 0
@@ -485,7 +606,7 @@ pub(super) fn sdr_white_level(device: &[u16; 32]) -> Option<f32> {
         n.split(|&c| c == 0).next().unwrap_or(n)
     }
     let want = name(device);
-    for p in paths.iter().take(np as usize) {
+    for p in scratch.paths.iter().take(np as usize) {
         // SAFETY: `DISPLAYCONFIG_SOURCE_DEVICE_NAME` is a POD struct where all-zero is valid.
         let mut source: DISPLAYCONFIG_SOURCE_DEVICE_NAME = unsafe { std::mem::zeroed() };
         source.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;

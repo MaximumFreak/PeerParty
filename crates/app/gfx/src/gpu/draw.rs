@@ -517,7 +517,7 @@ impl Renderer {
     /// Ensures `pane.cursor_tex` matches the latest `CursorBitmapSlot` (or a crisp
     /// player-accented fallback arrow when the game hasn't published a bitmap).
     pub(super) fn sync_cursor_tex<'a>(
-        &self,
+        &mut self,
         pane: &'a mut Pane,
     ) -> Option<(&'a ComPtr<ID3D11ShaderResourceView>, u32, u32, i32, i32)> {
         let bmp = pane.draw.input.as_ref().and_then(|m| m.cursor_bitmap());
@@ -532,12 +532,12 @@ impl Renderer {
                 if already_current {
                     updated = true;
                 } else {
-                    let mut pixels = Vec::new();
-                    if let Some(meta) = slot.read_into(&mut pixels)
+                    self.cursor_scratch.clear();
+                    if let Some(meta) = slot.read_into(&mut self.cursor_scratch)
                         && meta.width > 0
                         && meta.height > 0
                         && let Some((tex, srv)) =
-                            self.upload_cursor_tex(meta.width, meta.height, &pixels)
+                            self.upload_cursor_tex(meta.width, meta.height, &self.cursor_scratch)
                     {
                         pane.cursor_tex = Some(CursorTex {
                             srv,
@@ -627,7 +627,10 @@ impl Renderer {
             self.params = Some(cursor_params);
         }
         self.ctx.rs_set_state(Some(&self.raster_scissor));
-        for &i in &self.order_scratch {
+        for idx in 0..self.order_scratch.len() {
+            let Some(&i) = self.order_scratch.get(idx) else {
+                continue;
+            };
             let Some(p) = panes.get_mut(i) else {
                 continue;
             };
