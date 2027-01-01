@@ -636,11 +636,16 @@ crate::sys::ffi::ffi_fn! {
                     continue;
                 }
                 let is_hidden = hidden(dev, &containers);
-                let is_render = (!is_hidden || !has_pulse_default)
-                    && (flow == 0
-                        || endpoint_id(dev)
-                            .as_deref()
-                            .is_some_and(is_render_endpoint_id));
+                if is_hidden {
+                    left_out(dev);
+                    // SAFETY: `dev` is a live `IMMDevice` returned by `Item`.
+                    unsafe { release(dev) };
+                    continue;
+                }
+                let is_render = flow == 0
+                    || endpoint_id(dev)
+                        .as_deref()
+                        .is_some_and(is_render_endpoint_id);
                 let is_default = is_render
                     && endpoint_prop(dev, &FRIENDLY_NAME)
                         .1
@@ -649,11 +654,7 @@ crate::sys::ffi::ffi_fn! {
                 if is_default {
                     has_pulse_default = true;
                 }
-                if is_hidden {
-                    left_out(dev);
-                } else {
-                    candidates.push((i, is_render && !is_default));
-                }
+                candidates.push((i, is_render && !is_default));
                 // SAFETY: `dev` is a live `IMMDevice` returned by `Item`.
                 unsafe { release(dev) };
             }
