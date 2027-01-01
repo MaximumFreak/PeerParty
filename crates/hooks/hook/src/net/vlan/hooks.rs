@@ -293,10 +293,9 @@ crate::sys::ffi::ffi_fn! {
             // SAFETY: Forwarding original `getsockname` arguments to the hooked real function.
             return unsafe { real.call(s, name, namelen) };
         }
-        if let Some(st) = state() {
-            // SAFETY: `s` is a valid Winsock socket handle from `getsockname`.
-            let _ = unsafe { materialize_deferred_tcp(s, st.backing_ip) };
-        }
+        // Leave `DeferredTcp` unbound until `listen` or local-peer `rewrite_connect`
+        // commits the socket to `backing_ip`, so `bind(0.0.0.0:0) -> getsockname() ->
+        // ConnectEx(external_ip:port)` stays native.
         // SAFETY: Forwarding original `getsockname` arguments to the hooked real function.
         let rc = unsafe { real.call(s, name, namelen) };
         if rc == 0 {
@@ -376,16 +375,18 @@ crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_closesocket(s: usize) -> i32 {
         let Some(real) = HOOKS.closesocket.get() else { return -1; };
         // Always clear `OWN_SOCKETS`, `ipfwd`'s local port cache, and pending overlapped
-        // receives even when bypassed so recycled Windows SOCKET handles never linger. Clear
+        // receives even when bypassed so recycled Windows SOCKET handles never linger.
+        // Forget pending receives *before* `real.call(s)` so Windows handle reuse cannot
+        // drop a newly opened socket's entries; keep `own_sockets` and local-port cleanup
         // after `real.call(s)` so a concurrent `sendto` on the closing socket cannot
         // repopulate stale entries before the handle closes.
         if bypassed() {
+            crate::net::ipfwd::forget_pending_socket(s);
             // SAFETY: Forwarding original `closesocket` argument to the hooked real function.
             let rc = unsafe { real.call(s) };
             let _err = LastErrorGuard::new();
             RUNTIME.own_sockets.write().remove(&s);
             crate::net::ipfwd::forget_local_port(s);
-            crate::net::ipfwd::forget_pending_socket(s);
             return rc;
         }
         clear_aliased_peers(s);
@@ -422,12 +423,12 @@ crate::sys::ffi::ffi_fn! {
                 drop(ext);
             }
         }
+        crate::net::ipfwd::forget_pending_socket(s);
         // SAFETY: Forwarding original `closesocket` argument to the hooked real function.
         let rc = unsafe { real.call(s) };
         let _err = LastErrorGuard::new();
         RUNTIME.own_sockets.write().remove(&s);
         crate::net::ipfwd::forget_local_port(s);
-        crate::net::ipfwd::forget_pending_socket(s);
         rc
     }
 }
