@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use peerparty_core::{Event, Lan};
+use peerparty_core::{Event, Lan, Packet};
 
 use crate::https::Request;
 use crate::net::Front;
@@ -43,7 +43,9 @@ pub fn ensure_pump() {
 }
 
 fn pump_loop() {
+    const PUMP_BATCH: usize = 64;
     crate::net::subscribe(Front::Beamable);
+    let mut batch: Vec<Packet> = Vec::new();
     loop {
         let mut had_work = false;
         if let Some(lan) = crate::net::lan_if_started() {
@@ -51,11 +53,16 @@ fn pump_loop() {
                 had_work = true;
                 handle_lan_event(lan, ev);
             }
-            while let Some(pkt) = lan.receive_where(None, |s| {
-                s == INVITE_SOCK || s == CHAT_SOCK || s == SIG_SOCK
-            }) {
+            while lan.receive_batch_where_channel(
+                PUMP_BATCH,
+                |_, s| s == INVITE_SOCK || s == CHAT_SOCK || s == SIG_SOCK,
+                &mut batch,
+            ) > 0
+            {
                 had_work = true;
-                handle_lan_packet(lan, pkt.peer, &pkt.socket, &pkt.data);
+                for pkt in batch.drain(..) {
+                    handle_lan_packet(lan, pkt.peer, &pkt.socket, &pkt.data);
+                }
             }
         }
         if !had_work {

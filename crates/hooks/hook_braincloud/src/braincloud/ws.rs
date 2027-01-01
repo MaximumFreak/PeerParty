@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use peerparty_core::{Event, Lan};
+use peerparty_core::{Event, Lan, Packet};
 
 use crate::https::Request;
 use crate::net::Front;
@@ -41,7 +41,9 @@ pub fn ensure_pump() {
 }
 
 fn pump_loop() {
+    const PUMP_BATCH: usize = 64;
     crate::net::subscribe(Front::BrainCloud);
+    let mut batch: Vec<Packet> = Vec::new();
     loop {
         let mut had_work = false;
         if let Some(lan) = crate::net::lan_if_started() {
@@ -49,13 +51,20 @@ fn pump_loop() {
                 had_work = true;
                 handle_lan_event(lan, ev);
             }
-            while let Some(pkt) = lan.receive_where(None, |s| s == SIGNAL_SOCK) {
+            while lan.receive_batch_where_channel(
+                PUMP_BATCH,
+                |_, s| s == SIGNAL_SOCK || s == CHAT_SOCK,
+                &mut batch,
+            ) > 0
+            {
                 had_work = true;
-                lobbies::on_lan_signal(pkt.peer, &pkt.data);
-            }
-            while let Some(pkt) = lan.receive_where(None, |s| s == CHAT_SOCK) {
-                had_work = true;
-                social::on_lan_chat_packet(pkt.peer, &pkt.data);
+                for pkt in batch.drain(..) {
+                    if pkt.socket.as_ref() == SIGNAL_SOCK {
+                        lobbies::on_lan_signal(pkt.peer, &pkt.data);
+                    } else if pkt.socket.as_ref() == CHAT_SOCK {
+                        social::on_lan_chat_packet(pkt.peer, &pkt.data);
+                    }
+                }
             }
         }
         if !had_work {

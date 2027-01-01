@@ -19,7 +19,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use peerparty_core::PeerId;
+use peerparty_core::{Packet, PeerId};
 
 use crate::host::https::tls::{self, TlsConn};
 use crate::log;
@@ -330,6 +330,7 @@ fn serve_tcp(sock: TcpStream) {
     let mut transport = XmppTransport::Plain(sock);
     let mut state = SessionState::new();
     let mut buf = Vec::with_capacity(4096);
+    let mut rx_batch: Vec<Packet> = Vec::new();
     let mut chunk = [0u8; 4096];
     let mut last_peer_sync = Instant::now();
 
@@ -433,15 +434,23 @@ fn serve_tcp(sock: TcpStream) {
             && PRIMARY_CONN_GEN.load(Ordering::Relaxed) == conn_gen
             && let Some(lan) = crate::host::net::lan()
         {
+            const PUMP_BATCH: usize = 64;
             drain_chan_requests(lan);
-            while let Some(pkt) = lan.receive_where(None, |s| s == XMPP_SOCKET) {
-                if !lan.knows(pkt.peer) || pkt.data.len() > MAX_STANZA_LEN {
-                    continue;
-                }
-                if let Some(stanza) = format_incoming_lan_stanza(&state, pkt.peer, &pkt.data)
-                    && write_xml(&mut transport, &stanza).is_err()
-                {
-                    return;
+            while lan.receive_batch_where_channel(
+                PUMP_BATCH,
+                |_, s| s == XMPP_SOCKET,
+                &mut rx_batch,
+            ) > 0
+            {
+                for pkt in rx_batch.drain(..) {
+                    if !lan.knows(pkt.peer) || pkt.data.len() > MAX_STANZA_LEN {
+                        continue;
+                    }
+                    if let Some(stanza) = format_incoming_lan_stanza(&state, pkt.peer, &pkt.data)
+                        && write_xml(&mut transport, &stanza).is_err()
+                    {
+                        return;
+                    }
                 }
             }
             if state.initial_presence_sent && last_peer_sync.elapsed() >= PEER_SYNC_EVERY {
