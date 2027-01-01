@@ -743,7 +743,7 @@ fn cached_status_badge(
         CachedStatusKind::Players(n) => (n as usize)
             .checked_sub(1)
             .and_then(|idx| cache.players.get(idx).cloned())
-            .unwrap_or_else(|| cache.live),
+            .unwrap_or(cache.live),
     }
 }
 
