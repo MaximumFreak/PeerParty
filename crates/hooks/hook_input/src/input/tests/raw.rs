@@ -423,7 +423,7 @@ fn keep_raw_batch_report_fetches_full_policy_lazily_for_hid_only() {
     if let Some(d) = kb.get_mut(..4) {
         d.copy_from_slice(&RIM_TYPEKEYBOARD.to_le_bytes());
     }
-    let _ = keep_raw_batch_report(
+    let _ = super::super::raw::keep_raw_batch_report(
         &mut kb,
         RAW_HEADER,
         &kbm::KbmPolicy::PassThrough,
@@ -437,7 +437,7 @@ fn keep_raw_batch_report_fetches_full_policy_lazily_for_hid_only() {
     if let Some(d) = mouse.get_mut(..4) {
         d.copy_from_slice(&RIM_TYPEMOUSE.to_le_bytes());
     }
-    let _ = keep_raw_batch_report(
+    let _ = super::super::raw::keep_raw_batch_report(
         &mut mouse,
         RAW_HEADER,
         &kbm::KbmPolicy::PassThrough,
@@ -453,7 +453,7 @@ fn keep_raw_batch_report_fetches_full_policy_lazily_for_hid_only() {
     if let Some(d) = hid.get_mut(..4) {
         d.copy_from_slice(&RIM_TYPEHID.to_le_bytes());
     }
-    let _ = keep_raw_batch_report(
+    let _ = super::super::raw::keep_raw_batch_report(
         &mut hid,
         RAW_HEADER,
         &kbm::KbmPolicy::PassThrough,
@@ -463,7 +463,7 @@ fn keep_raw_batch_report_fetches_full_policy_lazily_for_hid_only() {
             Policy::PassThrough
         },
     );
-    let _ = keep_raw_batch_report(
+    let _ = super::super::raw::keep_raw_batch_report(
         &mut hid,
         RAW_HEADER,
         &kbm::KbmPolicy::PassThrough,

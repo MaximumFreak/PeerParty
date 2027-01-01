@@ -797,7 +797,7 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-fn keep_raw_batch_report(
+pub(super) fn keep_raw_batch_report(
     report: &mut [u8],
     header: usize,
     kbm_pol: &kbm::KbmPolicy,
