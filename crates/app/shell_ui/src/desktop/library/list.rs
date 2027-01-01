@@ -261,7 +261,7 @@ impl App {
             &p,
             resp.id,
             &g.name,
-            self.lib.entry_exe_display(i),
+            &self.lib.entry_exe_display(i),
             text_w,
         );
         let clipped = p.with_clip_rect(clip);
