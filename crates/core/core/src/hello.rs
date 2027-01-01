@@ -95,7 +95,8 @@ impl HelloRewriter {
             nonce,
         }
         .encode();
-        let mut out = (hello.len() as u32).to_le_bytes().to_vec();
+        let mut out = Vec::with_capacity(4 + hello.len() + trailing.len());
+        out.extend_from_slice(&(hello.len() as u32).to_le_bytes());
         out.extend_from_slice(&hello);
         out.extend_from_slice(trailing);
         self.buf = Vec::new();
