@@ -27,9 +27,9 @@ use crate::vk;
 use super::{
     DeviceInner, DeviceState, QueueLock, SwapchainEntry, devices, dispatch_key,
     drain_all_device_messages, drain_device_messages, lock_inner_with_client,
-    merge_present_fence_result, pace_if_present, queue_family_cached, queue_family_from_inner,
-    with_optional_queue_lock,
+    merge_present_fence_result, pace_if_present, with_optional_queue_lock,
 };
+use crate::linux::{queue_family_cached, queue_family_from_inner};
 
 const MAX_TRANSIENT_CAPTURE_FAILURES: u8 = 3;
 static LOGGED_DROPPED_PNEXT: AtomicBool = AtomicBool::new(false);
