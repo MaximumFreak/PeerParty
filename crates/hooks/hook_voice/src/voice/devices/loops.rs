@@ -93,10 +93,7 @@ pub(super) fn capture_loop() {
     let mut aec_failed_for: Option<[Option<Endpoint>; 2]> = None;
     loop {
         if !WANT_IN.load(Ordering::Relaxed) {
-            let seen = CAPTURE_WAKE.generation();
-            if !WANT_IN.load(Ordering::Relaxed) {
-                CAPTURE_WAKE.wait_timeout(seen, Duration::from_millis(100));
-            }
+            park_while_unwanted(&WANT_IN, &CAPTURE_WAKE, || {});
             continue;
         }
         let target = targets();
