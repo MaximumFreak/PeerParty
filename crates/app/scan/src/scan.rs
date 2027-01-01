@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 
 use crate::mainexe;
@@ -293,33 +294,91 @@ pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
 
 /// Steam's cached library art for an app: (portrait capsule, landscape header).
 fn steam_art(steam: &Path, id: &str) -> (Option<PathBuf>, Option<PathBuf>) {
+    const COVER_NAME: &str = "library_600x900.jpg";
+    const HEADER_NAME: &str = "header.jpg";
     let cache = steam.join("appcache").join("librarycache");
+    let dir = cache.join(id);
     let mut cover = None;
     let mut header = None;
-    for (name, slot) in [
-        ("library_600x900.jpg", &mut cover),
-        ("header.jpg", &mut header),
-    ] {
+    for (name, slot) in [(COVER_NAME, &mut cover), (HEADER_NAME, &mut header)] {
         let flat = cache.join(format!("{id}_{name}"));
         if flat.is_file() {
             *slot = Some(flat);
             continue;
         }
         // Newer Steam: librarycache\<id>\<name>, or one folder further down.
-        let dir = cache.join(id);
         let direct = dir.join(name);
         if direct.is_file() {
             *slot = Some(direct);
-            continue;
         }
-        if let Ok(entries) = fs::read_dir(&dir) {
-            *slot = entries
-                .flatten()
-                .map(|e| e.path().join(name))
-                .find(|p| p.is_file());
+    }
+    if (cover.is_none() || header.is_none())
+        && let Ok(entries) = fs::read_dir(&dir)
+    {
+        for e in entries.flatten() {
+            let sub = e.path();
+            if cover.is_none() {
+                let p = sub.join(COVER_NAME);
+                if p.is_file() {
+                    cover = Some(p);
+                }
+            }
+            if header.is_none() {
+                let p = sub.join(HEADER_NAME);
+                if p.is_file() {
+                    header = Some(p);
+                }
+            }
+            if cover.is_some() && header.is_some() {
+                break;
+            }
         }
     }
     (cover, header)
+}
+
+fn scan_workers(len: usize) -> usize {
+    if len <= 1 {
+        return len;
+    }
+    std::thread::available_parallelism()
+        .map_or(2, |n| n.get().clamp(2, 4))
+        .min(len)
+}
+
+fn par_filter_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> Option<R> + Sync) -> Vec<R> {
+    let workers = scan_workers(items.len());
+    if workers <= 1 {
+        return items.iter().filter_map(f).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let mut results = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(idx) else {
+                        break;
+                    };
+                    if let Some(val) = f(item) {
+                        local.push((idx, val));
+                    }
+                }
+                local
+            }));
+        }
+        let mut all = Vec::new();
+        for handle in handles {
+            if let Ok(mut batch) = handle.join() {
+                all.append(&mut batch);
+            }
+        }
+        all
+    });
+    results.sort_by_key(|(idx, _)| *idx);
+    results.into_iter().map(|(_, val)| val).collect()
 }
 
 pub(crate) fn is_appmanifest_acf(name: &OsStr) -> bool {
@@ -340,54 +399,57 @@ pub(crate) fn is_appmanifest_acf(name: &OsStr) -> bool {
         .is_some_and(|tail| tail.eq_ignore_ascii_case(SUFFIX))
 }
 
+fn scan_steam_manifest(steam: &Path, lib: &Path, manifest: &Path) -> Option<Game> {
+    let text = crate::read_to_string_bounded(manifest, crate::MAX_SCAN_FILE_BYTES).ok()?;
+    let fields = extract_acf_fields(&text);
+    let (Some(id), Some(name), Some(installdir)) = (fields.appid, fields.name, fields.installdir)
+    else {
+        return None;
+    };
+    if id == STEAMWORKS_SAMPLE || STEAM_TOOLS.iter().any(|t| name.starts_with(t)) {
+        return None;
+    }
+    // Skip manifests that explicitly mark the app as not fully installed (e.g.
+    // queued/paused initial download) or currently uninstalling. Synthetic
+    // manifests that omit `StateFlags` are still accepted.
+    if let Some(flags) = fields.state_flags.and_then(|v| v.parse::<u32>().ok())
+        && ((flags & 4) == 0 || (flags & 2048) != 0)
+    {
+        return None;
+    }
+    let name = name.into_owned();
+    // A full path stays as it is (`join` replaces): a recording's library
+    // (PEERPARTY_LIBRARY) lists a game installed in the real one that way.
+    let dir = lib.join("common").join(installdir.as_ref());
+    let exe = mainexe::find(&dir)?;
+    let (cover, art) = steam_art(steam, &id);
+    Some(Game {
+        name,
+        exe,
+        dir,
+        source: Source::Steam,
+        cover,
+        art,
+    })
+}
+
 /// The games in Steam's libraries `libs` (`steam`: Steam's own folder, for the art).
 pub fn steam_games(steam: &Path, libs: &[PathBuf], send: &dyn Fn(Game)) {
+    let mut manifests = Vec::new();
     for lib in libs {
         let Ok(entries) = fs::read_dir(lib) else {
             continue;
         };
         for e in entries.flatten() {
-            if !is_appmanifest_acf(&e.file_name()) {
-                continue;
+            if is_appmanifest_acf(&e.file_name()) {
+                manifests.push((lib.as_path(), e.path()));
             }
-            let Ok(text) = crate::read_to_string_bounded(&e.path(), crate::MAX_SCAN_FILE_BYTES)
-            else {
-                continue;
-            };
-            let fields = extract_acf_fields(&text);
-            let (Some(id), Some(name), Some(installdir)) =
-                (fields.appid, fields.name, fields.installdir)
-            else {
-                continue;
-            };
-            if id == STEAMWORKS_SAMPLE || STEAM_TOOLS.iter().any(|t| name.starts_with(t)) {
-                continue;
-            }
-            // Skip manifests that explicitly mark the app as not fully installed (e.g.
-            // queued/paused initial download) or currently uninstalling. Synthetic
-            // manifests that omit `StateFlags` are still accepted.
-            if let Some(flags) = fields.state_flags.and_then(|v| v.parse::<u32>().ok())
-                && ((flags & 4) == 0 || (flags & 2048) != 0)
-            {
-                continue;
-            }
-            let name = name.into_owned();
-            // A full path stays as it is (`join` replaces): a recording's library
-            // (PEERPARTY_LIBRARY) lists a game installed in the real one that way.
-            let dir = lib.join("common").join(installdir.as_ref());
-            let Some(exe) = mainexe::find(&dir) else {
-                continue;
-            };
-            let (cover, art) = steam_art(steam, &id);
-            send(Game {
-                name,
-                exe,
-                dir,
-                source: Source::Steam,
-                cover,
-                art,
-            });
         }
+    }
+    for game in par_filter_map(&manifests, |(lib, path)| {
+        scan_steam_manifest(steam, lib, path)
+    }) {
+        send(game);
     }
 }
 
@@ -407,6 +469,28 @@ pub(crate) fn has_path(set: &HashSet<String>, path: &Path) -> bool {
             .is_some_and(|real| set.contains(&peerparty_rt::store::key_of(&real)))
 }
 
+fn scan_folder_entry(
+    dir: &Path,
+    name: &str,
+    shortcuts: &HashSet<String>,
+    store_exes: &HashSet<String>,
+    in_container: bool,
+) -> Option<Game> {
+    let exe = mainexe::find_with_shortcuts(dir, Some(shortcuts))?;
+    if in_container && has_path(store_exes, &exe) {
+        return None;
+    }
+    let icon = dir.join("icon.png");
+    Some(Game {
+        name: clean_name(name),
+        exe,
+        source: Source::Folder,
+        cover: None,
+        art: icon.is_file().then_some(icon),
+        dir: dir.to_path_buf(),
+    })
+}
+
 fn folder_inner(
     root: &Path,
     shortcuts: &HashSet<String>,
@@ -424,6 +508,8 @@ fn folder_inner(
         .filter(|p| p.is_dir())
         .collect();
     dirs.sort();
+    let mut containers = Vec::new();
+    let mut game_dirs = Vec::with_capacity(dirs.len());
     for dir in dirs {
         let name = dir.file_name().unwrap_or_default().to_string_lossy();
         if is_not_game_folder(&name) {
@@ -434,27 +520,22 @@ fn folder_inner(
                 .iter()
                 .any(|n| n.eq_ignore_ascii_case(&name))
         {
-            folder_inner(&dir, shortcuts, store_exes, store_dirs, true, send);
+            containers.push(dir);
             continue;
         }
         if in_container && has_path(store_dirs, &dir) {
             continue;
         }
-        let Some(exe) = mainexe::find_with_shortcuts(&dir, Some(shortcuts)) else {
-            continue;
-        };
-        if in_container && has_path(store_exes, &exe) {
-            continue;
-        }
-        let icon = dir.join("icon.png");
-        send(Game {
-            name: clean_name(&name),
-            exe,
-            source: Source::Folder,
-            cover: None,
-            art: icon.is_file().then_some(icon),
-            dir,
-        });
+        let name = name.into_owned();
+        game_dirs.push((dir, name));
+    }
+    for dir in containers {
+        folder_inner(&dir, shortcuts, store_exes, store_dirs, true, send);
+    }
+    for game in par_filter_map(&game_dirs, |(dir, name)| {
+        scan_folder_entry(dir, name, shortcuts, store_exes, in_container)
+    }) {
+        send(game);
     }
 }
 
