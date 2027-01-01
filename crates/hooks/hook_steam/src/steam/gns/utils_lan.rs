@@ -310,19 +310,32 @@ pub fn tick() {
         post_to(true, CB_AUTH, AUTH_STATUS, auth_bytes());
     }
     if let Some(lan) = lan() {
-        while let Some(p) = lan.receive_where(Some(CONTROL), |s| s.starts_with(PREFIX)) {
-            let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
-            let h = s
-                .conns
-                .iter()
-                .find(|(_, c)| c.peer == Some(p.peer) && c.socket == p.socket)
-                .map(|(h, _)| *h);
-            if let Some(h) = h
-                && let Some((hdr, rest)) = p.data.split_first_chunk::<4>()
-                && let Some(c) = s.conns.get_mut(&h)
+        const BATCH_LIMIT: usize = 256;
+        let mut batch = Vec::new();
+        loop {
+            batch.clear();
+            if lan.receive_batch_where_channel(
+                BATCH_LIMIT,
+                |ch, s| ch == CONTROL && s.starts_with(PREFIX),
+                &mut batch,
+            ) == 0
             {
-                c.end_reason = i32::from_le_bytes(*hdr);
-                c.end_debug = String::from_utf8_lossy(rest).into_owned();
+                break;
+            }
+            let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+            for p in batch.drain(..) {
+                let h = s
+                    .conns
+                    .iter()
+                    .find(|(_, c)| c.peer == Some(p.peer) && c.socket == p.socket)
+                    .map(|(h, _)| *h);
+                if let Some(h) = h
+                    && let Some((hdr, rest)) = p.data.split_first_chunk::<4>()
+                    && let Some(c) = s.conns.get_mut(&h)
+                {
+                    c.end_reason = i32::from_le_bytes(*hdr);
+                    c.end_debug = String::from_utf8_lossy(rest).into_owned();
+                }
             }
         }
     }
@@ -460,4 +473,20 @@ pub(super) fn incoming(peer: PeerId, socket: &str) {
         "steam-lan gns incoming {h:#x} from {peer} on {socket}{}",
         if server { " (game server)" } else { "" }
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_batch_filter_matches_channel_and_prefix() {
+        let ok_socket = format!("{PREFIX}p2p:1");
+        assert!(ok_socket.starts_with(PREFIX));
+        assert!(!"other:p2p:1".starts_with(PREFIX));
+        let ch_ok = |ch: u8, s: &str| ch == CONTROL && s.starts_with(PREFIX);
+        assert!(ch_ok(CONTROL, &ok_socket));
+        assert!(!ch_ok(CONTROL.wrapping_add(1), &ok_socket));
+        assert!(!ch_ok(CONTROL, "other:p2p:1"));
+    }
 }

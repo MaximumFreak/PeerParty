@@ -527,62 +527,108 @@ fn ask_host(
     }
 }
 
+const PACKET_BATCH_LIMIT: usize = 256;
+
+fn drain_batches<T>(
+    batch: &mut Vec<T>,
+    mut recv: impl FnMut(&mut Vec<T>) -> usize,
+    mut on_batch: impl FnMut(&mut Vec<T>),
+) {
+    loop {
+        batch.clear();
+        if recv(batch) == 0 {
+            break;
+        }
+        on_batch(batch);
+    }
+}
+
 /// From the UGS pump: answers players asking this copy's relay for an allocation, and
 /// takes the answers to this copy's own asking.
 pub fn serve(lan: &peerparty_core::Lan) {
-    while let Some(p) = lan.receive_where(Some(CH_ASK), |s| s == SOCKET) {
-        let Some((ask, code_bytes)) = p.data.split_at_checked(8) else {
-            continue;
-        };
-        let code = String::from_utf8_lossy(code_bytes);
-        let mut reply = ask.to_vec();
-        // Only someone this copy plays with: a LAN or room player, or a public one in a
-        // lobby with us.
-        if lan.knows(p.peer)
-            && let Some((id, key)) = make_client(&code)
-        {
-            log!(
-                "ugs relay: allocation {} for {} on code {code}",
-                guid(&id),
-                p.peer
-            );
-            reply.extend_from_slice(&id);
-            reply.extend_from_slice(&key);
-        }
-        lan.send(
-            p.peer,
-            SOCKET,
-            CH_ANSWER,
-            &reply,
-            peerparty_core::SendOpts::RELIABLE,
-        );
-    }
-    while let Some(p) = lan.receive_where(Some(CH_ANSWER), |s| s == SOCKET) {
-        let Some(ask) = p
-            .data
-            .get(..8)
-            .and_then(|b| b.try_into().ok())
-            .map(u64::from_le_bytes)
-        else {
-            continue;
-        };
-        let made = if p.data.len() == 8 + 16 + 64 {
-            p.data
-                .get(8..24)
-                .and_then(|b| b.try_into().ok())
-                .map(|id| (id, p.data.get(24..).unwrap_or_default().to_vec()))
-        } else {
-            None
-        };
-        let (lock, cv) = &super::super::state().relay.answers;
-        // Only an answer someone here is waiting for.
-        if let Some((expected_host, slot @ None)) = crate::sys::lock(lock).get_mut(&ask)
-            && p.peer == *expected_host
-        {
-            *slot = Some(made);
-            cv.notify_all();
-        }
-    }
+    let mut batch = Vec::new();
+    drain_batches(
+        &mut batch,
+        |out| {
+            lan.receive_batch_where_channel(
+                PACKET_BATCH_LIMIT,
+                |ch, s| ch == CH_ASK && s == SOCKET,
+                out,
+            )
+        },
+        |pkts| {
+            for p in pkts.drain(..) {
+                let Some((ask, code_bytes)) = p.data.split_at_checked(8) else {
+                    continue;
+                };
+                let code = String::from_utf8_lossy(code_bytes);
+                let mut reply = ask.to_vec();
+                // Only someone this copy plays with: a LAN or room player, or a public one in a
+                // lobby with us.
+                if lan.knows(p.peer)
+                    && let Some((id, key)) = make_client(&code)
+                {
+                    log!(
+                        "ugs relay: allocation {} for {} on code {code}",
+                        guid(&id),
+                        p.peer
+                    );
+                    reply.extend_from_slice(&id);
+                    reply.extend_from_slice(&key);
+                }
+                lan.send(
+                    p.peer,
+                    SOCKET,
+                    CH_ANSWER,
+                    &reply,
+                    peerparty_core::SendOpts::RELIABLE,
+                );
+            }
+        },
+    );
+    drain_batches(
+        &mut batch,
+        |out| {
+            lan.receive_batch_where_channel(
+                PACKET_BATCH_LIMIT,
+                |ch, s| ch == CH_ANSWER && s == SOCKET,
+                out,
+            )
+        },
+        |pkts| {
+            let (lock, cv) = &super::super::state().relay.answers;
+            let mut answers = crate::sys::lock(lock);
+            let mut woke = false;
+            for p in pkts.drain(..) {
+                let Some(ask) = p
+                    .data
+                    .get(..8)
+                    .and_then(|b| b.try_into().ok())
+                    .map(u64::from_le_bytes)
+                else {
+                    continue;
+                };
+                let made = if p.data.len() == 8 + 16 + 64 {
+                    p.data
+                        .get(8..24)
+                        .and_then(|b| b.try_into().ok())
+                        .map(|id| (id, p.data.get(24..).unwrap_or_default().to_vec()))
+                } else {
+                    None
+                };
+                // Only an answer someone here is waiting for.
+                if let Some((expected_host, slot @ None)) = answers.get_mut(&ask)
+                    && p.peer == *expected_host
+                {
+                    *slot = Some(made);
+                    woke = true;
+                }
+            }
+            if woke {
+                cv.notify_all();
+            }
+        },
+    );
 }
 
 fn regions() -> Reply {
@@ -632,5 +678,36 @@ mod tests {
         assert_eq!(parse_max_connections(&Json::Num(2.75)), None);
         assert_eq!(parse_max_connections(&Json::Num(f64::NAN)), None);
         assert_eq!(parse_max_connections(&Json::Num(f64::INFINITY)), None);
+    }
+
+    #[test]
+    fn drain_batches_invokes_callback_once_per_nonempty_batch() {
+        let mut chunks = vec![vec![1u8, 2], vec![3u8]];
+        let mut batch = Vec::new();
+        let mut calls = 0usize;
+        let mut seen = Vec::new();
+        drain_batches(
+            &mut batch,
+            |out| {
+                if chunks.is_empty() {
+                    0
+                } else {
+                    let next = chunks.remove(0);
+                    let len = next.len();
+                    out.extend(next);
+                    len
+                }
+            },
+            |pkts| {
+                calls += 1;
+                seen.append(pkts);
+            },
+        );
+        assert_eq!(calls, 2);
+        assert_eq!(seen, vec![1, 2, 3]);
+        assert!(batch.is_empty());
+
+        drain_batches(&mut batch, |_| 0, |_| calls += 1);
+        assert_eq!(calls, 2);
     }
 }

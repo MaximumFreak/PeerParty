@@ -320,9 +320,9 @@ pub fn xuid_of(peer: PeerId) -> u64 {
     let published = lan.and_then(|l| published_xuid(l, peer));
     let shared = published.is_some_and(|x| {
         lan.is_some_and(|l| {
-            l.peers()
+            l.peer_ids()
                 .into_iter()
-                .any(|(q, _)| q != peer && published_xuid(l, q) == Some(x))
+                .any(|q| q != peer && published_xuid(l, q) == Some(x))
         })
     });
     let mine = my_xuid();
@@ -344,10 +344,10 @@ pub fn peer_of(xuid: u64) -> Option<PeerId> {
         return Some(me);
     }
     let entries: Vec<(PeerId, Option<u64>)> = lan
-        .peers()
+        .peer_ids()
         .into_iter()
-        .filter(|(p, _)| *p != me)
-        .map(|(p, _)| (p, published_xuid(lan, p)))
+        .filter(|p| *p != me)
+        .map(|p| (p, published_xuid(lan, p)))
         .collect();
     let mut seen: std::collections::HashMap<u64, u8> =
         std::collections::HashMap::with_capacity(entries.len());
@@ -796,5 +796,15 @@ mod tests {
         assert_eq!(split_route("/a/b/c/", &mut buf), Some(&["a", "b", "c"][..]));
         assert_eq!(split_route("/a/b/c/d", &mut buf), None);
         assert_eq!(split_route("a/b", &mut buf), Some(&["a", "b"][..]));
+    }
+
+    #[test]
+    fn peer_ids_filter_excludes_self_and_preserves_other_peers() {
+        let me = PeerId([1u8; 16]);
+        let p2 = PeerId([2u8; 16]);
+        let p3 = PeerId([3u8; 16]);
+        let peer_ids = [me, p2, p3];
+        let others: Vec<PeerId> = peer_ids.into_iter().filter(|p| *p != me).collect();
+        assert_eq!(others, vec![p2, p3]);
     }
 }
