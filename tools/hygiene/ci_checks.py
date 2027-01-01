@@ -12,7 +12,6 @@ from .ci_policy_checks import (  # noqa: F401
     _FUZZ_DENY_EXTRA_BAN_SKIPS,
     _FUZZ_DENY_EXTRA_LICENSES,
     _FUZZ_DENY_SECTIONS,
-    _HOOK_CACHE_KEY_RE,
     _LOCAL_ACTION_USES_RE,
     _SIGN_WORD_RE,
     _STEP_NAME_RE,
@@ -20,10 +19,50 @@ from .ci_policy_checks import (  # noqa: F401
     _iter_yaml_steps,
     check_action_sha_pinning,
     check_fuzz_deny_parity,
-    check_hook_cache_key_parity,
     check_signing_steps,
 )
 from .common import CI_IMAGE_TAG_RE
+
+_HOOK_CACHE_KEY_RE = re.compile(
+    r"\bhooks-(?:testexe|nightly|\$\{\{[^}]+\}\})-(v\d+)-(?:x64|x86|\$\{\{\s*matrix\.arch\s*\}\})-"
+)
+
+
+def check_hook_cache_key_parity(root: pathlib.Path) -> list[str]:
+    """Assert `ci.yml` and `nightly.yml` use the same `hooks-<profile>-vN-` cache key version."""
+    files = (".github/workflows/ci.yml", ".github/workflows/nightly.yml")
+    existing = [rel for rel in files if (root / rel).is_file()]
+    if not existing:
+        return []
+    hits: list[tuple[str, int, str]] = []
+    errors: list[str] = []
+    for rel in existing:
+        text = (root / rel).read_text(encoding="utf-8")
+        file_hits: list[tuple[int, str]] = []
+        for ln, line in enumerate(text.splitlines(), 1):
+            for m in _HOOK_CACHE_KEY_RE.finditer(line):
+                file_hits.append((ln, m.group(1)))
+        if not file_hits:
+            errors.append(f"{rel}: no hooks-testexe-vN- cache key found")
+            continue
+        for ln, ver in file_hits:
+            hits.append((rel, ln, ver))
+    if not hits:
+        return errors
+    versions = sorted({ver for _, _, ver in hits})
+    if len(versions) > 1:
+        counts: dict[str, int] = {}
+        for _, _, ver in hits:
+            counts[ver] = counts.get(ver, 0) + 1
+        expected = max(counts.items(), key=lambda item: (item[1], item[0]))[0]
+        for rel, ln, ver in hits:
+            if ver != expected:
+                errors.append(
+                    f"{rel}:{ln} uses hooks-testexe-{ver}-, expected hooks-testexe-{expected}- "
+                    "(keep ci.yml and nightly.yml hook cache keys in sync)"
+                )
+    return errors
+
 
 NIGHTLY_PIN_WORKFLOWS = (
     ".github/workflows/fuzz.yml",
