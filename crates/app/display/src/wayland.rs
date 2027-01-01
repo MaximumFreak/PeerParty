@@ -236,13 +236,16 @@ pub fn select_target_output_index(
     }) {
         return Some(idx);
     }
-    let real_indices: Vec<usize> = outputs
-        .iter()
-        .enumerate()
-        .filter(|(_, (n, _, _, _, _))| eligible(n))
-        .map(|(i, _)| i)
-        .collect();
-    real_indices
-        .get(fallback_idx.min(real_indices.len().saturating_sub(1)))
-        .copied()
+    let mut last = None;
+    let mut seen = 0usize;
+    for (i, (n, _, _, _, _)) in outputs.iter().enumerate() {
+        if eligible(n) {
+            if seen == fallback_idx {
+                return Some(i);
+            }
+            seen += 1;
+            last = Some(i);
+        }
+    }
+    last
 }

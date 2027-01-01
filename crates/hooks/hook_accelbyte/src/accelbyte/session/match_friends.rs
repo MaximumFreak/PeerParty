@@ -219,7 +219,7 @@ pub fn get_users_presence(ns: &str, query: &[(String, String)]) -> (u16, String)
                 ("online", "")
             };
             Json::obj(vec![
-                ("userID", Json::str(&uid)),
+                ("userID", Json::Str(uid)),
                 ("availability", Json::str(avail)),
                 ("activity", Json::str(act)),
                 ("namespace", Json::str(ns)),
