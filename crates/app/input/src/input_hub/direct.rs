@@ -42,9 +42,10 @@ impl DirectRoutingStore {
             .get_or_init(|| Mutex::new(Arc::new(DirectRouting::default())))
     }
 
-    fn store_routing(&self, r: DirectRouting) {
-        *self.routing().lock() = Arc::new(r);
+    fn store_routing(&self, r: DirectRouting) -> Option<DirectRouting> {
+        let prev = std::mem::replace(&mut *self.routing().lock(), Arc::new(r));
         self.ver.fetch_add(1, Ordering::Release);
+        Arc::try_unwrap(prev).ok()
     }
 
     fn record_overlay_request(&self, instance_idx: usize) {
@@ -84,8 +85,8 @@ impl DirectRoutingStore {
 
 static DIRECT: DirectRoutingStore = DirectRoutingStore::new();
 
-pub(crate) fn store_routing(r: DirectRouting) {
-    DIRECT.store_routing(r);
+pub(crate) fn store_routing(r: DirectRouting) -> Option<DirectRouting> {
+    DIRECT.store_routing(r)
 }
 
 pub(crate) fn take_overlay_instance() -> Option<usize> {

@@ -72,8 +72,8 @@ pub(crate) mod raw_win {
         HOTPLUG_ACTIVE.load(Ordering::Acquire)
     }
 
-    pub(crate) fn set_routing(r: DirectRouting) {
-        direct::store_routing(r);
+    pub(crate) fn set_routing(r: DirectRouting) -> Option<DirectRouting> {
+        let prev = direct::store_routing(r);
         // Wake `peerparty-rawinput` immediately so pause/reassignment key & button
         // releases flush to game HWNDs without waiting for the next `WM_INPUT`.
         let hwnd = RAW_HWND.load(Ordering::Acquire);
@@ -81,6 +81,7 @@ pub(crate) mod raw_win {
             // SAFETY: `PostMessageW` is thread-safe and ignores stale/destroyed HWNDs.
             unsafe { PostMessageW(hwnd as HWND, WM_APP_REFRESH_ROUTING, 0, 0) };
         }
+        prev
     }
 
     pub(crate) fn take_overlay_instance() -> Option<usize> {

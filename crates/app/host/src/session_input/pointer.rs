@@ -1,4 +1,3 @@
-use peerparty_display::desktop;
 use peerparty_protocol::ipc::HostMsg;
 
 use crate::{
@@ -7,6 +6,7 @@ use crate::{
 
 pub(crate) struct PointerUpdateArgs<'a> {
     pub(crate) front: bool,
+    pub(crate) shell_front: bool,
     pub(crate) focus: usize,
     pub(crate) focus_blocked: bool,
     pub(crate) instances: &'a [InstanceConn],
@@ -24,6 +24,7 @@ impl InputRoutingState {
     pub(crate) fn update_pointer(&mut self, args: PointerUpdateArgs<'_>) {
         let PointerUpdateArgs {
             front,
+            shell_front,
             focus,
             focus_blocked,
             instances,
@@ -45,7 +46,7 @@ impl InputRoutingState {
             && let Some(c) = compositor.as_ref()
         {
             self.pointer_to_focus = false;
-            if desktop::in_front(std::process::id())
+            if shell_front
                 && c.pointer_into(f)
                 && let Some(inst) = instances.get(f)
             {
@@ -77,7 +78,7 @@ impl InputRoutingState {
             let Some(c) = compositor.as_ref() else {
                 return;
             };
-            let ours = front && c.hwnd() != 0 && desktop::in_front(std::process::id());
+            let ours = shell_front && c.hwnd() != 0;
             let hw_shell_cursor = cfg!(windows)
                 && ours
                 && shell_visible

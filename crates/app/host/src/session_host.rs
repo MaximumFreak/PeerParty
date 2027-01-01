@@ -434,13 +434,14 @@ impl SessionHost {
         session_loop::focus::pane_compositor_hwnds(self.compositor.as_ref(), self.instances.len())
     }
 
-    pub(crate) fn update_pointer(&mut self, front: bool) {
+    pub(crate) fn update_pointer(&mut self, front: bool, shell_front: bool) {
         let focus = *self.focus;
         let focus_blocked = self.pane_blocked_by_ui(focus);
         self.input
             .routing
             .update_pointer(crate::session_input::PointerUpdateArgs {
                 front,
+                shell_front,
                 focus,
                 focus_blocked,
                 instances: &self.instances,

@@ -219,6 +219,8 @@ pub(crate) struct InputRoutingState {
     /// Fingerprint of the last pushed `DirectRouting` table to avoid redundant RCU swaps.
     pub(crate) direct_sig: u64,
     pub(crate) direct_active: bool,
+    /// Reused routing buffer whose `HashMap` allocations are recycled on steady-state swaps.
+    pub(crate) direct_routing_buf: input_hub::DirectRouting,
     /// Lightweight ~80ms cache of Raw Input keyboards & mice for `ShellTab::Inputs`.
     pub(crate) kbm_devices_cache: Vec<input_hub::KbmDeviceInfo>,
     pub(crate) kbm_devices_at: Option<Instant>,
