@@ -9,6 +9,12 @@ pub(super) fn split_http(raw: &[u8]) -> Option<(std::borrow::Cow<'_, str>, &[u8]
     Some((String::from_utf8_lossy(h), r.get(4..).unwrap_or(&[])))
 }
 
+fn parse_chunk_size(hdr: &[u8]) -> Option<usize> {
+    let prefix = hdr.split(|&c| c == b';').next().unwrap_or(&[]);
+    let s = std::str::from_utf8(prefix).ok()?.trim();
+    usize::from_str_radix(s, 16).ok()
+}
+
 /// Decodes a `Transfer-Encoding: chunked` body (stopping cleanly on truncation or bad input).
 pub(super) fn dechunk(mut b: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -16,9 +22,7 @@ pub(super) fn dechunk(mut b: &[u8]) -> Vec<u8> {
         let Some((hdr, rest)) = b.split_at_checked(i) else {
             break;
         };
-        let line = String::from_utf8_lossy(hdr);
-        let Ok(size) = usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16)
-        else {
+        let Some(size) = parse_chunk_size(hdr) else {
             break;
         };
         let Some(after) = rest.get(2..) else { break };
@@ -45,9 +49,7 @@ pub(super) fn chunked_complete(mut b: &[u8]) -> bool {
         let Some((hdr, rest)) = b.split_at_checked(i) else {
             return false;
         };
-        let line = String::from_utf8_lossy(hdr);
-        let size_str = line.split(';').next().unwrap_or("").trim();
-        let Ok(size) = usize::from_str_radix(size_str, 16) else {
+        let Some(size) = parse_chunk_size(hdr) else {
             return false;
         };
         let Some(after) = rest.get(2..) else {

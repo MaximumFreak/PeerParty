@@ -6,24 +6,23 @@ use std::path::{Path, PathBuf};
 /// Discovers candidate Steam roots containing a `userdata` folder, deduplicated by
 /// canonical path.
 pub fn steam_roots_from(home: &Path, xdg_data_home: Option<&Path>) -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Some(xdg) = xdg_data_home {
-        candidates.push(xdg.join("Steam"));
-    }
-    candidates.push(home.join(".local/share/Steam"));
-    candidates.push(home.join(".steam/steam"));
-    candidates.push(home.join(".steam/root"));
-    candidates.push(home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"));
     let mut out = Vec::new();
-    for dir in candidates {
+    let mut push_if_valid = |dir: PathBuf| {
         if !dir.join("userdata").is_dir() {
-            continue;
+            return;
         }
         let real = fs::canonicalize(&dir).unwrap_or(dir);
         if !out.contains(&real) {
             out.push(real);
         }
+    };
+    if let Some(xdg) = xdg_data_home {
+        push_if_valid(xdg.join("Steam"));
     }
+    push_if_valid(home.join(".local/share/Steam"));
+    push_if_valid(home.join(".steam/steam"));
+    push_if_valid(home.join(".steam/root"));
+    push_if_valid(home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"));
     out
 }
 
@@ -50,12 +49,14 @@ pub fn steam_user_dirs(steam_root: &Path) -> Vec<PathBuf> {
         .into_iter()
         .flatten()
         .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_dir()
-                && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                    !n.is_empty() && n != "0" && n.bytes().all(|b| b.is_ascii_digit())
-                })
+        .filter_map(|e| {
+            let fname = e.file_name();
+            let n = fname.to_str()?;
+            if n.is_empty() || n == "0" || !n.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let p = e.path();
+            p.is_dir().then_some(p)
         })
         .collect();
     dirs.sort();
