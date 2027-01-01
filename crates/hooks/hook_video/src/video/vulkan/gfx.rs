@@ -828,6 +828,15 @@ impl Gfx {
             && self.uploaded != Some(seq)
             && let Some(staging) = self.staging.get(slot).and_then(|s| *s)
         {
+            let Some(copy_bytes) = (t.2 as usize)
+                .checked_mul(t.3 as usize)
+                .and_then(|px| px.checked_mul(4))
+            else {
+                return;
+            };
+            if staging.3 < copy_bytes {
+                return;
+            }
             let (old, src_stage, src_access) = if t.5 {
                 (SHADER_READ, 0x80, 0x20)
             } else {
@@ -928,6 +937,11 @@ impl Gfx {
                 self.staged = Some((f.seq, slot));
             }
         }
-        self.staged.is_some()
+        self.staged.is_some_and(|(_, s)| {
+            self.staging
+                .get(s)
+                .and_then(|b| *b)
+                .is_some_and(|b| b.3 >= need)
+        })
     }
 }
