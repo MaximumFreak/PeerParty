@@ -356,6 +356,24 @@ pub(in crate::video) fn retire(handles: Vec<HANDLE>) {
     }
 }
 
+/// Reports a ring's packed handle slice (`SLOTS` textures, content fence, release fence).
+pub(in crate::video) fn report_ring_handles(
+    replacing: Option<u32>,
+    generation: u32,
+    handles: &[HANDLE],
+    kind: Kind,
+    api: &str,
+) {
+    let (Some(tex), Some(&content), Some(&release)) = (
+        handles.get(..SLOTS),
+        handles.get(SLOTS),
+        handles.get(SLOTS + 1),
+    ) else {
+        return;
+    };
+    report_replacing(replacing, generation, tex, content, release, kind, api);
+}
+
 /// Tells the session about a new set of textures, optionally naming the previous
 /// generation of the same swap chain being replaced so a downward resize of the active
 /// swap chain still takes over immediately.

@@ -164,16 +164,6 @@ fn type_char(c: char) {
     }
 }
 
-fn game_in_front() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowThreadProcessId,
-    };
-    let mut pid = 0u32;
-    // SAFETY: `GetForegroundWindow` returns a window handle or null, and `pid` is a valid writable local.
-    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
-    pid == std::process::id()
-}
-
 /// The lParam of a key message for scan code `sc`: one press, and for a key going up
 /// the previous-state and transition bits.
 fn key_lparam(sc: u16, up: bool) -> isize {
@@ -280,7 +270,7 @@ pub fn type_code(code: String) {
                     && if spoofed {
                         crate::window::game_window() != 0
                     } else {
-                        game_in_front()
+                        super::game_in_front()
                     }
             };
             while Instant::now() < until && !ready() {
