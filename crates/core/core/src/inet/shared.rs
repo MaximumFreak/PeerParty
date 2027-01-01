@@ -288,7 +288,6 @@ impl Shared {
                 .relay_addr()
                 .map(|a| (a, self.relay_room_tag, self.relay_token)),
             tx: None,
-            relay_scratch: Vec::new(),
         }
     }
 

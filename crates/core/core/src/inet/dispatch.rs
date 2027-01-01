@@ -221,11 +221,12 @@ pub(super) fn recv6_loop(sh: &Arc<Shared>) {
 }
 
 pub(super) fn tick_loop(sh: &Arc<Shared>) {
+    let mut slots = Vec::new();
     let mut acts = ActBuf::default();
     let mut tx = TxBatch::default();
     while !sh.stop.load(Ordering::Relaxed) {
         let now = Instant::now();
-        tick_sessions_into(sh, now, &mut acts, &mut tx);
+        tick_sessions_into(sh, now, &mut slots, &mut acts, &mut tx);
         tx.flush(&sh.sock, sh.sock6.as_ref());
         run(sh, &mut acts);
         if sh.naps.nap(TICK) {

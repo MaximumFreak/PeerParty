@@ -54,13 +54,16 @@ impl<'a> SessionRegistry<'a> {
         self.sh.sessions.read().get(&addr).cloned()
     }
 
+    pub(super) fn snapshot_into(&self, out: &mut Vec<(SocketAddr, Arc<SessionSlot>)>) {
+        out.clear();
+        let ss = self.sh.sessions.read();
+        out.extend(ss.iter().map(|(a, s)| (*a, s.clone())));
+    }
+
     pub(super) fn snapshot(&self) -> Vec<(SocketAddr, Arc<SessionSlot>)> {
-        self.sh
-            .sessions
-            .read()
-            .iter()
-            .map(|(a, s)| (*a, s.clone()))
-            .collect()
+        let mut out = Vec::new();
+        self.snapshot_into(&mut out);
+        out
     }
 
     pub(super) fn alt_candidates(
