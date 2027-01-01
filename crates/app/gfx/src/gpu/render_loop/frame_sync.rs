@@ -271,22 +271,24 @@ pub(in crate::gpu) fn note_all(panes: &[Pane], line: &str) {
 }
 
 /// Each pane's newest GPU-completed frame (`RingHeader::take_ready`), its pixels uploaded:
-/// whether any is new, what each pane draws (slot and content-fence value), whether
+/// writes what each pane draws (slot and content-fence value) into `take` and whether
 /// that's its current set's frame taken now (only those are released: an old set's fence
-/// means nothing to the copy now), and a bitmask of visible synced panes that advanced
-/// to a fresh frame on this draw.
-pub(in crate::gpu) type TakenFrames = (bool, Vec<Option<(usize, u64)>>, Vec<bool>, u64);
-
+/// means nothing to the copy now) into `taken`. Returns whether any frame is new and a
+/// bitmask of visible synced panes that advanced to a fresh frame on this draw.
 pub(in crate::gpu) fn take_frames_with_mask(
     r: &mut Renderer,
     panes: &mut [Pane],
     dirty: &mut bool,
     frames: HANDLE,
-) -> TakenFrames {
+    take: &mut Vec<Option<(usize, u64)>>,
+    taken: &mut Vec<bool>,
+) -> (bool, u64) {
     let mut fresh = false;
     let mut synced_fresh_mask = 0u64;
-    let mut take: Vec<Option<(usize, u64)>> = Vec::with_capacity(panes.len());
-    let mut taken: Vec<bool> = Vec::with_capacity(panes.len());
+    take.clear();
+    taken.clear();
+    take.reserve(panes.len().saturating_sub(take.capacity()));
+    taken.reserve(panes.len().saturating_sub(taken.capacity()));
     for (i, p) in panes.iter_mut().enumerate() {
         let mut t = None;
         let mut now = false;
@@ -410,7 +412,7 @@ pub(in crate::gpu) fn take_frames_with_mask(
         take.push(t);
         taken.push(now);
     }
-    (fresh, take, taken, synced_fresh_mask)
+    (fresh, synced_fresh_mask)
 }
 
 #[cfg(test)]
@@ -423,6 +425,8 @@ pub(in crate::gpu) fn take_frames(
     dirty: &mut bool,
     frames: HANDLE,
 ) -> TestTakenFrames {
-    let (fresh, take, taken, _) = take_frames_with_mask(r, panes, dirty, frames);
+    let mut take = Vec::with_capacity(panes.len());
+    let mut taken = Vec::with_capacity(panes.len());
+    let (fresh, _) = take_frames_with_mask(r, panes, dirty, frames, &mut take, &mut taken);
     (fresh, take, taken)
 }
