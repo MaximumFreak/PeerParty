@@ -40,6 +40,13 @@ struct CardFrame<'a> {
     resp: &'a egui::Response,
 }
 
+pub(crate) struct PictureMedia<'a> {
+    pub(crate) key: &'a str,
+    pub(crate) cover_uri: Option<&'a str>,
+    pub(crate) art_uri: Option<&'a str>,
+    pub(crate) glow: Color32,
+}
+
 impl App {
     pub(super) fn grid(&mut self, ui: &mut egui::Ui) {
         let visible = self.visible();
@@ -110,14 +117,19 @@ impl App {
         &self,
         ui: &egui::Ui,
         g: &Game,
-        key: &str,
-        rect: Rect,
-        round: CornerRadius,
+        media: PictureMedia<'_>,
+        area: (Rect, CornerRadius),
         need: &mut Vec<String>,
     ) {
-        let (cover_uri, art_uri) = self.lib.entry_media_uris(key);
+        let PictureMedia {
+            key,
+            cover_uri,
+            art_uri,
+            glow,
+        } = media;
+        let (rect, round) = area;
         if let Some(cover) = &g.cover {
-            let uri = cover_uri.as_deref().map_or_else(
+            let uri = cover_uri.map_or_else(
                 || std::borrow::Cow::Owned(file_uri(cover)),
                 std::borrow::Cow::Borrowed,
             );
@@ -128,7 +140,6 @@ impl App {
             return;
         }
         let p = ui.painter_at(rect);
-        let glow = self.icons.glow_of(g, key);
         let base = theme::tint_for(&g.name);
         let r = round.nw as f32;
         fx::gradient(
@@ -156,7 +167,7 @@ impl App {
                 rect.center() - vec2(0.0, rect.height() * 0.08),
                 vec2(rect.width(), h),
             );
-            let uri = art_uri.as_deref().map_or_else(
+            let uri = art_uri.map_or_else(
                 || std::borrow::Cow::Owned(file_uri(art)),
                 std::borrow::Cow::Borrowed,
             );
@@ -203,7 +214,7 @@ impl App {
         let Some(g) = self.lib.entries.get(i) else {
             return;
         };
-        let key = self.lib.entry_key(i);
+        let (key, cover_uri, art_uri) = self.lib.entry_key_and_media_uris(i);
         let id = ui.make_persistent_id(("lib-card", key.as_ref()));
         let (rect, _) = ui.allocate_exact_size(vec2(CARD_W, CARD_H), Sense::hover());
         let resp = ui
@@ -240,7 +251,18 @@ impl App {
         } else if hot > 0.0 {
             fx::glow(&p, rect, r, glow.gamma_multiply(0.22 * hot), 14.0);
         }
-        self.paint_picture(ui, g, &key, rect, CornerRadius::same(r as u8), need);
+        self.paint_picture(
+            ui,
+            g,
+            PictureMedia {
+                key: &key,
+                cover_uri: cover_uri.as_deref(),
+                art_uri: art_uri.as_deref(),
+                glow,
+            },
+            (rect, CornerRadius::same(r as u8)),
+            need,
+        );
         // The name on a dark fade at the bottom.
         fx::gradient(
             &p,
@@ -372,16 +394,17 @@ impl App {
             let w = (gal.size().x + 14.0).min(max_w);
             StatusBadge::Anticheat(gal, w)
         } else if players > 1 {
-            let lbl = match players {
-                2 => std::borrow::Cow::Borrowed("2P"),
-                3 => std::borrow::Cow::Borrowed("3P"),
-                4 => std::borrow::Cow::Borrowed("4P"),
-                5 => std::borrow::Cow::Borrowed("5P"),
-                6 => std::borrow::Cow::Borrowed("6P"),
-                7 => std::borrow::Cow::Borrowed("7P"),
-                8 => std::borrow::Cow::Borrowed("8P"),
-                _ => std::borrow::Cow::Owned(format!("{players}P")),
-            };
+            const LABELS: [&str; 16] = [
+                "1P", "2P", "3P", "4P", "5P", "6P", "7P", "8P", "9P", "10P", "11P", "12P", "13P",
+                "14P", "15P", "16P",
+            ];
+            let lbl = (players as usize)
+                .checked_sub(1)
+                .and_then(|idx| LABELS.get(idx).copied())
+                .map_or_else(
+                    || std::borrow::Cow::Owned(format!("{players}P")),
+                    std::borrow::Cow::Borrowed,
+                );
             let gal = p.layout_no_wrap(lbl.into_owned(), theme::strong(11.0), Color32::PLACEHOLDER);
             let w = gal.size().x + 14.0;
             StatusBadge::Players(gal, w)

@@ -358,6 +358,22 @@ impl LibraryState {
             .unwrap_or_else(|| Arc::from(""))
     }
 
+    pub(crate) fn entry_key_and_media_uris(
+        &self,
+        index: usize,
+    ) -> (Arc<str>, Option<Arc<str>>, Option<Arc<str>>) {
+        let mut cache = self.cache.lock();
+        cache.sync_entries(self.entries_gen, &self.entries);
+        let key = cache
+            .entry_keys
+            .get(index)
+            .cloned()
+            .unwrap_or_else(|| Arc::from(""));
+        let cover_uri = cache.entry_cover_uris.get(index).cloned().flatten();
+        let art_uri = cache.entry_art_uris.get(index).cloned().flatten();
+        (key, cover_uri, art_uri)
+    }
+
     pub(crate) fn entry_media_uris(&self, key: &str) -> (Option<Arc<str>>, Option<Arc<str>>) {
         let mut cache = self.cache.lock();
         cache.sync_entries(self.entries_gen, &self.entries);

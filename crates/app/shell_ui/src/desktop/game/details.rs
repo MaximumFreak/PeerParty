@@ -247,7 +247,19 @@ impl App {
             let p = ui.painter();
             fx::shadow(p, rect, 10.0, 18, 6, 130);
             fx::glow(p, rect, 10.0, glow.gamma_multiply(0.28), 18.0);
-            self.paint_picture(ui, g, key, rect, CornerRadius::same(10), &mut need);
+            let (cover_uri, art_uri) = self.lib.entry_media_uris(key);
+            self.paint_picture(
+                ui,
+                g,
+                crate::desktop::library::PictureMedia {
+                    key,
+                    cover_uri: cover_uri.as_deref(),
+                    art_uri: art_uri.as_deref(),
+                    glow,
+                },
+                (rect, CornerRadius::same(10)),
+                &mut need,
+            );
             let p = ui.painter();
             fx::gradient(
                 p,
