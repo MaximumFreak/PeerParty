@@ -422,7 +422,8 @@ pub(super) fn overlay(
     p: &mut Prefs,
     focus: &mut bool,
     recording: &mut Option<(std::time::Instant, u32, std::time::Instant)>,
-) {
+) -> bool {
+    let mut dirty = false;
     widgets::card(ui, |ui| {
         ui.set_width(ui.available_width());
         // Off, invites from the network and the room are accepted by the hook (nothing in
@@ -435,10 +436,11 @@ pub(super) fn overlay(
         widgets::setting(ui, t!("settings.overlay_on"), sub, |ui| {
             let r = widgets::switch(ui, &mut p.overlay);
             first_focus(&r, focus);
+            dirty |= r.changed();
         });
         widgets::divider(ui);
         widgets::setting(ui, t!("settings.toasts"), t!("settings.toasts_sub"), |ui| {
-            widgets::switch(ui, &mut p.ui.toasts);
+            dirty |= widgets::switch(ui, &mut p.ui.toasts).changed();
         });
     });
     ui.add_space(12.0);
@@ -468,7 +470,7 @@ pub(super) fn overlay(
                     label,
                     peerparty_rt::i18n::tr_key(sub_key).unwrap_or(""),
                     |ui| {
-                        widgets::switch(ui, k);
+                        dirty |= widgets::switch(ui, k).changed();
                     },
                 );
                 widgets::divider(ui);
@@ -478,7 +480,7 @@ pub(super) fn overlay(
                 t!("settings.key_guide"),
                 t!("settings.key_guide_sub"),
                 |ui| {
-                    widgets::switch(ui, &mut hk.guide);
+                    dirty |= widgets::switch(ui, &mut hk.guide).changed();
                 },
             );
             widgets::divider(ui);
@@ -518,6 +520,7 @@ pub(super) fn overlay(
                     && widgets::button(ui, None, t!("common.clear"), Kind::Ghost).clicked()
                 {
                     hk.chord = 0;
+                    dirty = true;
                 }
                 if widgets::button(
                     ui,
@@ -548,6 +551,7 @@ pub(super) fn overlay(
                     && let Some(&sz) = sizes.get(i)
                 {
                     p.overlay_scale = sz;
+                    dirty = true;
                 }
             });
             widgets::divider(ui);
@@ -562,6 +566,7 @@ pub(super) fn overlay(
                     && let Some(&val) = values.get(i)
                 {
                     p.glyphs = val.to_string();
+                    dirty = true;
                 }
             });
             widgets::divider(ui);
@@ -577,10 +582,12 @@ pub(super) fn overlay(
                     && let Some(&val) = values.get(i)
                 {
                     p.draw = val.to_string();
+                    dirty = true;
                 }
             });
         });
     });
+    dirty
 }
 
 macro_rules! for_resettable_fields {
