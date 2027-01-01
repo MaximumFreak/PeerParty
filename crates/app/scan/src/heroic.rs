@@ -411,7 +411,9 @@ fn emit_batch(
     seen: &mut Seen,
     send: &dyn Fn(Game),
 ) {
-    let resolved = crate::scan::par_filter_map(&games, |g| {
+    let indices: Vec<usize> = (0..games.len()).collect();
+    let resolved = crate::scan::par_filter_map(&indices, |&i| {
+        let g = games.get(i)?;
         let target_exe = g
             .app_name
             .as_deref()
@@ -419,9 +421,12 @@ fn emit_batch(
         let exe = target_exe
             .or_else(|| resolve_exe_path(&g.exe, &g.dir, home))
             .or_else(|| mainexe::find(&g.dir))?;
-        Some((g, exe))
+        Some((i, exe))
     });
-    for (g, exe) in resolved {
+    for (i, exe) in resolved {
+        let Some(g) = games.get(i) else {
+            continue;
+        };
         if seen.has_exe(&exe) {
             continue;
         }
