@@ -11,7 +11,7 @@
 
 use peerparty_base::sync::Mutex;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 
 use crate::pad_types::{
@@ -31,7 +31,7 @@ pub struct WgiPad {
     /// USB Product ID (0 if unavailable).
     pub pid: u16,
     /// Display name from `IRawGameController2::DisplayName` (empty if unavailable).
-    pub product: String,
+    pub product: Arc<str>,
     /// Latest polled button, trigger, and stick state.
     pub state: State,
 }
@@ -91,7 +91,8 @@ pub fn stable_id(non_roamable_id: &str, vid: u16, pid: u16, ordinal: usize) -> u
 
 /// Background reader for `Windows.Gaming.Input.Gamepad`.
 pub struct WgiPads {
-    list: Arc<Mutex<Vec<WgiPad>>>,
+    list: Arc<Mutex<Arc<Vec<WgiPad>>>>,
+    generation: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
     #[cfg(windows)]
     wake: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
@@ -102,13 +103,14 @@ impl WgiPads {
     /// Starts the background `Windows.Gaming.Input` reader thread (no-op off Windows).
     #[cfg(windows)]
     pub fn start() -> WgiPads {
-        let list = Arc::new(Mutex::new(Vec::new()));
+        let list = Arc::new(Mutex::new(Arc::new(Vec::new())));
+        let generation = Arc::new(AtomicU64::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let wake = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
-        let (l, s, w) = (list.clone(), stop.clone(), wake.clone());
+        let (l, g, s, w) = (list.clone(), generation.clone(), stop.clone(), wake.clone());
         let thread = match std::thread::Builder::new()
             .name("peerparty-wgi-pads".into())
-            .spawn(move || win::run(l, s, w))
+            .spawn(move || win::run(l, g, s, w))
         {
             Ok(h) => Some(h),
             Err(e) => {
@@ -120,6 +122,7 @@ impl WgiPads {
         };
         WgiPads {
             list,
+            generation,
             stop,
             wake,
             thread,
@@ -130,7 +133,8 @@ impl WgiPads {
     #[cfg(not(windows))]
     pub fn start() -> WgiPads {
         WgiPads {
-            list: Arc::new(Mutex::new(Vec::new())),
+            list: Arc::new(Mutex::new(Arc::new(Vec::new()))),
+            generation: Arc::new(AtomicU64::new(0)),
             stop: Arc::new(AtomicBool::new(false)),
             thread: None,
         }
@@ -140,7 +144,8 @@ impl WgiPads {
     #[cfg(test)]
     pub fn empty() -> WgiPads {
         WgiPads {
-            list: Arc::new(Mutex::new(Vec::new())),
+            list: Arc::new(Mutex::new(Arc::new(Vec::new()))),
+            generation: Arc::new(AtomicU64::new(0)),
             stop: Arc::new(AtomicBool::new(false)),
             #[cfg(windows)]
             wake: Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
@@ -151,12 +156,24 @@ impl WgiPads {
     /// Injects synthetic WGI gamepads in unit tests.
     #[cfg(test)]
     pub fn set_fake(&self, pads: Vec<WgiPad>) {
-        *self.list.lock() = pads;
+        *self.list.lock() = Arc::new(pads);
+        self.generation.fetch_add(1, Ordering::Release);
     }
 
     /// Latest snapshot of connected WGI gamepads.
     pub fn snapshot(&self) -> Vec<WgiPad> {
-        self.list.lock().clone()
+        (**self.list.lock()).clone()
+    }
+
+    /// Returns a shared snapshot only when the reader thread has published a newer
+    /// generation since `*last_gen`, skipping the mutex lock and `Vec` clone on unchanged ticks.
+    pub fn snapshot_if_changed(&self, last_gen: &mut u64) -> Option<Arc<Vec<WgiPad>>> {
+        let gen_now = self.generation.load(Ordering::Acquire);
+        if gen_now == *last_gen {
+            return None;
+        }
+        *last_gen = gen_now;
+        Some(Arc::clone(&self.list.lock()))
     }
 }
 
@@ -180,7 +197,7 @@ impl Drop for WgiPads {
 mod win {
     use peerparty_base::sync::Mutex;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::Duration;
 
     use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
@@ -465,7 +482,8 @@ mod win {
     }
 
     pub(super) fn run(
-        list: Arc<Mutex<Vec<WgiPad>>>,
+        list: Arc<Mutex<Arc<Vec<WgiPad>>>>,
+        generation: Arc<AtomicU64>,
         stop: Arc<AtomicBool>,
         wake: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
     ) {
@@ -498,7 +516,7 @@ mod win {
                 vid: u16,
                 pid: u16,
                 id: u64,
-                product: String,
+                product: Arc<str>,
             }
             // Cache `(vid, pid, non_roamable_id, product)` per live refcounted COM pointer so we
             // don't call `FromGameController` + `HSTRING` allocations on every poll tick, and
@@ -506,6 +524,7 @@ mod win {
             let mut meta_cache: std::collections::HashMap<usize, CachedMeta> =
                 std::collections::HashMap::new();
             let mut seen_ptrs: Vec<usize> = Vec::with_capacity(MAX_WGI_PADS);
+            let mut last_was_empty = true;
             while !stop.load(Ordering::Acquire) {
                 let mut out = Vec::new();
                 seen_ptrs.clear();
@@ -548,6 +567,7 @@ mod win {
                                         // SAFETY: `raw_statics` is either 0 or live, and `gp` is live.
                                         let (v, p, nrid, prod) =
                                             unsafe { raw_meta(&com, raw_statics, gp) };
+                                        let prod: Arc<str> = Arc::from(prod);
                                         let id = stable_id(&nrid, v, p, idx);
                                         if v != 0 || p != 0 || !nrid.is_empty() {
                                             // Transfer `get_at`'s owned refcount into `meta_cache`.
@@ -584,7 +604,12 @@ mod win {
                 }
                 meta_cache.retain(|k, _| seen_ptrs.contains(k));
                 let pad_count = out.len();
-                *list.lock() = out;
+                let is_empty = pad_count == 0;
+                if !(is_empty && last_was_empty) {
+                    *list.lock() = Arc::new(out);
+                    generation.fetch_add(1, Ordering::Release);
+                    last_was_empty = is_empty;
+                }
                 // Poll at 250 Hz only when >4 Xbox/GIP pads are active (XInput covers 0..4
                 // with 0 ms latency); 20 Hz when 1..=4 pads exist, 4 Hz when idle.
                 let sleep_ms = if pad_count > 4 {

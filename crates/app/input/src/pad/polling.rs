@@ -57,10 +57,10 @@ impl Pads {
                 self.poll_xinput_slot(get, pad, &mut live);
             }
         }
-        self.wgi_snap = self.wgi.snapshot();
-        // If WGI already sees more gamepads than XInput does while some XInput slots were
-        // skipped by the 2-second disconnect backoff (e.g. a wireless controller just woke
-        // up), probe those XInput slots immediately so WGI never races ahead of XInput.
+        if let Some(snap) = self.wgi.snapshot_if_changed(&mut self.wgi_gen) {
+            self.wgi_snap = snap;
+        }
+        // Probe backed-off XInput slots immediately if WGI sees more pads than XInput.
         if let Some(get) = self.xinput
             && x_skipped
             && self.wgi_snap.len() > self.connected.iter().filter(|&&c| c).count()
@@ -703,7 +703,7 @@ impl Pads {
                 if !show {
                     continue;
                 }
-                (3u8, idx, w.id, w.product.as_str(), active).hash(&mut h);
+                (3u8, idx, w.id, &*w.product, active).hash(&mut h);
             }
         }
         Some(h.finish())
@@ -865,7 +865,7 @@ impl Pads {
         {
             merge(*h.state.lock());
         }
-        for w in &self.wgi_snap {
+        for w in self.wgi_snap.iter() {
             merge(w.state);
         }
         if best_sq < 0.22 * 0.22 {

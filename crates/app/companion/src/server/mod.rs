@@ -152,6 +152,7 @@ fn push_event_into(events: &mut Vec<CompanionEvent>, event: CompanionEvent) {
 pub(super) struct SessionCtx {
     pub(super) stop: Arc<AtomicBool>,
     pub(super) shared: Arc<Mutex<SharedState>>,
+    pub(super) shared_rev: Arc<AtomicU64>,
     pub(super) input: Arc<CompanionInputState>,
     pub(super) active_session: Arc<Mutex<()>>,
     pub(super) source_ack: Arc<AtomicU64>,
@@ -164,6 +165,7 @@ pub struct CompanionServer {
     port: u16,
     stop: Arc<AtomicBool>,
     shared: Arc<Mutex<SharedState>>,
+    shared_rev: Arc<AtomicU64>,
     input: Arc<CompanionInputState>,
     active_session: Arc<Mutex<()>>,
     source_ack: Arc<AtomicU64>,
@@ -225,6 +227,7 @@ impl CompanionServer {
             auth_failures: HashMap::new(),
             logger: None,
         }));
+        let shared_rev = Arc::new(AtomicU64::new(0));
         let active_session = Arc::new(Mutex::new(()));
         let source_ack = Arc::new(AtomicU64::new(0));
         let source_ack_cv = Arc::new(Condvar::new());
@@ -236,6 +239,7 @@ impl CompanionServer {
         let ctx = SessionCtx {
             stop: Arc::clone(&stop),
             shared: Arc::clone(&shared),
+            shared_rev: Arc::clone(&shared_rev),
             input: Arc::clone(&input),
             active_session: Arc::clone(&active_session),
             source_ack: Arc::clone(&source_ack),
@@ -252,6 +256,7 @@ impl CompanionServer {
             port,
             stop,
             shared,
+            shared_rev,
             input,
             active_session,
             source_ack,
@@ -291,6 +296,7 @@ impl CompanionServer {
             let mut g = self.shared.lock();
             g.source = source;
             g.source_rev = g.source_rev.wrapping_add(1);
+            self.shared_rev.fetch_add(1, Ordering::Release);
             (g.source_rev, g.status.connected)
         };
         self.session_wake.notify();
@@ -322,6 +328,7 @@ impl CompanionServer {
         let mut g = self.shared.lock();
         g.config.preset = preset;
         g.status.preset = preset;
+        self.shared_rev.fetch_add(1, Ordering::Release);
         drop(g);
         self.session_wake.notify();
     }
@@ -332,6 +339,7 @@ impl CompanionServer {
         let mut g = self.shared.lock();
         g.config.input_enabled = enabled;
         g.status.input_enabled = enabled;
+        self.shared_rev.fetch_add(1, Ordering::Release);
         drop(g);
         self.session_wake.notify();
     }
@@ -353,6 +361,7 @@ impl CompanionServer {
         let old_sock = {
             let mut g = self.shared.lock();
             g.disconnect_gen = g.disconnect_gen.wrapping_add(1);
+            self.shared_rev.fetch_add(1, Ordering::Release);
             g.active_sock.take()
         };
         self.session_wake.notify();

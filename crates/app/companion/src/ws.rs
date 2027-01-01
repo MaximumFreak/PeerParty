@@ -169,7 +169,32 @@ pub fn read_frame_with_ping<R: Read>(
     max_payload: usize,
     mut on_ping: impl FnMut(&[u8]),
 ) -> io::Result<Option<WsFrame>> {
-    read_frame_inner(r, max_payload, None, &mut |_, _| {}, &mut on_ping)
+    let mut payload = Vec::new();
+    let Some(opcode) = read_frame_into_inner(
+        r,
+        max_payload,
+        &mut payload,
+        None,
+        &mut |_, _| {},
+        &mut on_ping,
+    )?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(WsFrame { opcode, payload }))
+}
+
+/// Reads and unmasks a client-to-server WebSocket message bounded by `max_payload`,
+/// reusing `buf` to avoid per-packet heap allocation on high-rate input streams.
+/// Returns `Ok(Some(opcode))` when a complete message is written into `buf`, or `Ok(None)`
+/// cleanly on `WouldBlock` / `TimedOut`.
+pub fn read_frame_with_ping_into<R: Read>(
+    r: &mut R,
+    max_payload: usize,
+    buf: &mut Vec<u8>,
+    mut on_ping: impl FnMut(&[u8]),
+) -> io::Result<Option<u8>> {
+    read_frame_into_inner(r, max_payload, buf, None, &mut |_, _| {}, &mut on_ping)
 }
 
 /// Reads and unmasks a client-to-server WebSocket message bounded by `max_payload` within a
@@ -182,13 +207,19 @@ pub fn read_frame_with_deadline<R: Read>(
     mut set_timeout: impl FnMut(&R, Duration),
     mut on_ping: impl FnMut(&[u8]),
 ) -> io::Result<Option<WsFrame>> {
-    read_frame_inner(
+    let mut payload = Vec::new();
+    let Some(opcode) = read_frame_into_inner(
         r,
         max_payload,
+        &mut payload,
         Some(Instant::now() + timeout),
         &mut set_timeout,
         &mut on_ping,
-    )
+    )?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(WsFrame { opcode, payload }))
 }
 
 fn apply_deadline<R: Read>(
@@ -229,15 +260,16 @@ fn read_exact_with_deadline<R: Read>(
     Ok(())
 }
 
-fn read_frame_inner<R: Read>(
+fn read_frame_into_inner<R: Read>(
     r: &mut R,
     max_payload: usize,
+    payload: &mut Vec<u8>,
     deadline: Option<Instant>,
     set_timeout: &mut impl FnMut(&R, Duration),
     on_ping: &mut impl FnMut(&[u8]),
-) -> io::Result<Option<WsFrame>> {
-    let Some((fin, opcode, mut payload)) =
-        read_single_raw_frame(r, max_payload, deadline, set_timeout)?
+) -> io::Result<Option<u8>> {
+    let Some((fin, opcode)) =
+        read_single_raw_frame_into(r, max_payload, payload, deadline, set_timeout)?
     else {
         return Ok(None);
     };
@@ -248,7 +280,7 @@ fn read_frame_inner<R: Read>(
         ));
     }
     if fin {
-        return Ok(Some(WsFrame { opcode, payload }));
+        return Ok(Some(opcode));
     }
     // Control frames (opcode >= 0x8) MUST NOT be fragmented per RFC 6455 §5.5.
     if opcode >= 0x8 {
@@ -260,12 +292,13 @@ fn read_frame_inner<R: Read>(
     const MAX_INTERLEAVED_CONTROL_FRAMES: usize = 64;
     let mut fragments = 0usize;
     let mut control_frames = 0usize;
+    let mut c_data = Vec::new();
     loop {
         apply_deadline(r, deadline, set_timeout)?;
         let remaining = max_payload.saturating_sub(payload.len());
         // Control frames may be up to 125 bytes even when remaining message budget is smaller.
-        let Some((c_fin, c_op, c_data)) =
-            read_single_raw_frame(r, remaining.max(125), deadline, set_timeout)?
+        let Some((c_fin, c_op)) =
+            read_single_raw_frame_into(r, remaining.max(125), &mut c_data, deadline, set_timeout)?
         else {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -287,10 +320,8 @@ fn read_frame_inner<R: Read>(
                 ));
             }
             if c_op == OP_CLOSE {
-                return Ok(Some(WsFrame {
-                    opcode: OP_CLOSE,
-                    payload: c_data,
-                }));
+                std::mem::swap(payload, &mut c_data);
+                return Ok(Some(OP_CLOSE));
             }
             if c_op == OP_PING {
                 on_ping(&c_data);
@@ -318,17 +349,18 @@ fn read_frame_inner<R: Read>(
         }
         payload.extend_from_slice(&c_data);
         if c_fin {
-            return Ok(Some(WsFrame { opcode, payload }));
+            return Ok(Some(opcode));
         }
     }
 }
 
-fn read_single_raw_frame<R: Read>(
+fn read_single_raw_frame_into<R: Read>(
     r: &mut R,
     max_payload: usize,
+    payload: &mut Vec<u8>,
     deadline: Option<Instant>,
     set_timeout: &mut impl FnMut(&R, Duration),
-) -> io::Result<Option<(bool, u8, Vec<u8>)>> {
+) -> io::Result<Option<(bool, u8)>> {
     let mut head = [0u8; 2];
     match read_first_byte(r, &mut head[0], deadline, set_timeout)? {
         FirstByte::WouldBlock => return Ok(None),
@@ -380,12 +412,12 @@ fn read_single_raw_frame<R: Read>(
     }
     let mut mask = [0u8; 4];
     read_exact_with_deadline(r, &mut mask, deadline, set_timeout)?;
-    let mut payload = vec![0u8; payload_len];
+    payload.resize(payload_len, 0);
     if payload_len > 0 {
-        read_exact_with_deadline(r, &mut payload, deadline, set_timeout)?;
-        unmask_payload(&mut payload, mask);
+        read_exact_with_deadline(r, payload, deadline, set_timeout)?;
+        unmask_payload(payload, mask);
     }
-    Ok(Some((fin, opcode, payload)))
+    Ok(Some((fin, opcode)))
 }
 
 fn unmask_payload(payload: &mut [u8], mask: [u8; 4]) {
