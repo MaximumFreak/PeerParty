@@ -290,7 +290,7 @@ impl Blitter {
         final_layout: u32,
         panes: &[BlitPane],
     ) -> Vec<usize> {
-        self.record_with_overlay(
+        self.record_with_overlay_fmt(
             BlitTarget {
                 target,
                 size,
@@ -300,26 +300,8 @@ impl Blitter {
                 final_layout,
             },
             panes,
-            None,
-        )
-    }
-
-    /// Same as `record`, plus optional premultiplied RGBA8 UI overlay (`OverlayPixels`)
-    /// alpha-composited on top of all panes (enabling Layout Studio & Overlay on Linux/SteamOS).
-    /// When `target.format` is `R8G8B8A8_UNORM`, uses `R8G8B8A8_UNORM` on the GPU path and
-    /// swizzles the CPU staging buffer from BGRA to RGBA before `vkCmdCopyBufferToImage`
-    /// on the fallback path.
-    pub fn record_with_overlay(
-        &mut self,
-        target: BlitTarget,
-        panes: &[BlitPane],
-        overlay: Option<&OverlayPixels>,
-    ) -> Vec<usize> {
-        self.record_with_overlay_fmt(
-            target,
-            panes,
             OverlayBlit {
-                pixels: overlay,
+                pixels: None,
                 rev: 0,
             },
         )
