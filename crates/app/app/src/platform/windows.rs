@@ -192,8 +192,9 @@ pub fn in_front() -> bool {
 const LAUNCHER_MUTEX: &str = r"Local\peerparty.launcher";
 
 /// Takes the named mutex for the rest of the process (Windows lets go of it at exit),
-/// or None when another process holds it. One that can't be made at all counts as
-/// taken, so a launcher never refuses to open over it.
+/// or `None` when another process holds it. If the mutex cannot be created at all
+/// (`CreateMutexW` returns null), returns `Some(null)` so the launcher treats the slot
+/// as free and never refuses to open over it.
 fn claim(name: &str) -> Option<windows_sys::Win32::Foundation::HANDLE> {
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
     use windows_sys::Win32::System::Threading::CreateMutexW;

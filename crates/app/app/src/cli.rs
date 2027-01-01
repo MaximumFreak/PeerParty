@@ -441,6 +441,9 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
                     ),
                 };
                 let game = PathBuf::from(args.next().ok_or_else(usage)?);
+                if args.peek().is_some() {
+                    return Err(usage());
+                }
                 return Ok(Command::Saves { op, game });
             }
             Some("--why") => {
@@ -530,6 +533,9 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
             Some("--firewall") => {
                 args.next();
                 let exe = PathBuf::from(args.next().ok_or_else(usage)?);
+                if args.peek().is_some() {
+                    return Err(usage());
+                }
                 return Ok(Command::Firewall(exe));
             }
             Some("--fix-firewall") => {

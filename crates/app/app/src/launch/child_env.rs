@@ -138,13 +138,26 @@ pub(super) fn settings_env(
     Ok(())
 }
 
+/// Parses a boolean `--set` value, emitting a `shell_note` on unrecognized values
+/// instead of silently treating them as `false`.
+fn parse_bool_flag(setting: &str, v: &str, allow_auto: bool) -> Option<bool> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "auto" if allow_auto => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => {
+            shell_note(&format!("--set {setting}={v} refused: use on or off"));
+            None
+        }
+    }
+}
+
 /// `--set screen.<id>=off|on` (`screen.all=...` for every one): split screen's way `id`
 /// of fitting the game to its pane, for this run.
 pub fn set_screen_method(game: &mut store::GameOptions, id: &str, v: &str) {
-    let on = matches!(
-        v.trim().to_ascii_lowercase().as_str(),
-        "1" | "on" | "true" | "yes"
-    );
+    let Some(on) = parse_bool_flag(&format!("screen.{id}"), v, false) else {
+        return;
+    };
     let ids: Vec<&str> = if id == "all" {
         peerparty_protocol::catalog::SCREEN_METHODS.to_vec()
     } else {
@@ -167,10 +180,8 @@ pub fn set_screen_method(game: &mut store::GameOptions, id: &str, v: &str) {
 
 /// `--set solo_compositor=on|off`, for this run.
 pub(super) fn set_solo_compositor(game: &mut store::GameOptions, v: &str) {
-    match v.trim().to_ascii_lowercase().as_str() {
-        "1" | "on" | "true" | "yes" => game.solo_compositor = true,
-        "0" | "off" | "false" | "no" => game.solo_compositor = false,
-        _ => shell_note(&format!("--set solo_compositor={v} refused: use on or off")),
+    if let Some(on) = parse_bool_flag("solo_compositor", v, false) {
+        game.solo_compositor = on;
     }
 }
 
@@ -282,10 +293,6 @@ pub(super) fn sync_auto_accept_from_env(prefs: &mut Prefs, env: &ChildEnv) {
 /// `voice=off`, `steam_saves=off`, `public_voice=off`, `internet=off`,
 /// `language=de`, `effects=off`, `mode.photon=official`, ...).
 pub fn apply_set(p: &mut Prefs, k: &str, v: &str) {
-    let on = matches!(
-        v.to_ascii_lowercase().as_str(),
-        "1" | "on" | "true" | "yes" | "auto"
-    );
     match k {
         "name" => p.name = v.to_string(),
         "other_name" => p.other_name = v.to_string(),
@@ -301,25 +308,63 @@ pub fn apply_set(p: &mut Prefs, k: &str, v: &str) {
                 shell_note(&format!("unknown setting {k}"));
             }
         }
-        "auto_accept" | "invites" => p.auto_accept = on,
-        "overlay" => p.overlay = on,
-        "voice" => p.voice = on,
-        "steam_saves" => p.steam_saves = on,
-        "toasts" => p.ui.toasts = on,
+        "auto_accept" | "invites" => {
+            if let Some(on) = parse_bool_flag(k, v, true) {
+                p.auto_accept = on;
+            }
+        }
+        "overlay" => {
+            if let Some(on) = parse_bool_flag(k, v, true) {
+                p.overlay = on;
+            }
+        }
+        "voice" => {
+            if let Some(on) = parse_bool_flag(k, v, true) {
+                p.voice = on;
+            }
+        }
+        "steam_saves" => {
+            if let Some(on) = parse_bool_flag(k, v, true) {
+                p.steam_saves = on;
+            }
+        }
+        "toasts" => {
+            if let Some(on) = parse_bool_flag(k, v, true) {
+                p.ui.toasts = on;
+            }
+        }
         "draw" => p.draw = v.to_string(),
         "room" => p.room = v.to_string(),
         "relay" => p.relay = v.to_string(),
-        "public" => p.public = on,
-        "public_name" => p.public_name = v.to_string(),
-        "public_voice" => p.public_voice = on,
-        "internet" => p.internet = on,
-        "language" => p.language = v.to_string(),
-        "effects" => p.ui.effects = on,
-        k if k.starts_with("mode.") => {
-            p.modes
-                .insert(k["mode.".len()..].to_string(), v.to_string());
+        "public" => {
+            if let Some(on) = parse_bool_flag(k, v, true) {
+                p.public = on;
+            }
         }
-        _ => shell_note(&format!("unknown setting {k}")),
+        "public_name" => p.public_name = v.to_string(),
+        "public_voice" => {
+            if let Some(on) = parse_bool_flag(k, v, true) {
+                p.public_voice = on;
+            }
+        }
+        "internet" => {
+            if let Some(on) = parse_bool_flag(k, v, true) {
+                p.internet = on;
+            }
+        }
+        "language" => p.language = v.to_string(),
+        "effects" => {
+            if let Some(on) = parse_bool_flag(k, v, true) {
+                p.ui.effects = on;
+            }
+        }
+        _ => {
+            if let Some(sdk) = k.strip_prefix("mode.") {
+                p.modes.insert(sdk.to_string(), v.to_string());
+            } else {
+                shell_note(&format!("unknown setting {k}"));
+            }
+        }
     }
 }
 
