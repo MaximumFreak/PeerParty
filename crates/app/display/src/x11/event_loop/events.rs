@@ -241,16 +241,16 @@ pub(super) fn pump_events(
                     // SAFETY: `kind == MAP_NOTIFY`, and `XMapEvent` fits in `[c_long; 24]`.
                     let ev = unsafe { &*(event.as_ptr().cast::<XMapEvent>()) };
                     if ev.window != xwin.win {
+                        let session_pids = crate::x11::common::snapshot_session_pids();
                         // SAFETY: `xwin.dpy`, `xwin.win`, and `gs` are valid for the live X11 connection.
                         let demoted = unsafe {
                             demote_gamescope_child_window(
                                 xwin.x,
                                 xwin.dpy,
                                 ev.window,
-                                xwin.win,
                                 gs,
-                                xwin.self_pid_u32,
-                                true,
+                                &session_pids,
+                                (xwin.win, xwin.self_pid_u32, true),
                             )
                         };
                         if demoted {

@@ -770,11 +770,11 @@ pub(super) unsafe fn demote_gamescope_child_window(
     x: &X,
     dpy: *mut Display,
     child: Window,
-    comp_win: Window,
     gs: &GamescopeAtoms,
-    self_pid: u32,
-    force_rewrite: bool,
+    session_pids: &[u32],
+    req: (Window, u32, bool),
 ) -> bool {
+    let (comp_win, self_pid, force_rewrite) = req;
     if child == 0 || child == comp_win || is_peer_xid(child) || gs.steam_game == 0 {
         return false;
     }
@@ -783,6 +783,13 @@ pub(super) unsafe fn demote_gamescope_child_window(
         return false;
     };
     let (w, h) = (attrs.width, attrs.height);
+    if w <= 1 || h <= 1 {
+        return false;
+    }
+    let steam_game = read_cardinal_property_raw(x, dpy, child, gs.steam_game);
+    if steam_game == Some(0) && !force_rewrite {
+        return false;
+    }
     let pid = window_net_wm_pid(x, dpy, child, gs.net_wm_pid);
     if pid == Some(self_pid) {
         return false;
@@ -792,11 +799,9 @@ pub(super) unsafe fn demote_gamescope_child_window(
         || read_cardinal_property(x, dpy, child, gs.steam_bigpicture).is_some()
         || read_cardinal_property(x, dpy, child, gs.external_overlay).is_some()
         || read_cardinal_property(x, dpy, child, gs.mangoapp).is_some();
-    let steam_game = read_cardinal_property_raw(x, dpy, child, gs.steam_game);
     let has_wine = read_cardinal_property_raw(x, dpy, child, gs.wine_hwnd_style).is_some()
         || read_cardinal_property_raw(x, dpy, child, gs.wine_hwnd_exstyle).is_some();
-    let is_session_child =
-        pid.is_some_and(|p| is_session_pid_in(p, self_pid, &snapshot_session_pids()));
+    let is_session_child = pid.is_some_and(|p| is_session_pid_in(p, self_pid, session_pids));
     if !should_demote_gamescope_window(
         DemoteWindowInfo {
             is_peer: false,
@@ -858,19 +863,12 @@ pub(super) unsafe fn sweep_gamescope_windows(
     // SAFETY: Caller guarantees `dpy` and `root_win` are valid for X11 tree inspection and updates.
     unsafe {
         with_root_children(x, dpy, root_win, |slice| {
+            let session_pids = snapshot_session_pids();
             let mut demoted_any = false;
+            let demote_req = (req.comp_win, req.self_pid, req.force_rewrite);
             for &child in slice {
-                if demote_gamescope_child_window(
-                    x,
-                    dpy,
-                    child,
-                    req.comp_win,
-                    gs,
-                    req.self_pid,
-                    req.force_rewrite,
-                ) {
-                    demoted_any = true;
-                }
+                demoted_any |=
+                    demote_gamescope_child_window(x, dpy, child, gs, &session_pids, demote_req);
             }
             if demoted_any {
                 (x.flush)(dpy);
