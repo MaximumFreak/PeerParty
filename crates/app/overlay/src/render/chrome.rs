@@ -206,9 +206,8 @@ impl Overlay {
         let painter = ctx.painter;
         let inner = ctx.inner;
         let tabs_y = inner.top() + if ctx.narrow { 50.0 } else { 58.0 };
-        let has_net_problems = tabs.contains(&Page::Network) && !self.problems().is_empty();
-        type TabMeta<'a> = (&'a str, Option<(String, Color32)>, f32);
-        let tab_metas: Vec<TabMeta<'_>> = tabs
+        let has_net_problems = tabs.contains(&Page::Network) && self.has_problems();
+        let tab_metas: Vec<_> = tabs
             .iter()
             .map(|page| {
                 let name = tab_name(page);
@@ -219,11 +218,13 @@ impl Overlay {
                     Page::Network if has_net_problems => Some(("!".to_string(), theme::WARN)),
                     _ => None,
                 };
-                let tw = painter
-                    .layout_no_wrap(name.to_string(), theme::strong(14.0), TEXT)
-                    .size()
-                    .x;
-                (name, badge, tw)
+                let galley = painter.layout_no_wrap(
+                    name.to_string(),
+                    theme::strong(14.0),
+                    Color32::PLACEHOLDER,
+                );
+                let tw = galley.size().x;
+                (galley, badge, tw)
             })
             .collect();
         let full_tabs_w: f32 = 68.0
@@ -248,7 +249,7 @@ impl Overlay {
             );
             x += 34.0;
         }
-        for (i, (page, (name, badge, tw))) in tabs.iter().zip(tab_metas).enumerate() {
+        for (i, (page, (galley, badge, tw))) in tabs.iter().zip(tab_metas).enumerate() {
             let w = tab_pad + tw + if badge.is_some() { 22.0 } else { 0.0 };
             let rr = Rect::from_min_size(Pos2::new(x, tabs_y), Vec2::new(w, 32.0));
             let current = i == tab_i;
@@ -331,13 +332,8 @@ impl Overlay {
                 rr.left() + 34.0
             };
             tab_icon(page).paint(&tab_painter, Pos2::new(icon_x, rr.center().y), 14.0, col);
-            tab_painter.text(
-                Pos2::new(label_x, rr.center().y),
-                Align2::LEFT_CENTER,
-                name,
-                theme::strong(14.0),
-                col,
-            );
+            let gh = galley.size().y;
+            tab_painter.galley(Pos2::new(label_x, rr.center().y - gh / 2.0), galley, col);
             if let Some((b, c)) = badge {
                 let bc = Pos2::new(rr.right() - 14.0, rr.center().y);
                 tab_painter.circle_filled(bc, 9.0, c);
@@ -381,10 +377,9 @@ impl Overlay {
             _ => None,
         };
         if let Some(c) = crumb {
-            let cw = painter
-                .layout_no_wrap(c.to_string(), theme::strong(13.0), TEXT2)
-                .size()
-                .x;
+            let cg =
+                painter.layout_no_wrap(c.to_string(), theme::strong(13.0), Color32::PLACEHOLDER);
+            let cw = cg.size().x;
             let hit = Rect::from_min_max(
                 Pos2::new(inner.left() - 4.0, top - 2.0),
                 Pos2::new(
@@ -410,11 +405,10 @@ impl Overlay {
                 12.0,
                 if cresp.hovered() { TEXT } else { DIM },
             );
-            painter.text(
-                Pos2::new(inner.left() + 22.0, top + 9.0),
-                Align2::LEFT_CENTER,
-                c,
-                theme::strong(13.0),
+            let ch = cg.size().y;
+            painter.galley(
+                Pos2::new(inner.left() + 22.0, top + 9.0 - ch / 2.0),
+                cg,
                 if cresp.hovered() { TEXT } else { TEXT2 },
             );
             if cresp.clicked()
@@ -482,10 +476,9 @@ impl Overlay {
             },
         ));
         let close_txt = t!("overlay.to_close", keys = self.hotkey_hint);
-        let close_w = painter
-            .layout_no_wrap(close_txt.clone(), theme::font(12.0), DIM)
-            .size()
-            .x;
+        let close_g = painter.layout_no_wrap(close_txt, theme::font(12.0), DIM);
+        let close_sz = close_g.size();
+        let close_w = close_sz.x;
         let hints_w: f32 = hints
             .iter()
             .map(|(g, lbl)| {
@@ -518,11 +511,9 @@ impl Overlay {
             DIM,
         );
         if show_close {
-            painter.text(
-                Pos2::new(inner.right(), fy),
-                Align2::RIGHT_CENTER,
-                close_txt,
-                theme::font(12.0),
+            painter.galley(
+                Pos2::new(inner.right() - close_sz.x, fy - close_sz.y / 2.0),
+                close_g,
                 DIM,
             );
         }
