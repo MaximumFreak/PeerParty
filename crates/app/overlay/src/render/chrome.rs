@@ -130,10 +130,18 @@ impl Overlay {
             3 => std::borrow::Cow::Borrowed("P4"),
             n => std::borrow::Cow::Owned(format!("P{}", n + 1)),
         };
-        let slot_g = painter.layout_no_wrap(slot_lbl.into_owned(), theme::strong(11.5), TEXT);
-        let mon_g = mon_label
-            .map(|m| painter.layout_no_wrap(m.to_string(), theme::strong(11.0), ACCENT_HI));
-        let tel_g = tel_text.map(|t| painter.layout_no_wrap(t, theme::font(11.5), TEXT2));
+        let slot_g = cached_header_pill_galley(
+            painter,
+            HeaderPillField::Slot,
+            &slot_lbl,
+            theme::strong(11.5),
+        );
+        let mon_g = mon_label.map(|m| {
+            cached_header_pill_galley(painter, HeaderPillField::Mon, m, theme::strong(11.0))
+        });
+        let tel_g = tel_text.as_deref().map(|t| {
+            cached_header_pill_galley(painter, HeaderPillField::Tel, t, theme::font(11.5))
+        });
         let mut content_w = 10.0 + 7.0 + 5.0 + slot_g.size().x;
         if let Some(mg) = &mon_g {
             content_w += 8.0 + 1.0 + 8.0 + mg.size().x;
@@ -684,5 +692,117 @@ impl Overlay {
             y += h + 10.0;
         }
         Some(area)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum HeaderPillField {
+    Slot,
+    Mon,
+    Tel,
+}
+
+#[derive(Clone)]
+struct CachedPillText {
+    text: String,
+    galley: std::sync::Arc<egui::Galley>,
+}
+
+#[derive(Clone)]
+struct HeaderPillGalleyCache {
+    ppp_bits: u32,
+    slot: Option<CachedPillText>,
+    mon: Option<CachedPillText>,
+    tel: Option<CachedPillText>,
+}
+
+impl HeaderPillGalleyCache {
+    fn new(ppp_bits: u32) -> Self {
+        Self {
+            ppp_bits,
+            slot: None,
+            mon: None,
+            tel: None,
+        }
+    }
+
+    fn reset_if_ppp_changed(&mut self, ppp_bits: u32) {
+        if self.ppp_bits != ppp_bits {
+            self.ppp_bits = ppp_bits;
+            self.slot = None;
+            self.mon = None;
+            self.tel = None;
+        }
+    }
+
+    fn entry_mut(&mut self, field: HeaderPillField) -> &mut Option<CachedPillText> {
+        match field {
+            HeaderPillField::Slot => &mut self.slot,
+            HeaderPillField::Mon => &mut self.mon,
+            HeaderPillField::Tel => &mut self.tel,
+        }
+    }
+}
+
+fn cached_header_pill_galley(
+    painter: &egui::Painter,
+    field: HeaderPillField,
+    text: &str,
+    font: egui::FontId,
+) -> std::sync::Arc<egui::Galley> {
+    let ppp_bits = painter.ctx().pixels_per_point().to_bits();
+    let id = egui::Id::unique("overlay-header-pill-galley-cache");
+    if let Some(hit) = painter.ctx().data_mut(|d| {
+        let c = d.get_temp_mut_or_insert_with(id, || HeaderPillGalleyCache::new(ppp_bits));
+        c.reset_if_ppp_changed(ppp_bits);
+        c.entry_mut(field)
+            .as_ref()
+            .filter(|e| e.text == text)
+            .map(|e| std::sync::Arc::clone(&e.galley))
+    }) {
+        return hit;
+    }
+    let gal = painter.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
+    painter.ctx().data_mut(|d| {
+        let c = d.get_temp_mut_or_insert_with(id, || HeaderPillGalleyCache::new(ppp_bits));
+        c.reset_if_ppp_changed(ppp_bits);
+        *c.entry_mut(field) = Some(CachedPillText {
+            text: text.to_owned(),
+            galley: std::sync::Arc::clone(&gal),
+        });
+    });
+    gal
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_pill_galley_cache_hits_and_invalidates_on_text_and_ppp() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        let g1 =
+            cached_header_pill_galley(&painter, HeaderPillField::Slot, "P1", theme::strong(11.5));
+        let g2 =
+            cached_header_pill_galley(&painter, HeaderPillField::Slot, "P1", theme::strong(11.5));
+        assert!(std::sync::Arc::ptr_eq(&g1, &g2));
+
+        let g_changed =
+            cached_header_pill_galley(&painter, HeaderPillField::Slot, "P2", theme::strong(11.5));
+        assert!(!std::sync::Arc::ptr_eq(&g1, &g_changed));
+
+        let g_mon =
+            cached_header_pill_galley(&painter, HeaderPillField::Mon, "1080p", theme::strong(11.0));
+        let g_tel =
+            cached_header_pill_galley(&painter, HeaderPillField::Tel, "60 FPS", theme::font(11.5));
+        ctx.set_pixels_per_point(2.0);
+        let g_mon_2x =
+            cached_header_pill_galley(&painter, HeaderPillField::Mon, "1080p", theme::strong(11.0));
+        assert!(!std::sync::Arc::ptr_eq(&g_mon, &g_mon_2x));
+        let g_tel_2x =
+            cached_header_pill_galley(&painter, HeaderPillField::Tel, "60 FPS", theme::font(11.5));
+        assert!(!std::sync::Arc::ptr_eq(&g_tel, &g_tel_2x));
     }
 }
