@@ -489,6 +489,11 @@ pub(crate) mod raw_win {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn direct_mouse(st: &mut ThreadState, device: u64, events: &[RawEvent]) {
+        direct_mouse_inner(st, device, events, None);
+    }
+
     fn direct_mouse_inner(
         st: &mut ThreadState,
         device: u64,
