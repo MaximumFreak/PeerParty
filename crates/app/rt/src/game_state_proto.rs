@@ -231,7 +231,7 @@ mod tests {
                 }
             ]
         }"#;
-        let Ok(proto) = Json::parse(raw) else {
+        let Some(proto) = Json::parse(raw) else {
             panic!("valid protocol json");
         };
         let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
