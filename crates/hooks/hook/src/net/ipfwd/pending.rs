@@ -405,14 +405,39 @@ impl PendingState {
         if handles.is_empty() || !self.handles_may_match(handles) {
             return;
         }
-        let candidates: Vec<usize> = {
-            let t = lock_ordered(&self.table, LockLevel::Net, "net.ipfwd.pending");
-            t.map
-                .iter()
-                .filter(|(_, p)| p.event != 0 && handles.contains(&p.event))
-                .map(|(ov, _)| *ov)
-                .collect()
+        let single = if handles.len() == 1 {
+            handles.first().copied()
+        } else {
+            None
         };
+        let mut stack = [0usize; 64];
+        let mut stack_len = 0usize;
+        let mut overflow = Vec::new();
+        {
+            let t = lock_ordered(&self.table, LockLevel::Net, "net.ipfwd.pending");
+            for (&ov, p) in &t.map {
+                let matched = p.event != 0
+                    && match single {
+                        Some(h0) => p.event == h0,
+                        None => handles.contains(&p.event),
+                    };
+                if !matched {
+                    continue;
+                }
+                if let Some(slot) = stack.get_mut(stack_len) {
+                    *slot = ov;
+                    stack_len += 1;
+                } else {
+                    overflow.push(ov);
+                }
+            }
+        }
+        let candidates = stack
+            .get(..stack_len)
+            .unwrap_or(&[])
+            .iter()
+            .copied()
+            .chain(overflow);
         for ov in candidates {
             if crate::sys::read::readable(ov, size_of::<usize>()) {
                 // SAFETY: Verified `ov` is readable for `sizeof(usize)` bytes; volatile read observes completion status.
