@@ -602,26 +602,51 @@ pub unsafe fn drive_present_batch<B: PresentBatchBackend>(
     }
 
     if has_real {
-        let real_scs: Vec<VkSwapchainKHR> = real_indices
-            .iter()
+        const STACK_REAL: usize = 8;
+        let count = real_indices.len();
+        let need_results = !p_results.is_null();
+
+        let mut stack_scs = [0 as VkSwapchainKHR; STACK_REAL];
+        let mut stack_imgs = [0u32; STACK_REAL];
+        let mut stack_results = [VK_SUCCESS; STACK_REAL];
+        let mut heap_scs = Vec::new();
+        let mut heap_imgs = Vec::new();
+        let mut heap_results = Vec::new();
+
+        let (real_scs, real_imgs): (&mut [VkSwapchainKHR], &mut [u32]) = if count <= STACK_REAL {
+            let scs = stack_scs.get_mut(..count).unwrap_or(&mut []);
+            let imgs = stack_imgs.get_mut(..count).unwrap_or(&mut []);
+            (scs, imgs)
+        } else {
+            heap_scs.resize(count, 0);
+            heap_imgs.resize(count, 0);
+            (heap_scs.as_mut_slice(), heap_imgs.as_mut_slice())
+        };
+        for (dst_sc, &i) in real_scs.iter_mut().zip(real_indices.iter()) {
             // SAFETY: Caller guarantees `p_swapchains` has `count` readable entries.
-            .map(|&i| unsafe { *p_swapchains.add(i) })
-            .collect();
-        let real_imgs: Vec<u32> = real_indices
-            .iter()
+            *dst_sc = unsafe { *p_swapchains.add(i) };
+        }
+        for (dst_img, &i) in real_imgs.iter_mut().zip(real_indices.iter()) {
             // SAFETY: Caller guarantees `p_image_indices` has `count` readable entries.
-            .map(|&i| unsafe { *p_image_indices.add(i) })
-            .collect();
-        let mut real_results = vec![VK_SUCCESS; real_indices.len()];
+            *dst_img = unsafe { *p_image_indices.add(i) };
+        }
+        let real_results: &mut [VkResult] = if !need_results {
+            &mut []
+        } else if count <= STACK_REAL {
+            stack_results.get_mut(..count).unwrap_or(&mut [])
+        } else {
+            heap_results.resize(count, VK_SUCCESS);
+            heap_results.as_mut_slice()
+        };
         let real_step = wait_chain.begin_step();
         let (wait_cnt, wait_ptr) = real_step.waits();
-        let results_ptr = if p_results.is_null() {
-            std::ptr::null_mut()
-        } else {
+        let results_ptr = if need_results {
             real_results.as_mut_ptr()
+        } else {
+            std::ptr::null_mut()
         };
-        let real_res = backend.present_real(&real_scs, &real_imgs, results_ptr, wait_cnt, wait_ptr);
-        if !p_results.is_null() {
+        let real_res = backend.present_real(real_scs, real_imgs, results_ptr, wait_cnt, wait_ptr);
+        if need_results {
             for (&orig_i, &r) in real_indices.iter().zip(real_results.iter()) {
                 // SAFETY: Caller guarantees `p_results` has `items.len()` writable entries when non-null.
                 unsafe { *p_results.add(orig_i) = r };

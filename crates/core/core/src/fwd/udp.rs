@@ -228,6 +228,7 @@ pub(super) struct UdpReactor {
     pub(super) stop: Arc<AtomicBool>,
     pub(super) state: Mutex<Option<UdpReactorHandle>>,
     next_gen: AtomicU64,
+    pub(super) route_gen: AtomicU64,
     #[cfg(test)]
     pub(super) starts: AtomicUsize,
 }
@@ -238,6 +239,7 @@ impl UdpReactor {
             stop: Arc::new(AtomicBool::new(false)),
             state: Mutex::new(None),
             next_gen: AtomicU64::new(1),
+            route_gen: AtomicU64::new(0),
             #[cfg(test)]
             starts: AtomicUsize::new(0),
         }
@@ -465,6 +467,9 @@ fn sweep_udp_aliases(me: &Forwarder, idle_limit: Duration) {
         .retain(|_, a| !a.dead.load(Ordering::Relaxed));
     if routes.udp.len() != before_udp || routes.by_addr.len() != before_addr {
         routes.route_gen = routes.route_gen.wrapping_add(1);
+        me.udp_reactor
+            .route_gen
+            .store(routes.route_gen, Ordering::Release);
     }
 }
 
@@ -489,7 +494,7 @@ fn run_udp_reactor(
         let idle_limit = me.udp_idle_timeout();
         let sweep_every = UDP_SWEEP_INTERVAL.min(idle_limit);
         let need_sweep = last_sweep.elapsed() >= sweep_every;
-        let cur_gen = me.udp_routes.read().route_gen;
+        let cur_gen = me.udp_reactor.route_gen.load(Ordering::Acquire);
 
         if force_refresh || need_sweep || last_route_gen != Some(cur_gen) {
             aliases.clear();
@@ -508,7 +513,7 @@ fn run_udp_reactor(
             if has_evictable || need_sweep {
                 sweep_udp_aliases(&me, idle_limit);
                 last_sweep = Instant::now();
-                last_route_gen = Some(me.udp_routes.read().route_gen);
+                last_route_gen = Some(me.udp_reactor.route_gen.load(Ordering::Acquire));
             }
             force_refresh = false;
             pfds_dirty = true;
@@ -824,7 +829,7 @@ impl Forwarder {
         let is_public = self.lan.peer_trust(peer).is_none_or(|t| t == Trust::Public);
         // Snapshot non-public peers before taking `udp_routes.write()` to avoid lock nesting.
         let non_public: HashSet<PeerId> = if is_public {
-            let others: HashSet<PeerId> = self
+            let mut non_public: HashSet<PeerId> = self
                 .udp_routes
                 .read()
                 .udp
@@ -832,10 +837,8 @@ impl Forwarder {
                 .map(|&(p, _, _)| p)
                 .filter(|&p| p != peer)
                 .collect();
-            others
-                .into_iter()
-                .filter(|&p| self.lan.peer_trust(p).is_some_and(|t| t != Trust::Public))
-                .collect()
+            non_public.retain(|&p| self.lan.peer_trust(p).is_some_and(|t| t != Trust::Public));
+            non_public
         } else {
             HashSet::new()
         };
@@ -877,6 +880,9 @@ impl Forwarder {
         routes.udp.insert(key, a.clone());
         routes.by_addr.insert(addr, a.clone());
         routes.route_gen = routes.route_gen.wrapping_add(1);
+        self.udp_reactor
+            .route_gen
+            .store(routes.route_gen, Ordering::Release);
         drop(routes);
         if !self.ensure_udp_reactor() {
             a.dead.store(true, Ordering::Relaxed);
@@ -896,6 +902,9 @@ impl Forwarder {
             }
             if removed {
                 routes.route_gen = routes.route_gen.wrapping_add(1);
+                self.udp_reactor
+                    .route_gen
+                    .store(routes.route_gen, Ordering::Release);
             }
             return None;
         }
