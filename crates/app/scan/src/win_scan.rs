@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::scan::{Game, Source, steam_games, steam_libraries};
-use peerparty_sys::win_reg::{Hive, reg_string, reg_subkeys};
+use peerparty_sys::win_reg::{Hive, RegKey, reg_string, reg_subkeys};
 
 /// Steam's folder, from the registry (or where its installer puts it).
 pub fn steam_dir() -> Option<PathBuf> {
@@ -142,15 +142,21 @@ fn epic(send: &dyn Fn(Game)) {
 
 fn gog(send: &dyn Fn(Game)) {
     const KEY: &str = r"SOFTWARE\GOG.com\Games";
+    let mut key_buf = String::with_capacity(KEY.len() + 32);
     let candidates: Vec<(String, PathBuf, String)> = reg_subkeys(Hive::Machine, KEY)
         .into_iter()
         .filter_map(|id| {
-            let key = format!(r"{KEY}\{id}");
-            let get = |v: &str| reg_string(Hive::Machine, &key, v).unwrap_or_default();
-            let (name, exe, path) = (get("gameName"), get("exe"), get("path"));
+            key_buf.clear();
+            key_buf.push_str(KEY);
+            key_buf.push('\\');
+            key_buf.push_str(&id);
+            let rk = RegKey::open_read(Hive::Machine, &key_buf)?;
+            let name = rk.get_string("gameName").unwrap_or_default();
+            let exe = rk.get_string("exe").unwrap_or_default();
             if name.is_empty() || exe.is_empty() {
                 return None;
             }
+            let path = rk.get_string("path").unwrap_or_default();
             Some((name, PathBuf::from(exe), path))
         })
         .collect();

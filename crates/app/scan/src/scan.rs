@@ -161,7 +161,7 @@ pub fn steam_dir() -> Option<PathBuf> {
 }
 
 /// Extracts the next double-quoted VDF token from `s`, borrowing when it contains no `\`.
-fn take_vdf_quoted(s: &str) -> Option<(Cow<'_, str>, &str)> {
+pub(crate) fn take_vdf_quoted(s: &str) -> Option<(Cow<'_, str>, &str)> {
     let start = s.find('"')?;
     let rest = s.get(start + 1..)?;
     for (i, &b) in rest.as_bytes().iter().enumerate() {

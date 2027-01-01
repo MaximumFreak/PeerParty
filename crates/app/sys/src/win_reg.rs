@@ -41,6 +41,48 @@ impl Drop for RegKey {
 }
 
 impl RegKey {
+    /// Opens an existing subkey under `hive` for reading (32-bit view for `Hive::Machine`).
+    pub fn open_read(hive: Hive, path: &str) -> Option<Self> {
+        let mut h: HKEY = ptr::null_mut();
+        let k = wide(path);
+        let access = KEY_READ
+            | if matches!(hive, Hive::Machine) {
+                KEY_WOW64_32KEY
+            } else {
+                0
+            };
+        // SAFETY: `k` is a NUL-terminated UTF-16 string and `h` is a valid out-parameter.
+        let rc = unsafe { RegOpenKeyExW(root(&hive), k.as_ptr(), 0, access, &mut h) };
+        (rc == 0).then_some(Self(h))
+    }
+
+    /// Reads a `REG_SZ` string value directly from this already-open key handle.
+    pub fn get_string(&self, value: &str) -> Option<String> {
+        let v = wide(value);
+        let mut buf = vec![0u16; 2048];
+        let mut len = (buf.len() * 2) as u32;
+        // SAFETY: `self.0` is an open registry key, `v` is NUL-terminated UTF-16, and `buf`
+        // holds `len` bytes matching `buf.len() * 2`.
+        let rc = unsafe {
+            RegGetValueW(
+                self.0,
+                ptr::null(),
+                v.as_ptr(),
+                RRF_RT_REG_SZ,
+                ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut len,
+            )
+        };
+        if rc != 0 {
+            return None;
+        }
+        let units = buf.get(..(len as usize / 2).min(buf.len())).unwrap_or(&[]);
+        Some(String::from_utf16_lossy(
+            units.strip_suffix(&[0]).unwrap_or(units),
+        ))
+    }
+
     /// Opens an existing subkey under `HKEY_CURRENT_USER` for reading.
     pub fn open_hkcu_read(path: &str) -> Option<Self> {
         let mut h: HKEY = ptr::null_mut();

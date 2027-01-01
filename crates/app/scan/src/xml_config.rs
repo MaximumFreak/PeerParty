@@ -43,55 +43,59 @@ pub fn attr(tag: &str, name: &str) -> Option<String> {
 }
 
 fn visit_tags<'a>(xml: &'a str, name: &str, mut on_tag: impl FnMut(&'a str) -> bool) {
-    let open = format!("<{name}");
     let mut from = 0;
     while let Some(rest) = xml.get(from..) {
         if rest.is_empty() {
             break;
         }
-        let next_tag = rest.find(&open).map(|i| from + i);
-        let next_comment = rest.find("<!--").map(|i| from + i);
-        match (next_tag, next_comment) {
-            (Some(t), Some(c)) if c < t => {
-                let Some(close) = xml.get(c + 4..).and_then(|s| s.find("-->")) else {
-                    break;
-                };
-                from = c + 4 + close + 3;
-            }
-            (Some(i), _) => {
-                from = i + open.len();
-                let Some(tail) = xml.get(from..) else {
-                    break;
-                };
-                if !tail.starts_with(|c: char| c.is_whitespace() || c == '/' || c == '>') {
-                    continue;
-                }
-                let mut end_rel = None;
-                let mut quote: Option<char> = None;
-                for (offset, ch) in tail.char_indices() {
-                    if let Some(q) = quote {
-                        if ch == q {
-                            quote = None;
-                        }
-                    } else if ch == '"' || ch == '\'' {
-                        quote = Some(ch);
-                    } else if ch == '>' {
-                        end_rel = Some(offset);
-                        break;
-                    }
-                }
-                let Some(end) = end_rel else {
-                    break;
-                };
-                if let Some(found_tag) = xml.get(i..from + end)
-                    && !on_tag(found_tag)
-                {
-                    break;
-                }
-                from += end + 1;
-            }
-            (None, _) => break,
+        let Some(lt_rel) = rest.find('<') else {
+            break;
+        };
+        let i = from + lt_rel;
+        let Some(after_lt) = xml.get(i + 1..) else {
+            break;
+        };
+        if after_lt.starts_with("!--") {
+            let Some(close) = after_lt.get(3..).and_then(|s| s.find("-->")) else {
+                break;
+            };
+            from = i + 4 + close + 3;
+            continue;
         }
+        if !after_lt.starts_with(name) {
+            from = i + 1;
+            continue;
+        }
+        from = i + 1 + name.len();
+        let Some(tail) = xml.get(from..) else {
+            break;
+        };
+        if !tail.starts_with(|c: char| c.is_whitespace() || c == '/' || c == '>') {
+            continue;
+        }
+        let mut end_rel = None;
+        let mut quote: Option<char> = None;
+        for (offset, ch) in tail.char_indices() {
+            if let Some(q) = quote {
+                if ch == q {
+                    quote = None;
+                }
+            } else if ch == '"' || ch == '\'' {
+                quote = Some(ch);
+            } else if ch == '>' {
+                end_rel = Some(offset);
+                break;
+            }
+        }
+        let Some(end) = end_rel else {
+            break;
+        };
+        if let Some(found_tag) = xml.get(i..from + end)
+            && !on_tag(found_tag)
+        {
+            break;
+        }
+        from += end + 1;
     }
 }
 
@@ -145,9 +149,10 @@ pub fn read_xml(path: &Path) -> Option<String> {
 
 /// The MicrosoftGame.config in a package's folder, if it has one.
 pub fn read_config(content: &Path) -> Option<String> {
-    ["MicrosoftGame.config", "MicrosoftGame.Config"]
-        .iter()
-        .find_map(|n| read_xml(&content.join(n)))
+    let primary = read_xml(&content.join("MicrosoftGame.config"));
+    #[cfg(not(windows))]
+    let primary = primary.or_else(|| read_xml(&content.join("MicrosoftGame.Config")));
+    primary
 }
 
 /// The programs a MicrosoftGame.config lists: each Executable's Name (a path in the
