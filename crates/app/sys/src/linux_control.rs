@@ -118,7 +118,8 @@ fn ask(path: &Path, question: &str) -> Option<bool> {
     };
     s.set_read_timeout(Some(WAIT)).ok()?;
     s.set_write_timeout(Some(WAIT)).ok()?;
-    s.write_all(format!("{question}\n").as_bytes()).ok()?;
+    s.write_all(question.as_bytes()).ok()?;
+    s.write_all(b"\n").ok()?;
     let mut line = String::new();
     BufReader::new(&s).take(8).read_line(&mut line).ok()?;
     Some(line.trim() == "1")

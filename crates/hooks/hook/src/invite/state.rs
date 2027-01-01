@@ -203,11 +203,29 @@ pub(super) const PENDING_MAX: usize = 32;
 
 /// Adds an invite to the waiting ones, within the limits.
 pub(super) fn push_pending(p: &mut VecDeque<Pending>, new: Pending) {
-    while p.iter().filter(|x| x.from == new.from).count() >= PENDING_PER_PLAYER {
-        let Some(i) = p.iter().position(|x| x.from == new.from) else {
+    let mut from_count = 0usize;
+    let mut first_idx = None;
+    for (i, x) in p.iter().enumerate() {
+        if x.from == new.from {
+            if first_idx.is_none() {
+                first_idx = Some(i);
+            }
+            from_count += 1;
+        }
+    }
+    let mut next_idx = first_idx.unwrap_or(0);
+    while from_count >= PENDING_PER_PLAYER {
+        let Some(i) = p
+            .iter()
+            .skip(next_idx)
+            .position(|x| x.from == new.from)
+            .map(|offset| next_idx + offset)
+        else {
             break;
         };
         p.remove(i);
+        next_idx = i;
+        from_count -= 1;
     }
     while p.len() >= PENDING_MAX {
         p.pop_front();
