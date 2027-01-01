@@ -214,27 +214,85 @@ impl App {
         let mut close = false;
         let mut need = Vec::new();
         let compat_info = self.lib.compat.get(key);
-        let compat_ac = compat_info.and_then(|c| c.anticheat.clone());
-        let header_sub = if compat_ac.is_some() {
+        let compat_ac = compat_info.and_then(|c| c.anticheat.as_deref());
+        let header_sub: Option<std::sync::Arc<str>> = if compat_ac.is_some() {
             None
-        } else if let Some(lg) = &o.last_good {
-            let sdks = if !lg.sdks.is_empty() {
-                lg.sdks.join(", ")
-            } else {
-                compat_info.map_or_else(String::new, CompatInfo::sdk_summary)
-            };
-            let mut parts = vec![t!("game.worked_before").to_string()];
-            if lg.players >= 2 {
-                parts.push(format!("{}P", lg.players));
-            }
-            if !sdks.is_empty() {
-                parts.push(sdks);
-            }
-            Some(parts.join(" · "))
         } else {
-            compat_info
-                .filter(|c| !c.sdks.is_empty())
-                .map(|c| t!("game.compat_sdks", sdks = c.sdk_summary()))
+            let lang = peerparty_rt::i18n::code();
+            let players = o.last_good.as_ref().map(|lg| lg.players);
+            let has_lg_sdks = o.last_good.as_ref().is_some_and(|lg| !lg.sdks.is_empty());
+            let lg_sdks: &[String] = o
+                .last_good
+                .as_ref()
+                .filter(|lg| !lg.sdks.is_empty())
+                .map_or(&[], |lg| lg.sdks.as_slice());
+            let cache_id = egui::Id::unique("game-details-header-sub");
+            type HeaderSubKey = (String, Option<u8>, bool, Vec<String>, &'static str);
+            type HeaderSubCache = Option<(HeaderSubKey, Option<std::sync::Arc<str>>)>;
+            let hit = ui.ctx().data_mut(|d| {
+                let slot = d.get_temp_mut_or_insert_with::<HeaderSubCache>(cache_id, || None);
+                slot.as_ref()
+                    .filter(|(k, _)| {
+                        let sdks_match = if has_lg_sdks {
+                            k.3.as_slice() == lg_sdks
+                        } else {
+                            compat_info.map_or(k.3.is_empty(), |c| {
+                                k.3.len() == c.sdks.len()
+                                    && k.3.iter().zip(&c.sdks).all(|(a, b)| a == b.label())
+                            })
+                        };
+                        k.0 == key
+                            && k.1 == players
+                            && k.2 == has_lg_sdks
+                            && k.4 == lang
+                            && sdks_match
+                    })
+                    .map(|(_, v)| v.clone())
+            });
+            match hit {
+                Some(v) => v,
+                None => {
+                    let built: Option<std::sync::Arc<str>> = if let Some(lg) = &o.last_good {
+                        let sdks = if has_lg_sdks {
+                            lg.sdks.join(", ")
+                        } else {
+                            compat_info.map_or_else(String::new, CompatInfo::sdk_summary)
+                        };
+                        let mut parts = vec![t!("game.worked_before").to_string()];
+                        if lg.players >= 2 {
+                            parts.push(format!("{}P", lg.players));
+                        }
+                        if !sdks.is_empty() {
+                            parts.push(sdks);
+                        }
+                        Some(std::sync::Arc::from(parts.join(" · ")))
+                    } else {
+                        compat_info.filter(|c| !c.sdks.is_empty()).map(|c| {
+                            std::sync::Arc::from(t!("game.compat_sdks", sdks = c.sdk_summary()))
+                        })
+                    };
+                    let cache_key: HeaderSubKey = (
+                        key.to_string(),
+                        players,
+                        has_lg_sdks,
+                        if has_lg_sdks {
+                            lg_sdks.to_vec()
+                        } else {
+                            compat_info.map_or_else(Vec::new, |c| {
+                                c.sdks.iter().map(|s| s.label().to_string()).collect()
+                            })
+                        },
+                        lang,
+                    );
+                    let ins = built.clone();
+                    ui.ctx().data_mut(|d| {
+                        let slot =
+                            d.get_temp_mut_or_insert_with::<HeaderSubCache>(cache_id, || None);
+                        *slot = Some((cache_key, ins));
+                    });
+                    built
+                }
+            }
         };
         let avail = ui.available_width();
         let gap = 14.0;
@@ -293,7 +351,8 @@ impl App {
                 if let Some(sub) = &header_sub {
                     ui.add_space(4.0);
                     ui.add(
-                        egui::Label::new(egui::RichText::new(sub).size(12.0).color(TEXT3)).wrap(),
+                        egui::Label::new(egui::RichText::new(sub.as_ref()).size(12.0).color(TEXT3))
+                            .wrap(),
                     );
                 }
             });
@@ -302,7 +361,6 @@ impl App {
                 close = true;
             }
         });
-        self.request_icons(need);
         if let Some(ac) = &compat_ac {
             ui.add_space(10.0);
             widgets::note(
@@ -312,6 +370,7 @@ impl App {
                 &t!("game.compat_anticheat", file = ac),
             );
         }
+        self.request_icons(need);
         close
     }
 

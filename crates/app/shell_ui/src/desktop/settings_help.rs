@@ -540,14 +540,14 @@ pub(super) fn overlay(
             ui.set_width(ui.available_width());
             widgets::card_title(ui, Icon::Brush, theme::VIOLET, t!("settings.look"), "");
             widgets::setting(ui, t!("settings.size"), "", |ui| {
+                const OVERLAY_SCALE_LABELS: [&str; 7] =
+                    ["75%", "88%", "100%", "112%", "125%", "138%", "150%"];
                 let sizes = peerparty_ui_kit::shared::OVERLAY_SCALES;
-                let labels: Vec<String> =
-                    sizes.iter().map(|s| format!("{:.0}%", s * 100.0)).collect();
                 let mut i = sizes
                     .iter()
                     .position(|s| (s - p.overlay_scale).abs() < 0.01)
                     .unwrap_or(2);
-                if widgets::stepper(ui, "size", &labels, &mut i, 160.0).changed()
+                if widgets::stepper(ui, "size", &OVERLAY_SCALE_LABELS, &mut i, 160.0).changed()
                     && let Some(&sz) = sizes.get(i)
                 {
                     p.overlay_scale = sz;
@@ -557,10 +557,12 @@ pub(super) fn overlay(
             widgets::divider(ui);
             widgets::setting(ui, t!("settings.glyphs"), t!("settings.glyphs_sub"), |ui| {
                 let values = peerparty_ui_kit::shared::GLYPH_VALUES;
-                let labels: Vec<String> = values
-                    .iter()
-                    .map(|v| peerparty_ui_kit::shared::glyph_label(v).to_string())
-                    .collect();
+                let labels: [&'static str; 4] = [
+                    peerparty_ui_kit::shared::glyph_label("auto"),
+                    peerparty_ui_kit::shared::glyph_label("xbox"),
+                    peerparty_ui_kit::shared::glyph_label("playstation"),
+                    peerparty_ui_kit::shared::glyph_label("nintendo"),
+                ];
                 let mut i = values.iter().position(|v| *v == p.glyphs).unwrap_or(0);
                 if widgets::stepper(ui, "glyphs", &labels, &mut i, 220.0).changed()
                     && let Some(&val) = values.get(i)

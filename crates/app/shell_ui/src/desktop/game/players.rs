@@ -127,29 +127,74 @@ impl DesktopState {
                 .size(13.5)
                 .color(TEXT),
         );
-        let mut labels: Vec<String> = monitors
-            .iter()
-            .enumerate()
-            .map(|(i, m)| {
-                let b = m.bounds;
-                let hz = if m.refresh_hz > 0 {
-                    format!(" {}Hz", m.refresh_hz)
-                } else {
-                    String::new()
-                };
-                let size = format!("{}×{}{hz}", b.width, b.height);
-                if i == 0 {
-                    t!("game.monitor_main", size = size)
-                } else {
-                    t!("game.monitor_n", n = i + 1, size = size)
-                }
-            })
-            .collect();
-        // One chosen that isn't plugged in now stays chosen.
         let want = usize::from(o.split_monitor.max(1));
-        while labels.len() < want {
-            labels.push(t!("game.monitor_gone", n = labels.len() + 1));
-        }
+        let lang = peerparty_rt::i18n::code();
+        let cache_id = egui::Id::unique("split-monitor-picker-labels");
+        type MonitorLabelsKey = (Vec<(i32, i32, u32, u32, u32)>, usize, &'static str);
+        type MonitorLabelsCache = Option<(MonitorLabelsKey, std::sync::Arc<Vec<String>>)>;
+        let labels = {
+            let matches_key = |k: &MonitorLabelsKey| {
+                k.1 == want
+                    && k.2 == lang
+                    && k.0.len() == monitors.len()
+                    && k.0.iter().zip(monitors.iter()).all(|(a, m)| {
+                        let b = m.bounds;
+                        *a == (b.x, b.y, b.width, b.height, m.refresh_hz)
+                    })
+            };
+            let hit = ui.ctx().data_mut(|d| {
+                let slot = d.get_temp_mut_or_insert_with::<MonitorLabelsCache>(cache_id, || None);
+                slot.as_ref()
+                    .filter(|(k, _)| matches_key(k))
+                    .map(|(_, v)| std::sync::Arc::clone(v))
+            });
+            match hit {
+                Some(v) => v,
+                None => {
+                    let mut built: Vec<String> = monitors
+                        .iter()
+                        .enumerate()
+                        .map(|(i, m)| {
+                            let b = m.bounds;
+                            let hz = if m.refresh_hz > 0 {
+                                format!(" {}Hz", m.refresh_hz)
+                            } else {
+                                String::new()
+                            };
+                            let size = format!("{}×{}{hz}", b.width, b.height);
+                            if i == 0 {
+                                t!("game.monitor_main", size = size)
+                            } else {
+                                t!("game.monitor_n", n = i + 1, size = size)
+                            }
+                        })
+                        .collect();
+                    // One chosen that isn't plugged in now stays chosen.
+                    while built.len() < want {
+                        built.push(t!("game.monitor_gone", n = built.len() + 1));
+                    }
+                    let key: MonitorLabelsKey = (
+                        monitors
+                            .iter()
+                            .map(|m| {
+                                let b = m.bounds;
+                                (b.x, b.y, b.width, b.height, m.refresh_hz)
+                            })
+                            .collect(),
+                        want,
+                        lang,
+                    );
+                    let arc = std::sync::Arc::new(built);
+                    let ins = std::sync::Arc::clone(&arc);
+                    ui.ctx().data_mut(|d| {
+                        let slot =
+                            d.get_temp_mut_or_insert_with::<MonitorLabelsCache>(cache_id, || None);
+                        *slot = Some((key, ins));
+                    });
+                    arc
+                }
+            }
+        };
         let mut i = want - 1;
         if widgets::stepper(ui, "split-monitor", &labels, &mut i, ui.available_width()).changed() {
             o.split_monitor = if i == 0 { 0 } else { (i + 1) as u8 };

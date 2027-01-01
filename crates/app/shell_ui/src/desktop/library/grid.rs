@@ -1,7 +1,7 @@
 //! Library cover-art grid layout, card painting, badges, and context menu.
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2,
+    self, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
 
 use super::chrome::{
@@ -191,20 +191,11 @@ impl App {
                 );
             }
             Some(IconSlot::Missing) | Some(IconSlot::Loading) => {
-                let letter = g
-                    .name
-                    .chars()
-                    .next()
-                    .unwrap_or('?')
-                    .to_uppercase()
-                    .to_string();
-                p.text(
-                    icon_rect.center(),
-                    Align2::CENTER_CENTER,
-                    letter,
-                    theme::strong(side * 0.62),
-                    Color32::from_white_alpha(170),
-                );
+                let ch = g.name.chars().next().unwrap_or('?');
+                let size = side * 0.62;
+                let color = Color32::from_white_alpha(170);
+                let gal = cached_initial_galley(&p, ch, size, color);
+                p.galley(icon_rect.center() - gal.size() * 0.5, gal, color);
             }
             None => need.push(key.to_string()),
         }
@@ -745,4 +736,46 @@ fn cached_pad_pill_galleys(
         );
         (opt, play)
     })
+}
+
+const MAX_INITIAL_GALLEY_CACHE: usize = 256;
+
+type InitialGalleyKey = (char, u32, Color32, u32, u64);
+
+pub(super) fn cached_initial_galley(
+    p: &egui::Painter,
+    ch: char,
+    size: f32,
+    color: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let key: InitialGalleyKey = (
+        ch,
+        size.to_bits(),
+        color,
+        p.ctx().pixels_per_point().to_bits(),
+        theme::font_gen(),
+    );
+    let cache_id = egui::Id::unique("lib-initial-galleys");
+    if let Some(gal) = p.ctx().data_mut(|d| {
+        d.get_temp_mut_or_insert_with(
+            cache_id,
+            std::collections::HashMap::<InitialGalleyKey, std::sync::Arc<egui::Galley>>::new,
+        )
+        .get(&key)
+        .cloned()
+    }) {
+        return gal;
+    }
+    let gal = p.layout_no_wrap(ch.to_uppercase().to_string(), theme::strong(size), color);
+    p.ctx().data_mut(|d| {
+        let map = d.get_temp_mut_or_insert_with(
+            cache_id,
+            std::collections::HashMap::<InitialGalleyKey, std::sync::Arc<egui::Galley>>::new,
+        );
+        if map.len() >= MAX_INITIAL_GALLEY_CACHE {
+            map.clear();
+        }
+        map.insert(key, std::sync::Arc::clone(&gal));
+    });
+    gal
 }
