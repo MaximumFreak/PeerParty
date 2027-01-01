@@ -93,16 +93,20 @@ impl OverlayController {
         {
             opens.push((inst_idx, "Shift+Tab".to_string(), false, false));
         }
-        let styles = session_loop::focus::pane_styles(
-            input,
-            routing,
-            instances.len(),
-            self.panes.len(),
-            has_comp,
-        );
-        for (p, style) in self.panes.iter_mut().zip(styles) {
-            p.overlay.style = style;
-        }
+        session_loop::focus::PANE_STYLES_SCRATCH.with(|buf| {
+            let mut styles = buf.borrow_mut();
+            session_loop::focus::fill_pane_styles(
+                &mut styles,
+                input,
+                routing,
+                instances.len(),
+                self.panes.len(),
+                has_comp,
+            );
+            for (p, &style) in self.panes.iter_mut().zip(styles.iter()) {
+                p.overlay.style = style;
+            }
+        });
         if let Some(inst) = instances.get(focus) {
             session_ipc::log_pads(input, pads_logged, inst);
         }

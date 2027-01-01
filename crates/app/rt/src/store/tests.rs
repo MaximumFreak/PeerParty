@@ -616,3 +616,16 @@ fn legacy_companion_server_migrates_and_survives_unrelated_save() {
         vec!["C:\\Apps\\Alpha\\AppServer.exe"]
     );
 }
+
+#[test]
+fn settings_parse_defaults_missing_ui_version_and_preserves_present() {
+    let missing = Settings::parse(r#"{"second_delay": 15}"#);
+    assert_eq!(missing.as_ref().map(|s| s.ui_version), Some(0));
+    assert_eq!(missing.as_ref().map(|s| s.second_delay), Some(15));
+
+    let present = Settings::parse(r#"{"ui_version": 2, "second_delay": 30}"#);
+    assert_eq!(present.as_ref().map(|s| s.ui_version), Some(2));
+    assert_eq!(present.as_ref().map(|s| s.second_delay), Some(30));
+
+    assert!(Settings::parse(r#"{"ui_version": null}"#).is_none());
+}
