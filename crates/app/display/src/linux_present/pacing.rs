@@ -264,13 +264,14 @@ pub(super) fn coalesce_skew_window(refresh_hz: u32, sync_interval: u8) -> Durati
 
 /// Adaptive idle `poll()` timeout when neither a fresh game frame nor a dirty UI/overlay
 /// update is pending. All-DMA-BUF sessions wake immediately via `shared.wake`, so they
-/// avoid 500 Hz mmap polling.
+/// avoid 500 Hz mmap polling and back off to 200 ms after 120 ms of idle.
 pub(super) fn idle_poll_timeout_ms(
     any_visible_source: bool,
     any_visible_shm: bool,
     last_frame_elapsed: Duration,
 ) -> i32 {
-    if !any_visible_source {
+    if !any_visible_source || (!any_visible_shm && last_frame_elapsed >= Duration::from_millis(120))
+    {
         200
     } else if !any_visible_shm {
         50

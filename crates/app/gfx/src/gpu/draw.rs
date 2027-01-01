@@ -138,6 +138,7 @@ impl Renderer {
             (panes.get(i).map_or(0, |p| p.draw.z), i)
         });
         self.drawn_scratch.clear();
+        let mut overlay_active = false;
         let order_len = self.order_scratch.len();
         for idx in 0..order_len {
             let Some(&i) = self.order_scratch.get(idx) else {
@@ -152,6 +153,10 @@ impl Renderer {
                     None => p.draw.dest,
                 };
                 if d.width > 0 && d.height > 0 {
+                    if overlay_active {
+                        self.restore_layer1_state();
+                        overlay_active = false;
+                    }
                     if ready > 0
                         && !o.pixels
                         && let Some(content) = o.content.as_ref()
@@ -197,11 +202,14 @@ impl Renderer {
                 }
             }
             if p.draw.hud.is_some() && stage.is_none() {
-                self.draw_pane_overlay_bitmap(p, stage, false);
+                self.draw_pane_overlay_bitmap(p, stage, false, &mut overlay_active);
             }
             if p.draw.toast.is_some() {
-                self.draw_pane_overlay_bitmap(p, stage, true);
+                self.draw_pane_overlay_bitmap(p, stage, true, &mut overlay_active);
             }
+        }
+        if overlay_active {
+            self.restore_layer1_state();
         }
         // Layer 2: GPU `egui` overlay / Layout Studio / Input Stage (native HDR-aware).
         if let (Some(egui), Some(layer)) = (self.egui.as_mut(), overlay) {
@@ -297,11 +305,20 @@ impl Renderer {
         self.sync_pane_bitmap_tex(pane.draw.hud.as_ref(), &mut pane.hud_tex)
     }
 
+    fn restore_layer1_state(&mut self) {
+        self.ctx
+            .om_set_blend_state(Some(&self.blend), &[0.0; 4], 0xffff_ffff);
+        self.ctx.ps_set_shader(&self.ps);
+        self.ctx.rs_set_state(Some(&self.raster));
+        self.ctx.rs_set_scissor_rect(None);
+    }
+
     fn draw_pane_overlay_bitmap(
         &mut self,
         pane: &mut Pane,
         stage: Option<StageTransform>,
         is_toast: bool,
+        overlay_active: &mut bool,
     ) {
         let (pr, tx, ty, tw, th) = {
             let bmp = if is_toast {
@@ -322,7 +339,7 @@ impl Renderer {
         let Some(srv) = srv else {
             return;
         };
-        self.draw_pane_bitmap(pr, (tx, ty, tw, th), srv, stage);
+        self.draw_pane_bitmap(pr, (tx, ty, tw, th), srv, stage, overlay_active);
     }
 
     fn draw_pane_bitmap(
@@ -331,6 +348,7 @@ impl Renderer {
         (tx, ty, tw, th): (i32, i32, u32, u32),
         srv: &ComPtr<ID3D11ShaderResourceView>,
         stage: Option<StageTransform>,
+        overlay_active: &mut bool,
     ) {
         if pr.width == 0 || pr.height == 0 {
             return;
@@ -365,16 +383,22 @@ impl Renderer {
             sharpen: 0.0,
             rotation: 0,
         };
-        self.ctx
-            .om_set_blend_state(Some(&self.cursor_blend), &[0.0; 4], 0xffff_ffff);
-        self.ctx.ps_set_shader(&self.cursor_ps);
-        self.ctx.rs_set_state(Some(&self.raster_scissor));
+        if !*overlay_active {
+            self.ctx
+                .om_set_blend_state(Some(&self.cursor_blend), &[0.0; 4], 0xffff_ffff);
+            self.ctx.ps_set_shader(&self.cursor_ps);
+            self.ctx.rs_set_state(Some(&self.raster_scissor));
+            *overlay_active = true;
+        }
         let scissor = crate::geometry::pane_scissor_rect(pane_clip);
         self.ctx.rs_set_scissor_rect(Some(&scissor));
-        // SAFETY: `toast_params` is a 48-byte `#[repr(C)] PaneParams` matching `self.cb`.
-        unsafe {
-            self.ctx
-                .update_subresource(&self.cb, 0, (&raw const toast_params).cast(), 0, 0);
+        if self.params != Some(toast_params) {
+            // SAFETY: `toast_params` is a 48-byte `#[repr(C)] PaneParams` matching `self.cb`.
+            unsafe {
+                self.ctx
+                    .update_subresource(&self.cb, 0, (&raw const toast_params).cast(), 0, 0);
+            }
+            self.params = Some(toast_params);
         }
         let vp: [f32; 6] = [
             td.x as f32,
@@ -387,13 +411,6 @@ impl Renderer {
         self.ctx.rs_set_viewport(&vp);
         self.ctx.ps_set_shader_resource(0, Some(srv));
         self.ctx.draw(4, 0);
-        // Restore Layer 1 game-pane state for any subsequent panes in `order`.
-        self.ctx
-            .om_set_blend_state(Some(&self.blend), &[0.0; 4], 0xffff_ffff);
-        self.ctx.ps_set_shader(&self.ps);
-        self.ctx.rs_set_state(Some(&self.raster));
-        self.ctx.rs_set_scissor_rect(None);
-        self.params = None;
     }
 
     /// Creates a `D3D11_USAGE_DYNAMIC` BGRA8 texture + SRV seeded with `bgra` so HUD and
