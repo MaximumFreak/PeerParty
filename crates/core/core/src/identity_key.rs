@@ -46,10 +46,10 @@ impl IdentityKey {
     }
 
     /// Constructs an identity key from a 32-byte secret seed.
-    pub fn from_seed(seed: [u8; 32]) -> IdentityKey {
-        IdentityKey {
-            key: SigningKey::from_bytes(&seed),
-        }
+    pub fn from_seed(mut seed: [u8; 32]) -> IdentityKey {
+        let key = SigningKey::from_bytes(&seed);
+        seed.zeroize();
+        IdentityKey { key }
     }
 
     /// The key in a key file's text (its 32-byte seed in hex), as `load_or_create`
@@ -270,7 +270,14 @@ pub fn fingerprint(key: &[u8; KEY_LEN]) -> String {
         .chain_update(key)
         .finalize();
     let s = hex(h.get(..8).unwrap_or_default());
-    format!("{}-{}-{}-{}", &s[..4], &s[4..8], &s[8..12], &s[12..16])
+    let mut out = String::with_capacity(19);
+    for (i, chunk) in s.as_bytes().as_chunks::<4>().0.iter().take(4).enumerate() {
+        if i > 0 {
+            out.push('-');
+        }
+        out.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+    }
+    out
 }
 
 /// A fingerprint as typed (any case, with or without dashes), in its usual form.
@@ -328,7 +335,11 @@ fn tighten_private_permissions(path: &Path) {
 }
 
 #[cfg(not(unix))]
-fn tighten_private_permissions(_path: &Path) {}
+fn tighten_private_permissions(_path: &Path) {
+    // On Windows, identity keys live under the user's profile directory (e.g.
+    // `%APPDATA%` / `%LOCALAPPDATA%`), which inherits a per-user ACL restricting
+    // access to the owning account, SYSTEM, and Administrators.
+}
 
 #[cfg(test)]
 mod tests {
