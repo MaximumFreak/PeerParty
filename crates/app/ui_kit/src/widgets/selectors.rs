@@ -235,7 +235,7 @@ pub fn segmented_wide<T: PartialEq + Clone>(
 pub fn stepper(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
-    labels: &[String],
+    labels: &[impl AsRef<str>],
     index: &mut usize,
     width: f32,
 ) -> Response {
@@ -390,7 +390,7 @@ pub fn stepper(
         r_lit,
         nav_focused,
     );
-    let label = labels.get(*index).map(String::as_str).unwrap_or("");
+    let label = labels.get(*index).map(AsRef::as_ref).unwrap_or("");
     let text_col = if enabled { TEXT } else { TEXT3 };
     let text_rect = rect.shrink2(vec2(32.0, 0.0));
     let galley = p.layout(
@@ -424,7 +424,7 @@ pub fn stepper(
             vscroll().max_height(320.0).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for (i, l) in labels.iter().enumerate() {
-                    let item = menu_item(ui, None, l, i == *index);
+                    let item = menu_item(ui, None, l.as_ref(), i == *index);
                     if focus_selected_on_open && i == *index {
                         item.request_focus();
                         item.scroll_to_me(Some(egui::Align::Center));
