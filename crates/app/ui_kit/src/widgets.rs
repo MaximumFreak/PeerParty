@@ -224,8 +224,7 @@ pub enum Kind {
 
 /// A button: an optional icon, a label.
 pub fn button(ui: &mut Ui, icon: Option<Icon>, label: &str, kind: Kind) -> Response {
-    let font = theme::strong(14.0);
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, TEXT);
+    let galley = fit_label_galley(ui, label, f32::INFINITY, 14.0);
     let icon_w = if icon.is_some() {
         if label.is_empty() { 16.0 } else { 24.0 }
     } else {

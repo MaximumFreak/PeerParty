@@ -76,13 +76,14 @@ impl Overlay {
         let mut me_reserve = 0.0f32;
         if !self.state.me.is_empty() && (!narrow || !show_pill) {
             let max_me_w = (inner.width() * 0.32).max(72.0);
-            let mut mjob = egui::text::LayoutJob::simple_singleline(
-                self.state.me.clone(),
+            let mg = cached_header_text_galley(
+                painter,
+                egui::Id::unique("overlay-header-me-galley"),
+                &self.state.me,
+                narrow,
                 theme::strong(if narrow { 12.5 } else { 13.5 }),
-                TEXT2,
+                max_me_w,
             );
-            mjob.wrap = egui::text::TextWrapping::truncate_at_width(max_me_w);
-            let mg = painter.layout_job(mjob);
             let mw = mg.size().x;
             let mx = inner.right() - mw;
             let my = if show_pill {
@@ -97,13 +98,14 @@ impl Overlay {
         let title_x = mark.right() + 10.0;
         let title_reserve = me_reserve.max(pill_reserve);
         let tw = (inner.right() - title_x - title_reserve - 8.0).max(72.0);
-        let mut tjob = egui::text::LayoutJob::simple_singleline(
-            self.game_name.clone(),
+        let title = cached_header_text_galley(
+            painter,
+            egui::Id::unique("overlay-header-title-galley"),
+            &self.game_name,
+            narrow,
             theme::strong(if narrow { 17.5 } else { 20.0 }),
-            TEXT,
+            tw,
         );
-        tjob.wrap = egui::text::TextWrapping::truncate_at_width(tw);
-        let title = painter.layout_job(tjob);
         let title_y = mark.top() + if narrow { 12.0 } else { 14.0 };
         painter
             .with_clip_rect(Rect::from_min_size(
@@ -493,19 +495,18 @@ impl Overlay {
             },
         ));
         let close_txt = t!("overlay.to_close", keys = self.hotkey_hint);
-        let close_g = painter.layout_no_wrap(close_txt, theme::font(12.0), DIM);
+        let close_g = cached_footer_galley(painter, &close_txt, 12.0);
         let close_sz = close_g.size();
         let close_w = close_sz.x;
         let mut hints_w = 0.0f32;
-        let laid_hints: Vec<(Glyph, f32, std::sync::Arc<egui::Galley>)> = hints
-            .into_iter()
-            .map(|(g, lbl)| {
-                let gw = icons::glyph_width(g);
-                let galley = painter.layout_no_wrap(lbl.to_string(), theme::font(13.0), DIM);
-                hints_w += gw + 7.0 + galley.size().x + 18.0;
-                (g, gw, galley)
-            })
-            .collect();
+        let mut laid_hints: [Option<(Glyph, f32, std::sync::Arc<egui::Galley>)>; 4] =
+            [None, None, None, None];
+        for (slot, (g, lbl)) in laid_hints.iter_mut().zip(hints) {
+            let gw = icons::glyph_width(g);
+            let galley = cached_footer_galley(painter, lbl.as_ref(), 13.0);
+            hints_w += gw + 7.0 + galley.size().x + 18.0;
+            *slot = Some((g, gw, galley));
+        }
         let show_close = hints_w + close_w + 12.0 <= inner.width();
         let footer_clip = Rect::from_min_max(
             Pos2::new(inner.left(), fy - 16.0),
@@ -520,7 +521,7 @@ impl Overlay {
         );
         let footer_p = painter.with_clip_rect(footer_clip);
         let mut hx = inner.left();
-        for (g, gw, galley) in laid_hints {
+        for (g, gw, galley) in laid_hints.into_iter().flatten() {
             let half_w = gw * 0.5;
             icons::glyph(&footer_p, Pos2::new(hx + half_w, fy), g, ctx.style);
             let tx = hx + half_w * 2.0 + 7.0;
@@ -774,9 +775,151 @@ fn cached_header_pill_galley(
     gal
 }
 
+#[derive(Clone)]
+struct CachedHeaderText {
+    ppp_bits: u32,
+    narrow: bool,
+    max_w_bits: u32,
+    text: String,
+    galley: std::sync::Arc<egui::Galley>,
+}
+
+fn cached_header_text_galley(
+    painter: &egui::Painter,
+    id: egui::Id,
+    text: &str,
+    narrow: bool,
+    font: egui::FontId,
+    max_w: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let ctx = painter.ctx();
+    let ppp_bits = ctx.pixels_per_point().to_bits();
+    let max_w_bits = max_w.to_bits();
+    if let Some(hit) = ctx.data(|d| {
+        d.get_temp::<CachedHeaderText>(id)
+            .filter(|e| {
+                e.ppp_bits == ppp_bits
+                    && e.narrow == narrow
+                    && e.max_w_bits == max_w_bits
+                    && e.text == text
+            })
+            .map(|e| std::sync::Arc::clone(&e.galley))
+    }) {
+        return hit;
+    }
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(text.to_owned(), font, Color32::PLACEHOLDER);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
+    let galley = painter.layout_job(job);
+    let entry = CachedHeaderText {
+        ppp_bits,
+        narrow,
+        max_w_bits,
+        text: text.to_owned(),
+        galley: std::sync::Arc::clone(&galley),
+    };
+    ctx.data_mut(|d| d.insert_temp(id, entry));
+    galley
+}
+
+const MAX_FOOTER_HINT_CACHE: usize = 32;
+
+#[derive(Clone)]
+struct FooterGalleyCache {
+    ppp_bits: u32,
+    lang: &'static str,
+    entries: std::collections::HashMap<(String, u32), std::sync::Arc<egui::Galley>>,
+}
+
+fn cached_footer_galley(
+    painter: &egui::Painter,
+    label: &str,
+    size: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let ctx = painter.ctx();
+    let ppp_bits = ctx.pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let size_bits = size.to_bits();
+    let id = egui::Id::unique("overlay-footer-galley-cache");
+    if let Some(hit) = ctx.data(|d| {
+        d.get_temp::<FooterGalleyCache>(id)
+            .filter(|c| c.ppp_bits == ppp_bits && c.lang == lang)
+            .and_then(|c| c.entries.get(&(label.to_owned(), size_bits)).cloned())
+    }) {
+        return hit;
+    }
+    let galley = painter.layout_no_wrap(label.to_owned(), theme::font(size), Color32::PLACEHOLDER);
+    let cached = std::sync::Arc::clone(&galley);
+    ctx.data_mut(|d| {
+        let mut cache = d
+            .get_temp::<FooterGalleyCache>(id)
+            .filter(|c| c.ppp_bits == ppp_bits && c.lang == lang)
+            .unwrap_or_else(|| FooterGalleyCache {
+                ppp_bits,
+                lang,
+                entries: std::collections::HashMap::new(),
+            });
+        if cache.entries.len() >= MAX_FOOTER_HINT_CACHE {
+            cache.entries.clear();
+        }
+        cache.entries.insert((label.to_owned(), size_bits), cached);
+        d.insert_temp(id, cache);
+    });
+    galley
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_and_footer_galley_caches_hit_and_invalidate() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let id = egui::Id::unique("overlay-test-header-text");
+        let (mut h_1x, mut c_1x, mut f_1x) = (None, None, None);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = ui.painter();
+            let h1 = cached_header_text_galley(p, id, "Alice", false, theme::strong(13.5), 180.0);
+            let h2 = cached_header_text_galley(p, id, "Alice", false, theme::strong(13.5), 180.0);
+            assert!(std::sync::Arc::ptr_eq(&h1, &h2));
+            let h_diff = cached_header_text_galley(p, id, "Bob", false, theme::strong(13.5), 180.0);
+            assert!(!std::sync::Arc::ptr_eq(&h1, &h_diff));
+            h_1x = Some(h_diff);
+
+            let c1 = cached_footer_galley(p, "Press Esc to close", 12.0);
+            let c2 = cached_footer_galley(p, "Press Esc to close", 12.0);
+            assert!(std::sync::Arc::ptr_eq(&c1, &c2));
+            let f1 = cached_footer_galley(p, "Select", 13.0);
+            assert!(!std::sync::Arc::ptr_eq(&c1, &f1));
+            c_1x = Some(c1);
+            f_1x = Some(f1);
+        })
+        .textures_delta
+        .clear();
+
+        ctx.set_pixels_per_point(2.0);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = ui.painter();
+            let h_2x = cached_header_text_galley(p, id, "Bob", false, theme::strong(13.5), 180.0);
+            let c_2x = cached_footer_galley(p, "Press Esc to close", 12.0);
+            let f_2x = cached_footer_galley(p, "Select", 13.0);
+            assert!(
+                h_1x.as_ref()
+                    .is_some_and(|h| !std::sync::Arc::ptr_eq(h, &h_2x))
+            );
+            assert!(
+                c_1x.as_ref()
+                    .is_some_and(|c| !std::sync::Arc::ptr_eq(c, &c_2x))
+            );
+            assert!(
+                f_1x.as_ref()
+                    .is_some_and(|f| !std::sync::Arc::ptr_eq(f, &f_2x))
+            );
+        })
+        .textures_delta
+        .clear();
+    }
 
     #[test]
     fn header_pill_galley_cache_hits_and_invalidates_on_text_and_ppp() {

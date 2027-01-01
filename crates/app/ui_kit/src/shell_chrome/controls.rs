@@ -18,9 +18,7 @@ pub fn pill_button(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
 /// Like `pill_button`, returning the full `Response` so callers can request focus or attach tooltips.
 pub fn pill_button_resp(ui: &mut egui::Ui, label: &str, active: bool) -> Response {
     let enabled = ui.is_enabled();
-    let gal =
-        ui.painter()
-            .layout_no_wrap(label.to_string(), theme::strong(11.5), Color32::PLACEHOLDER);
+    let gal = cached_control_galley(ui.ctx(), ui.painter(), label, 1, theme::strong(11.5));
     let (rect, resp) = ui.allocate_exact_size(
         vec2(gal.size().x + 18.0, 26.0),
         if enabled {
@@ -109,9 +107,7 @@ pub fn danger_button(ui: &mut egui::Ui, label: &str, armed: bool) -> bool {
 /// Like `danger_button`, returning the full `Response` for focus management.
 pub fn danger_button_resp(ui: &mut egui::Ui, label: &str, armed: bool) -> Response {
     let enabled = ui.is_enabled();
-    let gal =
-        ui.painter()
-            .layout_no_wrap(label.to_string(), theme::strong(12.0), Color32::PLACEHOLDER);
+    let gal = cached_control_galley(ui.ctx(), ui.painter(), label, 2, theme::strong(12.0));
     let (rect, resp) = ui.allocate_exact_size(
         vec2(gal.size().x + 20.0, 28.0),
         if enabled {
@@ -209,7 +205,13 @@ pub fn bottom_hint_bar(
 
     let y = r.center().y;
     let right_gal = if !right.is_empty() && r.width() >= 540.0 {
-        Some(p.layout_no_wrap(right.to_string(), theme::font(11.5), TEXT3))
+        Some(cached_control_galley(
+            ui.ctx(),
+            p,
+            right,
+            3,
+            theme::font(11.5),
+        ))
     } else {
         None
     };
@@ -220,9 +222,15 @@ pub fn bottom_hint_bar(
     let mut x = r.left() + 18.0;
     let mut shown = 0usize;
     for &(glyph, keycap, label) in hints {
-        let lg = p.layout_no_wrap(label.to_string(), theme::font(11.5), TEXT2);
+        let lg = cached_control_galley(ui.ctx(), p, label, 3, theme::font(11.5));
         let keycap_gal = if glyph.is_none() && !keycap.is_empty() {
-            Some(p.layout_no_wrap(keycap.to_string(), theme::strong(10.5), TEXT))
+            Some(cached_control_galley(
+                ui.ctx(),
+                p,
+                keycap,
+                4,
+                theme::strong(10.5),
+            ))
         } else {
             None
         };
@@ -418,4 +426,96 @@ pub fn draw_toast_pill(
         x.gamma_multiply(fade),
     );
     (rect, hit.clicked())
+}
+
+const MAX_CONTROLS_GALLEY_CACHE: usize = 64;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ControlsGalleyKey {
+    text_hash: u64,
+    text_len: usize,
+    font_bucket: u8,
+    ppp_bits: u32,
+    lang: &'static str,
+    font_gen: u64,
+}
+
+fn cached_control_galley(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    text: &str,
+    font_bucket: u8,
+    font: egui::FontId,
+) -> std::sync::Arc<egui::Galley> {
+    use std::collections::HashMap;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    let key = ControlsGalleyKey {
+        text_hash: hasher.finish(),
+        text_len: text.len(),
+        font_bucket,
+        ppp_bits: ctx.pixels_per_point().to_bits(),
+        lang: peerparty_rt::i18n::code(),
+        font_gen: theme::font_gen(),
+    };
+    let cache_id = egui::Id::unique("ui-kit-controls-galley-cache");
+    if let Some(hit) = ctx.data(|d| {
+        d.get_temp::<HashMap<ControlsGalleyKey, std::sync::Arc<egui::Galley>>>(cache_id)
+            .and_then(|m| m.get(&key).cloned())
+    }) {
+        return hit;
+    }
+    let gal = painter.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
+    let cached = std::sync::Arc::clone(&gal);
+    ctx.data_mut(|d| {
+        let mut map = d
+            .get_temp::<HashMap<ControlsGalleyKey, std::sync::Arc<egui::Galley>>>(cache_id)
+            .unwrap_or_default();
+        if map.len() >= MAX_CONTROLS_GALLEY_CACHE {
+            map.clear();
+        }
+        map.insert(key, cached);
+        d.insert_temp(cache_id, map);
+    });
+    gal
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_galley_cache_hits_and_invalidates_on_text_and_ppp() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut g_1x = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = ui.painter();
+            let g1 = cached_control_galley(ui.ctx(), p, "Close", 2, theme::strong(12.0));
+            let g2 = cached_control_galley(ui.ctx(), p, "Close", 2, theme::strong(12.0));
+            assert!(std::sync::Arc::ptr_eq(&g1, &g2));
+
+            let g_diff_text = cached_control_galley(ui.ctx(), p, "Cancel", 2, theme::strong(12.0));
+            assert!(!std::sync::Arc::ptr_eq(&g1, &g_diff_text));
+
+            let g_diff_bucket = cached_control_galley(ui.ctx(), p, "Close", 3, theme::font(11.5));
+            assert!(!std::sync::Arc::ptr_eq(&g1, &g_diff_bucket));
+            g_1x = Some(g1);
+        })
+        .textures_delta
+        .clear();
+
+        ctx.set_pixels_per_point(2.0);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = ui.painter();
+            let g_2x = cached_control_galley(ui.ctx(), p, "Close", 2, theme::strong(12.0));
+            assert!(
+                g_1x.as_ref()
+                    .is_some_and(|g| !std::sync::Arc::ptr_eq(g, &g_2x))
+            );
+        })
+        .textures_delta
+        .clear();
+    }
 }
