@@ -346,9 +346,9 @@ fn token_sig_result(
                 },
             );
         }
-        *ptr_to_buffer = data_ptr;
+        std::ptr::write_unaligned(ptr_to_buffer, data_ptr);
         if !buffer_used.is_null() {
-            *buffer_used = need;
+            std::ptr::write_unaligned(buffer_used, need);
         }
     }
     super::state().ui.take_token_sig(async_block);

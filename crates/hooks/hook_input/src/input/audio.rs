@@ -20,7 +20,7 @@
 
 use peerparty_base::sync::traced::Mutex;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{arm_detour as arm, device, lock_state, module, proc_addr, slot};
 use crate::log;
@@ -30,6 +30,7 @@ use crate::sys::detour::DetourSlot;
 type EnumEndpoints = unsafe extern "system" fn(usize, u32, u32, *mut usize) -> i32;
 type GetDefault = unsafe extern "system" fn(usize, u32, u32, *mut usize) -> i32;
 type GetDevice = unsafe extern "system" fn(usize, *const u16, *mut usize) -> i32;
+type Release = unsafe extern "system" fn(usize) -> u32;
 type GetCount = unsafe extern "system" fn(usize, *mut u32) -> i32;
 type Item = unsafe extern "system" fn(usize, u32, *mut usize) -> i32;
 type GetClassObject = unsafe extern "system" fn(*const Guid, *const Guid, *mut usize) -> i32;
@@ -39,6 +40,7 @@ struct AudioDetours {
     enum_endpoints: DetourSlot<EnumEndpoints>,
     default: DetourSlot<GetDefault>,
     get_device: DetourSlot<GetDevice>,
+    release: DetourSlot<Release>,
     count: DetourSlot<GetCount>,
     item: DetourSlot<Item>,
     class_object: DetourSlot<GetClassObject>,
@@ -52,6 +54,7 @@ impl AudioDetours {
             enum_endpoints: DetourSlot::new(),
             default: DetourSlot::new(),
             get_device: DetourSlot::new(),
+            release: DetourSlot::new(),
             count: DetourSlot::new(),
             item: DetourSlot::new(),
             class_object: DetourSlot::new(),
@@ -89,6 +92,10 @@ fn bypassed() -> bool {
 /// opening every HID device).
 type Cached = Option<(std::time::Instant, (bool, u64), Arc<[[u8; 16]]>)>;
 
+/// Safety bound on tracked filtered `IMMDeviceCollection` pointers if `Release` cannot be
+/// hooked on an unusual implementation.
+const MAX_FILTERED_COLLECTIONS: usize = 256;
+
 /// Consolidated runtime state for split-screen audio endpoint filtering.
 ///
 /// # Lock ordering
@@ -98,6 +105,8 @@ type Cached = Option<(std::time::Instant, (bool, u64), Arc<[[u8; 16]]>)>;
 struct AudioState {
     /// Collections handed to the game with endpoints left out: the indices kept.
     filtered: Mutex<Vec<(usize, Vec<u32>)>>,
+    /// Lock-free mirror of `filtered.len()` for the `IUnknown::Release` fast path.
+    filtered_count: AtomicUsize,
     /// Cached HID container IDs of other players' controllers.
     cache: Mutex<Cached>,
 }
@@ -106,8 +115,48 @@ impl AudioState {
     const fn new() -> Self {
         Self {
             filtered: Mutex::new("input.audio.filtered", Vec::new()),
+            filtered_count: AtomicUsize::new(0),
             cache: Mutex::new("input.audio.cache", None),
         }
+    }
+}
+
+fn store_filtered_entry(list: &mut Vec<(usize, Vec<u32>)>, coll: usize, kept: Vec<u32>) -> bool {
+    if let Some((_, existing)) = list.iter_mut().find(|(c, _)| *c == coll) {
+        *existing = kept;
+        return false;
+    }
+    let evicted = list.len() >= MAX_FILTERED_COLLECTIONS;
+    if evicted {
+        list.remove(0);
+    }
+    list.push((coll, kept));
+    evicted
+}
+
+fn remove_filtered_entry(list: &mut Vec<(usize, Vec<u32>)>, coll: usize) {
+    list.retain(|(c, _)| *c != coll);
+}
+
+fn store_filtered(coll: usize, kept: Vec<u32>) {
+    let mut f = lock_state(&STATE.filtered, "input.audio.filtered");
+    let evicted = store_filtered_entry(&mut f, coll, kept);
+    STATE.filtered_count.store(f.len(), Ordering::Release);
+    drop(f);
+    if evicted {
+        crate::log_throttled!(1, |_| {
+            log!(
+                "input: sound devices: filtered table full ({MAX_FILTERED_COLLECTIONS}); evicting oldest"
+            );
+        });
+    }
+}
+
+fn remove_filtered(coll: usize) {
+    let mut f = lock_state(&STATE.filtered, "input.audio.filtered");
+    if !f.is_empty() {
+        remove_filtered_entry(&mut f, coll);
+        STATE.filtered_count.store(f.len(), Ordering::Release);
     }
 }
 
@@ -287,6 +336,12 @@ fn hook_enumerator(e: usize) -> usize {
             None => vcall!(e, 3, fn(u32, u32, *mut usize) -> i32, 2, 0xF, &mut coll),
         };
         if coll != 0 {
+            n += arm(
+                &DETOURS.release,
+                slot(coll, 2),
+                coll_release as Release,
+                "IMMDeviceCollection::Release",
+            );
             n += arm(
                 &DETOURS.count,
                 slot(coll, 3),
@@ -523,11 +578,7 @@ fn endpoint_prop(dev: usize, key: &Key) -> (Option<[u8; 16]>, Option<String>) {
     out
 }
 
-const WINEPULSE_DEFAULT_RENDER: &str = "PulseAudio Output";
-
-fn is_winepulse_default_render(name: &str) -> bool {
-    name.eq_ignore_ascii_case(WINEPULSE_DEFAULT_RENDER)
-}
+use crate::sys::wine::is_winepulse_default_render;
 
 /// Windows/Wine MMDevice render endpoint IDs start with `{0.0.0.` (`eRender`), whereas
 /// capture endpoint IDs start with `{0.0.1.` (`eCapture`).
@@ -535,37 +586,9 @@ fn is_render_endpoint_id(id: &str) -> bool {
     id.starts_with("{0.0.0.")
 }
 
-/// Pure helper: whether `winepulse.drv` render endpoints should be steered to the default
-/// `"PulseAudio Output"` endpoint (empty `pulse_name`) so `PULSE_SINK`/`PIPEWIRE_NODE`
-/// and runtime PipeWire/PulseAudio sink moves aren't blocked by `PA_STREAM_DONT_MOVE`.
-fn wine_audio_routing_active(
-    is_wine: bool,
-    in_pane: bool,
-    pulse_sink: Option<&str>,
-    pipewire_node: Option<&str>,
-    pulse_prop: Option<&str>,
-) -> bool {
-    is_wine
-        && (in_pane
-            || pulse_sink.is_some_and(|v| !v.trim().is_empty())
-            || pipewire_node.is_some_and(|v| !v.trim().is_empty())
-            || pulse_prop.is_some_and(|v| v.contains("peerparty.slot=")))
-}
-
 fn steer_wine_render_active() -> bool {
-    if !crate::sys::wine::is_wine() {
-        return false;
-    }
-    let pulse_sink = std::env::var("PULSE_SINK").ok();
-    let pipewire_node = std::env::var("PIPEWIRE_NODE").ok();
-    let pulse_prop = std::env::var("PULSE_PROP").ok();
-    wine_audio_routing_active(
-        true,
-        crate::window::in_pane(),
-        pulse_sink.as_deref(),
-        pipewire_node.as_deref(),
-        pulse_prop.as_deref(),
-    )
+    (crate::sys::wine::is_wine() && crate::window::in_pane())
+        || crate::sys::wine::pulse_routing_env_active()
 }
 
 /// Reads `IMMDevice::GetId` (vtable slot 5) and frees the COM-allocated string.
@@ -609,9 +632,7 @@ crate::sys::ffi::ffi_fn! {
         }
         // SAFETY: `out` is non-null and `EnumAudioEndpoints` succeeded.
         let coll = unsafe { *out };
-        let mut filtered = lock_state(&STATE.filtered, "input.audio.filtered");
-        filtered.retain(|(c, _)| *c != coll);
-        drop(filtered);
+        remove_filtered(coll);
         if bypassed() {
             return hr;
         }
@@ -685,14 +706,50 @@ crate::sys::ffi::ffi_fn! {
             }
         }
         if kept.len() < n as usize {
-            let mut filtered = lock_state(&STATE.filtered, "input.audio.filtered");
-            if filtered.len() >= 32 {
-                filtered.remove(0);
-            }
-            filtered.push((coll, kept));
+            store_filtered(coll, kept);
         }
         hr
     }
+}
+
+/// If `dev` is not already Wine's default `"PulseAudio Output"` render endpoint, tries to
+/// steer `*out` to `GetDefaultAudioEndpoint(eRender, eConsole)` when that endpoint is
+/// `"PulseAudio Output"`. On success, releases `dev`, writes the steered device to `*out`,
+/// and returns `true`.
+fn steer_wine_default_render(this: usize, dev: usize, out: *mut usize, caller: &str) -> bool {
+    if endpoint_prop(dev, &FRIENDLY_NAME)
+        .1
+        .as_deref()
+        .is_some_and(is_winepulse_default_render)
+    {
+        return false;
+    }
+    let Some(def_fn) = DETOURS.default.get() else {
+        return false;
+    };
+    let mut def = 0usize;
+    // SAFETY: `this` is a live `IMMDeviceEnumerator` and `def` is a writable out-pointer.
+    if unsafe { def_fn.call(this, 0, 0, &mut def) } >= 0 && def != 0 {
+        if endpoint_prop(def, &FRIENDLY_NAME)
+            .1
+            .as_deref()
+            .is_some_and(is_winepulse_default_render)
+        {
+            crate::log_throttled!(1, |_| {
+                log!(
+                    "input: sound devices: steering non-default winepulse {caller} render lookup to default PulseAudio Output"
+                );
+            });
+            // SAFETY: `dev` is a live `IMMDevice` returned by the hooked enumerator method.
+            unsafe { release(dev) };
+            // SAFETY: `out` is non-null; returns the steered default render endpoint.
+            unsafe { *out = def };
+            return true;
+        }
+        // SAFETY: `def` is a live `IMMDevice` returned by `GetDefaultAudioEndpoint`.
+        unsafe { release(def) };
+    }
+    false
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -709,6 +766,9 @@ crate::sys::ffi::ffi_fn! {
         let dev = unsafe { *out };
         let containers = others_containers();
         if !hidden(dev, &containers) {
+            if flow == 0 && steer_wine_render_active() && steer_wine_default_render(this, dev, out, "GetDefaultAudioEndpoint") {
+                return 0;
+            }
             return hr;
         }
         left_out(dev);
@@ -731,7 +791,7 @@ crate::sys::ffi::ffi_fn! {
             // SAFETY: `coll` is live with `n > 0` and `first` is a writable out-pointer.
             unsafe { item(coll, 0, &mut first) };
         }
-        lock_state(&STATE.filtered, "input.audio.filtered").retain(|(c, _)| *c != coll);
+        remove_filtered(coll);
         // SAFETY: `coll` is a live `IMMDeviceCollection` returned by `enum_endpoints`.
         unsafe { release(coll) };
         if first == 0 {
@@ -771,34 +831,22 @@ crate::sys::ffi::ffi_fn! {
             && endpoint_id(dev)
                 .as_deref()
                 .is_some_and(is_render_endpoint_id)
-            && !endpoint_prop(dev, &FRIENDLY_NAME)
-                .1
-                .as_deref()
-                .is_some_and(is_winepulse_default_render)
-            && let Some(def_fn) = DETOURS.default.get()
+            && steer_wine_default_render(this, dev, out, "GetDevice")
         {
-            let mut def = 0usize;
-            // SAFETY: `this` is a live `IMMDeviceEnumerator` and `def` is a writable out-pointer.
-            if unsafe { def_fn.call(this, 0, 0, &mut def) } >= 0 && def != 0 {
-                if endpoint_prop(def, &FRIENDLY_NAME)
-                    .1
-                    .as_deref()
-                    .is_some_and(is_winepulse_default_render)
-                {
-                    crate::log_throttled!(1, |_| {
-                        log!("input: sound devices: steering non-default winepulse GetDevice render lookup to default PulseAudio Output");
-                    });
-                    // SAFETY: `dev` is a live `IMMDevice` returned by `GetDevice`.
-                    unsafe { release(dev) };
-                    // SAFETY: `out` is non-null; returns the steered default render endpoint.
-                    unsafe { *out = def };
-                    return 0;
-                }
-                // SAFETY: `def` is a live `IMMDevice` returned by `GetDefaultAudioEndpoint`.
-                unsafe { release(def) };
-            }
+            return 0;
         }
         hr
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn coll_release(coll: usize) -> u32 {
+        // SAFETY: Forwards the caller's `IUnknown::Release` call to the real method.
+        let rc = DETOURS.release.call_or(0, |h| unsafe { h.call(coll) });
+        if rc == 0 && STATE.filtered_count.load(Ordering::Acquire) > 0 {
+            remove_filtered(coll);
+        }
+        rc
     }
 }
 
@@ -845,49 +893,62 @@ crate::sys::ffi::ffi_fn! {
 #[cfg(test)]
 mod tests {
     use super::{
-        bypassed, is_render_endpoint_id, is_winepulse_default_render, unfiltered,
-        wine_audio_routing_active,
+        MAX_FILTERED_COLLECTIONS, bypassed, is_render_endpoint_id, is_winepulse_default_render,
+        remove_filtered_entry, store_filtered_entry, unfiltered,
     };
 
     #[test]
-    fn wine_audio_routing_helpers_match_render_endpoints_and_routing_env() {
+    fn filtered_collections_preserve_live_entries_and_remove_on_release() {
+        let mut list = Vec::new();
+        // More than the old 32-entry cap are all retained without eviction.
+        for i in 1..=48usize {
+            assert!(!store_filtered_entry(&mut list, i, vec![0, i as u32]));
+        }
+        assert_eq!(list.len(), 48);
+        assert!(list.iter().any(|(c, _)| *c == 1));
+        assert!(list.iter().any(|(c, _)| *c == 48));
+
+        // Re-storing the same pointer updates in place without duplicating.
+        assert!(!store_filtered_entry(&mut list, 1, vec![2, 3]));
+        assert_eq!(list.len(), 48);
+        assert_eq!(
+            list.iter()
+                .find(|(c, _)| *c == 1)
+                .map(|(_, k)| k.as_slice()),
+            Some(&[2, 3][..])
+        );
+
+        // Removing on Release frees the entry cleanly.
+        remove_filtered_entry(&mut list, 1);
+        assert_eq!(list.len(), 47);
+        assert!(!list.iter().any(|(c, _)| *c == 1));
+
+        // Safety bound evicts oldest only past MAX_FILTERED_COLLECTIONS.
+        let mut capped = Vec::new();
+        for i in 0..MAX_FILTERED_COLLECTIONS {
+            assert!(!store_filtered_entry(&mut capped, i + 1, vec![0]));
+        }
+        assert!(store_filtered_entry(
+            &mut capped,
+            MAX_FILTERED_COLLECTIONS + 1,
+            vec![0]
+        ));
+        assert_eq!(capped.len(), MAX_FILTERED_COLLECTIONS);
+        assert!(!capped.iter().any(|(c, _)| *c == 1));
+        assert!(
+            capped
+                .iter()
+                .any(|(c, _)| *c == MAX_FILTERED_COLLECTIONS + 1)
+        );
+    }
+
+    #[test]
+    fn wine_audio_routing_helpers_match_render_endpoints() {
         assert!(is_winepulse_default_render("PulseAudio Output"));
         assert!(is_winepulse_default_render("pulseaudio output"));
         assert!(!is_winepulse_default_render("HDMI / DisplayPort"));
-
         assert!(is_render_endpoint_id("{0.0.0.00000000}.{abc}"));
         assert!(!is_render_endpoint_id("{0.0.1.00000000}.{abc}"));
-
-        assert!(!wine_audio_routing_active(
-            false,
-            true,
-            Some("sink"),
-            None,
-            None
-        ));
-        assert!(!wine_audio_routing_active(true, false, None, None, None));
-        assert!(wine_audio_routing_active(true, true, None, None, None));
-        assert!(wine_audio_routing_active(
-            true,
-            false,
-            Some("hdmi"),
-            None,
-            None
-        ));
-        assert!(wine_audio_routing_active(
-            true,
-            false,
-            None,
-            Some("usb"),
-            None
-        ));
-        assert!(wine_audio_routing_active(
-            true,
-            false,
-            None,
-            None,
-            Some("peerparty.session=1 peerparty.slot=0")
-        ));
     }
 
     #[test]

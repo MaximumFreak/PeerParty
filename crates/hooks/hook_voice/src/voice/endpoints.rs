@@ -57,12 +57,10 @@ pub struct Endpoint {
     pub name: String,
 }
 
-const WINEPULSE_DEFAULT_RENDER: &str = "PulseAudio Output";
-
 /// Pure helper: whether voice output should prefer Wine's default `"PulseAudio Output"`
 /// endpoint so `winepulse.drv` leaves `pulse_name` empty (honoring `PULSE_SINK` /
 /// `PIPEWIRE_NODE` and omitting `PA_STREAM_DONT_MOVE` for runtime sink moves).
-#[cfg(any(windows, test))]
+#[cfg(test)]
 fn prefer_wine_pulse_default(
     output: bool,
     is_wine: bool,
@@ -72,26 +70,12 @@ fn prefer_wine_pulse_default(
 ) -> bool {
     output
         && is_wine
-        && (pulse_sink.is_some_and(|v| !v.trim().is_empty())
-            || pipewire_node.is_some_and(|v| !v.trim().is_empty())
-            || pulse_prop.is_some_and(|v| v.contains("peerparty.slot=")))
+        && crate::sys::wine::has_pulse_routing_env(pulse_sink, pipewire_node, pulse_prop)
 }
 
 #[cfg(windows)]
 fn prefer_wine_pulse_default_now(output: bool) -> bool {
-    if !output || !crate::sys::wine::is_wine() {
-        return false;
-    }
-    let pulse_sink = std::env::var("PULSE_SINK").ok();
-    let pipewire_node = std::env::var("PIPEWIRE_NODE").ok();
-    let pulse_prop = std::env::var("PULSE_PROP").ok();
-    prefer_wine_pulse_default(
-        output,
-        true,
-        pulse_sink.as_deref(),
-        pipewire_node.as_deref(),
-        pulse_prop.as_deref(),
-    )
+    output && crate::sys::wine::pulse_routing_env_active()
 }
 
 /// Snapshot of audio endpoints for one direction (input or output).
@@ -142,7 +126,7 @@ impl Side {
             && let Some(ep) = self
                 .list
                 .iter()
-                .find(|e| e.name.eq_ignore_ascii_case(WINEPULSE_DEFAULT_RENDER))
+                .find(|e| crate::sys::wine::is_winepulse_default_render(&e.name))
         {
             return Some(ep);
         }
