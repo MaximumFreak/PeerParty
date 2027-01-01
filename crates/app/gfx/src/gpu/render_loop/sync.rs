@@ -288,6 +288,7 @@ pub(super) fn signal_post_present(
     defer_pace: bool,
 ) -> Option<i32> {
     let mut device_lost_hr: Option<i32> = None;
+    let mut any_fence_signalled = false;
     // Signal pace and release fences for every visible pane that produced a frame —
     // including panes occluded by full-screen shell tabs (such as Library's 1x1 stage)
     // whose quads were skipped — so running games keep their exact native framerate.
@@ -322,6 +323,9 @@ pub(super) fn signal_post_present(
                 publish_release_fence(&mut o.released, ring, o.surface.generation, slot, |val| {
                     r.ctx4.signal(release_fence, val)
                 });
+            if matches!(outcome, ReleaseFenceOutcome::Signalled) {
+                any_fence_signalled = true;
+            }
             if device_lost_hr.is_none() {
                 device_lost_hr = outcome.device_lost_hr();
             }
@@ -329,7 +333,9 @@ pub(super) fn signal_post_present(
             ring.header().stop_reading();
         }
     }
-    r.ctx.flush();
+    if any_fence_signalled {
+        r.ctx.flush();
+    }
     // Each pane's frames as shown, in its copy's log now and then.
     let now = std::time::Instant::now();
     for (i, p) in panes.iter_mut().enumerate() {

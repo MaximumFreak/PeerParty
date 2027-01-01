@@ -238,7 +238,7 @@ impl LoopState {
             } else if self.panes.is_empty() {
                 windows_sys::Win32::System::Threading::INFINITE
             } else {
-                250
+                1000
             };
             let events = [frames, wake];
             // SAFETY: Both `frames` and `wake` are valid Win32 event handles owned for the loop lifetime.

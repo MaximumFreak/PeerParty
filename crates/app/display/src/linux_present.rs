@@ -302,8 +302,11 @@ pub(super) fn finish_drawn_panes(
             }
         }
     }
-    for w in wants {
-        if !w.preview
+    for (i, w) in wants.iter().enumerate() {
+        let has_frame = takes.get(i).copied().flatten().is_some()
+            || w.dmabuf.as_ref().is_some_and(|d| d.has_surface());
+        if has_frame
+            && !w.preview
             && w.dest.width > 0
             && w.dest.height > 0
             && let Some(ring) = &w.ring
