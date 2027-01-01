@@ -128,8 +128,11 @@ impl Pads {
             self.last_scan = Some(start);
             self.trigger_scan();
         }
-        while !self.scanned() && start.elapsed() < timeout {
-            std::thread::sleep(Duration::from_millis(5));
+        if !self.scanned() {
+            let remaining = timeout.saturating_sub(start.elapsed());
+            if !remaining.is_zero() {
+                self.scanner.wait_until_scanned(&self.scanned, remaining);
+            }
         }
         self.poll();
         let x_count = self.connected.iter().filter(|&&c| c).count();

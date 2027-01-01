@@ -141,6 +141,11 @@ pub(super) fn update() {
     }
 }
 
+thread_local! {
+    static PLAY_SCRATCH: std::cell::Cell<Vec<[i16; 2]>> =
+        const { std::cell::Cell::new(Vec::new()) };
+}
+
 /// Queues a frame for the speakers at `gain` [left, right].
 pub(super) fn play(room: &str, peer: PeerId, f: &Frame, gain: [f32; 2]) {
     if !WANT_OUT.load(Ordering::Relaxed) {
@@ -154,20 +159,27 @@ pub(super) fn play(room: &str, peer: PeerId, f: &Frame, gain: [f32; 2]) {
     let [g0, g1] = gain;
     let (gl, gr) = (sanitize(g0), sanitize(g1));
     let scale = |s: i16, g: f32| (s as f32 * g).clamp(-32768.0, 32767.0) as i16;
-    let mut q = crate::sys::lock(&QUEUES);
-    let peers = match q.get_mut(room) {
-        Some(peers) => peers,
-        None => q.entry(room.to_string()).or_default(),
-    };
-    let queue = peers.entry(peer).or_default();
-    queue.reserve(n);
+    let mut scratch = PLAY_SCRATCH.with(std::cell::Cell::take);
+    scratch.clear();
+    scratch.reserve(n);
     to_stereo_with(f, |[l, r]| {
-        queue.push_back([scale(l, gl), scale(r, gr)]);
+        scratch.push([scale(l, gl), scale(r, gr)]);
     });
-    if queue.len() > MAX_QUEUE {
-        let excess = queue.len() - MAX_QUEUE;
-        queue.drain(..excess);
+    {
+        let mut q = crate::sys::lock(&QUEUES);
+        let peers = match q.get_mut(room) {
+            Some(peers) => peers,
+            None => q.entry(room.to_string()).or_default(),
+        };
+        let queue = peers.entry(peer).or_default();
+        queue.extend(scratch.iter().copied());
+        if queue.len() > MAX_QUEUE {
+            let excess = queue.len() - MAX_QUEUE;
+            queue.drain(..excess);
+        }
     }
+    scratch.clear();
+    PLAY_SCRATCH.with(|c| c.set(scratch));
 }
 
 pub(super) fn drop_room(room: &str) {

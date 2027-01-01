@@ -39,6 +39,17 @@ impl ScanWorker {
         !st.running && !st.pending
     }
 
+    pub(super) fn wait_until_scanned(&self, scanned: &AtomicBool, timeout: Duration) {
+        if scanned.load(Ordering::Acquire) {
+            return;
+        }
+        let (lock, cv) = &*self.state;
+        let st = lock.lock();
+        let _ = cv.wait_timeout_while(st, timeout, |s| {
+            !scanned.load(Ordering::Acquire) && (s.running || s.pending)
+        });
+    }
+
     pub(super) fn trigger(
         &mut self,
         hid: &Arc<Mutex<Vec<Hid>>>,
@@ -69,6 +80,8 @@ impl ScanWorker {
                                 st = cv.wait(st);
                             }
                             if st.stop {
+                                st.running = false;
+                                cv.notify_all();
                                 break;
                             }
                             st.pending = false;
@@ -80,9 +93,10 @@ impl ScanWorker {
                         hid::scan_hid(&hid, &threads);
                         scanned.store(true, Ordering::Release);
                         {
-                            let (lock, _) = &*state;
+                            let (lock, cv) = &*state;
                             let mut st = lock.lock();
                             st.running = false;
+                            cv.notify_all();
                         }
                     }
                 }) {
@@ -90,8 +104,11 @@ impl ScanWorker {
                     self.worker = Some(handle);
                 }
                 Err(_) => {
-                    let mut st = self.state.0.lock();
+                    let (lock, cv) = &*self.state;
+                    let mut st = lock.lock();
                     st.pending = false;
+                    st.running = false;
+                    cv.notify_all();
                 }
             }
             return;
@@ -113,7 +130,7 @@ impl ScanWorker {
             let (lock, cv) = &*old_state;
             let mut st = lock.lock();
             st.stop = true;
-            cv.notify_one();
+            cv.notify_all();
         }
         if let Some(t) = self.worker.take() {
             let until = Instant::now() + wait;
