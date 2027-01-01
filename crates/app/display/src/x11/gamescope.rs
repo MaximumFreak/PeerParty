@@ -4,7 +4,7 @@
 use std::ffi::{CStr, c_int, c_long, c_uint, c_ulong};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use super::common::{is_peer_xid, is_session_pid, lock};
+use super::common::{is_peer_xid, is_session_pid_in, lock, snapshot_session_pids};
 use super::ffi::{
     Atom, Display, IS_VIEWABLE, PROPERTY_CHANGE_MASK, PROPERTY_NOTIFY, Window, X, X11_HELPER_LOCK,
     XA_CARDINAL, XPropertyEvent, XWindowAttributes, ensure_nonfatal_x11_errors,
@@ -507,6 +507,7 @@ fn watch_gamescope_overlay() {
 /// Returns `true` when an XWayland window should be demoted below PeerParty's native
 /// Wayland compositor windows. Strictly scoped to tracked PeerParty session PIDs so
 /// unrelated Wine/Proton windows on the desktop are never pushed behind other apps.
+#[cfg(test)]
 pub(super) fn should_demote_xwayland_window(
     is_peer: bool,
     is_self: bool,
@@ -533,23 +534,25 @@ pub fn demote_xwayland_game_windows() -> usize {
         let skip_taskbar = a(c"_NET_WM_STATE_SKIP_TASKBAR");
         let skip_pager = a(c"_NET_WM_STATE_SKIP_PAGER");
         let self_pid = std::process::id();
+        let session_pids = snapshot_session_pids();
         // SAFETY: `dpy` and `root_win` come from `with_default_x11_display`.
         let demoted = unsafe {
             with_root_children(x, dpy, root_win, |slice| {
                 let mut demoted = 0usize;
                 for &child in slice {
-                    if child == 0 {
+                    if child == 0
+                        || is_peer_xid(child)
+                        || viewable_window_attrs(x, dpy, child).is_none()
+                    {
                         continue;
                     }
-                    let pid = window_net_wm_pid(x, dpy, child, net_wm_pid);
-                    let is_peer = is_peer_xid(child);
-                    let is_self = pid == Some(self_pid);
-                    let is_steam = pid.is_some_and(is_steam_process);
-                    let is_session = pid.is_some_and(is_session_pid);
-                    let viewable = viewable_window_attrs(x, dpy, child).is_some();
-                    if !should_demote_xwayland_window(
-                        is_peer, is_self, is_steam, is_session, viewable,
-                    ) {
+                    let Some(pid) = window_net_wm_pid(x, dpy, child, net_wm_pid) else {
+                        continue;
+                    };
+                    if pid == self_pid
+                        || is_steam_process(pid)
+                        || !is_session_pid_in(pid, self_pid, &session_pids)
+                    {
                         continue;
                     }
                     if net_wm_state != 0 {
@@ -789,16 +792,16 @@ pub(super) unsafe fn demote_gamescope_child_window(
         || read_cardinal_property(x, dpy, child, gs.steam_bigpicture).is_some()
         || read_cardinal_property(x, dpy, child, gs.external_overlay).is_some()
         || read_cardinal_property(x, dpy, child, gs.mangoapp).is_some();
-    let is_steam_pid = pid.is_some_and(is_steam_process);
     let steam_game = read_cardinal_property_raw(x, dpy, child, gs.steam_game);
     let has_wine = read_cardinal_property_raw(x, dpy, child, gs.wine_hwnd_style).is_some()
         || read_cardinal_property_raw(x, dpy, child, gs.wine_hwnd_exstyle).is_some();
-    let is_session_child = pid.is_some_and(is_session_pid);
+    let is_session_child =
+        pid.is_some_and(|p| is_session_pid_in(p, self_pid, &snapshot_session_pids()));
     if !should_demote_gamescope_window(
         DemoteWindowInfo {
             is_peer: false,
             is_steam_system,
-            is_steam_pid,
+            is_steam_pid: pid.is_some_and(is_steam_process),
             steam_game,
             has_wine_hwnd_style: has_wine,
             is_session_child,

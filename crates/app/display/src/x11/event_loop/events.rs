@@ -42,8 +42,8 @@ fn handle_button_event(
     if down {
         track.last_mouse_at = Instant::now();
     }
-    let bnd = *lock(&shared.bounds);
-    let (abs_x, abs_y) = (bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
+    let (ox, oy) = shared.cached_origin();
+    let (abs_x, abs_y) = (ox.saturating_add(cx), oy.saturating_add(cy));
     crate::unix::input::record_cursor_pos_on(monitor, abs_x, abs_y);
     let captured_here = crate::unix::input::is_captured_on(monitor);
     if captured_here {
@@ -144,8 +144,8 @@ fn handle_motion_event(shared: &Shared, monitor: usize, ev: &XMotionEvent, track
         Some((px, py)) => (ev.x.saturating_sub(px), ev.y.saturating_sub(py)),
         None => (0, 0),
     };
-    let bnd = *lock(&shared.bounds);
-    let (abs_x, abs_y) = (bnd.x.saturating_add(ev.x), bnd.y.saturating_add(ev.y));
+    let (ox, oy) = shared.cached_origin();
+    let (abs_x, abs_y) = (ox.saturating_add(ev.x), oy.saturating_add(ev.y));
     crate::unix::input::record_cursor_pos_on(monitor, abs_x, abs_y);
     let captured_here = crate::unix::input::is_captured_on(monitor);
     if captured_here {

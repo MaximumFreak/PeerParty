@@ -168,7 +168,7 @@ fn target_output_selection_prefers_connector_name_then_origin_then_size() {
 #[cfg(unix)]
 #[test]
 fn sync_wayland_scale_updates_dpi_and_flags_resize_only_on_change() {
-    use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
     use peerparty_base::sync::Mutex;
 
@@ -188,6 +188,8 @@ fn sync_wayland_scale_updates_dpi_and_flags_resize_only_on_change() {
             height: 2160,
             dpi: 144,
         }),
+        origin_x: AtomicI32::new(0),
+        origin_y: AtomicI32::new(0),
         pending_bounds: Mutex::new(None),
         pending_warp: Mutex::new(None),
         xid: AtomicU64::new(0),

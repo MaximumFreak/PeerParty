@@ -646,11 +646,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WlState {
                     logical_to_physical_pos(surface_x, surface_y, state.effective_scale_120());
                 state.pointer_pos_phys = (cx, cy);
                 state.last_ptr_phys = Some((cx, cy));
-                let bnd = *lock(&state.shared.bounds);
+                let (ox, oy) = state.shared.cached_origin();
                 crate::unix::input::record_cursor_pos_on(
                     state.monitor,
-                    bnd.x.saturating_add(cx),
-                    bnd.y.saturating_add(cy),
+                    ox.saturating_add(cx),
+                    oy.saturating_add(cy),
                 );
                 if state.cur_cursor_hidden {
                     ptr.set_cursor(serial, None, 0, 0);
@@ -675,8 +675,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WlState {
                     Some((px, py)) => (cx.saturating_sub(px), cy.saturating_sub(py)),
                     None => (0, 0),
                 };
-                let bnd = *lock(&state.shared.bounds);
-                let (abs_x, abs_y) = (bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
+                let (ox, oy) = state.shared.cached_origin();
+                let (abs_x, abs_y) = (ox.saturating_add(cx), oy.saturating_add(cy));
                 crate::unix::input::record_cursor_pos_on(state.monitor, abs_x, abs_y);
                 if crate::unix::input::is_captured_on(state.monitor) {
                     crate::unix::input::push_pos_on(state.monitor, abs_x, abs_y);
@@ -713,8 +713,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WlState {
                     return;
                 };
                 let (cx, cy) = state.pointer_pos_phys;
-                let bnd = *lock(&state.shared.bounds);
-                let (abs_x, abs_y) = (bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
+                let (ox, oy) = state.shared.cached_origin();
+                let (abs_x, abs_y) = (ox.saturating_add(cx), oy.saturating_add(cy));
                 crate::unix::input::record_cursor_pos_on(state.monitor, abs_x, abs_y);
                 let captured = crate::unix::input::is_captured_on(state.monitor);
                 if captured {

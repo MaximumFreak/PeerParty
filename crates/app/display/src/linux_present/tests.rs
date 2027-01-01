@@ -426,7 +426,7 @@ fn pace_timer_waits_for_deadline_and_honors_quit() {
 
 #[test]
 fn sync_overlays_shares_arc_egui_layers_without_deep_clone() {
-    use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64};
+    use std::sync::atomic::{AtomicI32, AtomicU8, AtomicU32, AtomicU64};
 
     use peerparty_base::sync::Mutex;
     use peerparty_rt::display::MonitorBounds;
@@ -445,6 +445,8 @@ fn sync_overlays_shares_arc_egui_layers_without_deep_clone() {
             height: 800,
             dpi: 96,
         }),
+        origin_x: AtomicI32::new(0),
+        origin_y: AtomicI32::new(0),
         pending_bounds: Mutex::new(None),
         pending_warp: Mutex::new(None),
         xid: AtomicU64::new(0),

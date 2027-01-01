@@ -56,6 +56,26 @@ fn pid_in_session_tree_with_self(
     false
 }
 
+pub(super) fn snapshot_session_pids() -> Vec<u32> {
+    lock(&SESSION_PIDS).clone()
+}
+
+pub(super) fn is_session_pid_in(pid: u32, self_pid: u32, session_pids: &[u32]) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    if self_pid != 0 && pid == self_pid {
+        return true;
+    }
+    pid_in_session_tree_with_self(pid, self_pid, session_pids, |p| {
+        std::fs::read_to_string(format!("/proc/{p}/stat"))
+            .ok()
+            .as_deref()
+            .and_then(peerparty_rt::os::linux::parse_proc_ppid)
+    })
+}
+
+#[cfg(test)]
 pub(super) fn is_session_pid(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -64,11 +84,6 @@ pub(super) fn is_session_pid(pid: u32) -> bool {
     if pid == self_pid {
         return true;
     }
-    let pids = lock(&SESSION_PIDS).clone();
-    pid_in_session_tree_with_self(pid, self_pid, &pids, |p| {
-        std::fs::read_to_string(format!("/proc/{p}/stat"))
-            .ok()
-            .as_deref()
-            .and_then(peerparty_rt::os::linux::parse_proc_ppid)
-    })
+    let pids = snapshot_session_pids();
+    is_session_pid_in(pid, self_pid, &pids)
 }
