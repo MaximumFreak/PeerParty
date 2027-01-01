@@ -14,9 +14,8 @@ use peerparty_ui_kit::icons::Icon;
 impl Overlay {
     /// Network: this PC's own IP & problems (the firewall fixed here), the home network,
     /// internet play and its switch.
-    pub(super) fn network_rows(&self) -> Vec<Row> {
+    pub(super) fn network_rows_into(&self, rows: &mut Vec<Row>) {
         let st = &self.state;
-        let mut rows = Vec::new();
         let problems = self.problems();
         if !problems.is_empty() || st.lan_unreachable.is_some() || !st.me_ip.is_empty() {
             rows.push(Row::header(t!("overlay.net_pc")));
@@ -139,15 +138,13 @@ impl Overlay {
             );
         }
         rows.push(Row::note(t!("overlay.no_addresses")));
-        rows
     }
 
     /// Connection details: per kind of internet play, the router, port forwarding and
     /// finding players; and the game's services PeerParty answers for. Each player's
     /// ping is on their own row and page.
-    pub(super) fn details_rows(&self) -> Vec<Row> {
+    pub(super) fn details_rows_into(&self, rows: &mut Vec<Row>) {
         let st = &self.state;
-        let mut rows = Vec::new();
         for n in &st.internet {
             let header = if n.mode == "public" {
                 t!("overlay.via_public").to_string()
@@ -197,18 +194,18 @@ impl Overlay {
             rows.push(Row::info(labels, "").icon(Icon::Link, Tone::Plain));
         }
         rows.push(Row::note(t!("overlay.no_addresses")));
-        rows
     }
 
     /// One player's page: who and where they are, how they're connected, and only what
     /// can be done with them (no Invite or Join once they're with you, no Invite for a
     /// server or where the game can't).
-    pub(super) fn profile_rows(&self, id: &str) -> Vec<Row> {
+    pub(super) fn profile_rows_into(&self, id: &str, rows: &mut Vec<Row>) {
         let st = &self.state;
         let Some((i, p)) = st.peers.iter().enumerate().find(|(_, p)| p.id == id) else {
-            return vec![Row::info(t!("overlay.left"), "")];
+            rows.push(Row::info(t!("overlay.left"), ""));
+            return;
         };
-        let mut rows = vec![Row::info(p.name.clone(), self.peer_detail(p))];
+        rows.push(Row::info(p.name.clone(), self.peer_detail(p)));
         let mut conn = p.connection();
         if let Some(ping) = self.ping_of(p) {
             conn.push_str("  \u{b7}  ");
@@ -297,17 +294,24 @@ impl Overlay {
                 ..row.icon(Icon::Shield, Tone::Warn)
             });
         }
-        rows
     }
 
-    pub(crate) fn rows(&self) -> Vec<Row> {
+    pub(crate) fn rows_into(&self, out: &mut Vec<Row>) {
+        out.clear();
         match &self.page {
-            Page::SplitScreen => self.split_rows(),
-            Page::Players => self.player_rows(),
-            Page::Network => self.network_rows(),
-            Page::Details => self.details_rows(),
-            Page::Profile(id) => self.profile_rows(id),
+            Page::SplitScreen => self.split_rows_into(out),
+            Page::Players => self.player_rows_into(out),
+            Page::Network => self.network_rows_into(out),
+            Page::Details => self.details_rows_into(out),
+            Page::Profile(id) => self.profile_rows_into(id, out),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rows(&self) -> Vec<Row> {
+        let mut out = Vec::new();
+        self.rows_into(&mut out);
+        out
     }
 
     pub(crate) fn act(&mut self, a: Action, prefs: &mut Prefs, out: &mut Vec<Cmd>) {

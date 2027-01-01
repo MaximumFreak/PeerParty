@@ -123,8 +123,14 @@ impl Overlay {
         let painter = ctx.painter;
         let inner = ctx.inner;
         let accent = ctx.accent;
-        let slot_lbl = format!("P{}", self.player_slot() + 1);
-        let slot_g = painter.layout_no_wrap(slot_lbl, theme::strong(11.5), TEXT);
+        let slot_lbl: std::borrow::Cow<'static, str> = match self.player_slot() {
+            0 => std::borrow::Cow::Borrowed("P1"),
+            1 => std::borrow::Cow::Borrowed("P2"),
+            2 => std::borrow::Cow::Borrowed("P3"),
+            3 => std::borrow::Cow::Borrowed("P4"),
+            n => std::borrow::Cow::Owned(format!("P{}", n + 1)),
+        };
+        let slot_g = painter.layout_no_wrap(slot_lbl.into_owned(), theme::strong(11.5), TEXT);
         let mon_g = mon_label
             .map(|m| painter.layout_no_wrap(m.to_string(), theme::strong(11.0), ACCENT_HI));
         let tel_g = tel_text.map(|t| painter.layout_no_wrap(t, theme::font(11.5), TEXT2));
@@ -207,31 +213,31 @@ impl Overlay {
         let inner = ctx.inner;
         let tabs_y = inner.top() + if ctx.narrow { 50.0 } else { 58.0 };
         let has_net_problems = tabs.contains(&Page::Network) && self.has_problems();
-        let tab_metas: Vec<_> = tabs
-            .iter()
-            .map(|page| {
-                let name = tab_name(page);
-                let badge = match page {
-                    Page::Players if !self.state.pending.is_empty() => {
-                        Some((self.state.pending.len().to_string(), GOOD))
-                    }
-                    Page::Network if has_net_problems => Some(("!".to_string(), theme::WARN)),
-                    _ => None,
-                };
-                let galley = painter.layout_no_wrap(
-                    name.to_string(),
-                    theme::strong(14.0),
-                    Color32::PLACEHOLDER,
-                );
-                let tw = galley.size().x;
-                (galley, badge, tw)
-            })
-            .collect();
-        let full_tabs_w: f32 = 68.0
-            + tab_metas
-                .iter()
-                .map(|(_, b, tw)| 44.0 + tw + if b.is_some() { 24.0 } else { 0.0 } + 6.0)
-                .sum::<f32>();
+        type TabMeta = (
+            std::sync::Arc<egui::Galley>,
+            Option<(std::borrow::Cow<'static, str>, Color32)>,
+            f32,
+        );
+        let mut tab_metas: [Option<TabMeta>; 3] = [const { None }; 3];
+        let mut full_tabs_w: f32 = 68.0;
+        for (slot, page) in tab_metas.iter_mut().zip(tabs.iter()) {
+            let name = tab_name(page);
+            let badge = match page {
+                Page::Players if !self.state.pending.is_empty() => Some((
+                    std::borrow::Cow::Owned(self.state.pending.len().to_string()),
+                    GOOD,
+                )),
+                Page::Network if has_net_problems => {
+                    Some((std::borrow::Cow::Borrowed("!"), theme::WARN))
+                }
+                _ => None,
+            };
+            let galley =
+                painter.layout_no_wrap(name.to_string(), theme::strong(14.0), Color32::PLACEHOLDER);
+            let tw = galley.size().x;
+            full_tabs_w += 44.0 + tw + if badge.is_some() { 24.0 } else { 0.0 } + 6.0;
+            *slot = Some((galley, badge, tw));
+        }
         let tight_tabs = full_tabs_w > inner.width();
         let tab_pad = if tight_tabs { 30.0 } else { 44.0 };
         let tab_gap = if tight_tabs { 4.0 } else { 6.0 };
@@ -249,7 +255,10 @@ impl Overlay {
             );
             x += 34.0;
         }
-        for (i, (page, (galley, badge, tw))) in tabs.iter().zip(tab_metas).enumerate() {
+        for (i, (page, meta)) in tabs.iter().zip(tab_metas).enumerate() {
+            let Some((galley, badge, tw)) = meta else {
+                continue;
+            };
             let w = tab_pad + tw + if badge.is_some() { 22.0 } else { 0.0 };
             let rr = Rect::from_min_size(Pos2::new(x, tabs_y), Vec2::new(w, 32.0));
             let current = i == tab_i;
@@ -340,7 +349,7 @@ impl Overlay {
                 tab_painter.text(
                     bc,
                     Align2::CENTER_CENTER,
-                    b,
+                    b.as_ref(),
                     theme::strong(11.0),
                     Color32::BLACK,
                 );
