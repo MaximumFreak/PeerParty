@@ -308,10 +308,33 @@ fn wants_split_hooks() -> bool {
     crate::window::wants_hooks() || super::capture::wanted()
 }
 
+fn should_release_for_device(owner: usize, dev: usize) -> bool {
+    dev == 0 || owner == dev
+}
+
 fn drop_texture() {
     STATE.has_tex.store(false, Ordering::Release);
     let tex = lock_ordered(&STATE.tex, LockLevel::Video, "video.d3d9.tex").take();
     drop(tex);
+}
+
+fn drop_texture_for(dev: usize) {
+    if dev == 0 {
+        drop_texture();
+        return;
+    }
+    if !STATE.has_tex.load(Ordering::Acquire) {
+        return;
+    }
+    let mut g = lock_ordered(&STATE.tex, LockLevel::Video, "video.d3d9.tex");
+    if g.as_ref()
+        .is_some_and(|t| should_release_for_device(t.device.as_raw(), dev))
+    {
+        let tex = g.take();
+        STATE.has_tex.store(false, Ordering::Release);
+        drop(g);
+        drop(tex);
+    }
 }
 
 fn texture(
@@ -718,118 +741,103 @@ fn finish_d3d9_create(out: *mut usize, want_fs: bool, hr: i32) -> i32 {
     hr
 }
 
+fn run_d3d9_reset(dev: usize, pp: usize, call: impl FnOnce(bool) -> i32) -> i32 {
+    drop_texture_for(dev);
+    d3d9capture::release_device(dev);
+    let mut want_fs = false;
+    let hr = windowed(pp as *mut PresentParameters, |w| {
+        want_fs = w;
+        call(w)
+    });
+    note_size(dev, pp as *const PresentParameters, 0, hr);
+    finish_d3d9_reset(dev, want_fs, hr)
+}
+
+fn run_d3d9_create(
+    hwnd: usize,
+    pp: *mut PresentParameters,
+    out: *mut usize,
+    call: impl FnOnce(bool) -> i32,
+) -> i32 {
+    let mut want_fs = false;
+    let hr = windowed(pp, |w| {
+        want_fs = w;
+        call(w)
+    });
+    let dev = if out.is_null() || hr < 0 {
+        0
+    } else {
+        // SAFETY: On success `CreateDevice*` wrote the device pointer to non-null `out`.
+        unsafe { *out }
+    };
+    note_size(dev, pp, hwnd, hr);
+    finish_d3d9_create(out, want_fs, hr)
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn reset_hook(dev: usize, pp: usize) -> i32 {
-        drop_texture();
-        d3d9capture::release_all();
-        let mut want_fs = false;
-        let hr = windowed(pp as *mut PresentParameters, |w| {
-            want_fs = w;
+        run_d3d9_reset(dev, pp, |_| {
             HOOKS.reset.call_or(E_FAIL, |h| {
                 // SAFETY: Forwards the caller's arguments to the detoured `IDirect3DDevice9::Reset`.
                 unsafe { h.call(dev, pp) }
             })
-        });
-        note_size(dev, pp as *const PresentParameters, 0, hr);
-        finish_d3d9_reset(dev, want_fs, hr)
+        })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn reset_9ex_hook(dev: usize, pp: usize) -> i32 {
-        drop_texture();
-        d3d9capture::release_all();
-        let mut want_fs = false;
-        let hr = windowed(pp as *mut PresentParameters, |w| {
-            want_fs = w;
+        run_d3d9_reset(dev, pp, |_| {
             HOOKS.reset_9ex.call_or(E_FAIL, |h| {
                 // SAFETY: Forwards the caller's arguments to the detoured `IDirect3DDevice9Ex::Reset`.
                 unsafe { h.call(dev, pp) }
             })
-        });
-        note_size(dev, pp as *const PresentParameters, 0, hr);
-        finish_d3d9_reset(dev, want_fs, hr)
+        })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn reset_ex_hook(dev: usize, pp: usize, mode: usize) -> i32 {
-        drop_texture();
-        d3d9capture::release_all();
-        let mut want_fs = false;
-        let hr = windowed(pp as *mut PresentParameters, |w| {
-            want_fs = w;
+        run_d3d9_reset(dev, pp, |w| {
             HOOKS.reset_ex.call_or(E_FAIL, |h| {
                 // SAFETY: Forwards the caller's arguments to the detoured `IDirect3DDevice9Ex::ResetEx`.
                 unsafe { h.call(dev, pp, if w { 0 } else { mode }) }
             })
-        });
-        note_size(dev, pp as *const PresentParameters, 0, hr);
-        finish_d3d9_reset(dev, want_fs, hr)
+        })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_hook(d3d: usize, adapter: u32, kind: u32, hwnd: usize, flags: u32, pp: *mut PresentParameters, out: *mut usize) -> i32 {
-        let mut want_fs = false;
-        let hr = windowed(pp, |w| {
-            want_fs = w;
+        run_d3d9_create(hwnd, pp, out, |_| {
             HOOKS.create.call_or(E_FAIL, |h| {
                 // SAFETY: Forwards the caller's arguments to the detoured `IDirect3D9::CreateDevice`.
                 unsafe { h.call(d3d, adapter, kind, hwnd, flags, pp, out) }
             })
-        });
-        let dev = if out.is_null() || hr < 0 {
-            0
-        } else {
-            // SAFETY: On success `CreateDevice` wrote the device pointer to non-null `out`.
-            unsafe { *out }
-        };
-        note_size(dev, pp, hwnd, hr);
-        finish_d3d9_create(out, want_fs, hr)
+        })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_9ex_hook(d3d: usize, adapter: u32, kind: u32, hwnd: usize, flags: u32, pp: *mut PresentParameters, out: *mut usize) -> i32 {
-        let mut want_fs = false;
-        let hr = windowed(pp, |w| {
-            want_fs = w;
+        run_d3d9_create(hwnd, pp, out, |_| {
             HOOKS.create_9ex.call_or(E_FAIL, |h| {
                 // SAFETY: Forwards the caller's arguments to the detoured `IDirect3D9Ex::CreateDevice`.
                 unsafe { h.call(d3d, adapter, kind, hwnd, flags, pp, out) }
             })
-        });
-        let dev = if out.is_null() || hr < 0 {
-            0
-        } else {
-            // SAFETY: On success `CreateDevice` wrote the device pointer to non-null `out`.
-            unsafe { *out }
-        };
-        note_size(dev, pp, hwnd, hr);
-        finish_d3d9_create(out, want_fs, hr)
+        })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_ex_hook(d3d: usize, adapter: u32, kind: u32, hwnd: usize, flags: u32, pp: *mut PresentParameters, mode: usize, out: *mut usize) -> i32 {
         // A windowed device takes no fullscreen display mode.
-        let mut want_fs = false;
-        let hr = windowed(pp, |w| {
-            want_fs = w;
+        run_d3d9_create(hwnd, pp, out, |w| {
             HOOKS.create_ex.call_or(E_FAIL, |h| {
                 // SAFETY: Forwards the caller's arguments to the detoured `IDirect3D9Ex::CreateDeviceEx`.
                 unsafe { h.call(d3d, adapter, kind, hwnd, flags, pp, if w { 0 } else { mode }, out) }
             })
-        });
-        let dev = if out.is_null() || hr < 0 {
-            0
-        } else {
-            // SAFETY: On success `CreateDeviceEx` wrote the device pointer to non-null `out`.
-            unsafe { *out }
-        };
-        note_size(dev, pp, hwnd, hr);
-        finish_d3d9_create(out, want_fs, hr)
+        })
     }
 }
 
@@ -838,14 +846,19 @@ crate::sys::ffi::ffi_fn! {
 /// while compositor capture is active (so the hidden window never double-VSyncs behind
 /// the compositor), then puts the game's own values back so it still sees what it asked for.
 fn windowed(pp: *mut PresentParameters, call: impl FnOnce(bool) -> i32) -> i32 {
-    if pp.is_null() {
+    if pp.is_null()
+        || !crate::sys::win::readable(pp as usize, std::mem::size_of::<PresentParameters>())
+    {
         return call(false);
     }
-    // SAFETY: `pp` was checked non-null and points to valid caller-owned `D3DPRESENT_PARAMETERS`.
+    // SAFETY: `pp` was checked non-null and verified readable for `PresentParameters`.
     let game = unsafe { (*pp).clone_values() };
     let want_fs = super::fullscreen::keep_windowed() && game.windowed == 0;
     let uncap = super::capture::wanted();
     if !want_fs && (!uncap || game.interval == D3DPRESENT_INTERVAL_IMMEDIATE) {
+        return call(false);
+    }
+    if !crate::sys::win::writable(pp as usize, std::mem::size_of::<PresentParameters>()) {
         return call(false);
     }
     if want_fs {

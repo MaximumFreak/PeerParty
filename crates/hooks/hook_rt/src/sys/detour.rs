@@ -15,6 +15,9 @@ use crate::sys::hook::{hook_lock, try_frozen};
 use crate::sys::lock_order::{LockLevel, assert_no_locks_held, lock_ordered};
 use crate::sys::pe::Export;
 
+/// Re-exported detour handle type so hook crates avoid naming `retour::GenericDetour`.
+pub type Detour<T> = GenericDetour<T>;
+
 /// Write-once detour slot wrapping `OnceLock<GenericDetour<T>>` with non-panicking
 /// original-call accessors and checked arming.
 pub struct DetourSlot<T: retour::Function>(OnceLock<GenericDetour<T>>);

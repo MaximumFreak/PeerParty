@@ -490,7 +490,7 @@ crate::sys::ffi::ffi_fn! {
             d[11] = keep_flags(d[11], true);
             d
         });
-        let desc_arg = desc1.as_ref().map_or(0, |d| d.as_ptr() as usize);
+        let desc_arg = desc1.as_ref().map_or(desc, |d| d.as_ptr() as usize);
         let want_fs = fs_val.is_some_and(|f| f.windowed == 0);
         if let Some(d) = desc1 {
             let (req_w, req_h) = (d[0], d[1]);
