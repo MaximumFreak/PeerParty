@@ -10,7 +10,7 @@ use eframe::egui::{
     self, Color32, CornerRadius, Margin, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
 
-use super::{App, Category, first_focus, fx, widgets};
+use super::{App, Category, first_focus};
 #[cfg(test)]
 use chrome::pad_pill_layout;
 #[cfg(test)]
@@ -18,6 +18,7 @@ use grid::{CARD_H, CARD_W};
 use peerparty_rt::t;
 use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::theme::{self, ACCENT, ACCENT_HI, TEXT, TEXT2, TEXT3};
+use peerparty_ui_kit::{fx, widgets};
 
 /// The top bar's buttons (list / grid, rescan, Add) with their gaps: with Add's label,
 /// and with its icon alone.

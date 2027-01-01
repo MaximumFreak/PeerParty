@@ -9,10 +9,11 @@ use super::chrome::{
     paint_quick_play_button,
 };
 use crate::backend::{GameEntry as Game, GameSource as Source};
-use crate::desktop::{Action, App, IconSlot, file_uri, fx, hover_in, widgets};
+use crate::desktop::{Action, App, IconSlot, file_uri, hover_in};
 use peerparty_rt::t;
 use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::theme::{self, ACCENT, ACCENT_HI, TEXT};
+use peerparty_ui_kit::{fx, widgets};
 
 pub(super) const CARD_W: f32 = 164.0;
 pub(super) const CARD_H: f32 = 246.0;

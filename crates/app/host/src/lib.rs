@@ -70,20 +70,16 @@ pub(crate) use helpers::{
     fg_process_label, is_gamebar_pid, poll_dismiss_keys, real_homes, style_word,
 };
 
-#[cfg(windows)]
-pub use platform::crate_exports::{
-    clear_persistent_shell, gpu, has_pending_split_switch, input, is_unified_shell_mode,
-    persistent_shell_hwnd, register_persistent_shell, window,
-};
-#[cfg(unix)]
-pub use platform::crate_exports::{
-    dmabuf, gamebar, input, set_gamescope_app_focus, unix, vkblit, window, x11,
-};
 #[cfg(unix)]
 pub use platform::exports::notify_ended;
 #[cfg(windows)]
 pub use platform::exports::{
     desktop_dpi_aware, initial_session_bounds, primary_monitor_bounds, set_unified_shell_mode,
+};
+#[cfg(windows)]
+pub use platform::{
+    clear_persistent_shell, has_pending_split_switch, is_unified_shell_mode, persistent_shell_hwnd,
+    register_persistent_shell,
 };
 
 use std::path::Path;
@@ -96,7 +92,19 @@ use peerparty_protocol::session::{InputAssignment, InstanceId, InstanceSpec, Pan
 pub use compositor::{CompositorWindow, MonitorBounds, MonitorInfo};
 pub use peerparty_display::desktop::Ended;
 use peerparty_display::desktop::Rect;
+#[cfg(unix)]
+pub(crate) use peerparty_display::unix::{gamebar, input, window};
+#[cfg(windows)]
+use peerparty_display::window;
+#[cfg(unix)]
+pub(crate) use peerparty_display::x11;
+#[cfg(windows)]
+use peerparty_gfx::gpu;
 pub use peerparty_gfx::ring::pixel_frames;
+#[cfg(unix)]
+pub(crate) use peerparty_gfx::{dmabuf, vkblit};
+#[cfg(windows)]
+use peerparty_input::input;
 pub use peerparty_input::input_hub::InputBlock;
 pub use peerparty_protocol::session::LayoutPreset;
 

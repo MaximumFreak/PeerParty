@@ -2,7 +2,7 @@
 //! `Input Stage`, `Game Details`, `Saves`, `Updates`), decoupled from `launcher` via
 //! [`crate::backend::AppBackend`].
 
-pub use peerparty_ui_kit::{fx, icons, nav, shared, shell_chrome, theme, widgets};
+use peerparty_ui_kit::{theme, widgets};
 
 mod actions;
 mod actions_helpers;

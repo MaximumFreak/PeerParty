@@ -6,9 +6,10 @@ use eframe::egui::{self, Key};
 use peerparty_ui_kit::padgate;
 
 use crate::ShellTab;
-use crate::desktop::{DangerConfirm, DesktopState, nav, shared, theme, welcome, widgets};
+use crate::desktop::{DangerConfirm, DesktopState, welcome};
 use peerparty_input::pad;
 use peerparty_rt::t;
+use peerparty_ui_kit::{nav, shared, theme, widgets};
 
 const CHORD_HOLD: Duration = Duration::from_secs(1);
 const RECORD_FOR: Duration = Duration::from_secs(6);

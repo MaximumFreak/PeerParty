@@ -547,9 +547,9 @@ pub fn cursor_screen(
         .and_then(CachedPane::source_size)
         .unwrap_or((dest.width, dest.height));
     let cursor_pos = if let Some(w) = output {
-        crate::unix::input::last_cursor_pos_on(w.0.monitor())
+        peerparty_display::unix::input::last_cursor_pos_on(w.0.monitor())
     } else {
-        crate::unix::input::last_cursor_pos()
+        peerparty_display::unix::input::last_cursor_pos()
     };
     let (gx, gy) = if let Some((abs_x, abs_y)) = cursor_pos {
         let cx = abs_x.saturating_sub(bounds.x);

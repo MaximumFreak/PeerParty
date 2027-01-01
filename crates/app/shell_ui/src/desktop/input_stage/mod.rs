@@ -13,7 +13,6 @@ use std::collections::HashMap;
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, Sense, Stroke, vec2};
 
-use super::{fx, widgets};
 use peerparty_input::input_hub::KbmDeviceInfo;
 use peerparty_input::pad::DeviceInfo;
 use peerparty_rt::launch_types::{InstanceInputs, SplitScreen};
@@ -21,6 +20,7 @@ use peerparty_rt::store::GameOptions;
 use peerparty_rt::t;
 use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::theme::{self, ACCENT, ACCENT_HI, TEXT, TEXT2};
+use peerparty_ui_kit::{fx, widgets};
 
 #[cfg(test)]
 use peerparty_input::input_hub::KbmKind;

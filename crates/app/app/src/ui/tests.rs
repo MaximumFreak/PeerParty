@@ -1,5 +1,6 @@
 use eframe::egui::{self, Pos2, Rect, pos2, vec2};
-use peerparty_shell_ui::desktop::{couch_physical_size, couch_physical_width, icons};
+use peerparty_shell_ui::desktop::{couch_physical_size, couch_physical_width};
+use peerparty_ui_kit::icons;
 
 use super::*;
 

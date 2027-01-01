@@ -37,9 +37,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use crate::platform;
 use crate::ui::store::{Settings, WindowPlace};
 use crate::ui::{DesktopState, IdleShellUi, covers, theme};
+use peerparty_gfx::gpu::Gpu;
 use peerparty_gfx::gpu_egui::EguiLayer;
 use peerparty_host::compositor::win::{COMPOSITOR_STYLE, WindowData};
-use peerparty_host::gpu::Gpu;
 use peerparty_rt::t;
 
 mod dwm;

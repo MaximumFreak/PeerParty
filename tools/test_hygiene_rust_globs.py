@@ -57,6 +57,31 @@ class GlobReexportsHygieneTests(unittest.TestCase):
             )
             self.assertEqual(hc.check_glob_reexports(root, ["core"], baseline_path=bp), [])
 
+    def test_count_glob_reexports_multiline_and_braced(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "core" / "src"
+            src.mkdir(parents=True)
+            rs = src / "multi.rs"
+            rs.write_text(
+                "pub use foo::{a, *};\n"
+                "pub use bar::{\n"
+                "    baz::*,\n"
+                "};\n"
+                "pub(crate) use qux::{\n"
+                "    *,\n"
+                "};\n"
+                "pub use clean::{\n"
+                "    Alpha,\n"
+                "    Beta,\n"
+                "};\n"
+                "use private::{\n"
+                "    *,\n"
+                "};\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.count_glob_reexports(rs, rel="core/src/multi.rs"), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

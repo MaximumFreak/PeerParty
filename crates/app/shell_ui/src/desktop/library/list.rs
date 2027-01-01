@@ -4,9 +4,10 @@ use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, Vec2,
 
 use super::chrome::{PadPillStyle, QuickPlayStyle, paint_pad_pill_chrome, paint_quick_play_button};
 use crate::backend::GameEntry as Game;
-use crate::desktop::{Action, App, IconSlot, fx, hover_in, widgets};
+use crate::desktop::{Action, App, IconSlot, hover_in};
 use peerparty_rt::t;
 use peerparty_ui_kit::theme::{self, ACCENT, ACCENT_HI, TEXT, TEXT2, TEXT3};
+use peerparty_ui_kit::{fx, widgets};
 
 /// The same for the list's rows and their 12-point focus ring bloom + outer stroke.
 const LIST_PAD: f32 = 16.0;

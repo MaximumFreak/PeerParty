@@ -4,10 +4,10 @@
 use eframe::egui::{self, Margin};
 
 use crate::app::IdleShellUi;
-use crate::desktop::{nav, shell_chrome, theme, widgets};
 use crate::types::ShellTab;
 use peerparty_input::pad;
-use peerparty_ui_kit::theme::SIDEBAR;
+use peerparty_ui_kit::theme::{self, SIDEBAR};
+use peerparty_ui_kit::{nav, shell_chrome, widgets};
 
 impl IdleShellUi {
     pub(crate) fn sync_desktop_tab_anim(&mut self) {

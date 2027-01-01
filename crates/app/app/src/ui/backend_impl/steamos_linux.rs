@@ -260,7 +260,7 @@ pub(super) fn linux_check_and_run_handoff(
 
 pub(super) fn set_gamescope_app_focus(focused: bool) {
     #[cfg(unix)]
-    peerparty_host::set_gamescope_app_focus(focused);
+    peerparty_display::x11::set_gamescope_app_focus(focused);
     #[cfg(not(unix))]
     let _ = focused;
 }

@@ -2,8 +2,8 @@
 
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
-use crate::desktop::fx;
 use peerparty_rt::t;
+use peerparty_ui_kit::fx;
 use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::theme::{self, ACCENT, ACCENT_HI};
 

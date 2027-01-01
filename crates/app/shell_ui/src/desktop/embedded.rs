@@ -9,6 +9,7 @@ use peerparty_input::input_hub::KbmDeviceInfo;
 use peerparty_input::pad::DeviceInfo;
 use peerparty_rt::t;
 use peerparty_ui_kit::theme::{ACCENT, TEXT};
+use peerparty_ui_kit::{fx, nav, shell_chrome};
 
 /// Inputs required to render the embedded Library panel inside the in-game overlay.
 pub struct EmbeddedLibraryArgs<'a> {

@@ -1,14 +1,15 @@
 //! Unix cursor, DPI scaling, launch handoff, system overlay, and input capture helpers.
 
+use peerparty_display::unix::input;
+use peerparty_display::x11;
 use peerparty_input::input_hub::{self, InputBlock};
 
-use super::crate_exports;
 use crate::SessionHost;
 use crate::compositor::{CompositorWindow, MonitorBounds};
 
 /// Current OS mouse pointer coordinates relative to `mon` (physical pixels), if available.
 pub(crate) fn current_cursor_rel_to(mon_idx: usize, mon: MonitorBounds) -> Option<(i32, i32)> {
-    let (x, y) = crate_exports::unix::input::last_cursor_pos_on(mon_idx)?;
+    let (x, y) = input::last_cursor_pos_on(mon_idx)?;
     let right = mon
         .x
         .saturating_add(i32::try_from(mon.width).unwrap_or(i32::MAX));
@@ -60,7 +61,7 @@ pub(crate) fn dismiss_launch_curtain() {
 }
 
 pub(crate) fn is_steam_overlay_active() -> bool {
-    crate_exports::x11::gamescope_steam_overlay_active()
+    x11::gamescope_steam_overlay_active()
 }
 
 pub(crate) fn quick_access_button_allowed() -> bool {
@@ -75,9 +76,9 @@ pub(crate) fn apply_input_capture(
     focus_blocked_by_ui: bool,
 ) {
     if want_capture {
-        crate_exports::input::set_capture_monitor(target_mon);
+        input::set_capture_monitor(target_mon);
     }
-    crate_exports::input::capture(want_capture);
+    input::capture(want_capture);
     if want_capture && focus_blocked_by_ui {
         input_hub::linux_raw::release_x11_fallback();
     }

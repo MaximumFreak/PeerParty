@@ -92,6 +92,48 @@ pub(crate) static SCHANNEL: &[&SchannelService] = &[
             self.assertEqual(len(stale_errs), 1, stale_errs)
             self.assertIn("stale cycle entry", stale_errs[0])
 
+    def test_check_parent_child_cycles_scc_size_and_count_ratchet(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "crates" / "demo" / "src"
+            (src / "parent").mkdir(parents=True)
+            (src / "lib.rs").write_text("pub mod parent;\n", encoding="utf-8")
+            (src / "parent" / "mod.rs").write_text(
+                "pub mod a;\npub mod b;\nuse a::A;\nuse b::B;\n", encoding="utf-8"
+            )
+            (src / "parent" / "a.rs").write_text(
+                "use super::Y;\npub const A: i32 = 1;\n", encoding="utf-8"
+            )
+            (src / "parent" / "b.rs").write_text(
+                "use super::Y;\npub const B: i32 = 2;\n", encoding="utf-8"
+            )
+            bp = root / "tools" / "parent_child_cycles_baseline.json"
+            bp.parent.mkdir(parents=True)
+
+            # Growing an existing baselined SCC from 2 to 3 members must fail.
+            bp.write_text(json.dumps({"crates/demo": [["parent", "parent::a"]]}), encoding="utf-8")
+            grow_errs = wc.check_parent_child_cycles(root, ["crates/demo"], baseline_path=bp)
+            self.assertTrue(any("grew" in e or "exceeds" in e for e in grow_errs), grow_errs)
+
+            # Exact 3-member SCC passes.
+            bp.write_text(
+                json.dumps({"crates/demo": [["parent", "parent::a", "parent::b"]]}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                wc.check_parent_child_cycles(root, ["crates/demo"], baseline_path=bp), []
+            )
+
+            # Adding a second independent cycle increases SCC count beyond baseline.
+            (src / "other").mkdir(parents=True)
+            (src / "lib.rs").write_text("pub mod parent;\npub mod other;\n", encoding="utf-8")
+            (src / "other" / "mod.rs").write_text("pub mod c;\nuse c::C;\n", encoding="utf-8")
+            (src / "other" / "c.rs").write_text(
+                "use super::Z;\npub const C: i32 = 3;\n", encoding="utf-8"
+            )
+            count_errs = wc.check_parent_child_cycles(root, ["crates/demo"], baseline_path=bp)
+            self.assertTrue(any("count" in e or "other" in e for e in count_errs), count_errs)
+
 
 if __name__ == "__main__":
     unittest.main()

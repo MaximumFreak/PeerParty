@@ -3,9 +3,9 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use peerparty_gfx::vkblit;
 use peerparty_layout::StudioSync;
 
-use super::crate_exports;
 use crate::session_overlay::unix_toast_hud;
 use crate::{SessionHost, perf};
 
@@ -344,7 +344,7 @@ fn render_unix_monitor_toasts_cpu(host: &mut SessionHost, args: UnixToastRenderA
         }
     }
     let ov = any_drawn.then(|| {
-        Arc::new(crate_exports::vkblit::OverlayPixels {
+        Arc::new(vkblit::OverlayPixels {
             width: args.mon_w,
             height: args.mon_h,
             rgba,

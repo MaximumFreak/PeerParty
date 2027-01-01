@@ -5,12 +5,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::SyncSender;
 
 use peerparty_display::desktop::{self, Rect};
+use peerparty_gfx::dmabuf;
 use peerparty_gfx::{frame, ring};
 use peerparty_input::input_hub::InputBlock;
 use peerparty_protocol::ipc::HostMsg;
 use peerparty_protocol::transport::IpcEndpoint;
 
-use super::crate_exports;
 use crate::compositor::CompositorWindow;
 use crate::instance::Viewport;
 use crate::pipe::{Pipe, WriterCmd};
@@ -46,7 +46,7 @@ pub(crate) struct InstancePlatform {
     /// hook later reports its Windows PID via `follow_pid`).
     pub(crate) launch_pid: u32,
     /// Zero-copy DMA-BUF receiver for this copy on Linux/Unix (if active).
-    pub(crate) dmabuf: Option<Arc<crate_exports::dmabuf::DmabufReceiver>>,
+    pub(crate) dmabuf: Option<Arc<dmabuf::DmabufReceiver>>,
 }
 
 impl InstancePlatform {

@@ -10,15 +10,6 @@ pub mod exports {
     pub use peerparty_display::desktop::notify_ended;
 }
 
-pub mod crate_exports {
-    pub use peerparty_display::unix;
-    pub use peerparty_display::unix::{gamebar, input, window};
-    pub use peerparty_display::x11;
-    pub use peerparty_display::x11::set_gamescope_app_focus;
-    pub use peerparty_gfx::dmabuf;
-    pub use peerparty_gfx::vkblit;
-}
-
 pub(crate) use audio::{
     configure_session_audio, cycle_player_audio_sink, pane_audio_output_label, register_audio_slot,
     set_audio_per_display, shell_audio_state, sync_audio_monitors, take_audio_fallback_toast,

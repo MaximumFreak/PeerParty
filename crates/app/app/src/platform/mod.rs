@@ -7,12 +7,18 @@
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::*;
+pub use windows::{
+    background, close_game, copies_running, exe_icon, first_instance, in_front, local_time,
+    logs_dir, open_url, physical_on_screen, quiet, reveal, user_name,
+};
 
 #[cfg(unix)]
 mod linux;
 #[cfg(unix)]
-pub use linux::*;
+pub use linux::{
+    background, close_game, copies_running, ensure_desktop_entry, exe_icon, first_instance,
+    in_front, local_time, logs_dir, on_screen, open_url, quiet, reveal, user_name,
+};
 
 #[cfg(unix)]
 use peerparty_sys::pe_icon;

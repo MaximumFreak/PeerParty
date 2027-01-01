@@ -3,8 +3,9 @@
 use eframe::egui::{self, Color32, RichText, Sense, Vec2, pos2, vec2};
 
 use super::welcome::{JoinPrompt, Welcome};
-use super::{App, first_focus, fx};
+use super::{App, first_focus};
 use peerparty_rt::t;
+use peerparty_ui_kit::fx;
 use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::theme::{self, ACCENT, GOOD, TEXT, TEXT2, TEXT3, VIOLET, WARN};
 use peerparty_ui_kit::widgets::{self, Kind};

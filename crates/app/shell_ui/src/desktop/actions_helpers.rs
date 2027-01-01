@@ -7,6 +7,7 @@ use eframe::egui::{self, Rect};
 use super::*;
 use crate::backend::{AppBackend, GameSource, ScanEvent as Found};
 use peerparty_rt::t;
+use peerparty_ui_kit::shared;
 
 pub(super) fn bat_text(s: &str) -> String {
     s.replace('%', "%%")

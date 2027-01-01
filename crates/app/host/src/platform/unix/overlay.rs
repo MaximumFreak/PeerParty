@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
+use peerparty_gfx::vkblit;
 use peerparty_layout::LayoutStudio;
 use peerparty_shell_ui as shell_ui;
 
-use super::crate_exports;
 use crate::compositor::CompositorWindow;
 use crate::session_overlay::{UnixToastHudRenderer, unix_toast_hud};
 use crate::{OverlayOwner, SessionHost};
@@ -207,7 +207,7 @@ pub(crate) fn present_composited_panes(host: &SessionHost, i: usize) -> Option<u
             );
         }
     }
-    let ov = Arc::new(crate_exports::vkblit::OverlayPixels {
+    let ov = Arc::new(vkblit::OverlayPixels {
         width: mon_b.width,
         height: mon_b.height,
         rgba,
