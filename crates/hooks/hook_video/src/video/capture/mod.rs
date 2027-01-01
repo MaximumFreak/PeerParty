@@ -41,10 +41,10 @@ pub use d3d11::D3d11Capture;
 pub(in crate::video) use d3d11_ring::DeferredRingReport;
 pub use d3d11_ring::{D3d11Ring, private_device};
 pub use d3d12::{D3d12Capture, D3d12Frames};
-pub use link::{compositor_live, dmabuf_active, pace_active, pacing_wanted, pixel_dir};
+pub use link::{FrameLink, compositor_live, dmabuf_active, pace_active, pacing_wanted, pixel_dir};
 #[cfg(test)]
 pub use link::{published, sync_active};
-pub use pace::pace;
+pub use pace::{pace, pace_with_link};
 #[cfg(test)]
 use ring::send_surface;
 pub(super) use ring::{

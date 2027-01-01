@@ -499,7 +499,13 @@ impl Drop for SwapGuard {
 pub(super) fn swapping(dc: usize, real: impl FnOnce() -> i32) -> i32 {
     let outer = !IN_SWAP.with(|s| s.replace(true));
     let _guard = outer.then_some(SwapGuard);
+    let frame_link = if outer {
+        super::super::capture::FrameLink::current()
+    } else {
+        super::super::capture::FrameLink::default()
+    };
     let outcome = if outer {
+        let _link_guard = frame_link.enter();
         std::panic::catch_unwind(|| on_swap(dc)).unwrap_or(SwapOutcome {
             handled: false,
             skip_real: false,
@@ -519,7 +525,7 @@ pub(super) fn swapping(dc: usize, real: impl FnOnce() -> i32) -> i32 {
     if outer {
         drop(_guard);
         if outcome.handled {
-            super::super::capture::pace();
+            super::super::capture::pace_with_link(&frame_link);
         }
     }
     r

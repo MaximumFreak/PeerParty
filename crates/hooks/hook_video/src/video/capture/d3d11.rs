@@ -188,6 +188,18 @@ impl D3d11Capture {
     /// Copies `backbuffer` (an ID3D11Texture2D of `device`, its values in `color_space`)
     /// into a free slot.
     pub fn capture(&mut self, device: usize, backbuffer: usize, color_space: u32) {
+        self.capture_with_hint(device, backbuffer, color_space, None);
+    }
+
+    /// Like [`Self::capture`], optionally accepting `(width, height, format, sample_count)` from
+    /// `DXGI_SWAP_CHAIN_DESC` so steady-state GPU captures can skip `backbuffer.desc()`.
+    pub fn capture_with_hint(
+        &mut self,
+        device: usize,
+        backbuffer: usize,
+        color_space: u32,
+        hint: Option<(u32, u32, u32, u32)>,
+    ) {
         if device == 0 {
             return;
         }
@@ -195,17 +207,35 @@ impl D3d11Capture {
         let Some(backbuffer) = (unsafe { ComRef::<ID3D11Texture2D>::from_raw(backbuffer) }) else {
             return;
         };
-        let src = backbuffer.desc();
-        if src.width == 0 || src.height == 0 {
+        let cur_epoch = epoch();
+        let is_pixels = pixels();
+        let (width, height, raw_format, sample_count, full_desc) =
+            if !is_pixels && let Some((w, h, fmt, sc)) = hint {
+                (w, h, fmt, sc, None)
+            } else {
+                let desc = backbuffer.desc();
+                (
+                    desc.width,
+                    desc.height,
+                    desc.format,
+                    desc.sample_count,
+                    Some(desc),
+                )
+            };
+        if width == 0 || height == 0 {
             return;
         }
-        if pixels() {
+        if is_pixels {
             self.ring = None;
+            let src = match full_desc {
+                Some(d) => d,
+                None => backbuffer.desc(),
+            };
             let shape = (src.width, src.height, src.format, src.sample_count);
             let same = |r: &D3d11Readback| {
                 r.device.as_raw() == device && r.src == shape && r.kind.color_space == color_space
             };
-            let want = (device, shape, color_space, epoch());
+            let want = (device, shape, color_space, cur_epoch);
             if !self.readback.as_ref().is_some_and(same) && self.readback_failed != Some(want) {
                 self.readback = D3d11Readback::new(device, &src, color_space);
                 if self.readback.is_none() {
@@ -225,22 +255,22 @@ impl D3d11Capture {
             return;
         }
         self.readback = None;
-        let fmt = typeless(src.format);
+        let fmt = typeless(raw_format);
         let want = (
             device,
             Kind {
-                width: src.width,
-                height: src.height,
+                width,
+                height,
                 format: fmt,
                 color_space,
             },
-            epoch(),
+            cur_epoch,
         );
         if self.made_for != want {
             let prev_gen = self.generation();
             self.ring = None;
             self.made_for = want;
-            self.ring = D3d11Ring::new(device, src.width, src.height, fmt, 0x08 | 0x20);
+            self.ring = D3d11Ring::new(device, width, height, fmt, 0x08 | 0x20);
             if let Some(r) = &mut self.ring {
                 r.color_space = color_space;
                 r.report_replacing(prev_gen, "d3d11");
@@ -279,11 +309,11 @@ impl D3d11Capture {
         let Some(dst) = r.textures.get(slot) else {
             return;
         };
-        if src.sample_count > 1 {
-            let resolve = if src.format == fmt {
+        if sample_count > 1 {
+            let resolve = if raw_format == fmt {
                 typed(fmt)
             } else {
-                src.format
+                raw_format
             };
             r.ctx.resolve_subresource(dst, 0, &backbuffer, 0, resolve);
         } else {

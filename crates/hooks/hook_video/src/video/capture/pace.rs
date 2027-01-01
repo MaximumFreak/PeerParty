@@ -10,7 +10,8 @@ pub(super) use peerparty_vk_proto::pace::pace_timeout_ms;
 use peerparty_vk_proto::pace::{AtomicPaceState, PaceConfig};
 use windows_sys::Win32::Foundation::HANDLE;
 
-use super::state::{STATE, enabled, mono_us};
+use super::link::FrameLink;
+use super::state::{Link, STATE, enabled, mono_us};
 use crate::log;
 
 pub(super) static PACE: AtomicPaceState = AtomicPaceState::new();
@@ -61,32 +62,41 @@ fn wait_vblank(h: &RingHeader, state: &AtomicPaceState, pace: HANDLE) {
 }
 
 /// Paces this copy to the compositor's refresh boundary, an explicit FPS cap, or the
+/// 20 FPS background throttle while hidden behind a zoomed pane, reusing a pre-fetched
+/// [`FrameLink`] without locking `STATE.link`.
+pub fn pace_with_link(frame_link: &FrameLink) {
+    let Some(link) = frame_link.as_arc() else {
+        return;
+    };
+    pace_inner(link);
+}
+
+/// Paces this copy to the compositor's refresh boundary, an explicit FPS cap, or the
 /// 20 FPS background throttle while hidden behind a zoomed pane.
 pub fn pace() {
     if !enabled() {
         return;
     }
-    let (link, hdr_ptr) = {
+    let link = {
         let guard = crate::sys::lock(&STATE.link);
         let Some(link) = guard.link.as_ref() else {
             return;
         };
-        let Some(h) =
-            // SAFETY: `link.view` stays mapped for `BLOCK_SIZE` bytes for the duration of `guard`.
-            (unsafe {
-                RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE)
-            })
-        else {
-            return;
-        };
-        if h.dmabuf_active() || !((!link.pace.is_null() && h.sync_active()) || h.pace_active()) {
-            return;
-        }
-        (std::sync::Arc::clone(link), h as *const RingHeader)
+        std::sync::Arc::clone(link)
     };
-    // SAFETY: `link` is held as an `Arc<Link>` so `link.view` stays mapped for `BLOCK_SIZE` bytes,
-    // and `RingHeader` is accessed strictly through atomics.
-    let h = unsafe { &*hdr_ptr };
+    pace_inner(&link);
+}
+
+fn pace_inner(link: &std::sync::Arc<Link>) {
+    let Some(h) =
+        // SAFETY: `link` is held as an `Arc<Link>` so `link.view` stays mapped for `BLOCK_SIZE` bytes.
+        (unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) })
+    else {
+        return;
+    };
+    if h.dmabuf_active() || !((!link.pace.is_null() && h.sync_active()) || h.pace_active()) {
+        return;
+    }
     // When zero-copy Linux DMA-BUF capture is active, `libpeerparty_vk_layer.so` paces
     // `vkQueuePresentKHR` natively via cross-process Linux futex on `RingHeader`, so
     // `PaceConfig::WINDOWS` skips Wine-side pacing here to avoid double-pacing.
