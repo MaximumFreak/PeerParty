@@ -8,6 +8,14 @@ pub(in crate::lan) struct IncomingChanData<'a> {
     pub(in crate::lan) channel: u8,
     pub(in crate::lan) data: &'a [u8],
     pub(in crate::lan) ordered: bool,
+    pub(in crate::lan) is_stranger: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::lan) enum ChanDataOutcome {
+    Pushed,
+    Ignored,
+    PublicCapHit,
 }
 
 /// Maximum number of closed channels with unread packets retained within `CLOSED_KEEP`.
@@ -321,28 +329,26 @@ impl State {
 
     /// Borrowed fast path for `Msg::ChanData`, avoiding `String`/`Vec<u8>` allocations
     /// when the channel isn't open or a public player's inbox share is full.
-    /// Returns `true` when a packet was pushed to `self.inbox`.
     pub(in crate::lan) fn handle_chan_data_at(
         &mut self,
         msg: IncomingChanData<'_>,
         now: Instant,
         notify: bool,
-    ) -> bool {
+    ) -> ChanDataOutcome {
         let IncomingChanData {
             from,
             socket,
             channel,
             data,
             ordered,
+            is_stranger,
         } = msg;
         match self.chans.get_mut(by(&(from, socket))) {
             Some(c) if c.state == ChanState::Open => {
                 c.traffic.note_got_at(data.len(), now);
-                if self.peers.get(&from).is_some_and(|p| p.stranger)
-                    && !self.inbox.stranger_fits(from, data.len())
-                {
+                if is_stranger && !self.inbox.stranger_fits(from, data.len()) {
                     self.inbox.over_share += 1;
-                    return false;
+                    return ChanDataOutcome::Ignored;
                 }
                 let p = Packet {
                     peer: from,
@@ -356,9 +362,12 @@ impl State {
                 } else {
                     self.inbox.push_quiet(p);
                 }
-                true
+                ChanDataOutcome::Pushed
             }
             None => {
+                if is_stranger && self.peer_chan_count(from) >= PUBLIC_CHANNELS {
+                    return ChanDataOutcome::PublicCapHit;
+                }
                 let socket_str = socket.to_owned();
                 self.insert_chan(
                     (from, socket_str.clone()),
@@ -368,9 +377,9 @@ impl State {
                     peer: from,
                     socket: socket_str,
                 });
-                false
+                ChanDataOutcome::Ignored
             }
-            Some(_) => false,
+            Some(_) => ChanDataOutcome::Ignored,
         }
     }
 }

@@ -113,9 +113,6 @@ fn mixed_open_unopened_chan_data_handles_under_single_state_lock() {
     let sockets = [open_sock, "new:a", open_sock, "new:b", "new:a", open_sock];
     let mut pushed = 0usize;
     for sock in sockets {
-        if !s.chans.contains_key(by(&(peer, sock))) && s.peer_chan_count(peer) >= PUBLIC_CHANNELS {
-            continue;
-        }
         if s.handle_chan_data_at(
             crate::lan::channel::IncomingChanData {
                 from: peer,
@@ -123,10 +120,12 @@ fn mixed_open_unopened_chan_data_handles_under_single_state_lock() {
                 channel: 0,
                 data: b"payload",
                 ordered: false,
+                is_stranger: true,
             },
             now,
             false,
-        ) {
+        ) == crate::lan::channel::ChanDataOutcome::Pushed
+        {
             pushed += 1;
         }
     }
