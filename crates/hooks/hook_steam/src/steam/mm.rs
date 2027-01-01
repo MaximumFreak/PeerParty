@@ -732,6 +732,9 @@ fn chat_socket(lobby: u64) -> String {
 /// The longest lobby chat message Steam sends (and so the longest we take).
 const CHAT_MAX: usize = 4096;
 
+/// Maximum lobby chat packets drained in a single `events::tick` batch.
+const CHAT_BATCH_MAX: usize = 256;
+
 fn add_chat(lobby: u64, user: u64, data: Vec<u8>) {
     let chat_id = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
         .chat

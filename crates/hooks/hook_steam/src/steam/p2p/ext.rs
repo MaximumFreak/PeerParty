@@ -132,9 +132,8 @@ impl ExtInbox {
         }
     }
 
-    pub(super) fn drain(&mut self, lan: &Lan, server: bool) {
-        let want: fn(&str) -> bool = if server { is_to_server } else { is_steam_p2p };
-        while let Some(p) = lan.receive_where(Some(EXT_CHANNEL), want) {
+    pub(super) fn push_batch(&mut self, server: bool, pkts: Vec<peerparty_core::Packet>) {
+        for p in pkts {
             self.push(server, p);
         }
     }
@@ -213,13 +212,26 @@ impl ExtInbox {
     }
 }
 
+fn drain_ext_from_lan(lan: &Lan, server: bool, out: &mut Vec<peerparty_core::Packet>) {
+    let want: fn(&str) -> bool = if server { is_to_server } else { is_steam_p2p };
+    lan.receive_batch_where_channel(
+        MAX_EXT_PACKETS,
+        |ch, sock| ch == EXT_CHANNEL && want(sock),
+        out,
+    );
+}
+
 pub(super) fn next_packet_size(lan: &Lan, server: bool, chan: i32) -> Option<usize> {
     if is_direct_channel(chan) {
         let want: fn(&str) -> bool = if server { is_to_server } else { is_steam_p2p };
         return lan.next_packet_size_where(Some(chan as u8), want);
     }
     let mut ext = crate::steam::lock_sdk(&STATE.ext_inbox, "steam.p2p.ext_inbox");
-    ext.drain(lan, server);
+    let mut fresh = Vec::new();
+    drain_ext_from_lan(lan, server, &mut fresh);
+    if !fresh.is_empty() {
+        ext.push_batch(server, fresh);
+    }
     ext.peek_len(server, chan)
 }
 
@@ -229,7 +241,11 @@ pub(super) fn take_packet(lan: &Lan, server: bool, chan: i32) -> Option<peerpart
         return lan.receive_where(Some(chan as u8), want);
     }
     let mut ext = crate::steam::lock_sdk(&STATE.ext_inbox, "steam.p2p.ext_inbox");
-    ext.drain(lan, server);
+    let mut fresh = Vec::new();
+    drain_ext_from_lan(lan, server, &mut fresh);
+    if !fresh.is_empty() {
+        ext.push_batch(server, fresh);
+    }
     ext.take(server, chan)
 }
 
