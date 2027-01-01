@@ -745,14 +745,9 @@ pub(super) fn capture_swap(
 pub(super) fn release_device(dev: usize) {
     let me = std::thread::current().id();
     let mut slot = crate::sys::lock(&STATE.slot);
-    let removed = if dev == 0 {
-        slot.clear_active_gen()
-    } else {
-        slot.clear_active_gen_if(|c| c.device.as_raw() == dev)
-    };
-    if (removed.is_some() || slot.active.is_none())
-        && slot.in_use_by.is_some_and(|owner| owner != me)
-    {
+    let other_in_use = slot.in_use_by.is_some_and(|owner| owner != me);
+    let removed = slot.clear_for_release(dev == 0, other_in_use, |c| c.device.as_raw() == dev);
+    if (removed.is_some() || slot.active.is_none()) && other_in_use {
         let (g, _) =
             slot.wait_timeout_while(&STATE.slot_cv, std::time::Duration::from_secs(1), |s| {
                 s.in_use_by.is_some_and(|owner| owner != me)
