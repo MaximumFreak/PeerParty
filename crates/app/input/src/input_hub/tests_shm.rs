@@ -115,7 +115,12 @@ fn the_hub_publishes_each_copys_block() {
     })
     .collect();
     instances.push(InstanceConn::detached(InstanceSpec::solo(InstanceId(3), 3)));
-    hub.publish(&mut instances, false);
+    let no_held = [false; 4];
+    hub.publish_session(
+        &mut instances,
+        (&[false; 4], &no_held),
+        (None, None, PaneProjection::default(), &[]),
+    );
     let modes: Vec<_> = instances[..3]
         .iter()
         .map(|i| i.input.as_ref().unwrap().header().mode())
@@ -128,20 +133,27 @@ fn the_hub_publishes_each_copys_block() {
             InputMode::Virtual
         ]
     );
-    hub.publish(&mut instances, true);
+    hub.publish_session(
+        &mut instances,
+        (&[true; 4], &no_held),
+        (None, None, PaneProjection::default(), &[]),
+    );
     assert!(
         instances[..3]
             .iter()
             .all(|i| i.input.as_ref().unwrap().header().mode() == InputMode::BlockAll)
     );
-    hub.publish(&mut instances, false);
+    hub.publish_session(
+        &mut instances,
+        (&[false; 4], &no_held),
+        (None, None, PaneProjection::default(), &[]),
+    );
     assert_eq!(
         instances[2].input.as_ref().unwrap().header().mode(),
         InputMode::Virtual,
         "closed again"
     );
     // One player's overlay open holds back that copy alone.
-    let no_held = [false; 4];
     hub.publish_session(
         &mut instances,
         (&[false, false, true, false], &no_held),

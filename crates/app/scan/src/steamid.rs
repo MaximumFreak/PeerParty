@@ -159,13 +159,6 @@ fn any_library(exe: &Path) -> Option<String> {
     None
 }
 
-/// Case-insensitive ASCII prefix match on raw encoded filename bytes.
-#[cfg(test)]
-fn starts_ci(name: &[u8], prefix: &[u8]) -> bool {
-    name.get(..prefix.len())
-        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
-}
-
 /// Case-insensitive ASCII suffix match on raw encoded filename bytes.
 fn ends_ci(name: &[u8], suffix: &[u8]) -> bool {
     name.len()
@@ -176,11 +169,6 @@ fn ends_ci(name: &[u8], suffix: &[u8]) -> bool {
 
 fn is_steam_api_dll(name: &[u8]) -> bool {
     name.eq_ignore_ascii_case(b"steam_api.dll") || name.eq_ignore_ascii_case(b"steam_api64.dll")
-}
-
-#[cfg(test)]
-fn is_manifest_name(name: &[u8]) -> bool {
-    starts_ci(name, b"appmanifest_") && ends_ci(name, b".acf")
 }
 
 /// The text of every `appmanifest_<id>.acf` in a library's `steamapps` folder.
@@ -280,19 +268,13 @@ mod tests {
         assert!(is_steam_api_dll(b"Steam_Api.dll"));
         assert!(is_steam_api_dll(b"steam_api.dll"));
         assert!(is_steam_api_dll(b"steam_api64.dll"));
-        assert!(is_manifest_name(b"AppManifest_123456.ACF"));
-        assert!(is_manifest_name(b"appmanifest_42.acf"));
         assert!(ends_ci(b"GAME.EXE", b".exe"));
         assert!(ends_ci(b"GameClient-Win64-Shipping.exe", b".exe"));
         assert!(ends_ci(b".exe", b".exe"));
-        assert!(starts_ci(b"AppManifest_1.acf", b"appmanifest_"));
 
         // Non-matches.
         assert!(!is_steam_api_dll(b"steam_api.dll.bak"));
         assert!(!is_steam_api_dll(b"content_chunk.pak"));
-        assert!(!is_manifest_name(b"libraryfolders.vdf"));
-        assert!(!is_manifest_name(b"xappmanifest_123456.acf"));
-        assert!(!is_manifest_name(b"appmanifest_123456.acf.tmp"));
         assert!(!ends_ci(b"content_chunk.pak", b".exe"));
         assert!(!ends_ci(b"game.exe.bak", b".exe"));
 
@@ -306,19 +288,13 @@ mod tests {
             b"exe",
         ] {
             assert!(!is_steam_api_dll(short));
-            assert!(!is_manifest_name(short));
             assert!(!ends_ci(short, b".exe"));
         }
-        assert!(!starts_ci(b"", b"appmanifest_"));
-        assert!(!starts_ci(b"a", b"appmanifest_"));
-        assert!(is_manifest_name(b"appmanifest_.acf"));
 
         // Non-ASCII and arbitrary non-UTF-8 byte sequences.
         assert!(ends_ci("caf\u{00e9}.EXE".as_bytes(), b".exe"));
         assert!(ends_ci(&[0xff, 0xfe, b'.', b'E', b'x', b'e'], b".exe"));
-        assert!(is_manifest_name("AppManifest_\u{00e9}.ACF".as_bytes()));
         assert!(!is_steam_api_dll("steam_api64.\u{00e9}ll".as_bytes()));
-        assert!(!is_manifest_name(&[0xff, 0xfe]));
         assert!(!ends_ci(&[0xff, 0xfe], b".exe"));
     }
 }

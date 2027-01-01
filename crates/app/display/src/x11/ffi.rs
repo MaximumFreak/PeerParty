@@ -545,41 +545,54 @@ pub(super) fn window_has_atom(
     if win == 0 || prop_atom == 0 || target == 0 {
         return false;
     }
-    let mut actual_type: Atom = 0;
-    let mut actual_format: c_int = 0;
-    let mut nitems: c_ulong = 0;
-    let mut bytes_after: c_ulong = 0;
-    let mut prop: *mut u8 = std::ptr::null_mut();
-    // SAFETY: `dpy` is a valid X11 display and all out-pointers live for the call.
-    let status = unsafe {
-        get_prop(
-            dpy,
-            win,
-            prop_atom,
-            0,
-            32,
-            0,
-            XA_ATOM,
-            &mut actual_type,
-            &mut actual_format,
-            &mut nitems,
-            &mut bytes_after,
-            &mut prop,
-        )
-    };
-    if status != 0 || prop.is_null() {
-        return false;
+    let mut offset: c_long = 0;
+    const MAX_ATOM_OFFSET: c_long = 1024;
+    loop {
+        let mut actual_type: Atom = 0;
+        let mut actual_format: c_int = 0;
+        let mut nitems: c_ulong = 0;
+        let mut bytes_after: c_ulong = 0;
+        let mut prop: *mut u8 = std::ptr::null_mut();
+        // SAFETY: `dpy` is a valid X11 display and all out-pointers live for the call.
+        let status = unsafe {
+            get_prop(
+                dpy,
+                win,
+                prop_atom,
+                offset,
+                32,
+                0,
+                XA_ATOM,
+                &mut actual_type,
+                &mut actual_format,
+                &mut nitems,
+                &mut bytes_after,
+                &mut prop,
+            )
+        };
+        if status != 0 || prop.is_null() {
+            return false;
+        }
+        let found = if actual_format == 32 && nitems > 0 {
+            // SAFETY: Format 32 `ATOM[]` data holds `nitems` `Atom` (`c_ulong`) entries.
+            let slice = unsafe { std::slice::from_raw_parts(prop.cast::<Atom>(), nitems as usize) };
+            slice.contains(&target)
+        } else {
+            false
+        };
+        // SAFETY: `prop` was allocated by `XGetWindowProperty` and is freed once via `XFree`.
+        unsafe { xfree(prop.cast()) };
+        if found {
+            return true;
+        }
+        if actual_format != 32 || bytes_after == 0 || nitems == 0 {
+            return false;
+        }
+        offset = offset.saturating_add(nitems as c_long);
+        if offset >= MAX_ATOM_OFFSET {
+            return false;
+        }
     }
-    let found = if actual_format == 32 && nitems > 0 {
-        // SAFETY: Format 32 `ATOM[]` data holds `nitems` `Atom` (`c_ulong`) entries.
-        let slice = unsafe { std::slice::from_raw_parts(prop.cast::<Atom>(), nitems as usize) };
-        slice.contains(&target)
-    } else {
-        false
-    };
-    // SAFETY: `prop` was allocated by `XGetWindowProperty` and is freed once via `XFree`.
-    unsafe { xfree(prop.cast()) };
-    found
 }
 
 /// Reads the `_NET_WM_PID` cardinal property from an X11 window, if present.

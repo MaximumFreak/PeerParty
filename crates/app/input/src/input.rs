@@ -203,9 +203,8 @@ impl OverlayInputState {
         }
     }
 
-    /// Transitions global capture state (`false -> true` or `true -> false`), advancing
-    /// `session_gen` on genuine transitions and clearing transient queue/cursor state on stop.
-    /// Returns `true` if the capture state changed.
+    /// Transitions global capture state (`false -> true` or `true -> false`), clearing
+    /// transient queue/cursor state on stop. Returns `true` if the capture state changed.
     fn transition_capture(&self, on: bool) -> bool {
         if !on {
             self.hw_cursor.store(false, Ordering::Release);

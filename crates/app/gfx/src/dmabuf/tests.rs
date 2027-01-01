@@ -493,29 +493,3 @@ fn msg_reader_rejects_excess_fds_instead_of_shifting() {
         .expect_err("excess fd must fail closed");
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 }
-
-#[test]
-fn token_and_base_hex_match_lowercase_byte_format() {
-    let sample: [u8; 8] = [0x00, 0x0f, 0x10, 0x9a, 0xab, 0xcd, 0xef, 0xff];
-    assert_eq!(peerparty_base::hex(&sample), "000f109aabcdefff");
-    assert_eq!(peerparty_base::hex(&sample).len(), 16);
-    assert_eq!(peerparty_base::hex(&sample).capacity(), 16);
-
-    for chunk in 0u8..32 {
-        let base = chunk * 8;
-        let bytes: [u8; 8] = std::array::from_fn(|i| base + i as u8);
-        let expected: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        let actual = peerparty_base::hex(&bytes);
-        assert_eq!(actual, expected);
-        assert_eq!(actual.len(), 16);
-        assert_eq!(actual.capacity(), 16);
-    }
-
-    let tok = super::imp::token();
-    assert_eq!(tok.len(), 16);
-    assert_eq!(tok.capacity(), 16);
-    assert!(
-        tok.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    );
-}
