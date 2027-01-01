@@ -343,12 +343,7 @@ crate::sys::ffi::ffi_fn! {
 // ---- Friends: every LAN player of this game ----
 
 fn lan_friends() -> Vec<peerparty_core::PeerId> {
-    let mut v: Vec<_> = lan()
-        .map(|l| l.peers())
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(p, _)| p)
-        .collect();
+    let mut v = lan().map(|l| l.peer_ids()).unwrap_or_default();
     v.sort();
     v
 }
@@ -380,7 +375,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn friends_count(_h: usize, _o: usize) -> i32 {
-        lan().map_or(0, |l| l.peers().len() as i32)
+        lan().map_or(0, |l| l.peer_ids().len() as i32)
     }
 }
 
@@ -402,7 +397,7 @@ crate::sys::ffi::ffi_fn! {
         }
         // SAFETY: `o` was checked non-null above.
         let target = ids::peer_of_epic(unsafe { (*o).TargetUserId });
-        if target.is_some_and(|t| lan().is_some_and(|l| l.peers().iter().any(|(p, _)| *p == t))) {
+        if target.is_some_and(|t| lan().is_some_and(|l| l.peer_ids().contains(&t))) {
             abi::FRIENDS_STATUS_FRIENDS
         } else {
             0

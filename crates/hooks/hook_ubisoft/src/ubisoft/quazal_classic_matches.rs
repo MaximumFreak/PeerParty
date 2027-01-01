@@ -203,10 +203,7 @@ fn name_of(pid: u32) -> String {
         return local_player_name();
     }
     crate::net::lan_if_started()
-        .and_then(|lan| {
-            let mut peers = lan.peers().into_iter();
-            peers.find(|(p, _)| pid_from_peer(*p) == pid)
-        })
+        .and_then(|lan| lan.find_peer_with_name(|p| pid_from_peer(p) == pid))
         .map_or_else(String::new, |(_, name)| name)
 }
 
