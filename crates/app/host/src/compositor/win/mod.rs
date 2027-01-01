@@ -327,6 +327,7 @@ impl HostWindow {
             reclaimed: 0,
             stage_transform: None,
             panes_dirty: true,
+            transparency_dirty: true,
             last_gpu_state_rev: u64::MAX,
             last_label_sig: u64::MAX,
             last_fg: 0,

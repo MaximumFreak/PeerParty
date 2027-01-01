@@ -46,6 +46,7 @@ impl HostWindow {
             unsafe { ClipCursor(std::ptr::null()) };
         }
         self.panes_dirty = true;
+        self.transparency_dirty = true;
         self.push_panes();
     }
 
@@ -54,6 +55,7 @@ impl HostWindow {
         if self.dwm_mode != dwm {
             self.dwm_mode = dwm;
             self.panes_dirty = true;
+            self.transparency_dirty = true;
             for i in 0..self.shown.len() {
                 let allow = self.pane_allows_dwm(i);
                 if let Some(s) = self.shown.get_mut(i).and_then(Option::as_mut)
@@ -97,6 +99,7 @@ impl HostWindow {
             *slot = true;
         }
         self.panes_dirty = true;
+        self.transparency_dirty = true;
         let allow = self.pane_allows_dwm(i);
         if let Some(s) = self.shown.get_mut(i).and_then(Option::as_mut) {
             s.dwm_allowed = allow;
@@ -357,11 +360,20 @@ impl HostWindow {
         if !preview
             && surface.is_some()
             && let Some(f) = self.surface_failed.get_mut(i)
+            && *f
         {
             *f = false;
+            self.transparency_dirty = true;
         }
+        let presence_changed = self
+            .surfaces
+            .get(i)
+            .is_some_and(|s| s.1.is_some() != surface.is_some());
         if let Some(slot) = self.surfaces.get_mut(i) {
             *slot = (ring, surface, preview);
+        }
+        if presence_changed {
+            self.transparency_dirty = true;
         }
         self.panes_dirty = true;
         // Fitted to the new frames' size before the drawing thread hears of them.
@@ -489,7 +501,6 @@ impl HostWindow {
             }
         }
         let panes_changed = !changed_updates.is_empty();
-        let was_dirty = self.panes_dirty;
         let rev_changed = self.last_gpu_state_rev != gpu_rev;
         self.panes_dirty = false;
         self.last_gpu_state_rev = gpu_rev;
@@ -497,7 +508,7 @@ impl HostWindow {
             self.update(i, pane, Some(src).filter(|s| s.0 > 0), true, true);
         }
         self.changed_updates_scratch = changed_updates;
-        if panes_changed || was_dirty || rev_changed {
+        if panes_changed || rev_changed || self.transparency_dirty {
             self.sync_transparency();
         }
     }
@@ -507,7 +518,8 @@ impl HostWindow {
     /// fallback DWM thumbnail, or not all visible panes are GPU-drawn yet. Once every
     /// visible pane is GPU-drawn with zero labels or thumbnails, switching to an
     /// opaque HWND flip-model swap chain enables Independent Flip and tearing.
-    pub(in super::super) fn sync_transparency(&self) {
+    pub(in super::super) fn sync_transparency(&mut self) {
+        self.transparency_dirty = false;
         let Some(gpu) = self.gpu.as_ref() else { return };
         let has_labels = !self.data().labels.lock().is_empty();
         let mut any_drawn = false;
