@@ -49,7 +49,11 @@ fn active_source_poll_interval(cur_hz: u32) -> Duration {
 }
 
 fn poll_interval_with_backoff(base: Duration, misses: u32) -> Duration {
-    if misses >= 32 {
+    if misses >= 128 {
+        base.max(Duration::from_millis(50))
+    } else if misses >= 64 {
+        base.max(Duration::from_millis(33))
+    } else if misses >= 32 {
         base.max(Duration::from_millis(12))
     } else if misses >= 16 {
         base.max(Duration::from_millis(8))
@@ -905,6 +909,24 @@ mod tests {
         assert_eq!(
             poll_interval_with_backoff(base, misses),
             Duration::from_millis(12)
+        );
+
+        for _ in 0..32 {
+            update_miss_count(&mut misses, 0);
+        }
+        assert_eq!(misses, 64);
+        assert_eq!(
+            poll_interval_with_backoff(base, misses),
+            Duration::from_millis(33)
+        );
+
+        for _ in 0..64 {
+            update_miss_count(&mut misses, 0);
+        }
+        assert_eq!(misses, 128);
+        assert_eq!(
+            poll_interval_with_backoff(base, misses),
+            Duration::from_millis(50)
         );
 
         // Emitting any video bytes resets miss count immediately for full frame cadence.
