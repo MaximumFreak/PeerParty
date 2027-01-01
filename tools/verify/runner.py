@@ -203,7 +203,7 @@ def _execute_step(
             "diagnostics": [
                 {
                     "file": "",
-                    "line": 0,
+                    "line": None,
                     "code": "timeout",
                     "message": err_msg,
                     "suggestion": "",
@@ -233,7 +233,7 @@ def _execute_step(
             "diagnostics": [
                 {
                     "file": "",
-                    "line": 0,
+                    "line": None,
                     "code": "missing-executable" if is_missing else "exec-error",
                     "message": err_msg,
                     "suggestion": "",
@@ -261,7 +261,7 @@ def _execute_step(
                 if res.returncode != 0:
                     has_error_diag = err_check(diag_out) if err_check is not None else True
         stderr_note = ""
-        if s.name in _STDOUT_ONLY_DIAG_STEPS and captured_stderr.strip():
+        if res.returncode != 0 and captured_stderr.strip():
             stderr_lines = captured_stderr.strip().splitlines()[-10:]
             stderr_note = "\n".join(stderr_lines)
             if len(stderr_note) > 1000:
@@ -297,6 +297,7 @@ def run_steps(
     platform_name: str,
     as_json: bool,
     keep_going: bool = False,
+    step_timeout: float | None = None,
 ) -> int:
     """Execute verification steps, emitting structured JSON when `as_json` is True."""
     if not as_json:
@@ -322,7 +323,14 @@ def run_steps(
                 max_workers = min(len(batch), os.cpu_count() or 4)
                 with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
                     futures = [
-                        pool.submit(_execute_step, s, root=root, as_json=as_json, capture=True)
+                        pool.submit(
+                            _execute_step,
+                            s,
+                            root=root,
+                            as_json=as_json,
+                            capture=True,
+                            timeout_s=step_timeout,
+                        )
                         for s in batch
                     ]
                     batch_outcomes = [f.result() for f in futures]
@@ -357,7 +365,13 @@ def run_steps(
 
         if not as_json:
             print(f"\n==> [{s.name}] {_format_cmd(s.cmd)}", flush=True)
-        entry, _ = _execute_step(s, root=root, as_json=as_json, capture=False)
+        entry, _ = _execute_step(
+            s,
+            root=root,
+            as_json=as_json,
+            capture=False,
+            timeout_s=step_timeout,
+        )
         ok = bool(entry["ok"])
         step_results.append(entry)
         if not as_json:
@@ -420,17 +434,44 @@ def map_path_to_wsl(path: pathlib.Path, wsl_exe: str) -> str | None:
     return mapped or None
 
 
+def detect_wsl_python(wsl_exe: str) -> str | None:
+    """Find a Python 3.11+ interpreter inside WSL, or return None if unavailable."""
+    probe = (
+        "for p in python3 python3.12 python3.11; do "
+        'if command -v "$p" >/dev/null 2>&1 && '
+        '"$p" -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >/dev/null 2>&1; '
+        'then printf "%s\\n" "$p"; exit 0; fi; '
+        "done; exit 1"
+    )
+    try:
+        res = subprocess.run(
+            [wsl_exe, "--", "sh", "-c", probe],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30.0,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if res.returncode != 0:
+        return None
+    candidate = (res.stdout or "").strip().splitlines()
+    return candidate[0].strip() if candidate and candidate[0].strip() else None
+
+
 def build_wsl_command(
     args: argparse.Namespace,
     *,
     wsl_exe: str,
     wsl_root: str,
+    python_exe: str = "python3",
 ) -> list[str]:
     """Construct the `wsl` command that runs `tools/verify.py` inside WSL."""
     cmd = [
         wsl_exe,
         "--",
-        "python3",
+        python_exe,
         f"{wsl_root}/tools/verify.py",
         "--root",
         wsl_root,
@@ -461,6 +502,9 @@ def build_wsl_command(
         cmd.append("--fix")
     if args.keep_going:
         cmd.append("--keep-going")
+    step_timeout = getattr(args, "step_timeout", None)
+    if step_timeout is not None:
+        cmd.extend(["--step-timeout", str(step_timeout)])
     if args.as_json:
         cmd.append("--json")
     return cmd
@@ -494,7 +538,16 @@ def dispatch_to_wsl(
             platform_name="linux",
             as_json=as_json,
         )
-    cmd = build_wsl_command(args, wsl_exe=wsl_exe, wsl_root=wsl_root)
+    wsl_python = detect_wsl_python(wsl_exe)
+    if not wsl_python:
+        return _emit_error(
+            "Python 3.11+ is required inside WSL to run `tools/verify.py`, but none of "
+            "`python3`, `python3.12`, or `python3.11` met >= 3.11. Install Python 3.11+ in WSL "
+            "(e.g. `sudo apt install python3.11` or `python3.12`) and retry.",
+            platform_name="linux",
+            as_json=as_json,
+        )
+    cmd = build_wsl_command(args, wsl_exe=wsl_exe, wsl_root=wsl_root, python_exe=wsl_python)
     if not as_json:
         print(f"==> [wsl] {_format_cmd(tuple(cmd))}", flush=True)
         try:

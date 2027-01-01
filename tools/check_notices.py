@@ -381,7 +381,7 @@ def parse_direct_runtime_deps(root: pathlib.Path) -> set[str]:
     return external_deps
 
 
-# Shipped target triples matching release/third-party-notices.py.
+# Shipped target triples used to generate THIRD-PARTY-NOTICES.md.
 _SHIPPED_TARGET_TRIPLES: tuple[str, ...] = (
     "x86_64-pc-windows-msvc",
     "i686-pc-windows-msvc",

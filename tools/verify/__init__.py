@@ -64,10 +64,21 @@ from .plan import PlanResult, build_fix_steps, build_plan  # noqa: E402, F401
 from .runner import (  # noqa: E402, F401
     DEFAULT_WSL_TIMEOUT_S,
     build_wsl_command,
+    detect_wsl_python,
     dispatch_to_wsl,
     map_path_to_wsl,
     run_steps,
 )
+
+
+def _positive_float(raw: str) -> float:
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"must be a positive number (got {raw!r})") from exc
+    if value <= 0 or value != value or value == float("inf"):
+        raise argparse.ArgumentTypeError(f"must be a finite positive number (got {raw!r})")
+    return value
 
 
 def _list_shellcheck_files(root: pathlib.Path) -> tuple[str, ...]:
@@ -145,6 +156,18 @@ def main(argv: list[str] | None = None) -> int:
         help="Run all remaining verification steps even after a failure",
     )
     parser.add_argument(
+        "--step-timeout",
+        type=_positive_float,
+        default=None,
+        help="Override per-step timeout in seconds (positive float)",
+    )
+    parser.add_argument(
+        "--wsl-timeout",
+        type=_positive_float,
+        default=None,
+        help="Override overall WSL dispatch timeout in seconds (positive float)",
+    )
+    parser.add_argument(
         "--dry-run", action="store_true", help="Print planned steps without running them"
     )
     parser.add_argument(
@@ -169,7 +192,12 @@ def main(argv: list[str] | None = None) -> int:
         and target_platform == "linux"
         and host_platform.startswith("win")
     ):
-        return dispatch_to_wsl(root, args, as_json=args.as_json)
+        return dispatch_to_wsl(
+            root,
+            args,
+            as_json=args.as_json,
+            timeout_s=DEFAULT_WSL_TIMEOUT_S if args.wsl_timeout is None else args.wsl_timeout,
+        )
     if (
         not args.no_cargo
         and not args.dry_run
@@ -287,6 +315,7 @@ def main(argv: list[str] | None = None) -> int:
                         "skip_deny": bool(args.skip_deny),
                         "skip_machete": bool(args.skip_machete),
                         "no_linters": bool(args.no_linters),
+                        "allow_network": bool(args.allow_network),
                         "skip_tests": bool(args.skip_tests),
                         "strict": bool(args.strict),
                         "fix": bool(args.fix),
@@ -317,6 +346,7 @@ def main(argv: list[str] | None = None) -> int:
         platform_name=target_platform,
         as_json=args.as_json,
         keep_going=args.keep_going,
+        step_timeout=args.step_timeout,
     )
 
 

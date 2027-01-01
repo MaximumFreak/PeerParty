@@ -426,8 +426,8 @@ def parse_notices_diagnostics(
     diags: list[dict[str, object]] = []
     seen: set[tuple[str, int | None, str, str]] = set()
     suggestion = (
-        "Regenerate THIRD-PARTY-NOTICES.md via third-party-notices.py "
-        "(on Windows with cargo metadata)"
+        "Update THIRD-PARTY-NOTICES.md and its header crate count, "
+        "then run: python3 tools/check_notices.py"
     )
     raw_lines: list[str]
     stripped_out = (stdout or "").strip()
