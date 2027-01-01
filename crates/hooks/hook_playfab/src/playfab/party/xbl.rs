@@ -363,26 +363,36 @@ struct CreateLocalCompleted {
     user: usize,
 }
 
+fn get_or_create_user(s: &mut State, xuid: u64, local: bool) -> usize {
+    if let Some(u) = s
+        .users
+        .iter_mut()
+        .find(|u| u.xuid == xuid && u.local == local)
+    {
+        let h = user_ptr(u);
+        if !s.handles.contains(&h) {
+            u.context = 0;
+            s.handles.push(h);
+        }
+        return h;
+    }
+    if s.users.len() >= 256 {
+        return 0;
+    }
+    let u = Box::new(ChatUser {
+        xuid,
+        local,
+        context: 0,
+    });
+    let h = user_ptr(&u);
+    s.users.push(u);
+    s.handles.push(h);
+    h
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_local(_h: usize, xuid: u64, async_id: usize, out: *mut usize) -> PartyError {
-        let h = with(|s| {
-            if let Some(u) = s.users.iter_mut().find(|u| u.xuid == xuid && u.local) {
-                let h = user_ptr(u);
-                if !s.handles.contains(&h) {
-                    u.context = 0;
-                    s.handles.push(h);
-                }
-                return h;
-            }
-            if s.users.len() >= 256 {
-                return 0;
-            }
-            let u = Box::new(ChatUser { xuid, local: true, context: 0 });
-            let h = user_ptr(&u);
-            s.users.push(u);
-            s.handles.push(h);
-            h
-        });
+        let h = with(|s| get_or_create_user(s, xuid, true));
         if h == 0 {
             return BAD;
         }
@@ -399,26 +409,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_remote(_h: usize, xuid: u64, out: *mut usize) -> PartyError {
-        let h = with(|s| {
-            if let Some(u) = s.users.iter_mut().find(|u| u.xuid == xuid && !u.local) {
-                // One destroyed earlier is kept alive but forgotten: made again, it is listed
-                // again (and hears permission changes) like a new one.
-                let h = user_ptr(u);
-                if !s.handles.contains(&h) {
-                    u.context = 0;
-                    s.handles.push(h);
-                }
-                return h;
-            }
-            if s.users.len() >= 256 {
-                return 0;
-            }
-            let u = Box::new(ChatUser { xuid, local: false, context: 0 });
-            let h = user_ptr(&u);
-            s.users.push(u);
-            s.handles.push(h);
-            h
-        });
+        let h = with(|s| get_or_create_user(s, xuid, false));
         if h == 0 {
             return BAD;
         }

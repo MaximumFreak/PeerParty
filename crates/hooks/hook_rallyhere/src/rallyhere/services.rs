@@ -396,17 +396,8 @@ pub fn patch_match(st: &mut State, id: &str, body: &Json, size: usize) -> Reply 
         return bad("a player needs a player_uuid");
     }
     let now = now_iso();
-    let (mut m, existing) = match find(st, id) {
-        Some(i) => match st.matches.get(i) {
-            Some(entry) => (entry.as_obj().to_vec(), Some(i)),
-            None => (
-                vec![
-                    ("match_id".to_string(), Json::str(id)),
-                    ("created_timestamp".to_string(), Json::str(&now)),
-                ],
-                None,
-            ),
-        },
+    let (mut m, existing) = match find(st, id).and_then(|i| st.matches.get(i).map(|e| (e, i))) {
+        Some((entry, i)) => (entry.as_obj().to_vec(), Some(i)),
         None => (
             vec![
                 ("match_id".to_string(), Json::str(id)),
@@ -471,10 +462,8 @@ pub fn patch_player(st: &mut State, uuid: &str, id: &str, body: &Json, size: usi
     if !matches!(body, Json::Obj(_)) || size > MAX_PATCH_BYTES {
         return bad("a small JSON object is expected");
     }
-    let Some(i) = find(st, id) else {
-        return Reply::err(404, "match_not_found", "no such match", true);
-    };
-    let Some(existing_match) = st.matches.get(i) else {
+    let Some((i, existing_match)) = find(st, id).and_then(|i| st.matches.get(i).map(|m| (i, m)))
+    else {
         return Reply::err(404, "match_not_found", "no such match", true);
     };
     let now = now_iso();
