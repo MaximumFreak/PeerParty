@@ -225,20 +225,11 @@ fn write_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String)
     let mut acks = Vec::with_capacity(staged.len());
     let mut committed: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::with_capacity(staged.len());
     for (path, rec, ack) in staged {
-        let prev_bytes = match local_store::read_bounded(&path, (MAX_VALUE_BYTES + 4096) as u64) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => {
-                crate::log!(
-                    "nakama storage: failed reading prior state of {}: {e}",
-                    path.display()
-                );
-                rollback_writes(&committed);
-                return (
-                    500,
-                    r#"{"code":13,"message":"failed to persist storage object"}"#.to_string(),
-                );
-            }
+        let Some(prev_bytes) = read_prior_bytes(&path, &committed) else {
+            return (
+                500,
+                r#"{"code":13,"message":"failed to persist storage object"}"#.to_string(),
+            );
         };
         if let Err(e) = local_store::write_atomic(&path, rec.to_json().to_string().as_bytes()) {
             crate::log!("nakama storage: failed writing {}: {e}", path.display());
@@ -252,6 +243,24 @@ fn write_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String)
         acks.push(ack);
     }
     (200, Json::obj(vec![("acks", Json::Arr(acks))]).to_string())
+}
+
+fn read_prior_bytes(
+    path: &Path,
+    committed: &[(PathBuf, Option<Vec<u8>>)],
+) -> Option<Option<Vec<u8>>> {
+    match local_store::read_bounded(path, (MAX_VALUE_BYTES + 4096) as u64) {
+        Ok(bytes) => Some(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
+        Err(e) => {
+            crate::log!(
+                "nakama storage: failed reading prior state of {}: {e}",
+                path.display()
+            );
+            rollback_writes(committed);
+            None
+        }
+    }
 }
 
 fn rollback_writes(committed: &[(PathBuf, Option<Vec<u8>>)]) {
@@ -323,20 +332,11 @@ fn delete_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String
     // Phase 2: delete validated paths, rolling back earlier deletions on error.
     let mut deleted: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::with_capacity(to_delete.len());
     for path in to_delete {
-        let prev_bytes = match local_store::read_bounded(&path, (MAX_VALUE_BYTES + 4096) as u64) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => {
-                crate::log!(
-                    "nakama storage: failed reading prior state of {}: {e}",
-                    path.display()
-                );
-                rollback_writes(&deleted);
-                return (
-                    500,
-                    r#"{"code":13,"message":"failed to delete storage object"}"#.to_string(),
-                );
-            }
+        let Some(prev_bytes) = read_prior_bytes(&path, &deleted) else {
+            return (
+                500,
+                r#"{"code":13,"message":"failed to delete storage object"}"#.to_string(),
+            );
         };
         if let Err(e) = std::fs::remove_file(&path)
             && e.kind() != std::io::ErrorKind::NotFound
