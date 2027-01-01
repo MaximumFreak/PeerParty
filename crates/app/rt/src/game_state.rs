@@ -6,16 +6,25 @@ use serde_json::Value;
 
 use crate::t;
 
+fn tr_prefixed_key(prefix: &str, id: &str) -> Option<&'static str> {
+    let mut buf = [0u8; 64];
+    let total = prefix.len().checked_add(id.len())?;
+    if total > buf.len() {
+        return crate::i18n::tr_key(&format!("{prefix}{id}"));
+    }
+    buf.get_mut(..prefix.len())?
+        .copy_from_slice(prefix.as_bytes());
+    buf.get_mut(prefix.len()..total)?
+        .copy_from_slice(id.as_bytes());
+    let key = std::str::from_utf8(buf.get(..total)?).ok()?;
+    crate::i18n::tr_key(key)
+}
+
 /// PeerParty layers a game can turn off (`PEERPARTY_SKIP`), with what each does: the
 /// game page's (`catalog::game_page_layers`), each with its `layer.<id>` text.
 pub fn layers() -> Vec<(&'static str, &'static str)> {
     peerparty_protocol::catalog::game_page_layers()
-        .map(|l| {
-            (
-                l.id,
-                crate::i18n::tr_key(&format!("layer.{}", l.id)).unwrap_or(l.id),
-            )
-        })
+        .map(|l| (l.id, tr_prefixed_key("layer.", l.id).unwrap_or(l.id)))
         .collect()
 }
 
@@ -24,7 +33,7 @@ pub fn layers() -> Vec<(&'static str, &'static str)> {
 pub fn layer_name(layer: &str) -> String {
     peerparty_protocol::catalog::game_page_layers()
         .find(|l| l.id == layer)
-        .and_then(|l| crate::i18n::tr_key(&format!("layer.{}", l.id)))
+        .and_then(|l| tr_prefixed_key("layer.", l.id))
         .unwrap_or(layer)
         .to_string()
 }
@@ -34,7 +43,7 @@ pub fn layer_name(layer: &str) -> String {
 pub fn layer_off_effect(layer: &str) -> Option<&'static str> {
     peerparty_protocol::catalog::game_page_layers()
         .find(|l| l.id == layer)
-        .and_then(|l| crate::i18n::tr_key(&format!("off.{}", l.id)))
+        .and_then(|l| tr_prefixed_key("off.", l.id))
 }
 
 /// In-game voice chat state reported by the hook.
