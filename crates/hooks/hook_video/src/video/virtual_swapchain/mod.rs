@@ -329,6 +329,7 @@ struct VirtualSwapChainInner {
     /// Reusable Win32 auto-reset event for `SetEventOnCompletion` release-fence waits.
     slot_event: HANDLE,
     reported_epoch: u64,
+    viewport_dirty: bool,
     current_slot: usize,
     present_count: u32,
     last_vsync_at: Option<Instant>,
@@ -658,6 +659,7 @@ pub(super) unsafe fn try_create_for_hwnd(
         waitable_sem,
         slot_event,
         reported_epoch,
+        viewport_dirty: true,
         current_slot: 0,
         present_count: 0,
         last_vsync_at: None,
