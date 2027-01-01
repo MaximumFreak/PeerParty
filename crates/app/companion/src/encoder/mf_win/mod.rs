@@ -15,6 +15,11 @@ use std::time::{Duration, Instant};
 use super::HwCodec;
 use ffi::*;
 use peerparty_base::com::Guid;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::System::Threading::{
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, SetWaitableTimer,
+    TIMER_ALL_ACCESS, WaitForSingleObject,
+};
 
 /// Probes whether Windows Media Foundation exposes at least one hardware H.264/HEVC encoder MFT.
 pub fn probe_available_name() -> Option<&'static str> {
@@ -100,6 +105,7 @@ pub struct MfHardwareEncoder {
     output_stream_info: Option<OutputStreamInfo>,
     out_frames: Vec<(Vec<u8>, bool)>,
     spare_bufs: Vec<Vec<u8>>,
+    wait_timer: HANDLE,
 }
 
 // SAFETY: `MfHardwareEncoder` is exclusively owned and driven on the single Companion encoder thread.
@@ -107,6 +113,10 @@ unsafe impl Send for MfHardwareEncoder {}
 
 impl Drop for MfHardwareEncoder {
     fn drop(&mut self) {
+        if !self.wait_timer.is_null() {
+            // SAFETY: `self.wait_timer` was created by `CreateWaitableTimerExW` and is live.
+            unsafe { CloseHandle(self.wait_timer) };
+        }
         let _ = mft_process_message(&self.mft, MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
         let _ = mft_process_message(&self.mft, MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
         mft_shutdown(&self.mft);
@@ -245,6 +255,20 @@ impl MfHardwareEncoder {
             .and_then(|n| n.checked_mul(3))
             .map(|n| n / 2)?;
         let _ = u32::try_from(nv12_len).ok()?;
+        let wait_timer = if is_async {
+            // SAFETY: Null parameters create an unnamed high-resolution waitable timer;
+            // closed in `MfHardwareEncoder::drop` when non-null.
+            unsafe {
+                CreateWaitableTimerExW(
+                    ptr::null(),
+                    ptr::null(),
+                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                    TIMER_ALL_ACCESS,
+                )
+            }
+        } else {
+            ptr::null_mut()
+        };
         Some(Self {
             procs,
             codec_api,
@@ -267,6 +291,7 @@ impl MfHardwareEncoder {
             output_stream_info,
             out_frames: Vec::new(),
             spare_bufs: Vec::new(),
+            wait_timer,
         })
     }
 
@@ -331,6 +356,7 @@ impl MfHardwareEncoder {
         let Some(ev_gen) = self.event_gen.as_ref() else {
             return true;
         };
+        let wait_timer = self.wait_timer;
         let (deadline, spin_until) = if wait_ms > 0 {
             let start = Instant::now();
             (
@@ -373,13 +399,13 @@ impl MfHardwareEncoder {
                         if now >= end {
                             return true;
                         }
-                        // Spin-yield briefly before `sleep(1ms)` so sub-millisecond HW encodes
-                        // avoid a 15.6 ms Windows system timer-tick oversleep.
+                        // Spin-yield briefly, then wait on the high-resolution timer to avoid
+                        // the 15.6 ms Windows system timer-tick oversleep.
                         if spin_until.is_some_and(|s| now < s) {
                             std::hint::spin_loop();
                             std::thread::yield_now();
                         } else {
-                            std::thread::sleep(Duration::from_millis(1));
+                            wait_1ms_high_res(wait_timer);
                         }
                     }
                     None => return true,
@@ -631,6 +657,21 @@ impl MfHardwareEncoder {
     }
 }
 
+fn wait_1ms_high_res(timer: HANDLE) {
+    if !timer.is_null() {
+        // Relative due time of -1 ms in 100 ns units.
+        let due: i64 = -10_000;
+        // SAFETY: `timer` is a live waitable timer handle and `due` is a valid stack local.
+        if unsafe { SetWaitableTimer(timer, &due, 0, None, ptr::null(), 0) } != 0 {
+            // Timeout guards against a timer that never fires.
+            // SAFETY: `timer` is a valid live kernel handle.
+            unsafe { WaitForSingleObject(timer, 50) };
+            return;
+        }
+    }
+    std::thread::sleep(Duration::from_millis(1));
+}
+
 fn set_bt709_colorimetry(mt: &RawCom) {
     let _ = mf_attr_set_u32(mt, &MF_MT_YUV_MATRIX, MF_VIDEO_TRANSFER_MATRIX_BT709);
     let _ = mf_attr_set_u32(mt, &MF_MT_VIDEO_PRIMARIES, MF_VIDEO_PRIMARIES_BT709);
@@ -655,17 +696,19 @@ pub(super) fn rgba_to_nv12_bt709(
 }
 
 #[inline(always)]
-fn load_rgb<const BGRA: bool>(p: [u8; 4]) -> (i32, i32, i32) {
+fn load_rgb<const BGRA: bool>(p: [u8; 4]) -> (u16, u16, u16) {
+    let [c0, c1, c2, _] = p;
     if BGRA {
-        (i32::from(p[2]), i32::from(p[1]), i32::from(p[0]))
+        (u16::from(c2), u16::from(c1), u16::from(c0))
     } else {
-        (i32::from(p[0]), i32::from(p[1]), i32::from(p[2]))
+        (u16::from(c0), u16::from(c1), u16::from(c2))
     }
 }
 
 #[inline(always)]
-fn rgb_to_y_bt709(r: i32, g: i32, b: i32) -> u8 {
-    (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16).clamp(16, 235) as u8
+fn rgb_to_y_bt709(r: u16, g: u16, b: u16) -> u8 {
+    // Range: [128, 56_228] fits in u16; ((...) >> 8) + 16 is strictly within [16, 235].
+    (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16) as u8
 }
 
 fn rgba_to_nv12_bt709_inner<const BGRA: bool>(
@@ -706,19 +749,26 @@ fn rgba_to_nv12_bt709_inner<const BGRA: bool>(
             .zip(y1_chunks.iter_mut())
             .zip(uv_chunks.iter_mut())
         {
-            let (r00, g00, b00) = load_rgb::<BGRA>([s0[0], s0[1], s0[2], s0[3]]);
-            let (r01, g01, b01) = load_rgb::<BGRA>([s0[4], s0[5], s0[6], s0[7]]);
-            let (r10, g10, b10) = load_rgb::<BGRA>([s1[0], s1[1], s1[2], s1[3]]);
-            let (r11, g11, b11) = load_rgb::<BGRA>([s1[4], s1[5], s1[6], s1[7]]);
-            y0_out[0] = rgb_to_y_bt709(r00, g00, b00);
-            y0_out[1] = rgb_to_y_bt709(r01, g01, b01);
-            y1_out[0] = rgb_to_y_bt709(r10, g10, b10);
-            y1_out[1] = rgb_to_y_bt709(r11, g11, b11);
-            let r = (r00 + r01 + r10 + r11) >> 2;
-            let g = (g00 + g01 + g10 + g11) >> 2;
-            let b = (b00 + b01 + b10 + b11) >> 2;
-            uv_out[0] = (((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128).clamp(16, 240) as u8;
-            uv_out[1] = (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128).clamp(16, 240) as u8;
+            let &[a0, a1, a2, a3, a4, a5, a6, a7] = s0;
+            let &[b0, b1, b2, b3, b4, b5, b6, b7] = s1;
+            let (r00, g00, b00) = load_rgb::<BGRA>([a0, a1, a2, a3]);
+            let (r01, g01, b01) = load_rgb::<BGRA>([a4, a5, a6, a7]);
+            let (r10, g10, b10) = load_rgb::<BGRA>([b0, b1, b2, b3]);
+            let (r11, g11, b11) = load_rgb::<BGRA>([b4, b5, b6, b7]);
+            let [y00, y01] = y0_out;
+            let [y10, y11] = y1_out;
+            let [u_out, v_out] = uv_out;
+            *y00 = rgb_to_y_bt709(r00, g00, b00);
+            *y01 = rgb_to_y_bt709(r01, g01, b01);
+            *y10 = rgb_to_y_bt709(r10, g10, b10);
+            *y11 = rgb_to_y_bt709(r11, g11, b11);
+            let r = ((r00 + r01 + r10 + r11) >> 2) as i16;
+            let g = ((g00 + g01 + g10 + g11) >> 2) as i16;
+            let b = ((b00 + b01 + b10 + b11) >> 2) as i16;
+            // U range: [-28_687, 28_688] fits in i16; ((...) >> 8) + 128 is in [15, 240].
+            *u_out = (((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128).max(16) as u8;
+            // V range: [-28_432, 28_688] fits in i16; ((...) >> 8) + 128 is in [16, 240].
+            *v_out = (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128) as u8;
         }
         if let (Some(p0), Some(p1), Some(o0), Some(o1)) = (
             r0_rem.as_chunks::<4>().0.first(),
