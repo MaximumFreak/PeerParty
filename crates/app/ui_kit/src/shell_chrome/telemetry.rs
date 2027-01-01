@@ -574,10 +574,28 @@ mod tests {
         let mut t4 = None;
         ctx.run_ui(egui::RawInput::default(), |ui| {
             let p = ui.painter();
-            s1 = Some(cached_sparkline_stat_galley(ui.ctx(), p, id, 55.2, 60.1));
-            s2 = Some(cached_sparkline_stat_galley(ui.ctx(), p, id, 55.4, 60.4));
-            s3 = Some(cached_sparkline_stat_galley(ui.ctx(), p, id, 54.0, 60.0));
-            t1 = Some(cached_sparkline_tip_galley(
+            s1 = Some(super::cached_sparkline_stat_galley(
+                ui.ctx(),
+                p,
+                id,
+                55.2,
+                60.1,
+            ));
+            s2 = Some(super::cached_sparkline_stat_galley(
+                ui.ctx(),
+                p,
+                id,
+                55.4,
+                60.4,
+            ));
+            s3 = Some(super::cached_sparkline_stat_galley(
+                ui.ctx(),
+                p,
+                id,
+                54.0,
+                60.0,
+            ));
+            t1 = Some(super::cached_sparkline_tip_galley(
                 ui.ctx(),
                 p,
                 id,
@@ -586,7 +604,7 @@ mod tests {
                 60.0,
                 0.5,
             ));
-            t2 = Some(cached_sparkline_tip_galley(
+            t2 = Some(super::cached_sparkline_tip_galley(
                 ui.ctx(),
                 p,
                 id,
@@ -595,7 +613,7 @@ mod tests {
                 60.01,
                 0.5,
             ));
-            t3 = Some(cached_sparkline_tip_galley(
+            t3 = Some(super::cached_sparkline_tip_galley(
                 ui.ctx(),
                 p,
                 id,
@@ -604,7 +622,7 @@ mod tests {
                 60.2,
                 0.5,
             ));
-            t4 = Some(cached_sparkline_tip_galley(
+            t4 = Some(super::cached_sparkline_tip_galley(
                 ui.ctx(),
                 p,
                 id,
