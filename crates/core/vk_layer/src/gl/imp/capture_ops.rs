@@ -89,45 +89,48 @@ unsafe fn drain_host_messages(
     current_ctx: usize,
     vk_alloc: Option<&Mutex<GlxVkAllocator>>,
 ) -> bool {
-    let mut releases = Vec::new();
-    let mut rejects = Vec::new();
-    if client
-        .try_recv_messages(|rel| releases.push(rel), |rej| rejects.push(rej))
-        .is_err()
-    {
-        return false;
-    }
-    for rel in releases {
-        for ctx_entry in contexts.values_mut() {
-            if let Some(cap) = ctx_entry.capture.as_mut()
-                && rel.generation == cap.generation
-                && let Some(slot) = cap.slots.get_mut(usize::from(rel.slot))
-            {
-                slot.host_busy = false;
-            }
-        }
-    }
     let mut rejected_current = false;
-    for rej in rejects {
-        for (&key, ctx_entry) in contexts.iter_mut() {
-            let matched_dims = ctx_entry
-                .capture
-                .as_ref()
-                .filter(|c| c.generation == rej.generation)
-                .map(|c| (c.width, c.height));
-            if let Some(cap_dims) = matched_dims {
-                apply_surface_reject(
-                    cap_dims,
-                    rej.force_linear,
-                    &mut ctx_entry.force_linear,
-                    &mut ctx_entry.failed_dims,
-                    &mut ctx_entry.pending_linear_rebuild,
-                );
-                if key == current_ctx {
-                    rejected_current = true;
+    let ctx_cell = std::cell::RefCell::new(&mut *contexts);
+    let recv_res = client.try_recv_messages(
+        |rel| {
+            if let Ok(mut ctxs) = ctx_cell.try_borrow_mut() {
+                for ctx_entry in ctxs.values_mut() {
+                    if let Some(cap) = ctx_entry.capture.as_mut()
+                        && rel.generation == cap.generation
+                        && let Some(slot) = cap.slots.get_mut(usize::from(rel.slot))
+                    {
+                        slot.host_busy = false;
+                    }
                 }
             }
-        }
+        },
+        |rej| {
+            if let Ok(mut ctxs) = ctx_cell.try_borrow_mut() {
+                for (&key, ctx_entry) in ctxs.iter_mut() {
+                    let matched_dims = ctx_entry
+                        .capture
+                        .as_ref()
+                        .filter(|c| c.generation == rej.generation)
+                        .map(|c| (c.width, c.height));
+                    if let Some(cap_dims) = matched_dims {
+                        apply_surface_reject(
+                            cap_dims,
+                            rej.force_linear,
+                            &mut ctx_entry.force_linear,
+                            &mut ctx_entry.failed_dims,
+                            &mut ctx_entry.pending_linear_rebuild,
+                        );
+                        if key == current_ctx {
+                            rejected_current = true;
+                        }
+                    }
+                }
+            }
+        },
+    );
+    drop(ctx_cell);
+    if recv_res.is_err() {
+        return false;
     }
     if rejected_current && let Some(entry) = contexts.get_mut(&current_ctx) {
         entry.pending_linear_rebuild = false;
@@ -139,6 +142,10 @@ unsafe fn drain_host_messages(
         }
     }
     true
+}
+
+fn can_check_tiled_upgrade(is_egl: bool, negotiated_with_caps: bool, force_linear: bool) -> bool {
+    !(is_egl || negotiated_with_caps || force_linear)
 }
 
 /// Ensures `entry.capture` matches `(width, height)` and the latest host modifier
@@ -155,7 +162,7 @@ unsafe fn ensure_surface_capture<'a>(
     let (width, height) = size;
     let gl = entry.gl;
     let upgrade_tiled = entry.capture.as_ref().is_some_and(|c| {
-        if c.is_egl {
+        if !can_check_tiled_upgrade(c.is_egl, c.negotiated_with_caps, entry.force_linear) {
             return false;
         }
         let alloc_guard = vk_alloc.as_deref().map(Mutex::lock);
@@ -650,5 +657,14 @@ mod tests {
         assert!(!force_linear_2);
         assert_eq!(failed_dims_2, Some((1920, 1080)));
         assert!(pending_2);
+    }
+
+    #[test]
+    fn can_check_tiled_upgrade_short_circuits_steady_state() {
+        assert!(can_check_tiled_upgrade(false, false, false));
+        assert!(!can_check_tiled_upgrade(true, false, false));
+        assert!(!can_check_tiled_upgrade(false, true, false));
+        assert!(!can_check_tiled_upgrade(false, false, true));
+        assert!(!can_check_tiled_upgrade(true, true, true));
     }
 }
