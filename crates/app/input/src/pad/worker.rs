@@ -14,6 +14,7 @@ struct ScanState {
     pending: bool,
     running: bool,
     stop: bool,
+    exited: bool,
 }
 
 /// Single reusable background scan worker thread (`peerparty-pad-scan`) that parks on a
@@ -72,6 +73,7 @@ impl ScanWorker {
                             }
                             if st.stop {
                                 st.running = false;
+                                st.exited = true;
                                 cv.notify_all();
                                 break;
                             }
@@ -148,10 +150,24 @@ impl ScanWorker {
         }
         if let Some(t) = self.worker.take() {
             let until = Instant::now() + wait;
-            while !t.is_finished() && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(5));
+            let (lock, cv) = &*old_state;
+            let mut st = lock.lock();
+            while !st.exited {
+                let Some(remaining) = until.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                if remaining.is_zero() {
+                    break;
+                }
+                let (guard, res) = cv.wait_timeout(st, remaining);
+                st = guard;
+                if res.timed_out() {
+                    break;
+                }
             }
-            if t.is_finished() {
+            let exited = st.exited;
+            drop(st);
+            if exited || t.is_finished() {
                 let _ = t.join();
             }
         }

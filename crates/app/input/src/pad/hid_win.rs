@@ -514,12 +514,19 @@ pub(in crate::pad) fn parse_generic(pre: isize, ranges: Ranges, report: &[u8]) -
         };
         (rc == 0x0011_0000).then_some(v)
     };
-    if let Some(h) = value(0x39) {
+    if ranges.hat.is_some()
+        && let Some(h) = value(0x39)
+    {
         buttons |= hat_in(h, ranges.hat);
     }
-    let pair = |x: u16, rx: Option<Range>, y: u16, ry: Option<Range>| match (value(x), value(y)) {
-        (Some(vx), Some(vy)) => Some((stick(vx, rx), -stick(vy, ry))),
-        _ => None,
+    let pair = |x: u16, rx: Option<Range>, y: u16, ry: Option<Range>| {
+        if rx.is_none() || ry.is_none() {
+            return None;
+        }
+        match (value(x), value(y)) {
+            (Some(vx), Some(vy)) => Some((stick(vx, rx), -stick(vy, ry))),
+            _ => None,
+        }
     };
     let sim_raw = |usage: u16| -> Option<u32> {
         let mut v = 0u32;
@@ -539,11 +546,20 @@ pub(in crate::pad) fn parse_generic(pre: isize, ranges: Ranges, report: &[u8]) -
         (rc == 0x0011_0000).then_some(v)
     };
     let (mut lx, ly) = pair(0x30, ranges.x, 0x31, ranges.y).unwrap_or_else(|| {
-        let x = value(0x30).map(|v| stick(v, ranges.x)).unwrap_or(0.0);
-        let y = value(0x31).map(|v| -stick(v, ranges.y)).unwrap_or(0.0);
+        let x = if ranges.x.is_some() {
+            value(0x30).map(|v| stick(v, ranges.x)).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let y = if ranges.y.is_some() {
+            value(0x31).map(|v| -stick(v, ranges.y)).unwrap_or(0.0)
+        } else {
+            0.0
+        };
         (x, y)
     });
     if ranges.x.is_none()
+        && ranges.steering.is_some()
         && let Some(sv) = sim_raw(0xC8)
     {
         lx = stick(sv, ranges.steering);
@@ -555,8 +571,10 @@ pub(in crate::pad) fn parse_generic(pre: isize, ranges: Ranges, report: &[u8]) -
         pair(0x33, ranges.rx, 0x34, ranges.ry)
     };
     let (rx, ry) = right.unwrap_or_default();
-    let sim =
-        |usage: u16, r: Option<Range>| -> Option<f32> { sim_raw(usage).map(|v| pulled_by(v, r)) };
+    let sim = |usage: u16, r: Option<Range>| -> Option<f32> {
+        r?;
+        sim_raw(usage).map(|v| pulled_by(v, r))
+    };
     let (lt, rt) = if ranges.brake.is_some() || ranges.accel.is_some() {
         (
             sim(0xC5, ranges.brake).unwrap_or(0.0),
