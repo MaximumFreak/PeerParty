@@ -446,9 +446,7 @@ fn system_parameters_info_impl(
     if should_noop_system_parameters_info(action, in_pane()) {
         return 1;
     }
-    if action == SPI_GETWORKAREA
-        && pv_param != 0
-        && in_pane()
+    if in_pane()
         && let Some(r) = spoofed_work_area_rect(action, pv_param, screen_for_caller())
     {
         // SAFETY: Win32 `SPI_GETWORKAREA` expects a non-null `PRECT` in `pvParam`.

@@ -533,22 +533,15 @@ impl CpuFrames {
     }
 }
 
-const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
-
 fn format_token_hex(bytes: &[u8]) -> [u8; 8] {
-    let mut out = [0u8; 8];
-    for ([hi, lo], &b) in out
-        .as_chunks_mut::<2>()
-        .0
-        .iter_mut()
-        .zip(bytes.iter().take(4))
-    {
-        *hi = HEX_LOWER.get(usize::from(b >> 4)).copied().unwrap_or(b'0');
-        *lo = HEX_LOWER
-            .get(usize::from(b & 0x0F))
-            .copied()
-            .unwrap_or(b'0');
+    let mut b = [0u8; 4];
+    let n = bytes.len().min(4);
+    if let (Some(dst), Some(src)) = (b.get_mut(..n), bytes.get(..n)) {
+        dst.copy_from_slice(src);
     }
+    let mut out = [0u8; 8];
+    let hex = format!("{:08x}", u32::from_be_bytes(b));
+    out.copy_from_slice(hex.as_bytes());
     out
 }
 

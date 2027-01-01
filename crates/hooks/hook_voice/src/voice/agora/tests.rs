@@ -274,7 +274,7 @@ fn iris_ffi_rejects_null_unreadable_and_unwritable_pointers() {
         length: std::ptr::without_provenance_mut(bad_ptr),
         buffer_count: 4,
     };
-    let _ = call_iris_api_inner(std::ptr::null_mut(), &raw mut param);
+    assert_eq!(call_iris_api_inner(std::ptr::null_mut(), &raw mut param), 0);
 
     // Audio frame push/pull reject null/unreadable frame pointers and bad buffers.
     assert_eq!(push_audio_frame_inner(std::ptr::null_mut()), -2);

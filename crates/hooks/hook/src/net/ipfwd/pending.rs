@@ -176,6 +176,7 @@ impl PendingTable {
         dropped_events || self.map.is_empty()
     }
 
+    #[cfg(test)]
     fn clear(&mut self) {
         self.map.clear();
         self.event_buckets = [0; 64];
@@ -247,46 +248,28 @@ impl PendingState {
     }
 
     pub(super) fn note_pending(&self, ov: usize, p: Pending) {
-        let removed_routines = {
-            let mut t = lock_ordered(&self.table, LockLevel::Net, "net.ipfwd.pending");
-            let mut removed_routines = Vec::new();
-            if t.map.len() >= MAX_PENDING && !t.map.contains_key(&ov) {
-                log!(
-                    "ipfwd: {MAX_PENDING} overlapped receives never collected through a hooked call; forgetting them"
-                );
-                // First drop entries without a completion routine.
-                if t.retain_routines() {
-                    self.publish_counts(&t);
-                }
-                // If routine-bearing entries alone still fill the table, collect their keys and
-                // remove only those keys from `routines` after releasing `table` so concurrent
-                // insertions are never wiped.
-                if t.map.len() >= MAX_PENDING {
-                    log!(
-                        "ipfwd: {MAX_PENDING} routine-bearing overlapped receives still pending; clearing table"
-                    );
-                    removed_routines.extend(
-                        t.map
-                            .iter()
-                            .filter(|(_, entry)| entry.routine.is_some())
-                            .map(|(&k, _)| k),
-                    );
-                    t.clear();
-                    self.publish_counts(&t);
-                }
-            }
-            if t.insert(ov, p) {
+        let mut t = lock_ordered(&self.table, LockLevel::Net, "net.ipfwd.pending");
+        if t.map.len() >= MAX_PENDING && !t.map.contains_key(&ov) {
+            log!(
+                "ipfwd: {MAX_PENDING} overlapped receives never collected through a hooked call; forgetting them"
+            );
+            // First drop entries without a completion routine.
+            if t.retain_routines() {
                 self.publish_counts(&t);
-            } else {
-                self.any_pending.store(true, Ordering::Relaxed);
             }
-            removed_routines
-        };
-        if !removed_routines.is_empty() {
-            let mut routines = lock_ordered(&self.routines, LockLevel::Net, "net.ipfwd.routines");
-            for key in removed_routines {
-                routines.remove(&key);
+            // If routine-bearing entries alone still fill the table, keep them and their
+            // `routines` entries intact so in-flight OS completion callbacks are never dropped.
+            if t.map.len() >= MAX_PENDING {
+                log!(
+                    "ipfwd: {MAX_PENDING} routine-bearing overlapped receives still pending; skipping sender tracking for new receive"
+                );
+                return;
             }
+        }
+        if t.insert(ov, p) {
+            self.publish_counts(&t);
+        } else {
+            self.any_pending.store(true, Ordering::Relaxed);
         }
     }
 
@@ -375,8 +358,11 @@ impl PendingState {
     pub(super) fn insert_routine(&self, ov: usize, f: Completion) {
         let mut routines = lock_ordered(&self.routines, LockLevel::Net, "net.ipfwd.routines");
         if routines.len() >= MAX_PENDING && !routines.contains_key(&ov) {
-            log!("ipfwd: {MAX_PENDING} completion routines never ran; clearing stale routines");
-            routines.clear();
+            crate::log_throttled!(4, |n| {
+                log!(
+                    "ipfwd: {MAX_PENDING}+ completion routines still in flight; retaining active entries (n={n})"
+                );
+            });
         }
         routines.insert(ov, f);
     }
