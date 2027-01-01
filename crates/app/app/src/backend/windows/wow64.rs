@@ -447,9 +447,21 @@ const PARK_SPIN_YIELD_WINDOW: Duration = Duration::from_micros(250);
 const PARK_POLL_INTERVAL: Duration = Duration::from_millis(1);
 
 /// Returns `None` during the initial spin-yield window (caller should `yield_now`) or
-/// `Some(interval)` once `elapsed` reaches [`PARK_SPIN_YIELD_WINDOW`].
+/// `Some(interval)` with stepped backoff as `elapsed` grows (`1 -> 2 -> 4 -> 8 -> 16 ms`).
 fn park_poll_step(elapsed: Duration) -> Option<Duration> {
-    (elapsed >= PARK_SPIN_YIELD_WINDOW).then_some(PARK_POLL_INTERVAL)
+    if elapsed < PARK_SPIN_YIELD_WINDOW {
+        None
+    } else if elapsed < Duration::from_millis(20) {
+        Some(PARK_POLL_INTERVAL)
+    } else if elapsed < Duration::from_millis(60) {
+        Some(Duration::from_millis(2))
+    } else if elapsed < Duration::from_millis(140) {
+        Some(Duration::from_millis(4))
+    } else if elapsed < Duration::from_millis(300) {
+        Some(Duration::from_millis(8))
+    } else {
+        Some(Duration::from_millis(16))
+    }
 }
 
 /// Resumes the main thread and suspends it again once it spins on the `jmp $` at `at`
@@ -554,7 +566,7 @@ mod tests {
     };
 
     #[test]
-    fn park_poll_step_yields_briefly_then_sleeps() {
+    fn park_poll_step_yields_briefly_then_backs_off() {
         assert_eq!(park_poll_step(Duration::ZERO), None);
         assert_eq!(park_poll_step(Duration::from_micros(249)), None);
         assert_eq!(
@@ -562,8 +574,24 @@ mod tests {
             Some(PARK_POLL_INTERVAL)
         );
         assert_eq!(
-            park_poll_step(Duration::from_millis(50)),
+            park_poll_step(Duration::from_millis(19)),
             Some(PARK_POLL_INTERVAL)
+        );
+        assert_eq!(
+            park_poll_step(Duration::from_millis(20)),
+            Some(Duration::from_millis(2))
+        );
+        assert_eq!(
+            park_poll_step(Duration::from_millis(60)),
+            Some(Duration::from_millis(4))
+        );
+        assert_eq!(
+            park_poll_step(Duration::from_millis(140)),
+            Some(Duration::from_millis(8))
+        );
+        assert_eq!(
+            park_poll_step(Duration::from_millis(300)),
+            Some(Duration::from_millis(16))
         );
     }
 
