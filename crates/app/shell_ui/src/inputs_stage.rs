@@ -576,7 +576,7 @@ impl ShellUi {
             let st_gal = cached_no_wrap_galley(
                 clip,
                 egui::Id::unique(("stage-pane-status", i, watch_on)),
-                &st_txt,
+                st_txt,
                 theme::strong(10.0),
                 st_col,
             );
