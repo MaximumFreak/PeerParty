@@ -495,7 +495,7 @@ pub(super) fn dev_data(
                 n,
                 count,
                 flags,
-            )
+            );
         },
         Kind::Joystick => {
             if let Some(full) = joy_dev {
