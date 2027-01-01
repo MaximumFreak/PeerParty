@@ -198,9 +198,9 @@ pub fn start_pump() {
     });
 }
 
-/// On the leader's copy: drops what the leader set for `who` (a player who joined, left,
-/// dropped or was removed) and for anyone no longer a member, so that a rejoin starts from
-/// what the player says itself.
+/// On the leader's copy: drops what the leader set for `who` (a player who left, dropped
+/// or was removed) and for anyone no longer a member, so that a rejoin starts from what
+/// the player says itself.
 pub(super) fn forget_overrides(lan: &Lan, id: &str, who: Option<PeerId>) {
     let Some(mut l) = lan.lobby(id) else { return };
     if l.owner != lan.me() || !lan.is_owner(id) {
@@ -266,14 +266,15 @@ pub fn on_events(lan: &Lan, events: &[Event]) -> Vec<String> {
                 MemberStatus::Closed => "closed",
             };
             log!("rallyhere: {} {what} session {id}", player_uuid(member));
-            // What the leader set for a player goes when the player does (or joins afresh).
+            // What the leader set for a player goes when the player does (or leadership moves).
+            // Not on `Joined`: the LAN can deliver a join event after the leader has already
+            // seen the member in the lobby and patched it, which would wipe the fresh override.
             match status {
-                MemberStatus::Joined
-                | MemberStatus::Left
-                | MemberStatus::Disconnected
-                | MemberStatus::Kicked => forget_overrides(lan, id, Some(member)),
+                MemberStatus::Left | MemberStatus::Disconnected | MemberStatus::Kicked => {
+                    forget_overrides(lan, id, Some(member));
+                }
                 MemberStatus::Promoted => forget_overrides(lan, id, None),
-                MemberStatus::Closed => {}
+                MemberStatus::Joined | MemberStatus::Closed => {}
             }
         }
         if !touched.contains(id) {

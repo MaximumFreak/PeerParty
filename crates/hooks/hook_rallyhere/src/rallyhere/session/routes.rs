@@ -332,12 +332,14 @@ pub fn patch(world: &World, id: &str, body: &Json) -> Reply {
     if l.owner != lan.me() {
         return not_owner();
     }
-    if let Err(r) = told(lan, &l.id, Why::Patch, || {
-        apply(lan, &l.id, &patched(&l, body))
+    let after = match told(lan, &l.id, Why::Patch, || {
+        apply(lan, &l.id, &patched(&l, body))?;
+        Ok(lan.lobby(&l.id))
     }) {
-        return r;
-    }
-    match lan.lobby(&l.id) {
+        Ok(after) => after,
+        Err(r) => return r,
+    };
+    match after {
         Some(l) => Reply::cached(render_for(lan, &l).to_string(), None),
         None => not_found(),
     }
