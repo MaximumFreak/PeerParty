@@ -29,15 +29,18 @@ pub fn handle_http(
     _req: &Request,
     path: &str,
 ) -> Option<(&'static str, u16, String)> {
-    let lower = path.to_ascii_lowercase();
-    if matches!(sub, Subdomain::Whisper | Subdomain::Chat)
-        || lower.contains("/whisper")
-        || lower.contains("/notification")
-        || lower.contains("/inbox")
-        || lower.contains("/poll")
-        || lower.contains("/subscribe")
-        || lower.contains("/channel")
-    {
+    let matched = if matches!(sub, Subdomain::Whisper | Subdomain::Chat) {
+        true
+    } else {
+        let lower = path.to_ascii_lowercase();
+        lower.contains("/whisper")
+            || lower.contains("/notification")
+            || lower.contains("/inbox")
+            || lower.contains("/poll")
+            || lower.contains("/subscribe")
+            || lower.contains("/channel")
+    };
+    if matched {
         return Some((
             "whisper.http",
             200,
