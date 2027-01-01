@@ -16,7 +16,7 @@ pub(super) fn parse_format(f: &DataFormat) -> Option<Format> {
     {
         return None;
     }
-    let mut objs = Vec::new();
+    let mut objs = Vec::with_capacity(f.num_objs as usize);
     let (mut axes, mut sliders, mut povs, mut buttons) = (0u8, 0u8, 0u8, 0u8);
     // DIJOYSTATE2 repeats the 8 axis GUIDs for velocity, acceleration, and force;
     // record only the first (position) occurrence of each axis so buffered reads do

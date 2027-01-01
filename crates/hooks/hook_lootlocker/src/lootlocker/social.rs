@@ -67,17 +67,17 @@ pub fn handle_friends(method: &str, clean_path: &str, body: &str) -> (u16, Strin
                     ("online", Json::Bool(true)),
                 ]));
             }
-            let mut extras: Vec<String> = st.added_friends.iter().cloned().collect();
+            let mut extras: Vec<&str> = st.added_friends.iter().map(String::as_str).collect();
             extras.sort_unstable();
             for id in extras {
-                if seen_ids.contains(&id) || st.blocked.contains(&id) {
+                if seen_ids.contains(id) || st.blocked.contains(id) {
                     continue;
                 }
                 items.push(Json::obj(vec![
                     ("player_id", Json::u64(id.parse::<u64>().unwrap_or(0))),
-                    ("player_ulid", Json::str(&id)),
-                    ("public_uid", Json::str(&id)),
-                    ("name", Json::str(&id)),
+                    ("player_ulid", Json::str(id)),
+                    ("public_uid", Json::str(id)),
+                    ("name", Json::str(id)),
                     ("online", Json::Bool(true)),
                 ]));
             }
