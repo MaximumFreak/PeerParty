@@ -210,6 +210,14 @@ impl ExtInbox {
     ) {
         self.drop_matching(server, Some(chan), peer, socket);
     }
+
+    pub(super) fn drain(&mut self, lan: &Lan, server: bool) {
+        let mut fresh = Vec::new();
+        drain_ext_from_lan(lan, server, &mut fresh);
+        if !fresh.is_empty() {
+            self.push_batch(server, fresh);
+        }
+    }
 }
 
 fn drain_ext_from_lan(lan: &Lan, server: bool, out: &mut Vec<peerparty_core::Packet>) {
@@ -227,11 +235,7 @@ pub(super) fn next_packet_size(lan: &Lan, server: bool, chan: i32) -> Option<usi
         return lan.next_packet_size_where(Some(chan as u8), want);
     }
     let mut ext = crate::steam::lock_sdk(&STATE.ext_inbox, "steam.p2p.ext_inbox");
-    let mut fresh = Vec::new();
-    drain_ext_from_lan(lan, server, &mut fresh);
-    if !fresh.is_empty() {
-        ext.push_batch(server, fresh);
-    }
+    ext.drain(lan, server);
     ext.peek_len(server, chan)
 }
 
@@ -241,11 +245,7 @@ pub(super) fn take_packet(lan: &Lan, server: bool, chan: i32) -> Option<peerpart
         return lan.receive_where(Some(chan as u8), want);
     }
     let mut ext = crate::steam::lock_sdk(&STATE.ext_inbox, "steam.p2p.ext_inbox");
-    let mut fresh = Vec::new();
-    drain_ext_from_lan(lan, server, &mut fresh);
-    if !fresh.is_empty() {
-        ext.push_batch(server, fresh);
-    }
+    ext.drain(lan, server);
     ext.take(server, chan)
 }
 
