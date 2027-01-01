@@ -51,6 +51,7 @@ pub(super) struct ChipLayout {
 
 pub(super) fn compute_chip_layout(
     clip: &egui::Painter,
+    pane_idx: usize,
     chips: &[PaneChip],
     avail_w: f32,
     avail_h: f32,
@@ -70,12 +71,18 @@ pub(super) fn compute_chip_layout(
      -> Vec<(f32, f32, Option<std::sync::Arc<egui::Galley>>)> {
         chips
             .iter()
-            .map(|chip| {
+            .enumerate()
+            .map(|(chip_idx, chip)| {
                 let removable = chip.pinned_dev.is_some();
                 let dot_w = if chip.active { icon_sz * 0.65 } else { 0.0 };
                 let x_w = if removable { icon_sz * 1.15 + 4.0 } else { 0.0 };
                 let extra_w = pad_x * 2.0 + icon_sz + 8.0 + dot_w + x_w;
-                let gal = clip.layout_no_wrap(chip.label.clone(), theme::strong(font_sz), TEXT);
+                let gal = super::cached_no_wrap_galley(
+                    clip,
+                    egui::Id::unique(("stage-chip-lbl", pane_idx, chip_idx)),
+                    &chip.label,
+                    theme::strong(font_sz),
+                );
                 let total_w = gal.size().x + extra_w;
                 let fits = total_w <= avail_w;
                 (total_w.min(avail_w), extra_w, fits.then_some(gal))
@@ -84,7 +91,8 @@ pub(super) fn compute_chip_layout(
     };
 
     let mut measured = measure_widths(chip_font, chip_icon, chip_pad_x);
-    let ideal_ws: Vec<f32> = measured.iter().map(|(w, _, _)| *w).collect();
+    let mut ideal_ws: Vec<f32> = Vec::with_capacity(measured.len());
+    ideal_ws.extend(measured.iter().map(|(w, _, _)| *w));
     let mut rows = layout_pane_chips(&ideal_ws, avail_w, chip_gap);
     let auto_hint_h = if is_auto { 20.0 } else { 0.0 };
     let rows_h =
@@ -100,8 +108,9 @@ pub(super) fn compute_chip_layout(
         chip_pad_x = (chip_pad_x * shrink).max(9.0);
         chip_gap = (chip_gap * shrink).max(5.0);
         measured = measure_widths(chip_font, chip_icon, chip_pad_x);
-        let ws2: Vec<f32> = measured.iter().map(|(w, _, _)| *w).collect();
-        rows = layout_pane_chips(&ws2, avail_w, chip_gap);
+        ideal_ws.clear();
+        ideal_ws.extend(measured.iter().map(|(w, _, _)| *w));
+        rows = layout_pane_chips(&ideal_ws, avail_w, chip_gap);
     }
 
     ChipLayout {

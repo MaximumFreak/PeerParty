@@ -400,7 +400,12 @@ impl ShellUi {
             } else {
                 t!("shell.inputs_assign_to", n = i + 1)
             };
-            let cgal = clip.layout_no_wrap(callout, theme::strong(12.0), Color32::WHITE);
+            let cgal = cached_no_wrap_galley(
+                &clip,
+                egui::Id::unique(("stage-pane-callout", i, is_move)),
+                &callout,
+                theme::strong(12.0),
+            );
             let cr = Rect::from_center_size(
                 pos2(card.center().x, card.bottom() - 22.0),
                 cgal.size() + vec2(22.0, 12.0),
@@ -458,7 +463,6 @@ impl ShellUi {
             egui::Id::unique("stage-pane-watch-pill"),
             w_lbl,
             theme::strong(10.5),
-            Color32::PLACEHOLDER,
         );
         let w_rect = Rect::from_min_size(
             pos2(right_x - w_gal.size().x - 12.0, header_y),
@@ -516,7 +520,6 @@ impl ShellUi {
                 egui::Id::unique("stage-pane-auto-pill"),
                 a_lbl,
                 theme::strong(10.5),
-                Color32::PLACEHOLDER,
             );
             let a_rect = Rect::from_min_size(
                 pos2(right_x - a_gal.size().x - 12.0, header_y),
@@ -568,7 +571,6 @@ impl ShellUi {
             egui::Id::unique(("stage-pane-ptag", i)),
             &p_tag,
             theme::strong(11.5),
-            Color32::WHITE,
         );
         let p_rect = Rect::from_min_size(
             pos2(card.left() + pane.pad_in, header_y),
@@ -590,19 +592,12 @@ impl ShellUi {
                 egui::Id::unique(("stage-pane-status", i, watch_on)),
                 st_txt,
                 theme::strong(10.0),
-                st_col,
             );
             let st_w = st_gal.size().x + 10.0;
             if right_x - hx > st_w + 46.0 {
                 let name_max = (right_x - hx - st_w - 8.0).max(20.0);
-                let ng = cached_truncated_galley(
-                    clip,
-                    name_id,
-                    &pname,
-                    theme::strong(12.5),
-                    TEXT,
-                    name_max,
-                );
+                let ng =
+                    cached_truncated_galley(clip, name_id, &pname, theme::strong(12.5), name_max);
                 let nw = ng.size().x.min(name_max);
                 clip.galley(pos2(hx, header_y + (20.0 - ng.size().y) * 0.5), ng, TEXT);
                 hx += nw + 6.0;
@@ -611,14 +606,8 @@ impl ShellUi {
                 clip.galley(st_r.center() - st_gal.size() * 0.5, st_gal, st_col);
             }
         } else if right_x > hx + 20.0 {
-            let ng = cached_truncated_galley(
-                clip,
-                name_id,
-                &pname,
-                theme::strong(12.5),
-                TEXT,
-                right_x - hx,
-            );
+            let ng =
+                cached_truncated_galley(clip, name_id, &pname, theme::strong(12.5), right_x - hx);
             clip.galley(pos2(hx, header_y + (20.0 - ng.size().y) * 0.5), ng, TEXT);
         }
 
@@ -642,10 +631,11 @@ impl ShellUi {
         let mut interactive_hit = false;
 
         if pane.watch_on {
-            let w_gal = clip.layout_no_wrap(
-                t!("input_stage.watch_only").to_string(),
+            let w_gal = cached_no_wrap_galley(
+                clip,
+                egui::Id::unique("stage-pane-watch-center"),
+                t!("input_stage.watch_only"),
                 theme::font(13.0),
-                TEXT3,
             );
             clip.galley(
                 pos2(
@@ -689,7 +679,7 @@ impl ShellUi {
         }
 
         // Dynamically scale chip typography, icon, and padding to the live pane size.
-        let layout = compute_chip_layout(clip, chips, avail_w, avail_h, pane.is_auto);
+        let layout = compute_chip_layout(clip, pane.index, chips, avail_w, avail_h, pane.is_auto);
         let (chip_font, chip_icon, chip_h, chip_pad_x, chip_gap) = (
             layout.chip_font,
             layout.chip_icon,
@@ -728,13 +718,13 @@ impl ShellUi {
                 let cgal = if let Some(gal) = cached_gal {
                     std::sync::Arc::clone(gal)
                 } else {
-                    let mut cjob = egui::text::LayoutJob::simple_singleline(
-                        chip.label.clone(),
+                    cached_truncated_galley(
+                        clip,
+                        egui::Id::unique(("stage-chip-trunc", pane.index, idx)),
+                        &chip.label,
                         theme::strong(chip_font),
-                        TEXT,
-                    );
-                    cjob.wrap = egui::text::TextWrapping::truncate_at_width(text_max);
-                    clip.layout_job(cjob)
+                        text_max,
+                    )
                 };
                 let cr = Rect::from_min_size(pos2(cx, cy), vec2(cw, chip_h));
                 let x_rect = removable.then(|| {
@@ -842,10 +832,11 @@ impl ShellUi {
         }
         if pane.is_auto && cy + 16.0 <= chips_bottom {
             let tag = t!("shell.inputs_auto_pin");
-            let tgal = clip.layout_no_wrap(
-                tag.to_string(),
+            let tgal = cached_no_wrap_galley(
+                clip,
+                egui::Id::unique("stage-pane-auto-pin"),
+                tag,
                 theme::font((chip_font * 0.78).clamp(10.5, 13.0)),
-                TEXT3,
             );
             clip.galley(
                 pos2(card.center().x - tgal.size().x * 0.5, cy + 2.0),
@@ -861,25 +852,27 @@ struct CachedTextGalley {
     ppp_bits: u32,
     lang: &'static str,
     text: String,
+    font_size_bits: u32,
     max_width_bits: u32,
     galley: std::sync::Arc<egui::Galley>,
 }
 
-fn cached_no_wrap_galley(
+pub(super) fn cached_no_wrap_galley(
     p: &egui::Painter,
     id: egui::Id,
     text: &str,
     font: egui::FontId,
-    color: Color32,
 ) -> std::sync::Arc<egui::Galley> {
     let ppp_bits = p.ctx().pixels_per_point().to_bits();
     let lang = peerparty_rt::i18n::code();
+    let font_size_bits = font.size.to_bits();
     let max_width_bits = f32::INFINITY.to_bits();
     if let Some(hit) = p.ctx().data(|d| {
         d.get_temp::<std::sync::Arc<CachedTextGalley>>(id)
             .filter(|c| {
                 c.ppp_bits == ppp_bits
                     && c.lang == lang
+                    && c.font_size_bits == font_size_bits
                     && c.max_width_bits == max_width_bits
                     && c.text == text
             })
@@ -887,11 +880,12 @@ fn cached_no_wrap_galley(
     }) {
         return hit;
     }
-    let galley = p.layout_no_wrap(text.to_owned(), font, color);
+    let galley = p.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
     let entry = std::sync::Arc::new(CachedTextGalley {
         ppp_bits,
         lang,
         text: text.to_owned(),
+        font_size_bits,
         max_width_bits,
         galley: std::sync::Arc::clone(&galley),
     });
@@ -899,22 +893,23 @@ fn cached_no_wrap_galley(
     galley
 }
 
-fn cached_truncated_galley(
+pub(super) fn cached_truncated_galley(
     p: &egui::Painter,
     id: egui::Id,
     text: &str,
     font: egui::FontId,
-    color: Color32,
     max_width: f32,
 ) -> std::sync::Arc<egui::Galley> {
     let ppp_bits = p.ctx().pixels_per_point().to_bits();
     let lang = peerparty_rt::i18n::code();
+    let font_size_bits = font.size.to_bits();
     let max_width_bits = max_width.to_bits();
     if let Some(hit) = p.ctx().data(|d| {
         d.get_temp::<std::sync::Arc<CachedTextGalley>>(id)
             .filter(|c| {
                 c.ppp_bits == ppp_bits
                     && c.lang == lang
+                    && c.font_size_bits == font_size_bits
                     && c.max_width_bits == max_width_bits
                     && c.text == text
             })
@@ -922,16 +917,46 @@ fn cached_truncated_galley(
     }) {
         return hit;
     }
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(text.to_owned(), font, Color32::PLACEHOLDER);
     job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
     let galley = p.layout_job(job);
     let entry = std::sync::Arc::new(CachedTextGalley {
         ppp_bits,
         lang,
         text: text.to_owned(),
+        font_size_bits,
         max_width_bits,
         galley: std::sync::Arc::clone(&galley),
     });
     p.ctx().data_mut(|d| d.insert_temp(id, entry));
     galley
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_galley_cache_invalidates_on_font_size_change() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("test-text-galley-font-sz");
+        let mut g1 = None;
+        let mut g2 = None;
+        let mut g3 = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = ui.painter();
+            g1 = Some(cached_no_wrap_galley(p, id, "Chip", theme::strong(12.0)));
+            g2 = Some(cached_no_wrap_galley(p, id, "Chip", theme::strong(12.0)));
+            g3 = Some(cached_no_wrap_galley(p, id, "Chip", theme::strong(14.0)));
+        })
+        .textures_delta
+        .clear();
+        if let (Some(a), Some(b), Some(c)) = (g1.as_ref(), g2.as_ref(), g3.as_ref()) {
+            assert!(std::sync::Arc::ptr_eq(a, b));
+            assert!(!std::sync::Arc::ptr_eq(a, c));
+        } else {
+            panic!("expected cached galleys");
+        }
+    }
 }

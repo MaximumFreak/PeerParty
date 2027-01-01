@@ -760,6 +760,66 @@ fn paint_stage_outer_backdrop(
     );
 }
 
+struct CachedPlaceholderGalley {
+    ppp_bits: u32,
+    lang: &'static str,
+    max_w_bits: u32,
+    font_px_bits: u32,
+    text: String,
+    galley: std::sync::Arc<egui::Galley>,
+}
+
+fn cached_placeholder_galley(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    text: &str,
+    font_px: f32,
+    max_w: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let ppp_bits = ctx.pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let max_w_bits = max_w.to_bits();
+    let font_px_bits = font_px.to_bits();
+    let id = egui::Id::unique(("stage-placeholder-galley", text));
+    if let Some(hit) = ctx.data(|d| d.get_temp::<std::sync::Arc<CachedPlaceholderGalley>>(id))
+        && hit.ppp_bits == ppp_bits
+        && hit.lang == lang
+        && hit.max_w_bits == max_w_bits
+        && hit.font_px_bits == font_px_bits
+        && hit.text == text
+    {
+        return std::sync::Arc::clone(&hit.galley);
+    }
+    let mut gal = painter.layout_no_wrap(
+        text.to_owned(),
+        theme::strong(font_px),
+        Color32::PLACEHOLDER,
+    );
+    if gal.size().x > max_w {
+        let shrunk_px = (font_px * (max_w / gal.size().x.max(1.0))).clamp(9.0, 15.0);
+        gal = painter.layout(
+            text.to_owned(),
+            theme::strong(shrunk_px),
+            Color32::PLACEHOLDER,
+            max_w,
+        );
+    }
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            id,
+            std::sync::Arc::new(CachedPlaceholderGalley {
+                ppp_bits,
+                lang,
+                max_w_bits,
+                font_px_bits,
+                text: text.to_owned(),
+                galley: std::sync::Arc::clone(&gal),
+            }),
+        );
+    });
+    gal
+}
+
 /// Paints a dark split-screen placeholder pane card inside `mapped` (shared between
 /// `ShellUi`'s live stage backdrop and the Windows pre-handoff launching preview).
 pub fn paint_stage_placeholder_card(
@@ -779,21 +839,8 @@ pub fn paint_stage_placeholder_card(
         StrokeKind::Inside,
     );
     let max_w = (card.width() - 16.0).max(20.0);
-    let mut font_px = (card.height() * 0.065).clamp(10.0, 15.0);
-    let mut gal = painter.layout_no_wrap(
-        label.clone(),
-        theme::strong(font_px),
-        col.gamma_multiply(ease),
-    );
-    if gal.size().x > max_w {
-        font_px = (font_px * (max_w / gal.size().x.max(1.0))).clamp(9.0, 15.0);
-        gal = painter.layout(
-            label,
-            theme::strong(font_px),
-            col.gamma_multiply(ease),
-            max_w,
-        );
-    }
+    let font_px = (card.height() * 0.065).clamp(10.0, 15.0);
+    let gal = cached_placeholder_galley(painter.ctx(), painter, &label, font_px, max_w);
     let clipped = painter.with_clip_rect(card);
     clipped.galley(
         card.center() - gal.size() * 0.5,
@@ -829,7 +876,13 @@ pub fn paint_stage_status_pill(
 ) -> Rect {
     let pill_bg = Color32::from_rgba_unmultiplied(18, 22, 32, (238.0 * ease).round() as u8);
     let text_col = TEXT.gamma_multiply(ease);
-    let gal = painter.layout_no_wrap(label, theme::strong(12.5), text_col);
+    let gal = cached_pill_galley(
+        painter.ctx(),
+        painter,
+        egui::Id::unique("stage-status-pill-galley"),
+        &label,
+        theme::strong(12.5),
+    );
     let pr = Rect::from_center_size(
         pos2(stage.center().x, stage.bottom() - 28.0),
         gal.size() + vec2(28.0, 16.0),
@@ -872,66 +925,5 @@ pub(super) fn draw_gpu_cursor(ctx: &egui::Context, tip: Pos2, icon: egui::Cursor
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pill_galley_cache_hits_and_invalidates_on_ppp_and_text() {
-        let ctx = egui::Context::default();
-        let id = egui::Id::unique("test-pill-galley");
-        let font = theme::strong(11.0);
-        let mut first = None;
-        let mut second = None;
-        let mut other = None;
-        ctx.run_ui(egui::RawInput::default(), |ui| {
-            first = Some(cached_pill_galley(
-                ui.ctx(),
-                ui.painter(),
-                id,
-                "M1",
-                font.clone(),
-            ));
-            second = Some(cached_pill_galley(
-                ui.ctx(),
-                ui.painter(),
-                id,
-                "M1",
-                font.clone(),
-            ));
-            other = Some(cached_pill_galley(
-                ui.ctx(),
-                ui.painter(),
-                id,
-                "M2",
-                font.clone(),
-            ));
-        })
-        .textures_delta
-        .clear();
-        if let (Some(a), Some(b), Some(c)) = (first.as_ref(), second.as_ref(), other.as_ref()) {
-            assert!(std::sync::Arc::ptr_eq(a, b));
-            assert!(!std::sync::Arc::ptr_eq(a, c));
-        } else {
-            panic!("expected cached pill galleys to be produced");
-        }
-
-        ctx.set_pixels_per_point(2.0);
-        let mut scaled = None;
-        ctx.run_ui(egui::RawInput::default(), |ui| {
-            scaled = Some(cached_pill_galley(
-                ui.ctx(),
-                ui.painter(),
-                id,
-                "M2",
-                font.clone(),
-            ));
-        })
-        .textures_delta
-        .clear();
-        if let (Some(c), Some(s)) = (other.as_ref(), scaled.as_ref()) {
-            assert!(!std::sync::Arc::ptr_eq(c, s));
-        } else {
-            panic!("expected scaled pill galley to be produced");
-        }
-    }
-}
+#[path = "chrome_tests.rs"]
+mod tests;
