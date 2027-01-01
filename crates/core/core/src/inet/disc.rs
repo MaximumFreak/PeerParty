@@ -556,7 +556,6 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
     let ended = sh.take_ended();
     let mut d = sh.disc.lock();
     let d = &mut *d;
-    let local = sh.sock.local_addr().ok();
     process_ended_sessions(sh, d, ended, now);
     poll_stun(sh, d, now);
     poll_dht(sh, d, now);
@@ -571,7 +570,7 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
             save_nodes(&sh.cfg.node_cache, &x.good_nodes());
         }
     }
-    punch_due_candidates(sh, d, local, now);
+    punch_due_candidates(sh, d, now);
     // DHT finds that never answered and no lookup returns any more go.
     d.prune_cands(now);
     poll_relay(sh, d, now);
@@ -690,12 +689,6 @@ fn poll_stun(sh: &Arc<Shared>, d: &mut Disc, now: Instant) {
 
 /// Announces and looks up this hour's DHT topic (and the last hour's, early on).
 fn poll_dht(sh: &Arc<Shared>, d: &mut Disc, now: Instant) {
-    let connected = {
-        let slots: Vec<Arc<SessionSlot>> = sh.sessions.read().values().cloned().collect();
-        slots
-            .iter()
-            .any(|slot| slot.inner.lock().handshake.is_confirmed())
-    };
     let Some(x) = &mut d.dht else { return };
     let slot = unix_now() / SLOT_SECS;
     for done in x.tick(now) {
@@ -723,6 +716,12 @@ fn poll_dht(sh: &Arc<Shared>, d: &mut Disc, now: Instant) {
         ));
     }
     if d.next_lookup <= now && !x.busy() {
+        let connected = {
+            let slots: Vec<Arc<SessionSlot>> = sh.sessions.read().values().cloned().collect();
+            slots
+                .iter()
+                .any(|slot| slot.inner.lock().handshake.is_confirmed())
+        };
         let unix = unix_now();
         let slot = unix / SLOT_SECS;
         let game = &sh.me.game;
@@ -788,45 +787,48 @@ fn poll_dht(sh: &Arc<Shared>, d: &mut Disc, now: Instant) {
 
 /// Punches due candidates, best first, capping unanswered punches so stale finds cannot
 /// starve a real peer's address.
-fn punch_due_candidates(sh: &Arc<Shared>, d: &mut Disc, local: Option<SocketAddr>, now: Instant) {
-    let mut due: Vec<(SocketAddr, bool)> = {
-        let mut v: Vec<(&SocketAddr, &Cand)> = d
-            .cands
-            .iter()
-            .filter(|(a, c)| {
-                c.next_try <= now
-                    && !d.selves.contains(a)
-                    && !d.banned.contains_key(a)
-                    && Some(**a) != local
-            })
-            .collect();
-        v.sort_by_key(|(_, c)| c.rank());
-        v.into_iter().map(|(a, c)| (*a, c.answered)).collect()
-    };
-    let mut room = {
-        let slots: Vec<Arc<SessionSlot>> = sh.sessions.read().values().cloned().collect();
-        let cap = sh.max_sessions * PUNCHING_QUARTERS / 4;
-        cap.saturating_sub(
-            slots
-                .iter()
-                .filter(|slot| {
-                    let s = slot.inner.lock();
-                    !s.removed
-                        && !s.inbound
-                        && !s.handshake.is_confirmed()
-                        && s.handshake.peer().is_none()
-                })
-                .count(),
-        )
-    };
-    due.retain(|(_, answered)| {
-        if *answered {
-            return true;
-        }
-        let ok = room > 0;
-        room = room.saturating_sub(1);
-        ok
-    });
+fn punch_due_candidates(sh: &Arc<Shared>, d: &mut Disc, now: Instant) {
+    let mut v: Vec<(&SocketAddr, &Cand)> = d
+        .cands
+        .iter()
+        .filter(|(a, c)| c.next_try <= now && !d.selves.contains(a) && !d.banned.contains_key(a))
+        .collect();
+    if v.is_empty() {
+        return;
+    }
+    let local = sh.sock.local_addr().ok();
+    v.retain(|(a, _)| Some(**a) != local);
+    if v.is_empty() {
+        return;
+    }
+    v.sort_by_key(|(_, c)| c.rank());
+    let mut due: Vec<(SocketAddr, bool)> = v.into_iter().map(|(a, c)| (*a, c.answered)).collect();
+    if due.iter().any(|(_, answered)| !answered) {
+        let mut room = {
+            let slots: Vec<Arc<SessionSlot>> = sh.sessions.read().values().cloned().collect();
+            let cap = sh.max_sessions * PUNCHING_QUARTERS / 4;
+            cap.saturating_sub(
+                slots
+                    .iter()
+                    .filter(|slot| {
+                        let s = slot.inner.lock();
+                        !s.removed
+                            && !s.inbound
+                            && !s.handshake.is_confirmed()
+                            && s.handshake.peer().is_none()
+                    })
+                    .count(),
+            )
+        };
+        due.retain(|(_, answered)| {
+            if *answered {
+                return true;
+            }
+            let ok = room > 0;
+            room = room.saturating_sub(1);
+            ok
+        });
+    }
     for (a, _) in due {
         let Some(c) = d.cands.get_mut(&a) else {
             continue;
