@@ -102,6 +102,7 @@ pub struct InputHub {
     scratch_pinned_mice: Vec<u64>,
     scratch_pinned_bounds: Vec<u64>,
     scratch_unpinned_mice: Vec<u64>,
+    scratch_pending_publish: Vec<(usize, InputSnapshot, bool, bool)>,
     /// Optional remote input overlay merged atomically before publishing SHM snapshots.
     remote_overlay: Option<RemoteInputOverlay>,
 }
@@ -148,6 +149,7 @@ impl InputHub {
             scratch_pinned_mice: Vec::new(),
             scratch_pinned_bounds: Vec::new(),
             scratch_unpinned_mice: Vec::new(),
+            scratch_pending_publish: Vec::new(),
             remote_overlay: None,
         }
     }

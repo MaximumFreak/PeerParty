@@ -138,6 +138,7 @@ pub(crate) mod raw_win {
         high_priority: bool,
         raw_burst: Vec<RAWINPUT>,
         kbm_burst: Vec<PendingKbm>,
+        wake_burst: Vec<std::sync::Arc<peerparty_base::wake::WakeHandle>>,
     }
 
     thread_local! {
@@ -391,13 +392,13 @@ pub(crate) mod raw_win {
             |v| v == 0x09 || crate::input::is_watched_hotkey(u32::from(v)),
             release_held_keys_state,
         );
-        let KbStep::Applied { target, is_alt } = step else {
+        let KbStep::Applied { hwnd, is_alt } = step else {
             return matches!(step, KbStep::HotkeyTriggered);
         };
-        if target.hwnd == 0 {
+        if hwnd == 0 {
             return false;
         }
-        let hwnd = target.hwnd as HWND;
+        let hwnd = hwnd as HWND;
         let msg = match (down, is_alt) {
             (true, false) => WM_KEYDOWN,
             (false, false) => WM_KEYUP,
@@ -479,13 +480,32 @@ pub(crate) mod raw_win {
         })
     }
 
+    fn record_unique_arc<T>(list: &mut Vec<std::sync::Arc<T>>, item: &std::sync::Arc<T>) {
+        if !list
+            .iter()
+            .any(|existing| std::sync::Arc::ptr_eq(existing, item))
+        {
+            list.push(std::sync::Arc::clone(item));
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn direct_mouse(st: &mut ThreadState, device: u64, events: &[RawEvent]) {
+        direct_mouse_inner(st, device, events, None);
+    }
+
+    fn direct_mouse_inner(
+        st: &mut ThreadState,
+        device: u64,
+        events: &[RawEvent],
+        wake_burst: Option<&mut Vec<std::sync::Arc<peerparty_base::wake::WakeHandle>>>,
+    ) {
         let Some(applied) = st.engine.apply_mouse(device, events) else {
             return;
         };
         let hwnd = applied.target.hwnd as HWND;
         let mk = if applied.target.virtual_cursor && !hwnd.is_null() {
-            mouse_wparam(&applied.target)
+            mouse_wparam(applied.target)
         } else {
             0
         };
@@ -526,9 +546,14 @@ pub(crate) mod raw_win {
             }
         }
         if applied.moved && applied.target.virtual_cursor {
-            // Wake GPU compositor immediately so the virtual cursor renders on the very next VBlank.
+            // Wake GPU compositor once per distinct target per burst so the virtual cursor
+            // renders on the very next VBlank without redundant `SetEvent` syscalls.
             if let Some(wake) = applied.target.wake_event.as_ref() {
-                wake.signal();
+                if let Some(wakes) = wake_burst {
+                    record_unique_arc(wakes, wake);
+                } else {
+                    wake.signal();
+                }
             }
             if !hwnd.is_null() {
                 let (cx, cy) = applied.pos;
@@ -619,8 +644,10 @@ pub(crate) mod raw_win {
             };
             let mut raw_burst = std::mem::take(&mut st.raw_burst);
             let mut kbm_burst = std::mem::take(&mut st.kbm_burst);
+            let mut wake_burst = std::mem::take(&mut st.wake_burst);
             raw_burst.clear();
             kbm_burst.clear();
+            wake_burst.clear();
 
             // SAFETY: `RAWINPUT` is a plain C struct where all-zero bytes are valid.
             let mut raw: RAWINPUT = unsafe { std::mem::zeroed() };
@@ -653,6 +680,7 @@ pub(crate) mod raw_win {
             if raw_burst.is_empty() {
                 st.raw_burst = raw_burst;
                 st.kbm_burst = kbm_burst;
+                st.wake_burst = wake_burst;
                 return;
             }
 
@@ -721,7 +749,12 @@ pub(crate) mod raw_win {
                                 }
                             }
                             if session {
-                                direct_mouse(&mut st, device, events.as_slice());
+                                direct_mouse_inner(
+                                    &mut st,
+                                    device,
+                                    events.as_slice(),
+                                    Some(&mut wake_burst),
+                                );
                                 for &ev in events.as_slice() {
                                     kbm_burst.push(PendingKbm::Event(ev));
                                 }
@@ -730,6 +763,11 @@ pub(crate) mod raw_win {
                     }
                     _ => {}
                 }
+            }
+
+            // Signal each distinct target compositor once per burst before locking `raw_kbm`.
+            for wake in wake_burst.drain(..) {
+                wake.signal();
             }
 
             if !kbm_burst.is_empty() {
@@ -748,6 +786,7 @@ pub(crate) mod raw_win {
 
             st.raw_burst = raw_burst;
             st.kbm_burst = kbm_burst;
+            st.wake_burst = wake_burst;
         });
     }
 
@@ -847,6 +886,21 @@ pub(crate) mod raw_win {
             );
             let fk = mapping.fast_keyboard().expect("fast keyboard");
             assert!(!fk.read().expect("fk read").is_down(b'W'));
+        }
+
+        #[test]
+        fn record_unique_arc_deduplicates_by_pointer_preserving_order() {
+            let a = std::sync::Arc::new(1u32);
+            let b = std::sync::Arc::new(2u32);
+            let a_dup = std::sync::Arc::clone(&a);
+            let mut wakes = Vec::new();
+            record_unique_arc(&mut wakes, &a);
+            record_unique_arc(&mut wakes, &a_dup);
+            record_unique_arc(&mut wakes, &b);
+            record_unique_arc(&mut wakes, &a);
+            assert_eq!(wakes.len(), 2);
+            assert!(wakes.first().is_some_and(|w| std::sync::Arc::ptr_eq(w, &a)));
+            assert!(wakes.get(1).is_some_and(|w| std::sync::Arc::ptr_eq(w, &b)));
         }
     }
 }

@@ -547,7 +547,7 @@ impl Pads {
     /// Reuses `out` to populate current per-seat readings without heap allocations when
     /// `with_names` is `false` (hot-path 60-250 Hz publishing).
     pub fn fill_readings(&self, out: &mut Vec<Option<Reading>>, with_names: bool) {
-        let hid = self.hid.lock();
+        let mut hid_guard = None;
         out.clear();
         for (k, seat) in self.seats.iter().enumerate() {
             let claim_press = self.claim_press.get(k).is_some_and(Option::is_some);
@@ -603,33 +603,36 @@ impl Pads {
                         wgi_id: w.id,
                         claim_press,
                     }),
-                Some(s @ Seat::Device { .. }) => hid
-                    .iter()
-                    .enumerate()
-                    .find(|(_, h)| h.alive.load(Ordering::Relaxed) && same_device_seat(h, &hid, s))
-                    .map(|(idx, h)| Reading {
-                        name: if with_names {
-                            format!("HID {:04x}:{:04x}", h.vid, h.pid)
-                        } else {
-                            String::new()
-                        },
-                        style: h.style,
-                        kind: h.kind,
-                        state: *h.state.lock(),
-                        xinput: None,
-                        // Linux evdev hashes never match Wine HID paths inside Proton.
-                        hid_key: if !cfg!(windows) {
-                            0
-                        } else if let Some((_, _, k)) =
-                            self.hid_meta.get(idx).filter(|(st, _, _)| st == s)
-                        {
-                            *k
-                        } else {
-                            h.key(&hid)
-                        },
-                        wgi_id: 0,
-                        claim_press,
-                    }),
+                Some(s @ Seat::Device { .. }) => {
+                    let hid = hid_guard.get_or_insert_with(|| self.hid.lock());
+                    hid.iter()
+                        .enumerate()
+                        .find(|(_, h)| {
+                            h.alive.load(Ordering::Relaxed) && same_device_seat(h, hid, s)
+                        })
+                        .map(|(idx, h)| Reading {
+                            name: if with_names {
+                                format!("HID {:04x}:{:04x}", h.vid, h.pid)
+                            } else {
+                                String::new()
+                            },
+                            style: h.style,
+                            kind: h.kind,
+                            state: *h.state.lock(),
+                            xinput: None,
+                            // Linux evdev hashes never match Wine HID paths inside Proton.
+                            hid_key: if !cfg!(windows) {
+                                0
+                            } else {
+                                self.hid_meta
+                                    .get(idx)
+                                    .filter(|(st, _, _)| st == s)
+                                    .map_or_else(|| h.key(hid), |&(_, _, k)| k)
+                            },
+                            wgi_id: 0,
+                            claim_press,
+                        })
+                }
             };
             out.push(reading);
         }
@@ -975,8 +978,7 @@ impl Pads {
     }
 }
 
-/// A key two readings share names neither: the game's hook couldn't tell which device
-/// is whose, so both are left to the virtual pad.
+/// Shared keys cannot identify a device, so both fall back to the virtual pad.
 pub(super) fn unique_keys(mut readings: &mut [Option<Reading>]) {
     while let Some((first, rest)) = readings.split_first_mut() {
         if let Some(key) = first.as_ref().map(|r| r.hid_key).filter(|&k| k != 0) {

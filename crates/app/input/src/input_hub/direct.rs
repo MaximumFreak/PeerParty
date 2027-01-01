@@ -259,7 +259,7 @@ pub(crate) enum KbStep {
     /// Key transition written into `FastKeyboardBlock`.
     Applied {
         #[cfg(windows)]
-        target: DirectKbTarget,
+        hwnd: isize,
         #[cfg(windows)]
         is_alt: bool,
     },
@@ -267,8 +267,8 @@ pub(crate) enum KbStep {
 
 /// Outcome of routing mouse events into `FastMouseBlock`.
 #[cfg(windows)]
-pub(crate) struct MouseApplied {
-    pub target: DirectMouseTarget,
+pub(crate) struct MouseApplied<'a> {
+    pub target: &'a DirectMouseTarget,
     pub pos_key: u64,
     pub pos: (i32, i32),
     pub moved: bool,
@@ -533,7 +533,7 @@ impl DirectEngine {
         let is_alt = state.get(0x12).copied().unwrap_or(0) != 0;
         KbStep::Applied {
             #[cfg(windows)]
-            target: target.clone(),
+            hwnd: target.hwnd,
             #[cfg(windows)]
             is_alt,
         }
@@ -541,7 +541,11 @@ impl DirectEngine {
 
     /// Routes mouse motion, button, and wheel events into `FastMouseBlock`.
     #[cfg(windows)]
-    pub(crate) fn apply_mouse(&mut self, device: u64, events: &[RawEvent]) -> Option<MouseApplied> {
+    pub(crate) fn apply_mouse(
+        &mut self,
+        device: u64,
+        events: &[RawEvent],
+    ) -> Option<MouseApplied<'_>> {
         let (target, pos_key) = resolve_mouse_target(&self.routing, device)?;
         if self.routing.paused || !target.active {
             release_paused_buttons(&mut self.mouse_buttons, target, pos_key, events);
@@ -555,7 +559,7 @@ impl DirectEngine {
             events,
         );
         Some(MouseApplied {
-            target: target.clone(),
+            target,
             pos_key,
             pos,
             moved,
