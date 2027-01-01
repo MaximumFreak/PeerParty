@@ -142,11 +142,12 @@ fn refresh_routing(st: &mut DirectState) {
 }
 
 /// Replaces the direct KB/M routing table and flushes held keys/buttons on deactivated targets.
-pub fn set_routing(r: DirectRouting) {
-    direct::store_routing(r);
+pub fn set_routing(r: DirectRouting) -> Option<DirectRouting> {
+    let prev = direct::store_routing(r);
     // Apply pause/deactivation key releases immediately rather than waiting for the next event.
     let mut st = direct_state().lock();
     refresh_routing(&mut st);
+    prev
 }
 
 /// Consumes and returns a pending per-keyboard overlay open request, if any.

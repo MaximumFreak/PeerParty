@@ -144,11 +144,16 @@ pub(super) fn poll_session_focus_and_hotkeys(
                     if let Some(inst) = instances.get(focus) {
                         inst.send(&HostMsg::Note { text });
                     }
-                    if shell.ui.is_visible() {
-                        shell.ui.studio.set_slots(compositor.slots().to_vec());
-                    }
-                    if shell.studio.active {
-                        shell.studio.set_slots(compositor.slots().to_vec());
+                    if shell.ui.is_visible() || shell.studio.active {
+                        let slots = compositor.slots().to_vec();
+                        if shell.ui.is_visible() && shell.studio.active {
+                            shell.ui.studio.set_slots(slots.clone());
+                            shell.studio.set_slots(slots);
+                        } else if shell.ui.is_visible() {
+                            shell.ui.studio.set_slots(slots);
+                        } else {
+                            shell.studio.set_slots(slots);
+                        }
                     }
                     actions.layout_cycled = true;
                     actions.panes_stale = true;

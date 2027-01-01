@@ -106,10 +106,11 @@ impl InputRoutingState {
         }
         self.direct_sig = if any_routing { sig } else { 0 };
         self.direct_active = any_routing;
-        let mut routing = input_hub::DirectRouting {
-            paused,
-            ..Default::default()
-        };
+        let mut routing = std::mem::take(&mut self.direct_routing_buf);
+        routing.keyboards.clear();
+        routing.mice.clear();
+        routing.shared_mouse = None;
+        routing.paused = paused;
         for i in 0..self.profiles.len() {
             let blocked = is_blocked(i);
             let other_mon = compositor.is_some_and(|c| c.pane_monitor(i) != shell_mon);
@@ -170,7 +171,12 @@ impl InputRoutingState {
             };
             block.set_direct_mouse(is_direct_mouse);
         }
-        input.set_direct_routing(routing);
+        if let Some(mut recycled) = input.swap_direct_routing(routing) {
+            recycled.keyboards.clear();
+            recycled.mice.clear();
+            recycled.shared_mouse = None;
+            self.direct_routing_buf = recycled;
+        }
     }
 
     /// What each player plays with, for a session just started: each one's said in

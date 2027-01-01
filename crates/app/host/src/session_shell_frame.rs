@@ -142,7 +142,8 @@ pub(super) fn frame_shell_inner(
         && (host.shell.ui.pointer_visible() != prev_cursor_vis
             || host.shell.ui.cursor_icon() != prev_cursor_icon)
     {
-        host.update_pointer(desktop::in_front(std::process::id()));
+        let shell_front = desktop::in_front(std::process::id());
+        host.update_pointer(shell_front, shell_front);
     }
     if mode == ShellPresentMode::WarmupOnly {
         if use_gpu
