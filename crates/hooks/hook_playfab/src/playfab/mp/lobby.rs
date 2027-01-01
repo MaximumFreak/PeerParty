@@ -448,22 +448,28 @@ pub(crate) fn rest_join(
     Ok(id)
 }
 
+/// Parses a PlayFab arrangement string (`LBA-<creator>-<match>` or bare `<match>`)
+/// into `(optional_creator, internal_lobby_id)`. Returns `None` for empty or malformed input.
+pub(super) fn parse_arranged(arrangement: &str) -> Option<(Option<String>, String)> {
+    if arrangement.is_empty() {
+        return None;
+    }
+    match arrangement
+        .strip_prefix(ARRANGED_PREFIX)
+        .and_then(|r| r.split_once('-'))
+    {
+        Some(("", _)) | Some((_, "")) => None,
+        Some((creator, m)) => Some((Some(creator.to_string()), format!("arranged-{m}"))),
+        None => Some((None, format!("arranged-{arrangement}"))),
+    }
+}
+
 /// `JoinArrangedLobby`: the lobby an arrangement string names, made by whoever the
 /// string names (`LBA-<creator>-<match>`, as PeerParty's matches give) or by the first
 /// copy to find nobody there.
 pub(crate) fn rest_join_arranged(arrangement: &str, c: RestCreate) -> Result<String, &'static str> {
     let lan = net::lan().ok_or("ServiceUnavailable")?;
-    if arrangement.is_empty() {
-        return Err("InvalidParams");
-    }
-    let (creator, id) = match arrangement
-        .strip_prefix(ARRANGED_PREFIX)
-        .and_then(|r| r.split_once('-'))
-    {
-        Some(("", _)) | Some((_, "")) => return Err("InvalidParams"),
-        Some((creator, m)) => (Some(creator.to_string()), format!("arranged-{m}")),
-        None => (None, format!("arranged-{arrangement}")),
-    };
+    let (creator, id) = parse_arranged(arrangement).ok_or("InvalidParams")?;
     let mine = member_attrs(&c.member, &c.member_data);
     let create = || {
         let lobby = new_lobby(

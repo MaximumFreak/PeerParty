@@ -1,6 +1,6 @@
 //! Lobby creation, joining, search, invite listener, and matchmaking ticket exports.
 
-use super::super::lobby::{member_attrs, new_lobby};
+use super::super::lobby::{member_attrs, new_lobby, parse_arranged};
 use super::super::search::*;
 use super::super::*;
 use super::{begin_join, insert_joining};
@@ -334,13 +334,8 @@ unsafe fn mp_join_arranged_impl(
     let mine = member_attrs(&entity, &props);
     // `LBA-<creator>-<match>` names who creates it; any other string, whoever finds
     // nobody there first.
-    let (creator, id) = match arrangement
-        .strip_prefix(ARRANGED_PREFIX)
-        .and_then(|r| r.split_once('-'))
-    {
-        Some(("", _)) | Some((_, "")) => return E_INVALIDARG,
-        Some((creator, m)) => (Some(creator.to_string()), format!("arranged-{m}")),
-        None => (None, format!("arranged-{arrangement}")),
+    let Some((creator, id)) = parse_arranged(&arrangement) else {
+        return E_INVALIDARG;
     };
     let lobby = new_lobby(
         &id,
