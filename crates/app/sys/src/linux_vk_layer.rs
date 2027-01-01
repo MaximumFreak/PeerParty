@@ -130,17 +130,7 @@ fn write_manifest_atomic(dir: &Path, filename: &str, manifest: &str) -> io::Resu
 }
 
 fn copy_so_atomic(src_so: &Path, dst_so: &Path) -> io::Result<()> {
-    let up_to_date = match (fs::metadata(src_so), fs::metadata(dst_so)) {
-        (Ok(src), Ok(dst)) => {
-            src.len() == dst.len()
-                && src
-                    .modified()
-                    .ok()
-                    .is_some_and(|sm| dst.modified().ok().is_some_and(|dm| dm >= sm))
-        }
-        _ => false,
-    };
-    if up_to_date {
+    if peerparty_rt::store::is_copy_up_to_date(src_so, dst_so) {
         return Ok(());
     }
     peerparty_rt::store::copy_atomic(src_so, dst_so, Some(0o755))

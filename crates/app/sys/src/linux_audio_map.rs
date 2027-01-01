@@ -59,12 +59,7 @@ pub struct AudioSink {
     pub is_default: bool,
 }
 
-pub(crate) fn contains_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
-    haystack
-        .as_bytes()
-        .windows(needle.len())
-        .any(|w| w.eq_ignore_ascii_case(needle))
-}
+pub(crate) use peerparty_rt::steamos::contains_ascii_ci;
 
 impl AudioSink {
     /// Returns true if this sink targets an HDMI or DisplayPort output.
