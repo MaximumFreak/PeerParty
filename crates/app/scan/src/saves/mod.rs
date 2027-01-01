@@ -351,10 +351,17 @@ impl GameSaves {
 
     /// Every player's saves (players 1 to 4).
     pub fn inspect(&self) -> Vec<PlayerSaves> {
+        self.inspect_with_known().0
+    }
+
+    /// Every player's saves (players 1 to 4) along with whether player 1 has any
+    /// discovered save locations, reading `discovered()` only once.
+    pub fn inspect_with_known(&self) -> (Vec<PlayerSaves>, bool) {
         let running = self.running();
         let discovered = self.discovered();
+        let known = !discovered.is_empty();
         let best = Self::best_place(&discovered);
-        (0..layout::MAX_PLAYERS)
+        let players = (0..layout::MAX_PLAYERS)
             .map(|slot| {
                 let mut p = PlayerSaves {
                     slot,
@@ -401,12 +408,14 @@ impl GameSaves {
                         .filter(|f| f.exists())
                         .or_else(|| Some(fs).filter(|f| f.exists()));
                 }
-                for (path, kind) in self.store_entries(slot) {
+                let disc_slice: &[Discovered] = if slot == 0 { &discovered } else { &[] };
+                for (path, kind) in self.store_entries_with(slot, disc_slice) {
                     add(&path, kind, &mut p);
                 }
                 p
             })
-            .collect()
+            .collect();
+        (players, known)
     }
 
     /// A player's backups, newest first.
@@ -446,12 +455,21 @@ impl GameSaves {
     /// The tokens player `slot`'s ids are in save names as; player 1's include the
     /// game's own Steam account's, which its saves may be keyed by.
     fn tokens(&self, slot: u32) -> Vec<Vec<String>> {
+        let discovered = if slot == 0 {
+            self.discovered()
+        } else {
+            Vec::new()
+        };
+        self.tokens_with(slot, &discovered)
+    }
+
+    fn tokens_with(&self, slot: u32, discovered: &[Discovered]) -> Vec<Vec<String>> {
         let Some(peer) = peerparty_core::Identity::ensure_slot(&self.identity, slot) else {
             return Vec::new();
         };
         let mut v = Vec::new();
         if slot == 0 {
-            for d in self.discovered() {
+            for d in discovered {
                 if let Discovered::SteamId(real) = d {
                     v.push(layout::id_tokens(&peer.0, real));
                 }
@@ -480,7 +498,24 @@ impl GameSaves {
 
     /// PeerParty's stores' entries for player `slot` (named by one of its ids).
     fn store_entries(&self, slot: u32) -> Vec<(PathBuf, SourceKind)> {
-        let tokens: Vec<String> = self.tokens(slot).into_iter().flatten().collect();
+        let discovered = if slot == 0 {
+            self.discovered()
+        } else {
+            Vec::new()
+        };
+        self.store_entries_with(slot, &discovered)
+    }
+
+    fn store_entries_with(
+        &self,
+        slot: u32,
+        discovered: &[Discovered],
+    ) -> Vec<(PathBuf, SourceKind)> {
+        let tokens: Vec<String> = self
+            .tokens_with(slot, discovered)
+            .into_iter()
+            .flatten()
+            .collect();
         let Some(game) = self
             .exe
             .as_deref()

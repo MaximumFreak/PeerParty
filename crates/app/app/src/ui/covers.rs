@@ -30,13 +30,13 @@ struct CacheEntry {
 
 #[derive(Default)]
 struct Queue {
-    jobs: VecDeque<(String, egui::Context)>,
+    jobs: VecDeque<(Arc<str>, egui::Context)>,
     closed: bool,
 }
 
 #[derive(Default)]
 struct Shared {
-    cache: Mutex<HashMap<String, CacheEntry>>,
+    cache: Mutex<HashMap<Arc<str>, CacheEntry>>,
     queue: Mutex<Queue>,
     wake: Condvar,
     ready_bytes: AtomicUsize,
@@ -300,8 +300,9 @@ impl ImageLoader for FileImages {
         if q.jobs.len() >= MAX_PENDING_JOBS {
             return Ok(ImagePoll::Pending { size: None });
         }
+        let key: Arc<str> = Arc::from(uri);
         if let Some(prev) = cache.insert(
-            uri.to_string(),
+            Arc::clone(&key),
             CacheEntry {
                 entry: Entry::Pending,
                 last_used: self.next_seq(),
@@ -310,7 +311,7 @@ impl ImageLoader for FileImages {
             self.shared.account_removed(&prev.entry);
         }
         self.shared.pending_count.fetch_add(1, Ordering::Relaxed);
-        q.jobs.push_back((uri.to_string(), ctx.clone()));
+        q.jobs.push_back((key, ctx.clone()));
         self.shared
             .pending_jobs
             .store(q.jobs.len(), Ordering::Relaxed);
@@ -491,7 +492,7 @@ mod tests {
             let pending = Entry::Pending;
             loader.shared.account_inserted(&pending);
             cache.insert(
-                "file:///a.png".to_string(),
+                Arc::from("file:///a.png"),
                 CacheEntry {
                     entry: pending,
                     last_used: 1,
@@ -500,7 +501,7 @@ mod tests {
             let pending2 = Entry::Pending;
             loader.shared.account_inserted(&pending2);
             cache.insert(
-                "file:///b.png".to_string(),
+                Arc::from("file:///b.png"),
                 CacheEntry {
                     entry: pending2,
                     last_used: 2,
@@ -535,7 +536,7 @@ mod tests {
             let ready = Entry::Ready(img);
             loader.shared.account_inserted(&ready);
             cache.insert(
-                "file:///c.png".to_string(),
+                Arc::from("file:///c.png"),
                 CacheEntry {
                     entry: ready,
                     last_used: 3,
@@ -559,7 +560,7 @@ mod tests {
                 let entry = Entry::Ready(Arc::clone(&img));
                 loader.shared.account_inserted(&entry);
                 cache.insert(
-                    format!("file:///warm-{i}.png"),
+                    Arc::from(format!("file:///warm-{i}.png")),
                     CacheEntry {
                         entry,
                         last_used: i as u64 + 1,

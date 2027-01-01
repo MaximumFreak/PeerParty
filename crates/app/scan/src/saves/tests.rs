@@ -554,3 +554,20 @@ fn atomic_write_replaces_content_without_leftover_temps() {
     assert!(leftovers.is_empty(), "atomic_write left temp files behind");
     let _ = std::fs::remove_dir_all(&b);
 }
+
+#[test]
+fn inspect_with_known_reports_discovered_state_and_matches_inspect() {
+    let b = base("inspect-with-known");
+    let g = game(&b);
+    let (empty_players, empty_known) = g.inspect_with_known();
+    assert!(!empty_known);
+    assert_eq!(empty_players.len(), g.inspect().len());
+
+    let p0 = g.player_dir(0);
+    let _ = std::fs::create_dir_all(&p0);
+    let _ = std::fs::write(p0.join(layout::DISCOVERED), "steam\t76561198000000001\r\n");
+    let (players, known) = g.inspect_with_known();
+    assert!(known);
+    assert_eq!(players.len(), g.inspect().len());
+    let _ = std::fs::remove_dir_all(&b);
+}

@@ -259,20 +259,25 @@ fn heroic_games_folder(root: &Path, seen: &mut heroic::Seen, send: &dyn Fn(Game)
         .collect();
     dirs.sort();
     let candidates = crate::scan::par_filter_map(&dirs, |dir| {
-        if seen.has_dir_or_child(dir) {
+        let canon = fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+        if seen.has_dir_or_child(&canon) {
             return None;
         }
         let exe = crate::mainexe::find(dir)?;
         let name = dir.file_name().unwrap_or_default().to_string_lossy();
-        Some(Installed {
-            app_name: None,
-            title: clean_name(&name),
-            dir: dir.clone(),
-            exe: exe.to_string_lossy().into_owned(),
-        })
+        Some((
+            canon,
+            Installed {
+                app_name: None,
+                title: clean_name(&name),
+                dir: dir.clone(),
+                exe: exe.to_string_lossy().into_owned(),
+            },
+        ))
     });
-    for inst in candidates {
-        if seen.has_dir_or_child(&inst.dir) {
+    let mut seen_canon = std::collections::HashSet::with_capacity(candidates.len());
+    for (canon, inst) in candidates {
+        if !seen_canon.insert(canon) {
             continue;
         }
         heroic::emit_installed(inst, Source::Folder, None, None, seen, send);
