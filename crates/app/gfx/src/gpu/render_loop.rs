@@ -31,10 +31,9 @@ use frame_sync::{
     wait_for_events,
 };
 #[cfg(test)]
-pub(super) use sync::{ReleaseFenceOutcome, publish_release_fence};
+pub(super) use sync::{ReleaseFenceOutcome, publish_release_fence, set_failed};
 pub(super) use sync::{
-    SyncSharedUiArgs, set_failed, set_failed_with_uninit, set_live, sync_shared_ui,
-    sync_shared_want,
+    SyncSharedUiArgs, set_failed_with_uninit, set_live, sync_shared_ui, sync_shared_want,
 };
 use sync::{open_pane_surfaces, signal_post_present};
 
@@ -76,6 +75,13 @@ struct LoopState {
     // screen locked, another window full screen over it): nothing is drawn meanwhile,
     // and a test present every OCCLUDED_RETRY says when it can be again.
     occluded: Option<std::time::Instant>,
+    // Reusable scratch buffers for `take_frames_with_mask` to avoid per-frame `Vec` allocations.
+    take_scratch: Vec<Option<(usize, u64)>>,
+    taken_scratch: Vec<bool>,
+    // Locally cached last-published live/failed state to skip mutex locks on unchanged frames.
+    live_cache: Option<Vec<bool>>,
+    failed_cache: Option<Vec<bool>>,
+    device_failed_cache: Option<bool>,
 }
 
 impl LoopState {
@@ -106,7 +112,27 @@ impl LoopState {
             vblank_at: None,
             expected_mask: 0,
             occluded: None,
+            take_scratch: Vec::new(),
+            taken_scratch: Vec::new(),
+            live_cache: None,
+            failed_cache: None,
+            device_failed_cache: None,
         }
+    }
+
+    fn set_live(&mut self, shared: &Shared, presenting: bool) {
+        set_live(shared, &self.panes, presenting, &mut self.live_cache);
+    }
+
+    fn set_failed(&mut self, shared: &Shared, device_failed: bool, uninit_gpu: bool) {
+        set_failed_with_uninit(
+            shared,
+            &self.panes,
+            device_failed,
+            uninit_gpu,
+            &mut self.failed_cache,
+            &mut self.device_failed_cache,
+        );
     }
 
     fn reset_pacing(&mut self, clear_waitable_ready: bool) {
@@ -123,12 +149,12 @@ impl LoopState {
     fn drop_device(&mut self, shared: &Shared) {
         self.reset_pacing(true);
         shared.composition_active.store(false, Ordering::Release);
-        set_live(shared, &self.panes, false);
+        self.set_live(shared, false);
         stop_reading_owned(&self.panes);
         reset_gpu(&mut self.panes);
         self.gpu = None;
         self.failed_luid = None;
-        set_failed(shared, &self.panes, false);
+        self.set_failed(shared, false, false);
     }
 
     fn handle_waitable_timeout(&mut self, shared: &Shared, rc: u32, check_sync_fallback: bool) {
@@ -136,7 +162,7 @@ impl LoopState {
         self.wait_timeouts += 1;
         // Release frame pacing right away so copies aren't throttled while the
         // swap chain isn't signalling its latency waitable.
-        set_live(shared, &self.panes, false);
+        self.set_live(shared, false);
         if self.wait_timeouts == 1 || self.wait_timeouts == MAX_WAIT_TIMEOUTS {
             let msg = format!(
                 "session: compositor frame waitable timed out (rc={rc:#x}, count={})",
@@ -299,8 +325,8 @@ impl LoopState {
         }
         let Some(r) = self.gpu.as_ref() else {
             shared.composition_active.store(false, Ordering::Release);
-            set_live(shared, &self.panes, false);
-            set_failed_with_uninit(shared, &self.panes, self.failed_luid.is_some(), true);
+            self.set_live(shared, false);
+            self.set_failed(shared, self.failed_luid.is_some(), true);
             return false;
         };
         shared
@@ -409,9 +435,9 @@ impl LoopState {
             self.gpu = None;
             self.prefer = Some(other);
             self.reset_pacing(true);
-            set_live(shared, &self.panes, false);
+            self.set_live(shared, false);
             stop_reading_owned(&self.panes);
-            set_failed(shared, &self.panes, false);
+            self.set_failed(shared, false, false);
             return true;
         }
         false
@@ -422,7 +448,7 @@ impl LoopState {
         // SAFETY: `self.hwnd` is the compositor window handle checked for iconic state.
         if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(self.hwnd) } != 0 {
             self.reset_pacing(false);
-            set_live(shared, &self.panes, false);
+            self.set_live(shared, false);
             return true;
         }
         // Not seen: as minimized, until a test present (DXGI_PRESENT_TEST, nothing shown)
@@ -439,7 +465,7 @@ impl LoopState {
                 if since.elapsed() >= OCCLUDED_RETRY {
                     self.occluded = Some(std::time::Instant::now());
                 }
-                set_live(shared, &self.panes, false);
+                self.set_live(shared, false);
                 return true;
             }
             peerparty_rt::logging::shell_note(
@@ -476,7 +502,7 @@ impl LoopState {
         }
         let (fresh, all_expected) =
             any_fresh_with_expected(&mut self.panes, frames, self.expected_mask);
-        set_live(shared, &self.panes, true);
+        self.set_live(shared, true);
         let late_latch =
             sync_interval > 0 && !waitable_null && any_synced_visible_pane(&self.panes);
         if let Some(vb) = self.vblank_at {
@@ -518,14 +544,8 @@ impl LoopState {
         true
     }
 
-    fn record_present_timing(
-        &mut self,
-        hr: i32,
-        present_ms: u128,
-        take: &[Option<(usize, u64)>],
-        sync_interval: u32,
-    ) {
-        let any_gpu_wait = take.iter().enumerate().any(|(i, t)| {
+    fn record_present_timing(&mut self, hr: i32, present_ms: u128, sync_interval: u32) {
+        let any_gpu_wait = self.take_scratch.iter().enumerate().any(|(i, t)| {
             t.is_some_and(|(_, ready)| ready > 0)
                 || self
                     .panes
@@ -534,7 +554,7 @@ impl LoopState {
                     .is_some_and(|o| o.last_present_waited)
         });
         if present_ms >= PRESENT_STALL_MS {
-            for (i, slot_opt) in take.iter().enumerate() {
+            for (i, slot_opt) in self.take_scratch.iter().enumerate() {
                 if let Some(o) = self.panes.get_mut(i).and_then(|p| p.opened.as_mut())
                     && (slot_opt.is_some_and(|(_, ready)| ready > 0) || o.last_present_waited)
                 {
@@ -578,7 +598,7 @@ impl LoopState {
                 }
             }
         }
-        for (i, slot_opt) in take.iter().enumerate() {
+        for (i, slot_opt) in self.take_scratch.iter().enumerate() {
             if let Some(o) = self.panes.get_mut(i).and_then(|p| p.opened.as_mut()) {
                 o.last_present_waited = hr >= 0 && slot_opt.is_some_and(|(_, ready)| ready > 0);
             }
@@ -601,8 +621,14 @@ impl LoopState {
         // while waiting, is drawn now. Taken only before the wait, the copy that published
         // second each refresh had its frame drawn a refresh late, shown twice and skipped
         // as the games' timing drifted; taken both times, each frame was copied twice.
-        let (_, take, taken, new_expected_mask) =
-            take_frames_with_mask(r, &mut self.panes, &mut self.dirty, frames);
+        let (_, new_expected_mask) = take_frames_with_mask(
+            r,
+            &mut self.panes,
+            &mut self.dirty,
+            frames,
+            &mut self.take_scratch,
+            &mut self.taken_scratch,
+        );
         if new_expected_mask != 0 {
             self.expected_mask = new_expected_mask;
         }
@@ -622,7 +648,7 @@ impl LoopState {
         let _drawn = r.draw_layered(DrawLayeredArgs {
             rtv: &rtv,
             panes: &mut self.panes,
-            take: &take,
+            take: &self.take_scratch,
             underlay: self.underlay.as_deref(),
             underlay_cache: &self.underlay_cache,
             overlay: self.overlay.as_deref(),
@@ -663,16 +689,16 @@ impl LoopState {
         }
         self.vblank_at = None;
         let present_ms = present_at.elapsed().as_millis();
-        self.record_present_timing(hr, present_ms, &take, sync_interval);
+        self.record_present_timing(hr, present_ms, sync_interval);
         if hr < 0 {
-            set_live(shared, &self.panes, false);
+            self.set_live(shared, false);
         }
         if self.pause_on_occluded && hr == DXGI_STATUS_OCCLUDED && self.occluded.is_none() {
             let msg = "session: the window can't be seen (the screen is locked, or a full-screen window covers it); nothing is drawn until it can";
             peerparty_rt::logging::shell_note(msg);
             note_all(&self.panes, msg);
             self.occluded = Some(std::time::Instant::now());
-            set_live(shared, &self.panes, false);
+            self.set_live(shared, false);
         }
         // DXGI_ERROR_DEVICE_REMOVED / DEVICE_RESET: tear down before signalling release
         // fences so a removed D3D11 context (whose Signal() is discarded) never writes an
@@ -692,10 +718,15 @@ impl LoopState {
         // sample input at VBlank and land their frame in the same refresh (1-VBlank latency).
         // Release fences always signal immediately so GPU slots free without delay.
         let defer_pace = should_defer_pace(late_latch, hr == 0, instant);
-        let signal_lost = self
-            .gpu
-            .as_ref()
-            .and_then(|r| signal_post_present(r, &mut self.panes, &take, &taken, defer_pace));
+        let signal_lost = self.gpu.as_ref().and_then(|r| {
+            signal_post_present(
+                r,
+                &mut self.panes,
+                &self.take_scratch,
+                &self.taken_scratch,
+                defer_pace,
+            )
+        });
         if let Some(lost_hr) = signal_lost {
             let msg = format!(
                 "session: the window's graphics device was lost signalling release fence ({lost_hr:#x}); making a new one"
@@ -758,7 +789,7 @@ pub(super) fn run(
         if shared.hold_frame.load(Ordering::Acquire) && state.panes.is_empty() {
             state.waiting_for_vblank = false;
             state.vblank_at = None;
-            set_live(shared, &state.panes, false);
+            state.set_live(shared, false);
             state.dirty = false;
             continue;
         }
@@ -780,7 +811,7 @@ pub(super) fn run(
         if state.maybe_migrate_adapter(shared) {
             continue;
         }
-        set_failed(shared, &state.panes, false);
+        state.set_failed(shared, false, false);
         if state.check_occluded_or_minimized(shared) {
             continue;
         }

@@ -339,12 +339,12 @@ fn dynamic_hud_and_toast_textures_reuse_allocation_when_size_matches() {
         })
     };
     pane.draw.hud = Some(mk(16, 8, 0x40));
-    let srv1 = r.sync_hud_tex(&mut pane).expect("initial hud srv");
+    let srv1 = r.sync_hud_tex(&mut pane).expect("initial hud srv").as_raw();
     let tex1 = pane.hud_tex.as_ref().unwrap().tex.as_raw();
 
     // New bitmap with identical dimensions updates in place via Map(WRITE_DISCARD).
     pane.draw.hud = Some(mk(16, 8, 0x80));
-    let srv2 = r.sync_hud_tex(&mut pane).expect("updated hud srv");
+    let srv2 = r.sync_hud_tex(&mut pane).expect("updated hud srv").as_raw();
     assert_eq!(srv2, srv1, "SRV reused in place when dimensions match");
     assert_eq!(
         pane.hud_tex.as_ref().unwrap().tex.as_raw(),
@@ -354,8 +354,8 @@ fn dynamic_hud_and_toast_textures_reuse_allocation_when_size_matches() {
 
     // Different dimensions reallocate texture and SRV cleanly.
     pane.draw.hud = Some(mk(24, 8, 0xc0));
-    let srv3 = r.sync_hud_tex(&mut pane).expect("resized hud srv");
-    assert_ne!(srv3.as_raw(), 0);
+    let srv3 = r.sync_hud_tex(&mut pane).expect("resized hud srv").as_raw();
+    assert_ne!(srv3, 0);
     assert_eq!(pane.hud_tex.as_ref().unwrap().width, 24);
 
     drop(pane);

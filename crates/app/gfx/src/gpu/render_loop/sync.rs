@@ -346,7 +346,12 @@ pub(super) fn signal_post_present(
     device_lost_hr
 }
 
-pub(in crate::gpu) fn set_live(shared: &Shared, panes: &[Pane], presenting: bool) {
+pub(in crate::gpu) fn set_live(
+    shared: &Shared,
+    panes: &[Pane],
+    presenting: bool,
+    last_live: &mut Option<Vec<bool>>,
+) {
     let has_frame = |p: &Pane| p.shown().is_some_and(|o| o.last.is_some());
     let any_visible = shared.session_any_visible.load(Ordering::Acquire)
         || panes
@@ -369,16 +374,27 @@ pub(in crate::gpu) fn set_live(shared: &Shared, panes: &[Pane], presenting: bool
             }
         }
     }
-    // Called every frame: the list is made again only when it changed.
+    let unchanged = last_live.as_ref().is_some_and(|prev| {
+        prev.len() == panes.len() && prev.iter().zip(panes).all(|(&was, p)| was == has_frame(p))
+    });
+    if unchanged {
+        return;
+    }
+    let cache = last_live.get_or_insert_with(Vec::new);
+    cache.clear();
+    cache.extend(panes.iter().map(has_frame));
+    // Called every frame: lock only when the locally cached state changed.
     let mut l = shared.live.lock();
-    if l.len() != panes.len() || l.iter().zip(panes).any(|(&was, p)| was != has_frame(p)) {
-        *l = panes.iter().map(has_frame).collect();
+    if *l != *cache {
+        l.clear();
+        l.extend_from_slice(cache);
         shared.state_rev.fetch_add(1, Ordering::Release);
     }
 }
 
+#[cfg(test)]
 pub(in crate::gpu) fn set_failed(shared: &Shared, panes: &[Pane], device_failed: bool) {
-    set_failed_with_uninit(shared, panes, device_failed, false);
+    set_failed_with_uninit(shared, panes, device_failed, false, &mut None, &mut None);
 }
 
 pub(in crate::gpu) fn set_failed_with_uninit(
@@ -386,12 +402,10 @@ pub(in crate::gpu) fn set_failed_with_uninit(
     panes: &[Pane],
     device_failed: bool,
     uninit_gpu: bool,
+    last_failed: &mut Option<Vec<bool>>,
+    last_device_failed: &mut Option<bool>,
 ) {
-    let mut changed = false;
-    if shared.device_failed.load(Ordering::Acquire) != device_failed {
-        shared.device_failed.store(device_failed, Ordering::Release);
-        changed = true;
-    }
+    let dev_changed = *last_device_failed != Some(device_failed);
     let is_failed = |p: &Pane| {
         p.opened.is_none()
             && p.previous.is_none()
@@ -402,10 +416,30 @@ pub(in crate::gpu) fn set_failed_with_uninit(
                         .as_ref()
                         .is_some_and(|s| s.pixels.is_none() && luid_of(s.textures[0]).is_none())))
     };
-    let mut f = shared.failed.lock();
-    if f.len() != panes.len() || f.iter().zip(panes).any(|(&was, p)| was != is_failed(p)) {
-        *f = panes.iter().map(is_failed).collect();
-        changed = true;
+    let panes_unchanged = last_failed.as_ref().is_some_and(|prev| {
+        prev.len() == panes.len() && prev.iter().zip(panes).all(|(&was, p)| was == is_failed(p))
+    });
+    if !dev_changed && panes_unchanged {
+        return;
+    }
+    let mut changed = false;
+    if dev_changed {
+        *last_device_failed = Some(device_failed);
+        if shared.device_failed.load(Ordering::Acquire) != device_failed {
+            shared.device_failed.store(device_failed, Ordering::Release);
+            changed = true;
+        }
+    }
+    if !panes_unchanged {
+        let cache = last_failed.get_or_insert_with(Vec::new);
+        cache.clear();
+        cache.extend(panes.iter().map(is_failed));
+        let mut f = shared.failed.lock();
+        if *f != *cache {
+            f.clear();
+            f.extend_from_slice(cache);
+            changed = true;
+        }
     }
     if changed {
         shared.state_rev.fetch_add(1, Ordering::Release);

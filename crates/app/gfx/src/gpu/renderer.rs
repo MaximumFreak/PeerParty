@@ -595,15 +595,28 @@ impl Renderer {
             && n <= pitch
             && rows.len() >= height.saturating_mul(stride);
         if valid {
-            for y in 0..height {
-                let start = y.saturating_mul(stride);
-                let Some(from) = start.checked_add(n).and_then(|end| rows.get(start..end)) else {
-                    break;
-                };
-                // SAFETY: `valid` ensures `mapped.data` is non-null, `n <= stride`, `n <= pitch`,
-                // and `rows.len() >= height * stride`, so each row copy is in bounds and disjoint.
+            if stride == n
+                && pitch == n
+                && let Some(total) = height.checked_mul(n)
+                && rows.len() >= total
+            {
+                // SAFETY: `valid` ensures `mapped.data` is non-null, and `stride == n && pitch == n`
+                // with `rows.len() >= total` guarantees `total` contiguous in-bounds, disjoint bytes.
                 unsafe {
-                    std::ptr::copy_nonoverlapping(from.as_ptr(), mapped.data.add(y * pitch), n);
+                    std::ptr::copy_nonoverlapping(rows.as_ptr(), mapped.data, total);
+                }
+            } else {
+                for y in 0..height {
+                    let start = y.saturating_mul(stride);
+                    let Some(from) = start.checked_add(n).and_then(|end| rows.get(start..end))
+                    else {
+                        break;
+                    };
+                    // SAFETY: `valid` ensures `mapped.data` is non-null, `n <= stride`, `n <= pitch`,
+                    // and `rows.len() >= height * stride`, so each row copy is in bounds and disjoint.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(from.as_ptr(), mapped.data.add(y * pitch), n);
+                    }
                 }
             }
         }

@@ -287,6 +287,7 @@ pub(super) struct Opened {
 
 pub(super) struct DisplayProbe {
     pub(super) monitor: std::sync::atomic::AtomicUsize,
+    pub(super) dirty: std::sync::atomic::AtomicBool,
     pub(super) seen: Mutex<Option<(usize, Display)>>,
 }
 
@@ -294,6 +295,7 @@ impl DisplayProbe {
     pub(super) fn start(monitor: usize) -> Arc<DisplayProbe> {
         let p = Arc::new(DisplayProbe {
             monitor: monitor.into(),
+            dirty: std::sync::atomic::AtomicBool::new(false),
             seen: Mutex::new(None),
         });
         let weak = Arc::downgrade(&p);
@@ -306,6 +308,7 @@ impl DisplayProbe {
                     let m = p.monitor.load(std::sync::atomic::Ordering::Acquire);
                     let d = display_of(m);
                     *p.seen.lock() = Some((m, d));
+                    p.dirty.store(true, std::sync::atomic::Ordering::Release);
                 }
             });
         p
@@ -313,6 +316,9 @@ impl DisplayProbe {
 
     /// The newest look at `monitor` since the last call, if there is one.
     pub(super) fn take(&self, monitor: usize) -> Option<Display> {
+        if !self.dirty.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            return None;
+        }
         self.seen
             .lock()
             .take()

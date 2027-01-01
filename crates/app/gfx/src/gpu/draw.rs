@@ -241,51 +241,59 @@ impl Renderer {
         &self.drawn_scratch
     }
 
-    fn sync_pane_bitmap_tex(
+    fn sync_pane_bitmap_tex<'a>(
         &self,
         src: Option<&Arc<PaneToast>>,
-        cache: &mut Option<ToastTex>,
-    ) -> Option<ComPtr<ID3D11ShaderResourceView>> {
+        cache: &'a mut Option<ToastTex>,
+    ) -> Option<&'a ComPtr<ID3D11ShaderResourceView>> {
         let Some(bitmap) = src else {
             *cache = None;
             return None;
         };
-        if let Some(cur) = cache.as_mut() {
+        let reuse = if let Some(cur) = cache.as_mut() {
             if Arc::ptr_eq(&cur.src, bitmap) {
-                return Some(cur.srv.clone());
-            }
-            if cur.width == bitmap.width
+                true
+            } else if cur.width == bitmap.width
                 && cur.height == bitmap.height
                 && self.update_dynamic_bgra_tex(&cur.tex, bitmap.width, bitmap.height, &bitmap.bgra)
             {
                 cur.src = Arc::clone(bitmap);
-                return Some(cur.srv.clone());
+                true
+            } else {
+                false
             }
+        } else {
+            false
+        };
+        if !reuse {
+            let (tex, srv) =
+                self.create_dynamic_bgra_tex(bitmap.width, bitmap.height, &bitmap.bgra)?;
+            *cache = Some(ToastTex {
+                srv,
+                tex,
+                width: bitmap.width,
+                height: bitmap.height,
+                src: Arc::clone(bitmap),
+            });
         }
-        let (tex, srv) = self.create_dynamic_bgra_tex(bitmap.width, bitmap.height, &bitmap.bgra)?;
-        let out = srv.clone();
-        *cache = Some(ToastTex {
-            srv,
-            tex,
-            width: bitmap.width,
-            height: bitmap.height,
-            src: Arc::clone(bitmap),
-        });
-        Some(out)
+        cache.as_ref().map(|cur| &cur.srv)
     }
 
     /// Ensures `pane.toast_tex` matches `pane.draw.toast` and returns its SRV, reusing the
     /// underlying dynamic D3D11 texture via `WRITE_DISCARD` whenever dimensions match.
-    pub(super) fn sync_toast_tex(
+    pub(super) fn sync_toast_tex<'a>(
         &self,
-        pane: &mut Pane,
-    ) -> Option<ComPtr<ID3D11ShaderResourceView>> {
+        pane: &'a mut Pane,
+    ) -> Option<&'a ComPtr<ID3D11ShaderResourceView>> {
         self.sync_pane_bitmap_tex(pane.draw.toast.as_ref(), &mut pane.toast_tex)
     }
 
     /// Ensures `pane.hud_tex` matches `pane.draw.hud` and returns its SRV, reusing the
     /// underlying dynamic D3D11 texture via `WRITE_DISCARD` whenever dimensions match.
-    pub(super) fn sync_hud_tex(&self, pane: &mut Pane) -> Option<ComPtr<ID3D11ShaderResourceView>> {
+    pub(super) fn sync_hud_tex<'a>(
+        &self,
+        pane: &'a mut Pane,
+    ) -> Option<&'a ComPtr<ID3D11ShaderResourceView>> {
         self.sync_pane_bitmap_tex(pane.draw.hud.as_ref(), &mut pane.hud_tex)
     }
 
@@ -306,13 +314,16 @@ impl Renderer {
         stage: Option<StageTransform>,
         is_toast: bool,
     ) {
-        let bmp = if is_toast {
-            pane.draw.toast.as_ref()
-        } else {
-            pane.draw.hud.as_ref()
-        };
-        let Some((tx, ty, tw, th)) = bmp.map(|t| (t.x, t.y, t.width, t.height)) else {
-            return;
+        let (pr, tx, ty, tw, th) = {
+            let bmp = if is_toast {
+                pane.draw.toast.as_ref()
+            } else {
+                pane.draw.hud.as_ref()
+            };
+            let Some(t) = bmp else {
+                return;
+            };
+            (pane.draw.pane, t.x, t.y, t.width, t.height)
         };
         let srv = if is_toast {
             self.sync_toast_tex(pane)
@@ -322,7 +333,7 @@ impl Renderer {
         let Some(srv) = srv else {
             return;
         };
-        self.draw_pane_bitmap(pane.draw.pane, (tx, ty, tw, th), &srv, stage);
+        self.draw_pane_bitmap(pr, (tx, ty, tw, th), srv, stage);
     }
 
     fn draw_pane_bitmap(
@@ -516,64 +527,69 @@ impl Renderer {
 
     /// Ensures `pane.cursor_tex` matches the latest `CursorBitmapSlot` (or a crisp
     /// player-accented fallback arrow when the game hasn't published a bitmap).
-    pub(super) fn sync_cursor_tex(
+    pub(super) fn sync_cursor_tex<'a>(
         &self,
-        pane: &mut Pane,
-    ) -> Option<(ComPtr<ID3D11ShaderResourceView>, u32, u32, i32, i32)> {
+        pane: &'a mut Pane,
+    ) -> Option<(&'a ComPtr<ID3D11ShaderResourceView>, u32, u32, i32, i32)> {
         let bmp = pane.draw.input.as_ref().and_then(|m| m.cursor_bitmap());
+        let mut updated = false;
         if let Some(slot) = bmp {
             let sgen = slot.current_shape_gen();
             if sgen != 0 {
-                if let Some(cur) = pane
+                let already_current = pane
                     .cursor_tex
                     .as_ref()
-                    .filter(|c| !c.is_fallback && c.shape_gen == sgen)
-                {
-                    return Some((cur.srv.clone(), cur.width, cur.height, cur.hot_x, cur.hot_y));
-                }
-                let mut pixels = Vec::new();
-                if let Some(meta) = slot.read_into(&mut pixels)
-                    && meta.width > 0
-                    && meta.height > 0
-                    && let Some((tex, srv)) =
-                        self.upload_cursor_tex(meta.width, meta.height, &pixels)
-                {
-                    let cur = pane.cursor_tex.insert(CursorTex {
-                        srv,
-                        _tex: tex,
-                        shape_gen: meta.shape_gen,
-                        width: meta.width,
-                        height: meta.height,
-                        hot_x: meta.hotspot_x,
-                        hot_y: meta.hotspot_y,
-                        is_fallback: false,
-                        accent: pane.draw.accent,
-                    });
-                    return Some((cur.srv.clone(), cur.width, cur.height, cur.hot_x, cur.hot_y));
+                    .is_some_and(|c| !c.is_fallback && c.shape_gen == sgen);
+                if already_current {
+                    updated = true;
+                } else {
+                    let mut pixels = Vec::new();
+                    if let Some(meta) = slot.read_into(&mut pixels)
+                        && meta.width > 0
+                        && meta.height > 0
+                        && let Some((tex, srv)) =
+                            self.upload_cursor_tex(meta.width, meta.height, &pixels)
+                    {
+                        pane.cursor_tex = Some(CursorTex {
+                            srv,
+                            _tex: tex,
+                            shape_gen: meta.shape_gen,
+                            width: meta.width,
+                            height: meta.height,
+                            hot_x: meta.hotspot_x,
+                            hot_y: meta.hotspot_y,
+                            is_fallback: false,
+                            accent: pane.draw.accent,
+                        });
+                        updated = true;
+                    }
                 }
             }
         }
-        if let Some(cur) = pane
-            .cursor_tex
-            .as_ref()
-            .filter(|c| c.is_fallback && c.accent == pane.draw.accent)
-        {
-            return Some((cur.srv.clone(), cur.width, cur.height, cur.hot_x, cur.hot_y));
+        if !updated {
+            let fallback_current = pane
+                .cursor_tex
+                .as_ref()
+                .is_some_and(|c| c.is_fallback && c.accent == pane.draw.accent);
+            if !fallback_current {
+                let pixels = fallback_arrow_bgra(pane.draw.accent);
+                let (tex, srv) = self.upload_cursor_tex(24, 24, &pixels)?;
+                pane.cursor_tex = Some(CursorTex {
+                    srv,
+                    _tex: tex,
+                    shape_gen: 0,
+                    width: 24,
+                    height: 24,
+                    hot_x: 1,
+                    hot_y: 1,
+                    is_fallback: true,
+                    accent: pane.draw.accent,
+                });
+            }
         }
-        let pixels = fallback_arrow_bgra(pane.draw.accent);
-        let (tex, srv) = self.upload_cursor_tex(24, 24, &pixels)?;
-        let cur = pane.cursor_tex.insert(CursorTex {
-            srv,
-            _tex: tex,
-            shape_gen: 0,
-            width: 24,
-            height: 24,
-            hot_x: 1,
-            hot_y: 1,
-            is_fallback: true,
-            accent: pane.draw.accent,
-        });
-        Some((cur.srv.clone(), cur.width, cur.height, cur.hot_x, cur.hot_y))
+        pane.cursor_tex
+            .as_ref()
+            .map(|cur| (&cur.srv, cur.width, cur.height, cur.hot_x, cur.hot_y))
     }
 
     /// Multi-mouse GPU virtual cursor quad pass (sub-ms, drawn right before `Present`).
@@ -667,7 +683,7 @@ impl Renderer {
                 1.0,
             ];
             self.ctx.rs_set_viewport(&vp);
-            self.ctx.ps_set_shader_resource(0, Some(&srv));
+            self.ctx.ps_set_shader_resource(0, Some(srv));
             self.ctx.draw(4, 0);
         }
         self.ctx.rs_set_state(Some(&self.raster));
