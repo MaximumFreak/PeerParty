@@ -51,8 +51,7 @@ impl Board {
             .file_stem()
             .and_then(|s| s.to_str())
             .and_then(|s| s.split_once('.'))
-            .map(|(_, t)| t.to_string())
-            .unwrap_or_default();
+            .map_or("", |(_, t)| t);
         self.dir.join(format!("{}.{tag}.heard", id.hex()))
     }
 

@@ -40,10 +40,10 @@ const BUILD_DIRS: [&str; 18] = [
 ];
 
 fn lower(p: &Path) -> String {
-    p.to_string_lossy()
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_ascii_lowercase()
+    let mut s = p.to_string_lossy().replace('/', "\\");
+    s.truncate(s.trim_end_matches('\\').len());
+    s.make_ascii_lowercase();
+    s
 }
 
 fn name_of(p: &Path) -> String {
@@ -138,23 +138,29 @@ fn epic(dir: &Path) -> Option<PathBuf> {
         .filter_map(|e| std::fs::read_to_string(e.path()).ok())
         .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         .filter_map(|v| {
-            v.get("InstallLocation")
-                .and_then(|l| l.as_str())
-                .map(PathBuf::from)
+            let p = PathBuf::from(v.get("InstallLocation")?.as_str()?);
+            let low = lower(&p);
+            d.strip_prefix(&low)
+                .is_some_and(|rest| rest.starts_with('\\'))
+                .then_some((p, low.len()))
         })
-        .filter(|l| d.starts_with(&(lower(l) + "\\")))
-        .max_by_key(|l| lower(l).len())
+        .max_by_key(|(_, len)| *len)
+        .map(|(p, _)| p)
 }
 
 /// The folder right below one of `folders` that holds `dir`.
 fn under_folders(dir: &Path, folders: &[PathBuf]) -> Option<PathBuf> {
     let d = lower(dir);
-    let folder = folders
+    let f = folders
         .iter()
         .filter(|f| !f.as_os_str().is_empty())
-        .filter(|f| d.starts_with(&(lower(f) + "\\")))
-        .max_by_key(|f| lower(f).len())?;
-    let f = lower(folder);
+        .filter_map(|f| {
+            let low = lower(f);
+            d.strip_prefix(&low)
+                .is_some_and(|rest| rest.starts_with('\\'))
+                .then_some(low)
+        })
+        .max_by_key(String::len)?;
     dir.ancestors()
         .find(|a| a.parent().is_some_and(|p| lower(p) == f))
         .map(Path::to_path_buf)

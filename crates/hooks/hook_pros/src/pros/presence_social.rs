@@ -165,11 +165,15 @@ pub fn ingest_lan_chat(from: PeerId, raw: &[u8]) {
     };
     let hist_bytes = {
         let mut st = lock_ordered(social(), LockLevel::SdkState, "pros.social");
-        if st.channels.len() >= MAX_CHAT_CHANNELS && !st.channels.contains_key(&channel) {
+        if let Some(list) = st.channels.get_mut(&channel) {
+            push_channel_msg(list, msg.clone());
+        } else if st.channels.len() < MAX_CHAT_CHANNELS {
+            let mut list = VecDeque::new();
+            push_channel_msg(&mut list, msg.clone());
+            st.channels.insert(channel.clone(), list);
+        } else {
             return;
         }
-        let list = st.channels.entry(channel.clone()).or_default();
-        push_channel_msg(list, msg.clone());
         encode_channel_history(&channel, [msg].iter())
     };
     broadcast_push(PUSH_MSG_MESSAGING_USER_UPDATE, Some(&hist_bytes));
@@ -221,9 +225,12 @@ pub fn handle_messaging(method: &str, body: &[u8]) -> Vec<u8> {
                 };
                 {
                     let mut st = lock_ordered(social(), LockLevel::SdkState, "pros.social");
-                    if st.channels.len() < MAX_CHAT_CHANNELS || st.channels.contains_key(&channel) {
-                        let list = st.channels.entry(channel.clone()).or_default();
+                    if let Some(list) = st.channels.get_mut(&channel) {
                         push_channel_msg(list, msg);
+                    } else if st.channels.len() < MAX_CHAT_CHANNELS {
+                        let mut list = VecDeque::new();
+                        push_channel_msg(&mut list, msg);
+                        st.channels.insert(channel.clone(), list);
                     }
                 }
                 if let Some(lan) = crate::net::lan() {
