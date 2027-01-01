@@ -185,6 +185,13 @@ impl D3d11Capture {
             .or_else(|| self.readback.as_ref().and_then(|r| r.frames.generation()))
     }
 
+    /// Copies `backbuffer` (an ID3D11Texture2D of `device`, its values in `color_space`)
+    /// into a free slot.
+    #[cfg(test)]
+    pub fn capture(&mut self, device: usize, backbuffer: usize, color_space: u32) {
+        self.capture_with_hint(device, backbuffer, color_space, None);
+    }
+
     /// Like [`Self::capture`], optionally accepting `(width, height, format, sample_count)` from
     /// `DXGI_SWAP_CHAIN_DESC` so steady-state GPU captures can skip `backbuffer.desc()`.
     pub fn capture_with_hint(
