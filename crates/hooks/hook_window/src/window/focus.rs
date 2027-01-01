@@ -491,22 +491,25 @@ crate::sys::ffi::ffi_fn! {
             // WM_NCACTIVATE's answer lets the frame go inactive: TRUE, as if drawn.
             return isize::from(m == WM_NCACTIVATE);
         }
-        if m == WM_CAPTURECHANGED
-            && should_suppress_capture_changed(
-                m,
-                l,
-                is_our_window(l),
-                VIRTUAL_CAPTURE.with(|c| c.get()) == h as isize,
-                STATE.focus_spoof.load(Ordering::Relaxed),
-            )
-        {
-            crate::log_throttled!(1, |_| {
-                log!(
-                    "window: suppressed external WM_CAPTURECHANGED (new capture 0x{:x})",
-                    l as usize
-                );
-            });
-            return 0;
+        if m == WM_CAPTURECHANGED {
+            let spoof = STATE.focus_spoof.load(Ordering::Relaxed);
+            if spoof
+                && should_suppress_capture_changed(
+                    m,
+                    l,
+                    l != 0 && is_our_window(l),
+                    VIRTUAL_CAPTURE.with(|c| c.get()) == h as isize,
+                    spoof,
+                )
+            {
+                crate::log_throttled!(1, |_| {
+                    log!(
+                        "window: suppressed external WM_CAPTURECHANGED (new capture 0x{:x})",
+                        l as usize
+                    );
+                });
+                return 0;
+            }
         }
         struct ForwardingGuard((usize, u32, usize, isize));
         impl Drop for ForwardingGuard {
@@ -608,7 +611,9 @@ crate::sys::ffi::ffi_fn! {
             } else if crate::msghook::is_key_message(m) && crate::msghook::any_ll() {
                 crate::msghook::forwarded_key(m, w, l, false)
             } else if crate::msghook::is_mouse_message(m) && crate::msghook::any() {
-                crate::msghook::forwarded_mouse(h as isize, m, w, l, !real_foreground_is_ours())
+                let include_thread =
+                    crate::msghook::any_thread_mouse() && !real_foreground_is_ours();
+                crate::msghook::forwarded_mouse(h as isize, m, w, l, include_thread)
             } else {
                 false
             };
