@@ -55,6 +55,31 @@ pub(super) struct RenderOpenPaneGpuArgs<'a> {
     pub shell: &'a mut ShellState,
 }
 
+fn update_monitor_label(dst: &mut Option<String>, mon: usize, mon_count: usize) -> bool {
+    if mon_count <= 1 {
+        return dst.take().is_some();
+    }
+    let mut buf = [0u8; 32];
+    let mut cur = std::io::Cursor::new(buf.as_mut_slice());
+    let _ = std::io::Write::write_fmt(&mut cur, format_args!("Monitor {}", mon + 1));
+    let len = cur.position() as usize;
+    let want = buf
+        .get(..len)
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .unwrap_or("");
+    if dst.as_deref() == Some(want) {
+        return false;
+    }
+    match dst {
+        Some(s) => {
+            s.clear();
+            s.push_str(want);
+        }
+        None => *dst = Some(want.to_string()),
+    }
+    true
+}
+
 impl OverlayController {
     /// Synchronizes canvas dimensions, expired notices, controller seats, audio mute/output,
     /// live FPS telemetry, and monitor badge state into pane `i`'s overlay before drawing.
@@ -96,32 +121,27 @@ impl OverlayController {
             pane_entry.overlay.seats = seats;
             pane_entry.render.dirty = true;
         }
-        let (can_open_full_menu, monitor_label) = match compositor.filter(|c| c.hwnd() != 0) {
-            Some(c) => {
-                let mon = c.pane_monitor(i);
-                let label = if c.monitors().len() > 1 {
-                    Some(format!("Monitor {}", mon + 1))
-                } else {
-                    None
-                };
-                (true, label)
-            }
+        let (can_open_full_menu, mon_info) = match compositor.filter(|c| c.hwnd() != 0) {
+            Some(c) => (true, Some((c.pane_monitor(i), c.monitors().len()))),
             None => (false, None),
         };
         let ov = &mut pane_entry.overlay;
+        let monitor_changed = match mon_info {
+            Some((mon, mon_count)) => update_monitor_label(&mut ov.monitor_label, mon, mon_count),
+            None => ov.monitor_label.take().is_some(),
+        };
         if ov.audio_muted != audio_muted
             || ov.audio_output != audio_output
             || ov.fps != fps
             || ov.frame_ms != frame_ms
             || ov.can_open_full_menu != can_open_full_menu
-            || ov.monitor_label != monitor_label
+            || monitor_changed
         {
             ov.audio_muted = audio_muted;
             ov.audio_output = audio_output;
             ov.fps = fps;
             ov.frame_ms = frame_ms;
             ov.can_open_full_menu = can_open_full_menu;
-            ov.monitor_label = monitor_label;
             pane_entry.render.dirty = true;
         }
     }

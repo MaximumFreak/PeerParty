@@ -34,6 +34,10 @@ impl CachedPane {
         self.ring.is_some() && (self.frames.is_some() || self.dmabuf.is_some())
     }
 
+    pub fn has_companion_source(&self) -> bool {
+        self.has_frame()
+    }
+
     pub fn companion_source(
         &self,
         pane_index: usize,
@@ -161,7 +165,37 @@ impl PlatformState {
     }
 }
 
-pub struct CompositorOutput(LinuxWindow);
+#[derive(Default)]
+struct CachedPaneSource {
+    frames: Option<std::sync::Weak<PixelFrames>>,
+    ring: Option<std::sync::Weak<RingBlock>>,
+    dmabuf: Option<std::sync::Weak<DmabufReceiver>>,
+    preview: bool,
+    initialized: bool,
+    dmabuf_initialized: bool,
+}
+
+#[derive(Default)]
+struct UnixOutputCache {
+    panes_scratch: Vec<(PaneRect, [f32; 4], u8, u8)>,
+    last_panes: Vec<(PaneRect, [f32; 4], u8, u8)>,
+    panes_initialized: bool,
+    sources: Vec<CachedPaneSource>,
+}
+
+fn weak_matches_arc<T>(slot: &Option<std::sync::Weak<T>>, val: Option<&Arc<T>>) -> bool {
+    match (slot, val) {
+        (None, None) => true,
+        (Some(w), Some(a)) => w.as_ptr() == Arc::as_ptr(a),
+        _ => false,
+    }
+}
+
+fn weak_store_arc<T>(slot: &mut Option<std::sync::Weak<T>>, val: Option<&Arc<T>>) {
+    *slot = val.map(Arc::downgrade);
+}
+
+pub struct CompositorOutput(LinuxWindow, UnixOutputCache);
 
 impl CompositorOutput {
     pub fn open(cfg: &OutputOpenConfig<'_>) -> Option<Self> {
@@ -169,7 +203,69 @@ impl CompositorOutput {
         w.set_upscale(cfg.upscale);
         w.set_sync_interval(cfg.sync_interval);
         w.set_refresh_hz(cfg.refresh_hz);
-        Some(Self(w))
+        Some(Self(w, UnixOutputCache::default()))
+    }
+
+    fn source_entry(&mut self, i: usize) -> Option<&mut CachedPaneSource> {
+        if self.1.sources.len() <= i {
+            self.1.sources.resize_with(i + 1, CachedPaneSource::default);
+        }
+        self.1.sources.get_mut(i)
+    }
+
+    fn push_pixels(
+        &mut self,
+        i: usize,
+        frames: Option<&Arc<PixelFrames>>,
+        ring: Option<&Arc<RingBlock>>,
+        preview: bool,
+    ) {
+        let same = self.1.sources.get(i).is_some_and(|e| {
+            e.initialized
+                && e.preview == preview
+                && weak_matches_arc(&e.frames, frames)
+                && weak_matches_arc(&e.ring, ring)
+        });
+        if same {
+            return;
+        }
+        if preview {
+            self.0.set_preview_pixels(i, frames.cloned(), ring.cloned());
+        } else {
+            self.0.set_pixels(i, frames.cloned(), ring.cloned());
+        }
+        if let Some(entry) = self.source_entry(i) {
+            weak_store_arc(&mut entry.frames, frames);
+            weak_store_arc(&mut entry.ring, ring);
+            entry.preview = preview;
+            entry.initialized = true;
+        }
+    }
+
+    fn push_dmabuf(&mut self, i: usize, dmabuf: Option<&Arc<DmabufReceiver>>) {
+        let same = self
+            .1
+            .sources
+            .get(i)
+            .is_some_and(|e| e.dmabuf_initialized && weak_matches_arc(&e.dmabuf, dmabuf));
+        if same {
+            return;
+        }
+        self.0.set_dmabuf(i, dmabuf.cloned());
+        if let Some(entry) = self.source_entry(i) {
+            weak_store_arc(&mut entry.dmabuf, dmabuf);
+            entry.dmabuf_initialized = true;
+        }
+    }
+
+    fn push_panes(&mut self, display_mon: usize, ctx: &MonitorSyncContext<'_>) {
+        Self::build_unix_panes_into(&mut self.1.panes_scratch, display_mon, ctx);
+        if !self.1.panes_initialized || self.1.panes_scratch != self.1.last_panes {
+            let next = self.1.panes_scratch.clone();
+            std::mem::swap(&mut self.1.last_panes, &mut self.1.panes_scratch);
+            self.1.panes_initialized = true;
+            self.0.show_panes(next);
+        }
     }
 
     pub fn raw(&self) -> &LinuxWindow {
@@ -245,33 +341,33 @@ impl CompositorOutput {
         preview: bool,
     ) {
         let frames = handle.map(|h| h.0);
-        if preview {
-            self.0.set_preview_pixels(i, frames, ring);
-        } else {
-            self.0.set_pixels(i, frames, ring);
-        }
+        self.push_pixels(i, frames.as_ref(), ring.as_ref(), preview);
     }
 
     pub fn clear_frame(&mut self, i: usize) {
-        self.0.set_pixels(i, None, None);
+        self.push_pixels(i, None, None, false);
     }
 
     pub fn clear_stage_preview_frames(&mut self, _count: usize) {}
 
     pub fn release_pane(&mut self, i: usize) {
-        self.0.set_pixels(i, None, None);
-        self.0.set_dmabuf(i, None);
+        self.push_pixels(i, None, None, false);
+        self.push_dmabuf(i, None);
     }
 
-    pub fn release_pane_on_teardown(&mut self, _i: usize) {}
+    pub fn release_pane_on_teardown(&mut self, i: usize) {
+        if let Some(entry) = self.1.sources.get_mut(i) {
+            *entry = CachedPaneSource::default();
+        }
+    }
 
     pub fn attach_migrated_pane(&mut self, i: usize, live: bool, cached: Option<&CachedPane>) {
         if live && let Some(c) = cached {
             if c.ring.is_some() || c.frames.is_some() {
-                self.0.set_pixels(i, c.frames.clone(), c.ring.clone());
+                self.push_pixels(i, c.frames.as_ref(), c.ring.as_ref(), false);
             }
-            if let Some(dmabuf) = c.dmabuf.clone() {
-                self.0.set_dmabuf(i, Some(dmabuf));
+            if c.dmabuf.is_some() {
+                self.push_dmabuf(i, c.dmabuf.as_ref());
             }
         }
     }
@@ -380,34 +476,32 @@ impl CompositorOutput {
         None
     }
 
-    fn build_unix_panes(
+    fn build_unix_panes_into(
+        out: &mut Vec<(PaneRect, [f32; 4], u8, u8)>,
         display_mon: usize,
         ctx: &MonitorSyncContext<'_>,
-    ) -> Vec<(PaneRect, [f32; 4], u8, u8)> {
-        ctx.shown
-            .iter()
-            .enumerate()
-            .map(|(i, &p)| {
-                let (fit, z, rot, aspect) = slot_meta(ctx.slots, i);
-                if ctx.target_mons.get(i).copied().unwrap_or(0) != display_mon {
-                    return (HIDDEN, [0.0, 0.0, 1.0, 1.0], z, rot);
-                }
-                let (sw, sh) = ctx
-                    .cached_panes
-                    .get(i)
-                    .and_then(CachedPane::raw_source_size)
-                    .or_else(|| {
-                        ctx.instances
-                            .get(i)
-                            .and_then(|inst| inst.viewport.as_ref())
-                            .map(|v| (v.width, v.height))
-                    })
-                    .unwrap_or((0, 0));
-                let (dest, uv) =
-                    crate::compositor::compute_fit_rotated_aspect(p, sw, sh, fit, rot, aspect);
-                (dest, uv, z, rot)
-            })
-            .collect()
+    ) {
+        out.clear();
+        out.extend(ctx.shown.iter().enumerate().map(|(i, &p)| {
+            let (fit, z, rot, aspect) = slot_meta(ctx.slots, i);
+            if ctx.target_mons.get(i).copied().unwrap_or(0) != display_mon {
+                return (HIDDEN, [0.0, 0.0, 1.0, 1.0], z, rot);
+            }
+            let (sw, sh) = ctx
+                .cached_panes
+                .get(i)
+                .and_then(CachedPane::raw_source_size)
+                .or_else(|| {
+                    ctx.instances
+                        .get(i)
+                        .and_then(|inst| inst.viewport.as_ref())
+                        .map(|v| (v.width, v.height))
+                })
+                .unwrap_or((0, 0));
+            let (dest, uv) =
+                crate::compositor::compute_fit_rotated_aspect(p, sw, sh, fit, rot, aspect);
+            (dest, uv, z, rot)
+        }));
     }
 
     pub fn apply_stage_output(
@@ -419,23 +513,22 @@ impl CompositorOutput {
         for i in 0..ctx.shown.len() {
             let on_target = ctx.target_mons.get(i).copied().unwrap_or(0) == target_m;
             let cached = on_target.then(|| ctx.cached_panes.get(i)).flatten();
-            let ring = cached.and_then(|c| c.ring.clone());
-            let frames = cached.and_then(|c| c.frames.clone());
+            let ring = cached.and_then(|c| c.ring.as_ref());
+            let frames = cached.and_then(|c| c.frames.as_ref());
             if preview {
-                self.0.set_preview_pixels(i, frames, ring);
+                self.push_pixels(i, frames, ring, true);
             } else {
                 let gone = ctx.instances.get(i).is_some_and(|inst| inst.is_gone());
                 let dmabuf = if gone {
                     None
                 } else {
-                    cached.and_then(|c| c.dmabuf.clone())
+                    cached.and_then(|c| c.dmabuf.as_ref())
                 };
-                self.0.set_pixels(i, frames, ring);
-                self.0.set_dmabuf(i, dmabuf);
+                self.push_pixels(i, frames, ring, false);
+                self.push_dmabuf(i, dmabuf);
             }
         }
-        let mon_panes = Self::build_unix_panes(target_m, ctx);
-        self.0.show_panes(mon_panes);
+        self.push_panes(target_m, ctx);
     }
 
     pub fn preview_monitor_panes(
@@ -451,18 +544,18 @@ impl CompositorOutput {
             if !owned_here || target_m != m {
                 if on_target && !inst.is_gone() {
                     let cached = ctx.cached_panes.get(i);
-                    self.0.set_preview_pixels(
+                    self.push_pixels(
                         i,
-                        cached.and_then(|c| c.frames.clone()),
-                        cached.and_then(|c| c.ring.clone()),
+                        cached.and_then(|c| c.frames.as_ref()),
+                        cached.and_then(|c| c.ring.as_ref()),
+                        true,
                     );
                 } else {
-                    self.0.set_preview_pixels(i, None, None);
+                    self.push_pixels(i, None, None, true);
                 }
             }
         }
-        let mon_panes = Self::build_unix_panes(target_m, ctx);
-        self.0.show_panes(mon_panes);
+        self.push_panes(target_m, ctx);
     }
 
     pub fn sync_monitor_panes(
@@ -473,41 +566,42 @@ impl CompositorOutput {
         _bounds: MonitorBounds,
         ctx: &MonitorSyncContext<'_>,
     ) {
-        let mon_panes = Self::build_unix_panes(display_mon, ctx);
         for (i, inst) in ctx.instances.iter().enumerate() {
             let owner = ctx.target_mons.get(i).copied().unwrap_or(0);
             let on_this = owner == m;
             let on_display = owner == display_mon;
             if inst.is_gone() {
-                self.0.set_pixels(i, None, None);
-                self.0.set_dmabuf(i, None);
+                self.push_pixels(i, None, None, false);
+                self.push_dmabuf(i, None);
             } else if previewing_other {
                 if on_display {
                     let cached = ctx.cached_panes.get(i);
-                    self.0.set_preview_pixels(
+                    self.push_pixels(
                         i,
-                        cached.and_then(|c| c.frames.clone()),
-                        cached.and_then(|c| c.ring.clone()),
+                        cached.and_then(|c| c.frames.as_ref()),
+                        cached.and_then(|c| c.ring.as_ref()),
+                        true,
                     );
                 } else {
                     // Clear non-displayed panes (including `on_this` panes moved onto
                     // `stage_host_monitor` while previewing another monitor) so they
                     // don't sit with `preview == false` + `HIDDEN` and trigger `FLAG_HIDDEN`.
-                    self.0.set_preview_pixels(i, None, None);
+                    self.push_pixels(i, None, None, true);
                 }
             } else if on_this {
                 let cached = ctx.cached_panes.get(i);
-                self.0.set_pixels(
+                self.push_pixels(
                     i,
-                    cached.and_then(|c| c.frames.clone()),
-                    cached.and_then(|c| c.ring.clone()),
+                    cached.and_then(|c| c.frames.as_ref()),
+                    cached.and_then(|c| c.ring.as_ref()),
+                    false,
                 );
-                self.0.set_dmabuf(i, cached.and_then(|c| c.dmabuf.clone()));
+                self.push_dmabuf(i, cached.and_then(|c| c.dmabuf.as_ref()));
             } else {
-                self.0.set_preview_pixels(i, None, None);
+                self.push_pixels(i, None, None, true);
             }
         }
-        self.0.show_panes(mon_panes);
+        self.push_panes(display_mon, ctx);
     }
 }
 

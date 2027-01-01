@@ -326,13 +326,13 @@ impl CompanionHostState {
                 .and_then(|i| instances.get(i))
                 .and_then(|inst| inst.surface.as_ref())
                 .map_or(0, |s| s.generation);
-            let src = target_pane.and_then(|p| c.companion_source_for(p));
-            let cur_owns = src.as_ref().is_some_and(|s| s.owns_pane);
-            if (target_pane != self.last_pane
+            let has_src = target_pane.is_some_and(|p| c.has_companion_source(p));
+            let needs_update = target_pane != self.last_pane
                 || cur_gen != self.last_surface_gen
-                || cur_owns != self.last_owns_pane)
-                && (src.is_some() || target_pane.is_none())
-            {
+                || has_src != self.last_owns_pane;
+            if needs_update && (has_src || target_pane.is_none()) {
+                let src = target_pane.and_then(|p| c.companion_source_for(p));
+                let cur_owns = src.as_ref().is_some_and(|s| s.owns_pane);
                 srv.set_source(src);
                 self.last_pane = target_pane;
                 self.last_surface_gen = cur_gen;
