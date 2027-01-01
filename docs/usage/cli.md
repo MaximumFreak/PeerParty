@@ -25,12 +25,33 @@ peerparty --friends | --friend FINGERPRINT | --unfriend FINGERPRINT|all
 
 The PeerParty window's settings (`%LOCALAPPDATA%\peerparty\ui.json`: global ones and
 each game's own) apply however the game is started: from the window, a shortcut or
-Steam. `--set` changes one for a single run: `name=Alex`, `other_name=Sam`, `auto_accept=on`, `overlay=off`,
-`toasts=off`, `voice=off`, `draw=window|ingame`,
-`mode.<service>=lan|official|auto`, `network=official`, `room=CODE` (empty: off), `public=on`, `relay=HOST:PORT`, `internet=off`,
-`language=de` (empty: the system's), `effects=off`, `solo_compositor=on|off` (the game's
-[borderless window](splitscreen.md#borderless-window-for-a-game-played-alone)). A variable already set in the environment wins over
-both.
+Steam. `--set key=value` overrides one setting for a single run. A variable already set
+in the environment wins over both.
+
+| `--set` key | Values & effect |
+|---|---|
+| `name` | Player 1 display name (`PEERPARTY_NAME`). |
+| `other_name` | Player 2 display name on this PC (`PEERPARTY_OTHER_NAME`). |
+| `third_name`, `fourth_name` | Player 3 / Player 4 display names on this PC. |
+| `player_name.<N>`, `name.<N>` | Display name for player `N` (`1`–`16`). |
+| `auto_accept`, `invites` | `on\|off` — auto-accept invites (`PEERPARTY_INVITES=auto`). |
+| `overlay` | `on\|off` — enable the in-game overlay. |
+| `toasts` | `on\|off` — show notification toasts. |
+| `effects` | `on\|off` — enable visual UI effects. |
+| `voice` | `on\|off` — enable voice chat microphone/speakers (`PEERPARTY_VOICE`). |
+| `steam_saves` | `on\|off` — seed SteamID-keyed saves from existing saves (`PEERPARTY_STEAM_SAVES`). |
+| `draw` | `window\|ingame` — where to draw the overlay. |
+| `mode.<service>` | `lan\|official\|auto` — per-service mode (`PEERPARTY_MODE_<SERVICE>`). |
+| `network` | `peerparty\|official` — use PeerParty Network or Official Servers (`PEERPARTY_NETWORK`). |
+| `room` | `CODE` (empty: off) — room code for internet play. |
+| `relay` | `HOST:PORT` — zero-knowledge UDP relay server address. |
+| `public` | `on\|off` — join/host as a public session. |
+| `public_name` | Name shown in public sessions. |
+| `public_voice` | `on\|off` — enable voice chat in public sessions. |
+| `internet` | `on\|off` — allow internet play. |
+| `language` | Locale code such as `de` (empty: system default). |
+| `solo_compositor` | `on\|off` — [borderless window](splitscreen.md#borderless-window-for-a-game-played-alone) for solo play. |
+| `screen.<method>` | `on\|off` — toggle a split-screen fitting method (see `PEERPARTY_SCREEN_OFF` below). |
 
 - Every game started through PeerParty plays on PeerParty's own multiplayer layers
   (EOS; Steam lobbies, P2P, friends and invites; PlayFab Party, Lobby & Matchmaking, and

@@ -243,6 +243,12 @@ class UnitRunnersTests(unittest.TestCase):
             ["nextest run --profile ci --locked -p peerparty_base -- --help"],
         )
 
+    def test_unit_sh_missing_package_or_exclude_value_fails_fast(self) -> None:
+        for flag in ("-p", "--package", "--exclude"):
+            rc, calls = self._run_unit_sh([flag])
+            self.assertEqual(rc, 2, f"expected exit 2 for dangling {flag}")
+            self.assertEqual(calls, [], f"cargo should not run for dangling {flag}")
+
     def test_unit_ps1_contract_parity(self) -> None:
         text = UNIT_PS1.read_text(encoding="utf-8")
         self.assertIn("$env:PEERPARTY_HOOKS = 'none'", text)
@@ -255,6 +261,7 @@ class UnitRunnersTests(unittest.TestCase):
         self.assertIn("elseif ($a -eq '-h' -or $a -eq '--help')", text)
         self.assertIn("if ($a -eq '--')", text)
         self.assertIn("elseif ($a -eq '-p' -or $a -eq '--package')", text)
+        self.assertIn("requires a package name", text)
         self.assertLess(
             text.index("if ($a -eq '--')"),
             text.index("elseif ($a -eq '-p' -or $a -eq '--package')"),

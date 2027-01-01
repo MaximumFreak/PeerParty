@@ -777,6 +777,35 @@ class VerifyRunnerDiagnosticsTests(unittest.TestCase):
         self.assertTrue(err_entry["ok"])
         self.assertNotIn("diagnostics", err_entry)
 
+    def test_execute_step_missing_executable_and_os_error_suggestion(self) -> None:
+        from verify import runner as vr
+
+        root = pathlib.Path(__file__).resolve().parent.parent
+        step = verify.Step("ruff", ("definitely-missing-tool-xyz", "check"))
+        with mock.patch.object(
+            vr.subprocess, "run", side_effect=FileNotFoundError(2, "No such file or directory")
+        ):
+            missing_entry, _ = vr._execute_step(step, root=root, as_json=True, capture=True)
+        self.assertFalse(missing_entry["ok"])
+        self.assertEqual(missing_entry["rc"], 127)
+        missing_diags = missing_entry.get("diagnostics")
+        self.assertIsInstance(missing_diags, list)
+        assert isinstance(missing_diags, list)
+        self.assertEqual(missing_diags[0]["code"], "missing-executable")
+        self.assertIn("PATH", str(missing_diags[0]["suggestion"]))
+
+        with mock.patch.object(
+            vr.subprocess, "run", side_effect=PermissionError(13, "Permission denied")
+        ):
+            perm_entry, _ = vr._execute_step(step, root=root, as_json=True, capture=True)
+        self.assertFalse(perm_entry["ok"])
+        self.assertEqual(perm_entry["rc"], 1)
+        perm_diags = perm_entry.get("diagnostics")
+        self.assertIsInstance(perm_diags, list)
+        assert isinstance(perm_diags, list)
+        self.assertEqual(perm_diags[0]["code"], "exec-error")
+        self.assertTrue(str(perm_diags[0]["suggestion"]))
+
 
 if __name__ == "__main__":
     unittest.main()

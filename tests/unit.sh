@@ -88,6 +88,9 @@ while [ "$i" -lt "$argc" ]; do
                 if [ "$pkg" = "peerparty_core" ]; then
                     targets_core=1
                 fi
+            else
+                echo "error: option '$a' requires a package name" >&2
+                exit 2
             fi
             ;;
         -p=*|--package=*)
@@ -109,6 +112,9 @@ while [ "$i" -lt "$argc" ]; do
                 if [ "$pkg" = "peerparty_core" ]; then
                     excludes_core=1
                 fi
+            else
+                echo "error: option '$a' requires a package name" >&2
+                exit 2
             fi
             ;;
         --exclude=*)
@@ -304,6 +310,6 @@ if [ "$has_target" -eq 0 ]; then
     done
     nextest_args+=("${rest_args[@]}")
 else
-    nextest_args+=("${args[@]}")
+    nextest_args+=("${cargo_passthrough_args[@]}")
 fi
 exec cargo nextest "${nextest_args[@]}"
