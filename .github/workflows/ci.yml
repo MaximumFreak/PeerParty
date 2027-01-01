@@ -1473,13 +1473,45 @@ jobs:
           PEERPARTY_HOOKS: none
           PEERPARTY_NO_BUILD_SHA: "1"
           RUSTFLAGS: "-C link-arg=-fuse-ld=lld -C link-arg=-Wl,-z,relro,-z,now"
-        run: cargo build --locked --release -p peerparty --bin peerparty
+        run: |
+          set -euo pipefail
+          if ! grep -qx i686-unknown-linux-gnu < <(rustup target list --installed); then
+            rustup target add i686-unknown-linux-gnu
+          fi
+          if [ ! -e /usr/lib32/crti.o ] && [ ! -e /usr/include/i386-linux-gnu/gnu/stubs-32.h ]; then
+            echo "::error::Missing 32-bit multilib toolchain (gcc-multilib). Bake gcc-multilib into the pinned CI image (.github/ci/Dockerfile.linux) instead of installing it at runtime." >&2
+            exit 1
+          fi
+          cargo build --locked --release -p peerparty --bin peerparty
+          vk_log_dir="$(mktemp -d)"
+          cargo rustc --locked --release -p peerparty_vk_layer -- -D warnings > "$vk_log_dir/x64.log" 2>&1 &
+          pid_x64=$!
+          cargo rustc --locked --release --target i686-unknown-linux-gnu --target-dir target/vk32 -p peerparty_vk_layer -- -D warnings > "$vk_log_dir/x86.log" 2>&1 &
+          pid_x86=$!
+          rc_x64=0
+          rc_x86=0
+          wait "$pid_x64" || rc_x64=$?
+          wait "$pid_x86" || rc_x86=$?
+          echo "::group::peerparty_vk_layer x64 build (exit $rc_x64)"
+          cat "$vk_log_dir/x64.log"
+          echo "::endgroup::"
+          echo "::group::peerparty_vk_layer x86 build (exit $rc_x86)"
+          cat "$vk_log_dir/x86.log"
+          echo "::endgroup::"
+          rm -rf "$vk_log_dir"
+          if [ "$rc_x64" -ne 0 ] || [ "$rc_x86" -ne 0 ]; then
+            exit 1
+          fi
 
       - name: Verify Linux release ELF hardening flags
         shell: bash
         # --require-cet is omitted because stable rustc does not emit CET IBT+SHSTK notes
         # on Linux GNU targets (-Zcf-protection=full is nightly-only).
-        run: bash tools/elf_hardening.sh --max-glibc 2.35 target/release/peerparty
+        run: |
+          set -euo pipefail
+          bash tools/elf_hardening.sh --max-glibc 2.35 target/release/peerparty
+          bash tools/elf_hardening.sh --max-glibc 2.35 target/release/libpeerparty_vk_layer.so
+          bash tools/elf_hardening.sh --elf32 --max-glibc 2.35 target/vk32/i686-unknown-linux-gnu/release/libpeerparty_vk_layer.so
 
   win-release-check:
     name: Release Profile Build Check (Windows)
@@ -1679,6 +1711,7 @@ jobs:
           path: release-assets
 
       - name: Restore cached x64 hook DLL for SBOM
+        id: restore_hook_x64
         if: steps.guard.outputs.should_publish == 'true' && needs.changes.outputs.hook_x64_cached == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -1687,6 +1720,7 @@ jobs:
           enableCrossOsArchive: true
 
       - name: Restore cached x86 hook DLL for SBOM
+        id: restore_hook_x86
         if: steps.guard.outputs.should_publish == 'true' && needs.changes.outputs.hook_x86_cached == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -1694,12 +1728,18 @@ jobs:
           key: hooks-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}-v8-x86-${{ needs.changes.outputs.hook_hash }}
           enableCrossOsArchive: true
 
-      - name: Download freshly built hook DLLs for SBOM
-        if: steps.guard.outputs.should_publish == 'true' && needs.changes.outputs.hooks_cached != 'true'
+      - name: Download x64 hook DLL artifact for SBOM (fresh or cache-miss fallback)
+        if: steps.guard.outputs.should_publish == 'true' && steps.restore_hook_x64.outputs.cache-hit != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: ci-hooks-*
-          merge-multiple: true
+          name: ci-hooks-x64
+          path: hook-dlls
+
+      - name: Download x86 hook DLL artifact for SBOM (fresh or cache-miss fallback)
+        if: steps.guard.outputs.should_publish == 'true' && steps.restore_hook_x86.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-hooks-x86
           path: hook-dlls
 
       - name: Download Linux CI binary
