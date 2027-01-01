@@ -39,6 +39,20 @@ pub fn unique_tmp_path(dst: &Path) -> PathBuf {
     dst.with_file_name(name)
 }
 
+/// Returns `true` when `dst` exists with the same byte length as `src` and a modification
+/// time at least as recent as `src`.
+pub fn is_copy_up_to_date(src: &Path, dst: &Path) -> bool {
+    match (fs::metadata(src), fs::metadata(dst)) {
+        (Ok(s), Ok(d)) => {
+            s.len() == d.len()
+                && s.modified()
+                    .ok()
+                    .is_some_and(|sm| d.modified().ok().is_some_and(|dm| dm >= sm))
+        }
+        _ => false,
+    }
+}
+
 /// Copies `src` to `dst` via a sibling temporary file and atomic rename, optionally
 /// applying Unix permission bits `mode` before renaming. Removes the temp file on error.
 pub fn copy_atomic(src: &Path, dst: &Path, mode: Option<u32>) -> std::io::Result<()> {

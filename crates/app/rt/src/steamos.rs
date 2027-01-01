@@ -3,7 +3,8 @@
 #[cfg(unix)]
 use std::fs;
 
-fn contains_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
+/// Returns `true` if `haystack` contains the ASCII byte sequence `needle`, ignoring ASCII case.
+pub fn contains_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
     if needle.is_empty() {
         return true;
     }
