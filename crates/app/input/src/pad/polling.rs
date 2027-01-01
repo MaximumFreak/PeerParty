@@ -611,9 +611,10 @@ impl Pads {
                             h.alive.load(Ordering::Relaxed) && same_device_seat(h, hid, s)
                         })
                         .map(|(idx, h)| Reading {
-                            name: match with_names {
-                                true => format!("HID {:04x}:{:04x}", h.vid, h.pid),
-                                false => String::new(),
+                            name: if with_names {
+                                format!("HID {:04x}:{:04x}", h.vid, h.pid)
+                            } else {
+                                String::new()
                             },
                             style: h.style,
                             kind: h.kind,
