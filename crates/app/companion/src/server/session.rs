@@ -48,6 +48,24 @@ fn active_source_poll_interval(cur_hz: u32) -> Duration {
         .clamp(Duration::from_millis(1), ACTIVE_SOURCE_POLL_INTERVAL)
 }
 
+fn poll_interval_with_backoff(base: Duration, misses: u32) -> Duration {
+    if misses >= 32 {
+        base.max(Duration::from_millis(12))
+    } else if misses >= 16 {
+        base.max(Duration::from_millis(8))
+    } else {
+        base
+    }
+}
+
+fn update_miss_count(misses: &mut u32, emitted_bytes: usize) {
+    if emitted_bytes > 0 {
+        *misses = 0;
+    } else {
+        *misses = misses.saturating_add(1);
+    }
+}
+
 /// Write-time threshold above which we proactively signal ABR send backpressure so bitrate
 /// steps down before TCP congestion ever hits the hard socket write timeout.
 const WRITE_BACKPRESSURE_THRESHOLD: Duration = Duration::from_millis(120);
@@ -423,14 +441,7 @@ pub(super) fn run_ws_session(
         let wait_dur = if st.cached_source.is_some() {
             let frame_wait = st.abr.next_frame_wait(now);
             let target = if frame_wait.is_zero() {
-                let base = active_source_poll_interval(st.cur_hz);
-                if st.tap_misses >= 32 {
-                    base.max(Duration::from_millis(12))
-                } else if st.tap_misses >= 16 {
-                    base.max(Duration::from_millis(8))
-                } else {
-                    base
-                }
+                poll_interval_with_backoff(active_source_poll_interval(st.cur_hz), st.tap_misses)
             } else {
                 frame_wait
             };
@@ -793,9 +804,9 @@ fn pump_video_frame(
         st.tap_misses = st.tap_misses.saturating_add(1);
         return true;
     };
-    st.tap_misses = 0;
     let (Ok(frame_w), Ok(frame_h)) = (u16::try_from(frame.width), u16::try_from(frame.height))
     else {
+        st.tap_misses = st.tap_misses.saturating_add(1);
         return true;
     };
     let cap_us = st.start_epoch.elapsed().as_micros() as u64;
@@ -837,6 +848,7 @@ fn pump_video_frame(
             st.abr.note_send_backpressure();
         }
     }
+    update_miss_count(&mut st.tap_misses, total_bytes);
     if total_bytes > 0 {
         let _ = writer.flush();
         *now = Instant::now();
@@ -865,4 +877,43 @@ fn finish_session(
         g.push_event(CompanionEvent::Disconnected);
     }
     source_ack_cv.notify_all();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn miss_count_and_backoff_ramp_on_empty_encodes_and_reset_on_emit() {
+        let base = Duration::from_millis(2);
+        let mut misses = 0u32;
+        assert_eq!(poll_interval_with_backoff(base, misses), base);
+
+        for _ in 0..15 {
+            update_miss_count(&mut misses, 0);
+        }
+        assert_eq!(misses, 15);
+        assert_eq!(poll_interval_with_backoff(base, misses), base);
+
+        update_miss_count(&mut misses, 0);
+        assert_eq!(misses, 16);
+        assert_eq!(
+            poll_interval_with_backoff(base, misses),
+            Duration::from_millis(8)
+        );
+
+        for _ in 0..16 {
+            update_miss_count(&mut misses, 0);
+        }
+        assert_eq!(misses, 32);
+        assert_eq!(
+            poll_interval_with_backoff(base, misses),
+            Duration::from_millis(12)
+        );
+
+        // Emitting any video bytes resets miss count immediately for full frame cadence.
+        update_miss_count(&mut misses, 512);
+        assert_eq!(misses, 0);
+        assert_eq!(poll_interval_with_backoff(base, misses), base);
+    }
 }

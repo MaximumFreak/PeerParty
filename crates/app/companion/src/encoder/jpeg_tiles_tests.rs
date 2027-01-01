@@ -439,3 +439,17 @@ fn fixed_point_fdct_matches_reference_2d_dct() {
         assert_block_close("lcg", blk);
     }
 }
+
+#[test]
+fn tile_output_reserve_bounds_initial_and_reuses_prior_size() {
+    // First frame with 1 dirty tile reserves 1024 + 16 bytes.
+    assert_eq!(tile_output_reserve(1, 0, 0), 1040);
+    // High dirty-tile count on first frame is capped at 128 KiB instead of dirty_len * 1400.
+    assert_eq!(tile_output_reserve(300, 0, 0), 128 * 1024);
+    // Prior encoded size guides subsequent fresh-buffer allocations.
+    assert_eq!(tile_output_reserve(300, 24_000, 0), 24_016);
+    // Existing sufficient capacity performs zero extra reservation.
+    assert_eq!(tile_output_reserve(300, 24_000, 32_768), 0);
+    // Partial existing capacity only reserves the deficit up to the cap.
+    assert_eq!(tile_output_reserve(300, 0, 64 * 1024), 64 * 1024);
+}

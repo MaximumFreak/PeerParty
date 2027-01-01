@@ -62,6 +62,17 @@ fn has_ff_byte(w: u32) -> bool {
     ((!w).wrapping_sub(0x0101_0101) & w & 0x8080_8080) != 0
 }
 
+pub(super) fn tile_output_reserve(dirty_len: usize, last_bytes: usize, cur_cap: usize) -> usize {
+    let est = if last_bytes > 0 {
+        last_bytes
+    } else {
+        dirty_len.saturating_mul(1024)
+    };
+    est.saturating_add(16)
+        .min(128 * 1024)
+        .saturating_sub(cur_cap)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
