@@ -140,11 +140,13 @@ impl Blitter {
         {
             let stage_ptr = stage.mapped;
             let stage_buf = stage.buffer;
+            // SAFETY: `overlay_stage[slot]` is persistently mapped Vulkan memory (4-byte aligned)
+            // for at least `out_len` bytes and its slot fence has signaled.
+            unsafe {
+                clear_fallback_bg(stage_ptr, out_len, &self.drawn_indices_scratch, panes, size)
+            };
             // SAFETY: `overlay_stage[slot]` is persistently mapped for at least `size.0 * size.1 * 4` bytes and its slot fence has signaled.
             let dst = unsafe { std::slice::from_raw_parts_mut(stage_ptr, out_len) };
-            for px in dst.as_chunks_mut::<4>().0 {
-                *px = [0, 0, 0, 255];
-            }
             let mut lut_scratch = std::mem::take(&mut self.cpu_lut_scratch);
             for &i in &self.drawn_indices_scratch {
                 let (Some(p), Some(pane)) =
@@ -515,4 +517,32 @@ pub(in crate::vkblit) fn clipped_blit_src_rect(
     let sx1 = ((cu1 * w as f32).round() as i32).clamp(sx0 + 1, wi);
     let sy1 = ((cv1 * h as f32).round() as i32).clamp(sy0 + 1, hi);
     Some([sx0, sy0, sx1, sy1])
+}
+
+/// Clears the persistently mapped fallback staging buffer to opaque black unless drawn panes
+/// already cover the full output target.
+///
+/// # Safety
+/// `stage_ptr` must be 4-byte aligned and valid for writes of `out_len` bytes with no concurrent
+/// GPU access.
+unsafe fn clear_fallback_bg(
+    stage_ptr: *mut u8,
+    out_len: usize,
+    drawn: &[usize],
+    panes: &[BlitPane],
+    size: (u32, u32),
+) {
+    let skip_clear = crate::frame_plan::should_skip_clear(
+        true,
+        false,
+        false,
+        drawn.iter().filter_map(|&i| panes.get(i).map(|p| p.dest)),
+        size,
+    );
+    if !skip_clear {
+        // SAFETY: Caller guarantees `stage_ptr` is 4-byte aligned and writable for `out_len` bytes.
+        let dst_u32 =
+            unsafe { std::slice::from_raw_parts_mut(stage_ptr.cast::<u32>(), out_len / 4) };
+        dst_u32.fill(u32::from_ne_bytes([0, 0, 0, 255]));
+    }
 }

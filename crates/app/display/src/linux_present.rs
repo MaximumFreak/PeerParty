@@ -207,8 +207,19 @@ pub(super) fn poll_sources(
     summary
 }
 
-/// Fills `panes_buf` with `BlitPane` descriptors, scaling pane destinations into the
-/// stage rect when the layout studio stage preview is active.
+fn sync_opt_arc<T>(dst: &mut Option<Arc<T>>, src: &Option<Arc<T>>) {
+    let same = match (dst.as_ref(), src.as_ref()) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    if !same {
+        *dst = src.clone();
+    }
+}
+
+/// Fills `panes_buf` with `BlitPane` descriptors in place, avoiding per-frame
+/// `Arc` clone/drop churn when `frames` and `dmabuf` identities are unchanged.
 pub(super) fn build_blit_panes(
     wants: &[Want],
     takes: &[Option<(usize, u32)>],
@@ -216,15 +227,16 @@ pub(super) fn build_blit_panes(
     cur_upscale: bool,
     panes_buf: &mut Vec<BlitPane>,
 ) {
-    panes_buf.clear();
-    for (w, t) in wants.iter().zip(takes.iter()) {
-        let dest = if let Some(((sw, sh), r)) = cur_stage {
-            let sx = r[2].max(1.0) / sw.max(1) as f32;
-            let sy = r[3].max(1.0) / sh.max(1) as f32;
-            let x0 = (r[0] + w.dest.x as f32 * sx).round();
-            let y0 = (r[1] + w.dest.y as f32 * sy).round();
-            let x1 = (r[0] + (w.dest.x as f32 + w.dest.width as f32) * sx).round();
-            let y1 = (r[1] + (w.dest.y as f32 + w.dest.height as f32) * sy).round();
+    let len = wants.len().min(takes.len());
+    panes_buf.truncate(len);
+    for (i, (w, t)) in wants.iter().zip(takes.iter()).enumerate() {
+        let dest = if let Some(((sw, sh), [rx, ry, rw, rh])) = cur_stage {
+            let sx = rw.max(1.0) / sw.max(1) as f32;
+            let sy = rh.max(1.0) / sh.max(1) as f32;
+            let x0 = (rx + w.dest.x as f32 * sx).round();
+            let y0 = (ry + w.dest.y as f32 * sy).round();
+            let x1 = (rx + (w.dest.x as f32 + w.dest.width as f32) * sx).round();
+            let y1 = (ry + (w.dest.y as f32 + w.dest.height as f32) * sy).round();
             PaneRect {
                 x: x0 as i32,
                 y: y0 as i32,
@@ -234,16 +246,27 @@ pub(super) fn build_blit_panes(
         } else {
             w.dest
         };
-        panes_buf.push(BlitPane {
-            dest,
-            uv: w.uv,
-            z: w.z,
-            rotation: w.rotation,
-            sharpen: cur_upscale,
-            frames: w.frames.clone(),
-            take: *t,
-            dmabuf: w.dmabuf.clone(),
-        });
+        if let Some(slot) = panes_buf.get_mut(i) {
+            slot.dest = dest;
+            slot.uv = w.uv;
+            slot.z = w.z;
+            slot.rotation = w.rotation;
+            slot.sharpen = cur_upscale;
+            slot.take = *t;
+            sync_opt_arc(&mut slot.frames, &w.frames);
+            sync_opt_arc(&mut slot.dmabuf, &w.dmabuf);
+        } else {
+            panes_buf.push(BlitPane {
+                dest,
+                uv: w.uv,
+                z: w.z,
+                rotation: w.rotation,
+                sharpen: cur_upscale,
+                frames: w.frames.clone(),
+                take: *t,
+                dmabuf: w.dmabuf.clone(),
+            });
+        }
     }
 }
 

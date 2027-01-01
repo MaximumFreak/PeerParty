@@ -29,6 +29,7 @@ pub(super) struct InputTrack {
     pub(super) last_mouse_at: Instant,
     pub(super) last_ptr: Option<(i32, i32)>,
     pub(super) last_raise: Option<Instant>,
+    pub(super) session_pids_scratch: Vec<u32>,
 }
 
 fn handle_button_event(
@@ -241,7 +242,9 @@ pub(super) fn pump_events(
                     // SAFETY: `kind == MAP_NOTIFY`, and `XMapEvent` fits in `[c_long; 24]`.
                     let ev = unsafe { &*(event.as_ptr().cast::<XMapEvent>()) };
                     if ev.window != xwin.win {
-                        let session_pids = crate::x11::common::snapshot_session_pids();
+                        crate::x11::common::snapshot_session_pids_into(
+                            &mut track.session_pids_scratch,
+                        );
                         // SAFETY: `xwin.dpy`, `xwin.win`, and `gs` are valid for the live X11 connection.
                         let demoted = unsafe {
                             demote_gamescope_child_window(
@@ -249,7 +252,7 @@ pub(super) fn pump_events(
                                 xwin.dpy,
                                 ev.window,
                                 gs,
-                                &session_pids,
+                                &track.session_pids_scratch,
                                 (xwin.win, xwin.self_pid_u32, true),
                             )
                         };

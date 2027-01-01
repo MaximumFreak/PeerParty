@@ -60,6 +60,11 @@ pub(super) fn snapshot_session_pids() -> Vec<u32> {
     lock(&SESSION_PIDS).clone()
 }
 
+pub(super) fn snapshot_session_pids_into(out: &mut Vec<u32>) {
+    out.clear();
+    out.extend_from_slice(&lock(&SESSION_PIDS));
+}
+
 pub(super) fn is_session_pid_in(pid: u32, self_pid: u32, session_pids: &[u32]) -> bool {
     if pid == 0 {
         return false;

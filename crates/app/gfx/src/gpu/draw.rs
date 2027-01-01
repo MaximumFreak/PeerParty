@@ -600,50 +600,7 @@ impl Renderer {
 
     /// Multi-mouse GPU virtual cursor quad pass (sub-ms, drawn right before `Present`).
     pub(super) fn draw_cursors(&mut self, panes: &mut [Pane]) {
-        let mut any_cursor = false;
-        for &i in &self.order_scratch {
-            let Some(p) = panes.get(i) else {
-                continue;
-            };
-            if p.draw.dest.width == 0 || p.draw.dest.height == 0 {
-                continue;
-            }
-            if p.draw
-                .input
-                .as_ref()
-                .and_then(|m| m.fast_mouse())
-                .is_some_and(|fm| fm.is_virtual_cursor())
-            {
-                any_cursor = true;
-                break;
-            }
-        }
-        if !any_cursor {
-            return;
-        }
-        self.ctx
-            .om_set_blend_state(Some(&self.cursor_blend), &[0.0; 4], 0xffff_ffff);
-        self.ctx.ps_set_shader(&self.cursor_ps);
-        // Ensure `cbuffer Pane` carries current display `output` and `sdr_white` for HDR cursors.
-        let cursor_params = PaneParams {
-            input: 0,
-            output: u32::from(self.display.hdr),
-            sdr_white: self.display.sdr_white,
-            hdr_white: HDR_WHITE_NITS,
-            uv_rect: [0.0, 0.0, 1.0, 1.0],
-            src_inv: [0.0, 0.0],
-            sharpen: 0.0,
-            rotation: 0,
-        };
-        if self.params != Some(cursor_params) {
-            // SAFETY: `cursor_params` is a 48-byte `#[repr(C)] PaneParams` matching `self.cb`.
-            unsafe {
-                self.ctx
-                    .update_subresource(&self.cb, 0, (&raw const cursor_params).cast(), 0, 0);
-            }
-            self.params = Some(cursor_params);
-        }
-        self.ctx.rs_set_state(Some(&self.raster_scissor));
+        let mut cursor_active = false;
         for idx in 0..self.order_scratch.len() {
             let Some(&i) = self.order_scratch.get(idx) else {
                 continue;
@@ -681,6 +638,37 @@ impl Renderer {
             let Some((srv, cw, ch, hx, hy)) = self.sync_cursor_tex(p) else {
                 continue;
             };
+            if !cursor_active {
+                self.ctx
+                    .om_set_blend_state(Some(&self.cursor_blend), &[0.0; 4], 0xffff_ffff);
+                self.ctx.ps_set_shader(&self.cursor_ps);
+                // Ensure `cbuffer Pane` carries current display `output` and `sdr_white` for HDR cursors.
+                let cursor_params = PaneParams {
+                    input: 0,
+                    output: u32::from(self.display.hdr),
+                    sdr_white: self.display.sdr_white,
+                    hdr_white: HDR_WHITE_NITS,
+                    uv_rect: [0.0, 0.0, 1.0, 1.0],
+                    src_inv: [0.0, 0.0],
+                    sharpen: 0.0,
+                    rotation: 0,
+                };
+                if self.params != Some(cursor_params) {
+                    // SAFETY: `cursor_params` is a 48-byte `#[repr(C)] PaneParams` matching `self.cb`.
+                    unsafe {
+                        self.ctx.update_subresource(
+                            &self.cb,
+                            0,
+                            (&raw const cursor_params).cast(),
+                            0,
+                            0,
+                        );
+                    }
+                    self.params = Some(cursor_params);
+                }
+                self.ctx.rs_set_state(Some(&self.raster_scissor));
+                cursor_active = true;
+            }
             let scissor = crate::geometry::pane_scissor_rect(d);
             self.ctx.rs_set_scissor_rect(Some(&scissor));
             let vp: [f32; 6] = [
@@ -695,8 +683,10 @@ impl Renderer {
             self.ctx.ps_set_shader_resource(0, Some(srv));
             self.ctx.draw(4, 0);
         }
-        self.ctx.rs_set_state(Some(&self.raster));
-        self.ctx.rs_set_scissor_rect(None);
+        if cursor_active {
+            self.ctx.rs_set_state(Some(&self.raster));
+            self.ctx.rs_set_scissor_rect(None);
+        }
     }
 }
 
