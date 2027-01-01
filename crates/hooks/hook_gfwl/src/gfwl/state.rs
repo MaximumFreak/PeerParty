@@ -275,10 +275,10 @@ pub fn invite_send(recipients: &[u64]) -> u32 {
         .as_ref()
         .and_then(|l| l.attr("gfwl_sid").map(|a| a.value.text()))
         .unwrap_or_else(|| format!("{:016x}", local_xuid()));
-    let peers = lan.peers();
+    let peers = lan.peer_ids();
     for &xuid in recipients.iter().take(32) {
-        if let Some((pid, _)) = peers.iter().find(|(id, _)| peer_xuid(*id) == xuid) {
-            let _ = lan.invite(Some(*pid), &connect, lobby.as_ref());
+        if let Some(&pid) = peers.iter().find(|&&id| peer_xuid(id) == xuid) {
+            let _ = lan.invite(Some(pid), &connect, lobby.as_ref());
         }
     }
     ERROR_SUCCESS

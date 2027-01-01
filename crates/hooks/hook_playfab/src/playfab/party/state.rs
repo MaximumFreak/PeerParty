@@ -610,8 +610,22 @@ pub(super) fn pump(s: &mut State) {
     // game in the order they were sent.
     let started = Instant::now();
     let mut todo = s.take_early();
-    while let Some(p) = lan.receive_where(None, |sock| sock.starts_with(SOCKET_PREFIX)) {
-        todo.push_back((p, Instant::now()));
+    const BATCH_LIMIT: usize = 256;
+    let mut batch = Vec::new();
+    loop {
+        batch.clear();
+        if lan.receive_batch_where_channel(
+            BATCH_LIMIT,
+            |_, sock| sock.starts_with(SOCKET_PREFIX),
+            &mut batch,
+        ) == 0
+        {
+            break;
+        }
+        let came = Instant::now();
+        for p in batch.drain(..) {
+            todo.push_back((p, came));
+        }
     }
     let mut reconciled = Vec::new();
     let mut reconcile = |s: &mut State, net: usize| s.reconcile(lan, net);

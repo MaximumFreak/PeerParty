@@ -590,9 +590,8 @@ pub fn host_of(id: u64) -> Option<PeerId> {
         return Some(p);
     }
     let found = lan
-        .peers()
+        .peer_ids()
         .into_iter()
-        .map(|(p, _)| p)
         .find(|p| server_id_of(*p) == Some(id));
     if let Some(p) = found {
         crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner").record_host(id, p);

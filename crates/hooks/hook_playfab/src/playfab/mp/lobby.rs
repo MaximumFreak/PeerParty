@@ -584,10 +584,9 @@ pub(crate) fn rest_invite(id: &str, invitee: &str) -> Result<(), &'static str> {
     let lan = net::lan().ok_or("ServiceUnavailable")?;
     let want = pf_common::decode_entity_id(invitee).ok_or("InvalidParams")?;
     let peer = lan
-        .peers()
+        .peer_ids()
         .into_iter()
-        .map(|(p, _)| p)
-        .find(|p| p.0[..8] == want)
+        .find(|p| p.0.starts_with(&want))
         .ok_or("InvalidParams")?;
     let connect = format!("{CONNECT_PREFIX}{id}");
     lan.invite(Some(peer), &connect, None);
@@ -823,12 +822,8 @@ fn lobby_send_invite_impl(
         return E_INVALIDARG;
     }
     let connect = format!("{CONNECT_PREFIX}{}", l.id);
-    let peer = pf_common::decode_entity_id(&to.0).and_then(|want| {
-        lan.peers()
-            .into_iter()
-            .map(|(p, _)| p)
-            .find(|p| p.0[..8] == want)
-    });
+    let peer = pf_common::decode_entity_id(&to.0)
+        .and_then(|want| lan.peer_ids().into_iter().find(|p| p.0.starts_with(&want)));
     let result = match peer {
         Some(p) => {
             lan.invite(Some(p), &connect, None);
