@@ -241,8 +241,10 @@ pub(in crate::video) fn capture(
     if capture::pixels() {
         return read_back(queue, info, wait);
     }
-    // Pre-create the private D3D11 device outside `STATE.world` only when `ensure` needs one;
-    // on the steady-state `None` path, keep the lock and resolved handles into `capture_locked_with`.
+    // Hold `fence_wait_lock` across recording and `submit_on_queue` so `forget_device`
+    // cannot remove/destroy `Dev` between dropping `STATE.world` and submitting `cmd`.
+    let wait_lock = queue_fence_wait_lock(queue)?;
+    let wait_guard = crate::sys::lock(&wait_lock);
     let mut w = crate::sys::lock(&STATE.world);
     let (dev, family) = *w.queues.get(&queue)?;
     // SAFETY: `info.swap_count > 0` and `info.swaps` / `info.indices` are checked non-null.
@@ -289,10 +291,12 @@ pub(in crate::video) fn capture(
         let out = prepared.and_then(|(entry, submit_fn, outcome, busy)| {
             submit_copy(queue, info, wait, submit_fn, entry, outcome, busy)
         });
+        drop(wait_guard);
         drop(created_private);
         return out;
     };
     drop(w);
+    drop(wait_guard);
     let (pd, pctx) = super::private_device(luid)?;
     // SAFETY: `private_device` transfers newly created owned COM pointers.
     created_private = Some(unsafe {
@@ -386,12 +390,20 @@ fn prepare_entry(
     ))
 }
 
+fn queue_fence_wait_lock(queue: usize) -> Option<Arc<peerparty_base::sync::traced::Mutex<()>>> {
+    let w = crate::sys::lock(&STATE.world);
+    let &(dev, _) = w.queues.get(&queue)?;
+    w.devices.get(&dev).map(|d| Arc::clone(&d.fence_wait_lock))
+}
+
 fn capture_locked(
     queue: usize,
     info: &PresentInfo,
     wait: Option<u64>,
     created_private: &mut PrivateDevicePair,
 ) -> Option<u64> {
+    let wait_lock = queue_fence_wait_lock(queue)?;
+    let _wait_guard = crate::sys::lock(&wait_lock);
     let (entry, submit_fn, outcome, busy) = {
         let mut w = crate::sys::lock(&STATE.world);
         let (dev, family) = *w.queues.get(&queue)?;
@@ -814,6 +826,8 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         bypass_readback_for_dmabuf(queue);
         return None;
     }
+    let wait_lock = queue_fence_wait_lock(queue)?;
+    let _wait_guard = crate::sys::lock(&wait_lock);
     let (entry, done, busy, submit_fn) = {
         let mut w = crate::sys::lock(&STATE.world);
         let (dev, family) = *w.queues.get(&queue)?;

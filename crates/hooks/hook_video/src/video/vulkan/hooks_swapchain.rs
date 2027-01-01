@@ -656,6 +656,10 @@ crate::sys::ffi::ffi_fn! {
 /// Everything PeerParty made on a device goes before it does (after it's idle), with
 /// what it knew of its queues and swap chains.
 pub(in crate::video::vulkan) fn forget_device(dev: usize) {
+    // Acquire `fence_wait_lock` before removing `dev` from `STATE.world` so any in-flight
+    // capture/readback finishes `submit_on_queue` before `Dev::destroy` tears down handles.
+    let wait_lock = fence_wait_lock(dev);
+    let wait_guard = wait_lock.as_ref().map(|lock| crate::sys::lock(lock));
     let (d, swaps, vswaps, removed_queues) = {
         let mut w = crate::sys::lock(&STATE.world);
         let Some(d) = w.devices.remove(&dev) else {
@@ -691,6 +695,7 @@ pub(in crate::video::vulkan) fn forget_device(dev: usize) {
         forget_window(&ids);
         (d, swaps, vswaps, removed_queues)
     };
+    drop(wait_guard);
     let drew = d.gfx.is_some();
     let copied = d.capture.as_ref().is_some_and(|c| c.made_anything()) || !vswaps.is_empty();
     d.destroy(dev, swaps, vswaps);
