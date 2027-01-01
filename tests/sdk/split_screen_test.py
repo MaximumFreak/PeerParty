@@ -31,9 +31,8 @@ input block rather than passing it through. Needs no controller attached."""
 
 import ctypes, glob, json, os, shutil, subprocess, sys, time, winreg
 
-DIR = os.environ["PPTEST_DIR"]
-ROLE = sys.argv[1]
-HERE = os.path.abspath(__file__)
+# Keep this script self-contained for roles S/G/P: it is copied alone into the
+# work folder as split_screen_game.py without sibling helper modules.
 NO_WINDOW = 0x08000000
 
 
@@ -41,6 +40,11 @@ def interpreter():
     """pythonw beside python: no console window of its own on screen."""
     w = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
     return w if os.path.exists(w) else sys.executable
+
+
+DIR = os.environ["PPTEST_DIR"]
+ROLE = sys.argv[1]
+HERE = os.path.abspath(__file__)
 
 
 if ROLE == "S":

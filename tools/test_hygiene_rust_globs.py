@@ -2,10 +2,12 @@
 
 import json
 import pathlib
+import sys
 import tempfile
 import unittest
 
-import hygiene_check as hc
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import hygiene_check as hc  # noqa: E402
 
 
 class GlobReexportsHygieneTests(unittest.TestCase):
