@@ -32,11 +32,19 @@ mod welcome;
 mod welcome_steps;
 
 pub(crate) use actions_helpers::{brand_mark, file_uri, source_name};
-pub(crate) use icon_loader::*;
-pub(crate) use library::state::*;
-pub(crate) use session_mgr::*;
-pub(crate) use settings_sync::*;
-pub(crate) use state::*;
+pub(crate) use icon_loader::{IconDone, IconJob, IconLoader, IconSlot};
+pub(crate) use library::state::{LibraryState, rekey_moved};
+pub(crate) use session_mgr::{CloseConfirm, PendingStart, START_GUARD, SessionManager};
+pub(crate) use settings_sync::SettingsSync;
+pub(crate) use state::{
+    Action, Category, CompatDone, CompatJob, DangerConfirm, DiagState, InputNav, ModalState,
+    PendingDiag, ProgramsState, RootExesState, ShellState, Snack, ViewState, WindowState,
+};
+
+#[cfg(all(test, windows))]
+pub(crate) use library::state::owner;
+#[cfg(test)]
+pub(crate) use session_mgr::Session;
 
 /// Takes the focus for the first control of a page when asked.
 pub(crate) fn first_focus(r: &egui::Response, flag: &mut bool) {
@@ -52,8 +60,7 @@ pub(crate) fn hover_in(ui: &egui::Ui, rect: egui::Rect) -> Option<egui::Pos2> {
 }
 
 pub(crate) type App = DesktopState;
-pub(crate) type View = ShellTab;
-pub(crate) use system_checks::*;
+pub(crate) use system_checks::{SteamIdState, SteamOsInstall, SteamOsState, SystemChecks};
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -66,7 +73,7 @@ use eframe::egui;
 use eframe::egui::Rect;
 
 use crate::backend::AppBackend;
-use crate::types::{ShellTab, SnackTone, SwitchGameRequest};
+use crate::types::{SnackTone, SwitchGameRequest};
 use peerparty_rt::store::{self, Prefs, Settings};
 #[cfg(windows)]
 use peerparty_rt::t;
