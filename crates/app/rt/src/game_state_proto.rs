@@ -14,7 +14,9 @@ impl GameState {
     /// `serde_json::Value` tree.
     pub fn from_protocol_json(v: &Json) -> GameState {
         let s = |o: &Json, k: &str| o.get(k).as_str().unwrap_or_default().to_string();
-        let arr = |o: &Json, k: &str| o.get(k).as_arr();
+        fn arr<'a>(o: &'a Json, k: &str) -> &'a [Json] {
+            o.get(k).as_arr()
+        }
         let internet_list = arr(v, "internet");
         let me = v.get("me");
         let voice = v.get("voice");
