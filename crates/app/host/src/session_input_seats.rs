@@ -17,6 +17,18 @@ impl InputRoutingState {
         !(has_kbm && self.inputs.get(i).is_some_and(SlotInput::is_controller))
     }
 
+    #[cfg(test)]
+    pub(super) fn seat_open(
+        &self,
+        stagger_total: usize,
+        instances: &[InstanceConn],
+        has_compositor: bool,
+    ) -> Option<Vec<pad::Open>> {
+        let mut open = Vec::new();
+        self.fill_seat_open_into(stagger_total, instances, has_compositor, &mut open)
+            .then_some(open)
+    }
+
     fn fill_seat_open_into(
         &self,
         stagger_total: usize,
