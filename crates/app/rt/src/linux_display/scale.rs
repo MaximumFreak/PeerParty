@@ -258,9 +258,9 @@ pub fn output_has_per_output_dpi(name: &str) -> bool {
         return false;
     }
     let map = per_output_dpi_map().lock();
-    map.get(&name.to_ascii_lowercase())
-        .copied()
-        .unwrap_or(false)
+    map.iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .is_some_and(|(_, &v)| v)
 }
 
 /// Reads KDE per-output scale maps from environment (`QT_SCREEN_SCALE_FACTORS`) and user
