@@ -14,6 +14,7 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
     let mut batch: Vec<(usize, usize, SocketAddr)> = Vec::with_capacity(RECV_BATCH);
     let mut acts = ActBuf::default();
     let mut tx = TxBatch::default();
+    let mut slots = Vec::new();
     while !sh.stop.load(Ordering::Relaxed) {
         let Some((first_buf, rest_bufs)) = bufs.split_first_mut() else {
             break;
@@ -60,7 +61,7 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
                     continue;
                 };
                 if is_tunnel_pkt(d) {
-                    on_packet_into(sh, from, d, now, &mut acts, &mut tx);
+                    on_packet_into(sh, from, d, now, &mut acts, &mut tx, &mut slots);
                 } else if relay_addr == Some(from) {
                     let fwd = relay::decode(d).and_then(|frame| match frame {
                         relay::Frame::Forward {
@@ -82,15 +83,12 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
                         && let Some(slice) = d.get_mut(off..off + plen)
                     {
                         let synth = relay::synthetic_addr(&src);
-                        on_packet_relayed_into(
-                            sh,
-                            synth,
-                            slice,
-                            now,
-                            Some(src),
-                            &mut acts,
-                            &mut tx,
-                        );
+                        let mut scratch = SessionScratch {
+                            acts: &mut acts,
+                            tx: &mut tx,
+                            slots: &mut slots,
+                        };
+                        on_packet_relayed_into(sh, synth, slice, now, Some(src), &mut scratch);
                     }
                 }
             }
@@ -186,6 +184,7 @@ pub(super) fn recv6_loop(sh: &Arc<Shared>) {
     let mut batch: Vec<(usize, usize, SocketAddr)> = Vec::with_capacity(RECV_BATCH);
     let mut acts = ActBuf::default();
     let mut tx = TxBatch::default();
+    let mut slots = Vec::new();
     while !sh.stop.load(Ordering::Relaxed) {
         let Some((first_buf, rest_bufs)) = bufs.split_first_mut() else {
             break;
@@ -212,7 +211,7 @@ pub(super) fn recv6_loop(sh: &Arc<Shared>) {
                 continue;
             };
             if is_v6_pkt(d) {
-                on_packet_into(sh, from, d, now, &mut acts, &mut tx);
+                on_packet_into(sh, from, d, now, &mut acts, &mut tx, &mut slots);
             }
         }
         tx.flush(&sh.sock, sh.sock6.as_ref());

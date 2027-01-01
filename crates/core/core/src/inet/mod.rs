@@ -75,7 +75,7 @@ use disc::{
 use probe::portmap_loop;
 use session::{
     ADVERT_EVERY, Act, ActBuf, BridgeState, Ctx, HEAD, MAGIC, Mode, PROTO, PeerInfo, Session,
-    SessionSlot, T_CONFIRM, T_COOKIE, T_DATA, T_INIT, TxBatch, on_packet_into,
+    SessionScratch, SessionSlot, T_CONFIRM, T_COOKIE, T_DATA, T_INIT, TxBatch, on_packet_into,
     on_packet_relayed_into, tick_sessions_into, usable_v6,
 };
 #[cfg(any(test, feature = "test-util"))]

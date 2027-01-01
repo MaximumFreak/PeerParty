@@ -14,7 +14,9 @@ mod tests;
 
 #[cfg(test)]
 pub(super) use dispatch::on_packet;
-pub(super) use dispatch::{on_packet_into, on_packet_relayed_into, tick_sessions_into};
+pub(super) use dispatch::{
+    SessionScratch, on_packet_into, on_packet_relayed_into, tick_sessions_into,
+};
 pub(super) use packet::{
     ADVERT_EVERY, Act, ActBuf, Ctx, HEAD, MAGIC, Mode, PROTO, PeerInfo, T_CONFIRM, T_COOKIE,
     T_DATA, T_INIT, TxBatch, usable_v6,

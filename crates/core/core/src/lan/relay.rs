@@ -659,12 +659,7 @@ fn out(inner: &Inner, s: &mut State, key: EndKey, data: &[u8]) -> Out {
     }
     let sealed = keys.seal_with_prefix(DATA, *sent, &stream.to_le_bytes(), data);
     *sent += 1;
-    p.post(&Msg::Relay {
-        stream,
-        from: inner.me,
-        to: far,
-        data: sealed,
-    });
+    p.post_relay(stream, inner.me, far, &sealed);
     Out::Sent
 }
 
