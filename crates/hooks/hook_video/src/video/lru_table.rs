@@ -129,14 +129,9 @@ impl<K: Ord + Copy, T> LruTable<K, T> {
     }
 
     pub(super) fn remove_where(&mut self, mut pred: impl FnMut(&T) -> bool) -> Vec<T> {
-        let doomed: Vec<K> = self
-            .entries
-            .iter()
-            .filter_map(|(k, (_, v))| pred(v).then_some(*k))
-            .collect();
-        doomed
-            .into_iter()
-            .filter_map(|k| self.entries.remove(&k).map(|(_, v)| v))
+        self.entries
+            .extract_if(.., |_, (_, v)| pred(v))
+            .map(|(_, (_, v))| v)
             .collect()
     }
 }

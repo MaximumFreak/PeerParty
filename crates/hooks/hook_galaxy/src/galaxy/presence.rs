@@ -90,12 +90,16 @@ pub(super) fn friends_list() -> Vec<(PeerId, String)> {
 }
 
 pub(super) fn publish() {
-    let mut kv: Vec<(String, String)> = crate::galaxy::lock_sdk(&S, "galaxy.s")
-        .rich
-        .iter()
-        .map(|(k, v)| (format!("{KEY_RP}{k}"), v.clone()))
-        .collect();
     let me = ME.load(Ordering::Relaxed);
+    let st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+    let mut kv = Vec::with_capacity(st.rich.len() + usize::from(me != 0));
+    for (k, v) in &st.rich {
+        let mut key = String::with_capacity(KEY_RP.len() + k.len());
+        key.push_str(KEY_RP);
+        key.push_str(k);
+        kv.push((key, v.clone()));
+    }
+    drop(st);
     if me != 0 {
         kv.push((KEY_ID.into(), me.to_string()));
     }
@@ -115,7 +119,14 @@ pub(super) fn presence_of(id: u64) -> Vec<(String, String)> {
     };
     lan.presence(p)
         .into_iter()
-        .filter_map(|(k, v)| k.strip_prefix(KEY_RP).map(|k| (k.to_string(), v)))
+        .filter_map(|(mut k, v)| {
+            if k.starts_with(KEY_RP) {
+                k.drain(..KEY_RP.len());
+                Some((k, v))
+            } else {
+                None
+            }
+        })
         .collect()
 }
 
