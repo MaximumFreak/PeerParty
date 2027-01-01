@@ -776,3 +776,32 @@ fn forget_socket_drops_pending_but_preserves_queued_routine() {
     assert_eq!(PENDING.routines_len(), 1);
     assert!(PENDING.take_routine(301).is_some());
 }
+
+#[test]
+fn lan_gate_aborts_only_on_exclusive_handover_and_starts_without_share_stall() {
+    use super::{LanGate, STARTER_WAIT, STARTER_WAIT_MAX, lan_gate};
+    use std::time::Duration;
+
+    // Exclusive handover (IpcPhase::HandedOver) always aborts LAN startup immediately.
+    assert_eq!(lan_gate(true, false, false, Duration::ZERO), LanGate::Abort);
+    assert_eq!(
+        lan_gate(true, true, false, STARTER_WAIT_MAX),
+        LanGate::Abort
+    );
+
+    // When Follow::Share is active, handed_over_exclusively is false and starter_pending is
+    // false: wait up to STARTER_WAIT, then start promptly instead of stalling 30s.
+    assert_eq!(
+        lan_gate(false, false, false, Duration::from_millis(500)),
+        LanGate::Wait
+    );
+    assert_eq!(lan_gate(false, false, false, STARTER_WAIT), LanGate::Start);
+
+    // A genuine HandOver child keeps starter_pending true until STARTER_WAIT_MAX or SDK load.
+    assert_eq!(lan_gate(false, false, true, STARTER_WAIT), LanGate::Wait);
+    assert_eq!(lan_gate(false, true, true, Duration::ZERO), LanGate::Start);
+    assert_eq!(
+        lan_gate(false, false, true, STARTER_WAIT_MAX),
+        LanGate::Start
+    );
+}

@@ -56,7 +56,7 @@ pub(super) fn init_infra_hooks() {
     });
     crate::net::ipfwd::register_host_hooks(crate::net::ipfwd::IpfwdHostHooks {
         install_overlapped: crate::overlapped::install,
-        ipc_handed_over: crate::ipc::handed_over,
+        ipc_handed_over: crate::ipc::handed_over_exclusively,
     });
     crate::net::register_ipfwd_hooks(crate::net::IpfwdNetHooks {
         rewrap_patched: crate::net::ipfwd::rewrap_patched,

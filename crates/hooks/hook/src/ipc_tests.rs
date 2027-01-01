@@ -195,3 +195,72 @@ fn seen_on_pc_drops_lock_and_bounds_cache() {
     assert!(seen_on_pc_cached(&cache, fresh, || true));
     assert_eq!(crate::sys::lock(&cache).as_slice(), &[(fresh, true)]);
 }
+
+#[test]
+fn share_phase_keeps_handed_over_exclusively_false_and_survives_eof() {
+    let prev = STATE.phase.load(Ordering::Acquire);
+    struct Restore(u8);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            STATE.phase.store(self.0, Ordering::Release);
+            *crate::sys::lock(&STATE.out) = None;
+        }
+    }
+    let _restore = Restore(prev);
+
+    STATE
+        .phase
+        .store(IpcPhase::Connected as u8, Ordering::Release);
+    assert!(connected());
+    assert!(!handed_over());
+    assert!(!handed_over_exclusively());
+
+    // Transitioning Connected -> Shared keeps handed_over_exclusively() false so ipfwd
+    // continues networking in the wrapper, while handed_over() is true so a second child
+    // cannot reclaim the overlay.
+    share_with_child();
+    assert_eq!(phase(Ordering::Acquire), IpcPhase::Shared);
+    assert!(!connected());
+    assert!(handed_over());
+    assert!(!handed_over_exclusively());
+
+    // serve() reaching immediate EOF in IpcPhase::Shared must return cleanly without
+    // clearing STATE.out so the writer thread keeps sending bridge state updates.
+    let (up_tx, _up_rx) = {
+        let srv =
+            peerparty_protocol::transport::TcpIpcServer::bind("00112233445566778899aabbccddeeff")
+                .unwrap();
+        let addr = srv.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            TcpIpcClient::connect(
+                addr,
+                "00112233445566778899aabbccddeeff",
+                Duration::from_secs(5),
+            )
+            .unwrap()
+        });
+        let accepted = srv.accept().unwrap();
+        let cli = client.join().unwrap();
+        (cli.write, accepted.read)
+    };
+    let held = Arc::new(peerparty_core::own::tcp(0));
+    serve(
+        Up::Tcp {
+            stream: up_tx,
+            _held: held,
+        },
+        std::io::empty(),
+    );
+    assert_eq!(phase(Ordering::Acquire), IpcPhase::Shared);
+    assert!(crate::sys::lock(&STATE.out).is_some());
+
+    // hand_over() transitions to terminal IpcPhase::HandedOver, which share_with_child()
+    // cannot downgrade back to Shared.
+    hand_over();
+    assert_eq!(phase(Ordering::Acquire), IpcPhase::HandedOver);
+    assert!(handed_over());
+    assert!(handed_over_exclusively());
+    assert!(crate::sys::lock(&STATE.out).is_none());
+    share_with_child();
+    assert_eq!(phase(Ordering::Acquire), IpcPhase::HandedOver);
+}
