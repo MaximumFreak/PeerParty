@@ -68,9 +68,27 @@ fn placeholder_galley_cache_hits_and_invalidates_on_width() {
     let mut g3 = None;
     ctx.run_ui(egui::RawInput::default(), |ui| {
         let p = ui.painter();
-        g1 = Some(cached_placeholder_galley(ui.ctx(), p, "P1", 13.0, 200.0));
-        g2 = Some(cached_placeholder_galley(ui.ctx(), p, "P1", 13.0, 200.0));
-        g3 = Some(cached_placeholder_galley(ui.ctx(), p, "P1", 13.0, 40.0));
+        g1 = Some(cached_placeholder_galley(
+            ui.ctx(),
+            p,
+            "Player 1 Placeholder",
+            13.0,
+            240.0,
+        ));
+        g2 = Some(cached_placeholder_galley(
+            ui.ctx(),
+            p,
+            "Player 1 Placeholder",
+            13.0,
+            240.0,
+        ));
+        g3 = Some(cached_placeholder_galley(
+            ui.ctx(),
+            p,
+            "Player 1 Placeholder",
+            13.0,
+            40.0,
+        ));
     })
     .textures_delta
     .clear();
