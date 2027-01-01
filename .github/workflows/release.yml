@@ -426,7 +426,17 @@ jobs:
             echo "No Linux-testable workspace crates discovered" >&2
             exit 1
           fi
+          cargo clippy --locked --no-deps --all-targets "${ARGS[@]}" -- -D warnings -D dead_code -D unused_imports
           cargo nextest run --profile ci --locked "${ARGS[@]}"
+          read -ra PKG_LIST <<< "$PKGS_OUT"
+          DOCTEST_PKGS="$(python3 tools/workspace_graph.py doctest-crates "${PKG_LIST[@]}")"
+          DOCTEST_ARGS=()
+          for pkg in $DOCTEST_PKGS; do
+            DOCTEST_ARGS+=(-p "$pkg")
+          done
+          if [ "${#DOCTEST_ARGS[@]}" -gt 0 ]; then
+            cargo test --doc --locked "${DOCTEST_ARGS[@]}"
+          fi
 
   build-linux:
     name: Build Linux / SteamOS (peerparty)
@@ -585,6 +595,23 @@ jobs:
         with:
           assets-dir: release-assets
 
+      - name: Archive SBOMs, notices, and Cosign signature bundles
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-compliance-and-signatures
+          path: |
+            release-assets/peerparty.exe.bundle
+            release-assets/PeerParty-Linux-SteamOS.AppImage.bundle
+            release-assets/peerparty-windows-sbom.cdx.json
+            release-assets/peerparty-windows-sbom.cdx.json.bundle
+            release-assets/peerparty-linux-sbom.cdx.json
+            release-assets/peerparty-linux-sbom.cdx.json.bundle
+            release-assets/THIRD-PARTY-NOTICES.md
+            release-assets/THIRD-PARTY-NOTICES.md.bundle
+            release-assets/SHA256SUMS.bundle
+          retention-days: 90
+          if-no-files-found: error
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -621,17 +648,8 @@ jobs:
           ARGS=(
             release create "$TAG"
             release-assets/peerparty.exe
-            release-assets/peerparty.exe.bundle
             release-assets/PeerParty-Linux-SteamOS.AppImage
-            release-assets/PeerParty-Linux-SteamOS.AppImage.bundle
-            release-assets/peerparty-windows-sbom.cdx.json
-            release-assets/peerparty-windows-sbom.cdx.json.bundle
-            release-assets/peerparty-linux-sbom.cdx.json
-            release-assets/peerparty-linux-sbom.cdx.json.bundle
-            release-assets/THIRD-PARTY-NOTICES.md
-            release-assets/THIRD-PARTY-NOTICES.md.bundle
             release-assets/SHA256SUMS
-            release-assets/SHA256SUMS.bundle
             --target "$TARGET_SHA"
             --title "$TITLE"
             --notes-file "$NOTES_FILE"

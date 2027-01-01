@@ -156,7 +156,7 @@ jobs:
           Copy-Item "hook-out/*" "hook-dlls/"
 
       - name: Save nightly ${{ matrix.arch }} hook DLL to cache
-        if: github.ref == 'refs/heads/main' || github.event_name == 'schedule'
+        if: github.ref == 'refs/heads/main'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -237,6 +237,7 @@ jobs:
         with:
           profile: nightly
           channel: nightly
+          strict-warnings: "true"
 
       - name: Verify embedded hooks, static CRT, and DLL search safety
         id: verify
@@ -245,6 +246,20 @@ jobs:
           exe: target/nightly/peerparty.exe
           fallback-profile: nightly
           dist-dir: dist-win
+
+      - name: Summarize and check Windows binary sizes
+        uses: ./.github/actions/check-binary-sizes
+        with:
+          title: "Windows Binary Sizes (Nightly)"
+          entries: |
+            peerparty.exe|target/nightly/peerparty.exe|83886080
+            peerparty_hook64.dll|hook-dlls/peerparty_hook64.dll|33554432
+            peerparty_hook32.dll|hook-dlls/peerparty_hook32.dll|25165824
+
+      - name: Run headless Windows runtime probes on nightly binary
+        uses: ./.github/actions/run-win-probes
+        with:
+          exe: target/nightly/peerparty.exe
 
       - name: Upload Windows nightly binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -294,9 +309,30 @@ jobs:
         with:
           profile: nightly
           channel: nightly
+          strict-warnings: "true"
           icon-out: linux-out/peerparty.png
           vk-layer-out-dir: linux-out
           copy-app-to: linux-out/peerparty
+
+      - name: Summarize and check Linux binary sizes
+        uses: ./.github/actions/check-binary-sizes
+        with:
+          title: "Linux Binary Sizes (Nightly)"
+          entries: |
+            peerparty|linux-out/peerparty|67108864
+            libpeerparty_vk_layer.so|linux-out/libpeerparty_vk_layer.so|10485760
+            libpeerparty_vk_layer32.so|linux-out/libpeerparty_vk_layer32.so|10485760
+
+      - name: Ensure headless Vulkan ICD (Lavapipe) and xvfb
+        uses: ./.github/actions/install-lavapipe
+
+      - name: Run headless Linux runtime and Vulkan layer probes on nightly binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/linux_runtime_probe.py \
+            --peerparty target/nightly/peerparty \
+            --vk-layer linux-out/libpeerparty_vk_layer.so
 
       - name: Upload Linux nightly binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
