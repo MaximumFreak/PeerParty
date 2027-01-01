@@ -111,22 +111,44 @@ fn is_mouse(m: u32, w: usize) -> bool {
     matches!(m, WM_MOUSEMOVE | WM_MOUSEWHEEL | WM_MOUSEHWHEEL) || button_of(m, w).is_some()
 }
 
+/// Fixed-capacity stack buffer for pointer messages produced from a single Win32 mouse
+/// message (at most `WM_POINTERENTER` followed by the event message).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TranslatedMsgs {
+    items: [(u32, usize, isize, Pointer); 2],
+    len: usize,
+}
+
+impl TranslatedMsgs {
+    const fn new() -> Self {
+        Self {
+            items: [(0, 0, 0, NO_POINTER); 2],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, item: (u32, usize, isize, Pointer)) {
+        if let Some(slot) = self.items.get_mut(self.len) {
+            *slot = item;
+            self.len += 1;
+        }
+    }
+
+    pub fn as_slice(&self) -> &[(u32, usize, isize, Pointer)] {
+        self.items.get(..self.len).unwrap_or(&[])
+    }
+}
+
 /// Pure helper: the pointer messages mouse message `m` (`w`, at screen point `(x, y)`)
 /// becomes, as Windows sends them for a mouse in pointer mode, each with the pointer as
 /// `GetPointerInfo` reads it while that message is handled, with `p` moved on. None for
 /// a message that isn't the mouse's.
-pub fn translate(
-    p: &mut Pointer,
-    m: u32,
-    w: usize,
-    x: i32,
-    y: i32,
-) -> Option<Vec<(u32, usize, isize, Pointer)>> {
+pub fn translate(p: &mut Pointer, m: u32, w: usize, x: i32, y: i32) -> Option<TranslatedMsgs> {
     let is_wheel = matches!(m, WM_MOUSEWHEEL | WM_MOUSEHWHEEL);
     if !is_mouse(m, w) {
         return None;
     }
-    let mut out = Vec::with_capacity(2);
+    let mut out = TranslatedMsgs::new();
     // The wheel's low word has the keys too, as the buttons' do.
     p.keys = (w & MODS) as u32;
     let cx = x.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16 as u32;
@@ -261,7 +283,7 @@ pub fn convert(
     m: u32,
     w: usize,
     l: isize,
-) -> Option<Vec<(u32, usize, isize, Pointer)>> {
+) -> Option<TranslatedMsgs> {
     // Every message the window gets comes here: the cheap checks first.
     if !on() || !is_mouse(m, w) {
         return None;
@@ -593,27 +615,39 @@ mod tests {
         let mut p = Pointer::default();
         let hi = |w: usize| ((w >> 16) & 0xffff) as u32;
         // The first move: the pointer enters, then moves.
-        let m = translate(&mut p, WM_MOUSEMOVE, 0, 100, 50).unwrap();
-        assert_eq!(m.len(), 2);
-        assert_eq!(m[0].0, WM_POINTERENTER);
+        let Some(m) = translate(&mut p, WM_MOUSEMOVE, 0, 100, 50) else {
+            panic!("expected pointer messages for WM_MOUSEMOVE");
+        };
+        let s = m.as_slice();
+        assert_eq!(s.len(), 2);
+        let (Some(first), Some(second)) = (s.first().copied(), s.get(1).copied()) else {
+            panic!("expected 2 pointer messages on first move");
+        };
+        assert_eq!(first.0, WM_POINTERENTER);
         assert_eq!(
-            m[0].3.flags & (DOWN | UPDATE | INCONTACT),
+            first.3.flags & (DOWN | UPDATE | INCONTACT),
             0,
             "entering says nothing of what comes next"
         );
         assert_eq!(
-            (m[1].0, m[1].1 & 0xffff, m[1].2),
+            (second.0, second.1 & 0xffff, second.2),
             (WM_POINTERUPDATE, MOUSE_ID as usize, 100 | (50 << 16))
         );
         assert_eq!(
-            hi(m[1].1) & (INRANGE | PRIMARY | NEW),
+            hi(second.1) & (INRANGE | PRIMARY | NEW),
             INRANGE | PRIMARY | NEW
         );
         assert_eq!(p.flags & (INCONTACT | UPDATE), UPDATE);
         // Left down (Shift held): the pointer goes down, in contact, the first button.
-        let m = translate(&mut p, WM_LBUTTONDOWN, 1 | 0x4, 100, 50).unwrap();
-        assert_eq!((m[0].3.keys, m[0].3.flags & DOWN), (0x4, DOWN));
-        assert_eq!((m.len(), m[0].0), (1, WM_POINTERDOWN));
+        let Some(m) = translate(&mut p, WM_LBUTTONDOWN, 1 | 0x4, 100, 50) else {
+            panic!("expected pointer message for WM_LBUTTONDOWN");
+        };
+        let s = m.as_slice();
+        let Some(first) = s.first().copied() else {
+            panic!("expected 1 pointer message for WM_LBUTTONDOWN");
+        };
+        assert_eq!((first.3.keys, first.3.flags & DOWN), (0x4, DOWN));
+        assert_eq!((s.len(), first.0), (1, WM_POINTERDOWN));
         assert_eq!(
             p.flags & (INCONTACT | FIRSTBUTTON | DOWN | NEW),
             INCONTACT | FIRSTBUTTON | DOWN
@@ -621,35 +655,47 @@ mod tests {
         assert_eq!(p.change, 1, "POINTER_CHANGE_FIRSTBUTTON_DOWN");
         // Right down too: an update; right up: an update; left up: the pointer goes up.
         assert_eq!(
-            translate(&mut p, WM_RBUTTONDOWN, 3, 101, 50).unwrap()[0].0,
-            WM_POINTERUPDATE
+            translate(&mut p, WM_RBUTTONDOWN, 3, 101, 50)
+                .and_then(|m| m.as_slice().first().map(|x| x.0)),
+            Some(WM_POINTERUPDATE)
         );
         assert_eq!(p.change, 3);
         assert_eq!(
-            translate(&mut p, WM_RBUTTONUP, 1, 101, 50).unwrap()[0].0,
-            WM_POINTERUPDATE
+            translate(&mut p, WM_RBUTTONUP, 1, 101, 50)
+                .and_then(|m| m.as_slice().first().map(|x| x.0)),
+            Some(WM_POINTERUPDATE)
         );
         assert_eq!(p.change, 4);
         assert_eq!(
-            translate(&mut p, WM_LBUTTONUP, 0, 101, 50).unwrap()[0].0,
-            WM_POINTERUP
+            translate(&mut p, WM_LBUTTONUP, 0, 101, 50)
+                .and_then(|m| m.as_slice().first().map(|x| x.0)),
+            Some(WM_POINTERUP)
         );
         assert_eq!((p.buttons, p.flags & (INCONTACT | UP)), (0, UP));
         // The wheel: its delta in the high word.
-        let m = translate(&mut p, WM_MOUSEWHEEL, (120usize) << 16, 101, 50).unwrap();
-        assert_eq!((m[0].0, hi(m[0].1), p.wheel), (WM_POINTERWHEEL, 120, 120));
-        let m = translate(
+        let Some(m) = translate(&mut p, WM_MOUSEWHEEL, (120usize) << 16, 101, 50) else {
+            panic!("expected pointer message for WM_MOUSEWHEEL");
+        };
+        let Some(first) = m.as_slice().first().copied() else {
+            panic!("expected 1 pointer message for WM_MOUSEWHEEL");
+        };
+        assert_eq!((first.0, hi(first.1), p.wheel), (WM_POINTERWHEEL, 120, 120));
+        let Some(m) = translate(
             &mut p,
             WM_MOUSEWHEEL,
             ((-120i16) as u16 as usize) << 16,
             101,
             50,
-        )
-        .unwrap();
+        ) else {
+            panic!("expected pointer message for negative WM_MOUSEWHEEL");
+        };
+        let Some(first) = m.as_slice().first().copied() else {
+            panic!("expected 1 pointer message for negative WM_MOUSEWHEEL");
+        };
         assert_eq!(p.wheel, -120);
-        assert_eq!(hi(m[0].1) as u16 as i16, -120);
+        assert_eq!(hi(first.1) as u16 as i16, -120);
         // X2 is the fifth button.
-        translate(&mut p, WM_XBUTTONDOWN, 2 << 16, 0, 0).unwrap();
+        assert!(translate(&mut p, WM_XBUTTONDOWN, 2 << 16, 0, 0).is_some());
         assert_eq!((p.buttons, p.change), (1 << 4, 9));
         assert_eq!(
             translate(&mut p, 0x0100, 0, 0, 0),
