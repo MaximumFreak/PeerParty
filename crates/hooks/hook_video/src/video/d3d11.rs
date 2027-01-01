@@ -551,6 +551,19 @@ pub fn read_pixels(device: usize, ctx: usize, tex: usize, w: u32, h: u32) -> Vec
         .expect("staging texture");
     ctx.copy_resource(&staging, &tex);
     let m = ctx.map(&staging, 0, 1, 0).expect("map staging");
+    assert!(!m.data.is_null(), "mapped staging buffer is null");
+    assert!(
+        (m.data as usize).is_multiple_of(4),
+        "mapped staging buffer pointer is not 4-byte aligned"
+    );
+    assert!(
+        (m.row_pitch as usize).is_multiple_of(4),
+        "mapped staging buffer row_pitch is not 4-byte aligned"
+    );
+    assert!(
+        (w as usize) * 4 <= m.row_pitch as usize,
+        "mapped staging buffer row_pitch smaller than requested width"
+    );
     let mut out = Vec::with_capacity((w * h) as usize);
     for y in 0..h as usize {
         // SAFETY: `m.data` points to the mapped `w`x`h` BGRA8 staging buffer with pitch `m.row_pitch`.

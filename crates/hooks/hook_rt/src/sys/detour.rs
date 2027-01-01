@@ -165,6 +165,10 @@ impl<T: retour::Function> RewrapSlot<T> {
             return false;
         }
         let mut now = [0u8; 14];
+        // Residual TOCTOU: for non-module-backed executable memory or loader-lock paths
+        // where `_pin` cannot pin the mapping, another thread could unmap or reprotect the
+        // page between `readable` and `copy_nonoverlapping` (inherent to in-process hooking
+        // without kernel-level guarantees).
         // SAFETY: `readable` verified 14 readable bytes at `addr`, and `_pin` keeps the
         // owning module mapped (when module-backed and outside the loader lock).
         unsafe { std::ptr::copy_nonoverlapping(addr as *const u8, now.as_mut_ptr(), now.len()) };

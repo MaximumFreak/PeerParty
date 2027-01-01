@@ -280,13 +280,18 @@ unsafe fn might_match_raw<T: Copy + Default + PartialEq>(
     let zero = T::default();
     let mut len = 0usize;
     // SAFETY: `len < max_len` stays inside the readable region reported by `readable_end`.
+    // Residual TOCTOU: another thread could unmap or reprotect the page between
+    // `readable_end` and this dereference. That race is inherent to in-process hooking
+    // of arbitrary caller pointers without kernel-level memory-pinning guarantees.
     while len < max_len && unsafe { *name.add(len) } != zero {
         len += 1;
     }
     if len == 0 || len == max_len {
         return false;
     }
-    // SAFETY: The loop above verified `name[..len]` is mapped and readable (and aligned if required).
+    // SAFETY: The loop above verified `name[..len]` is mapped and readable (and aligned if
+    // required), subject to the same inherent cross-thread page-unmap TOCTOU window noted
+    // above.
     let s = unsafe { std::slice::from_raw_parts(name, len) };
     if !is_abs(s) {
         return true;
