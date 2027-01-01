@@ -54,6 +54,14 @@ runs:
         extra-artifacts-dir: hook-dlls
         require_extra_artifacts: "true"
 
+    - name: Compute raw Linux binary checksum
+      id: linux_bin_sha
+      shell: bash
+      run: |
+        set -euo pipefail
+        HASH="$(sha256sum linux-bin/peerparty | awk '{print $1}')"
+        echo "sha256=$HASH" >> "$GITHUB_OUTPUT"
+
     - name: Generate Linux nightly CycloneDX SBOM
       uses: ./.github/actions/generate-sbom
       with:
@@ -61,7 +69,10 @@ runs:
         version: nightly-${{ inputs.target-sha }}
         target: x86_64-unknown-linux-gnu
         profile: nightly
-        artifacts: PeerParty-Linux-SteamOS.AppImage=${{ steps.package.outputs.sha256 }}
+        artifacts: |
+          PeerParty-Linux-SteamOS.AppImage=${{ steps.package.outputs.sha256 }}
+          peerparty=${{ steps.linux_bin_sha.outputs.sha256 }}
+          peerparty.exe=${{ steps.win_sha.outputs.sha256 }}
         extra-artifacts-dir: linux-bin
         require_extra_artifacts: "true"
 
@@ -112,6 +123,8 @@ runs:
           release-assets/THIRD-PARTY-NOTICES.md
           release-assets/THIRD-PARTY-NOTICES.md.bundle
           release-assets/SHA256SUMS.bundle
+        # Nightly compliance/signature bundles intentionally use 90-day GitHub Actions
+        # artifact retention; tagged releases archive permanently to release-attestations.
         retention-days: 90
         if-no-files-found: error
 
