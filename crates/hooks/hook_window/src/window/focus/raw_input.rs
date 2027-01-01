@@ -203,8 +203,7 @@ pub(in crate::window) fn is_our_window(hwnd: isize) -> bool {
     let mut pid = 0u32;
     // SAFETY: `pid` is a valid writable `u32` and `GetWindowThreadProcessId` validates `hwnd`.
     unsafe { GetWindowThreadProcessId(hwnd as _, &mut pid) };
-    // SAFETY: `GetCurrentProcessId` takes no arguments and cannot fail.
-    pid != 0 && pid == unsafe { GetCurrentProcessId() }
+    pid != 0 && pid == current_pid()
 }
 
 pub(in crate::window) fn real_foreground_is_ours() -> bool {
