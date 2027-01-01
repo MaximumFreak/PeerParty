@@ -169,7 +169,14 @@ pub(crate) use com_call_sret;
 
 #[path = "com_dxgi.rs"]
 mod com_dxgi;
-pub(crate) use com_dxgi::*;
+#[cfg(test)]
+use com_dxgi::com_slot_ext;
+#[cfg(test)]
+pub(crate) use com_dxgi::{D3d11Device1Ext, D3d11Device5Ext, D3d12DeviceExt};
+pub(crate) use com_dxgi::{
+    DxgiAdapter1Ext, DxgiAdapter3Ext, DxgiFactory1Ext, DxgiFactory2Ext, DxgiFactoryExt,
+    DxgiOutput1Ext, DxgiOutputExt, DxgiSwapChain1Ext, DxgiSwapChain3Ext, DxgiSwapChainExt,
+};
 
 #[cfg(test)]
 #[path = "com_tests.rs"]

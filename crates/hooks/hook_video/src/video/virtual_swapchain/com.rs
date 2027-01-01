@@ -22,7 +22,13 @@ use crate::video::fullscreen::{FullscreenDesc, ModeDesc};
 
 #[path = "com_traits.rs"]
 mod com_traits;
-pub(super) use com_traits::*;
+#[cfg(test)]
+pub(super) use com_traits::base_guid;
+pub(super) use com_traits::{
+    ComPtrExt, D3d11DeviceVscExt, D3d12CommandQueueExt, D3d12DeviceVscExt, DxgiAdapter1Ext,
+    DxgiFactory1VscExt, FenceExt, FenceInterface, ID3D12CommandQueue, ID3D12Fence, ID3D12Resource,
+    IDXGIOutput, SharedFence, query_d3d11_device,
+};
 
 #[cfg(test)]
 #[path = "test_com.rs"]

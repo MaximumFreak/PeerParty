@@ -34,7 +34,19 @@ use dispatch::{
     DISPATCH_LOCK, IN_DISPATCH, InDispatchGuard, STATE, dispatch_calls, free_v2_resources,
     rpc_notification,
 };
-pub use types::*;
+#[cfg(test)]
+use types::{
+    DecoderState, DeferredFree, EncoderState, MAX_CODECS, MAX_OUTBOUND_SOCKETS, MAX_ROOMS,
+    PendingV2Call, RoomCallbacks, RoomV2, SocketState, V2State, pack_v2_audio_datagram,
+    unpack_v2_audio_datagram,
+};
+#[cfg(test)]
+pub use types::{
+    OdinAudioEvents, OdinCipher, OdinConnectionStats, OdinDatagramProperties, OdinDecoder,
+    OdinDecoderStats, OdinPosition, OdinRoom, OdinSocket, OdinSocketInfo, OdinSocketKind,
+};
+pub use types::{OdinError, OdinPipeline};
+use types::{RemotePeerV2, err, writable_ptr};
 
 fn start_pump_thread(stop: Arc<AtomicBool>) -> Option<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()

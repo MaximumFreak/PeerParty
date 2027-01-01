@@ -25,7 +25,12 @@ mod present;
 #[path = "hooks_swapchain.rs"]
 mod swapchain;
 
-pub(super) use device::*;
+pub(super) use device::{
+    create_device, get_queue, get_queue2, note_queue, queue_wait_lock, remove_queue_wait_locks,
+};
+use device::{create_device_export, get_queue_export, get_queue2_export};
+#[cfg(test)]
+pub(super) use device::{default_queue_family_from_create_info, register_queue_wait_lock};
 use ext::*;
 #[cfg(test)]
 pub(super) use present::queue_present;

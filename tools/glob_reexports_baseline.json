@@ -1,17 +1,5 @@
 {
-  "crates/app/input/src/input_hub/raw.rs": 1,
   "crates/core/vk_layer/src/vk.rs": 1,
-  "crates/core/vk_proto/src/swapchain_lifecycle/mod.rs": 1,
-  "crates/core/vk_proto/src/vk_dispatch/mod.rs": 1,
   "crates/core/vk_proto/src/vk_ffi.rs": 4,
-  "crates/core/vk_proto/src/vk_ffi_raw.rs": 2,
-  "crates/core/vk_proto/src/vk_swapchain/mod.rs": 1,
-  "crates/hooks/hook_discord/src/discord/abi.rs": 1,
-  "crates/hooks/hook_galaxy/src/galaxy/matchmaking.rs": 1,
-  "crates/hooks/hook_input/src/input/xinput.rs": 1,
-  "crates/hooks/hook_video/src/video/com.rs": 1,
-  "crates/hooks/hook_video/src/video/virtual_swapchain/com.rs": 1,
-  "crates/hooks/hook_video/src/video/vulkan/hooks.rs": 1,
-  "crates/hooks/hook_voice/src/voice/odin/abi_v1.rs": 1,
-  "crates/hooks/hook_voice/src/voice/odin/abi_v2.rs": 1
+  "crates/core/vk_proto/src/vk_ffi_raw.rs": 2
 }
