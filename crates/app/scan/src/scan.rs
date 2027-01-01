@@ -97,8 +97,16 @@ const STEAMWORKS_SAMPLE: &str = "480";
 
 /// Scans everything, sending games as they're found (the slow folders last).
 pub fn scan(folders: Vec<PathBuf>, tx: Sender<Found>) {
+    scan_with(folders, |f| {
+        let _ = tx.send(f);
+    });
+}
+
+/// Scans everything, invoking `emit` for each game as it is found and once with
+/// `Found::Done` when finished.
+pub fn scan_with(folders: Vec<PathBuf>, emit: impl Fn(Found)) {
     let send = |g: Game| {
-        let _ = tx.send(Found::Game(g));
+        emit(Found::Game(g));
     };
     if let Some(shown) = shown_library() {
         // A recording's library: the stores and game folders of this PC would show its
@@ -131,7 +139,7 @@ pub fn scan(folders: Vec<PathBuf>, tx: Sender<Found>) {
             folder_inner(&root, &shortcuts, &store_exes, &store_dirs, false, &send);
         }
     }
-    let _ = tx.send(Found::Done);
+    emit(Found::Done);
 }
 
 /// `PEERPARTY_LIBRARY`'s folder, when it names one.
@@ -504,8 +512,17 @@ fn folder_inner(
     };
     let mut dirs: Vec<PathBuf> = entries
         .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
+        .filter_map(|e| {
+            let ft = e.file_type().ok()?;
+            if ft.is_dir() {
+                Some(e.path())
+            } else if ft.is_symlink() {
+                let path = e.path();
+                path.is_dir().then_some(path)
+            } else {
+                None
+            }
+        })
         .collect();
     dirs.sort();
     let mut containers = Vec::new();

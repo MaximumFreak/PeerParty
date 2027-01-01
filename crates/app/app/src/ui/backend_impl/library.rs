@@ -39,32 +39,22 @@ pub(super) fn scan_library(
     let (tx, rx) = channel();
     let folders = folders.to_vec();
     std::thread::spawn(move || {
-        let (inner_tx, inner_rx) = channel();
-        let forward = std::thread::spawn(move || {
-            for f in inner_rx {
-                let done = matches!(f, peerparty_scan::scan::Found::Done);
-                let ev = match f {
-                    peerparty_scan::scan::Found::Game(g) => ScanEvent::Game(GameEntry {
-                        name: g.name,
-                        exe: g.exe,
-                        dir: g.dir,
-                        source: map_source(g.source),
-                        cover: g.cover,
-                        art: g.art,
-                    }),
-                    peerparty_scan::scan::Found::Done => ScanEvent::Done,
-                };
-                if tx.send(ev).is_err() {
-                    return;
-                }
+        peerparty_scan::scan::scan_with(folders, |f| {
+            let ev = match f {
+                peerparty_scan::scan::Found::Game(g) => ScanEvent::Game(GameEntry {
+                    name: g.name,
+                    exe: g.exe,
+                    dir: g.dir,
+                    source: map_source(g.source),
+                    cover: g.cover,
+                    art: g.art,
+                }),
+                peerparty_scan::scan::Found::Done => ScanEvent::Done,
+            };
+            if tx.send(ev).is_ok() {
                 wake();
-                if done {
-                    return;
-                }
             }
         });
-        peerparty_scan::scan::scan(folders, inner_tx);
-        let _ = forward.join();
     });
     rx
 }
