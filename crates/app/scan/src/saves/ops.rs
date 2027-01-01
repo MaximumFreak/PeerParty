@@ -16,29 +16,37 @@ impl GameSaves {
         let mut lines: Vec<String> = Vec::new();
         let mut budget = MAX_COPY;
         if slot == 0 {
+            let found = self.discovered();
             let mut keys: Vec<String> = Vec::new();
-            for d in self.discovered() {
+            for d in &found {
                 match d {
                     Discovered::Files { zone, rel, real } => {
-                        let from = Path::new(&real);
+                        let from = Path::new(real);
                         if !from.exists() {
                             continue;
                         }
-                        let to = layout::sandbox_path(&into.join("fs"), zone, &rel);
-                        report.files += copy_tree(from, &to, &mut budget, &real)?;
-                        lines.push(Discovered::Files { zone, rel, real }.to_line());
+                        let to = layout::sandbox_path(&into.join("fs"), *zone, rel);
+                        report.files += copy_tree(from, &to, &mut budget, real)?;
+                        lines.push(
+                            Discovered::Files {
+                                zone: *zone,
+                                rel: rel.clone(),
+                                real: real.clone(),
+                            }
+                            .to_line(),
+                        );
                     }
                     Discovered::Registry(k) => {
-                        if reg::exists(&k) {
+                        if reg::exists(k) {
                             keys.push(k.clone());
-                            lines.push(Discovered::Registry(k).to_line());
+                            lines.push(Discovered::Registry(k.clone()).to_line());
                         }
                     }
                     Discovered::SteamId(_) | Discovered::SteamRemote => {}
                 }
             }
             report.keys += reg::export(&keys, "Software\\", &into.join("registry.json"))?;
-            if let Some(remote) = self.steam_cloud_folder() {
+            if let Some(remote) = self.steam_cloud_folder(&found) {
                 report.files += copy_tree(
                     &remote,
                     &into.join(layout::STEAM_REMOTE),
@@ -473,8 +481,7 @@ impl GameSaves {
 
     /// Player 1's Steam Cloud files on this PC (`<Steam>\userdata\<account>\<app>\remote`),
     /// when the game was seen using them.
-    fn steam_cloud_folder(&self) -> Option<PathBuf> {
-        let found = self.discovered();
+    fn steam_cloud_folder(&self, found: &[Discovered]) -> Option<PathBuf> {
         if !found.contains(&Discovered::SteamRemote) {
             return None;
         }

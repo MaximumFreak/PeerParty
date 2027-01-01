@@ -113,10 +113,27 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), UiError> {
         // SAFETY: Called during UI startup before winit initializes or spawns worker threads.
         unsafe { std::env::set_var("WINIT_X11_SCALE_FACTOR", "1") };
     }
+    #[cfg(unix)]
+    let (screen_w, screen_h, monitor_bounds) = {
+        let monitors = crate::backend::linux::display::enumerate_monitors();
+        let (w, h) = monitors.first().map_or((1280.0, 800.0), |m| {
+            (m.bounds.width as f32, m.bounds.height as f32)
+        });
+        let bounds: Vec<peerparty_host::MonitorBounds> =
+            monitors.into_iter().map(|m| m.bounds).collect();
+        (w, h, bounds)
+    };
+    #[cfg(not(unix))]
+    let (screen_w, screen_h) = (1280.0, 800.0);
     let base = egui::ViewportBuilder::default()
         .with_title("PeerParty")
         .with_app_id("peerparty")
         .with_icon(window_icon());
+    #[cfg(unix)]
+    let (viewport, centered) = configure_viewport(base, couch, settings.window, |x, y, dpi| {
+        platform::on_screen(x, y, dpi, &monitor_bounds)
+    });
+    #[cfg(not(unix))]
     let (viewport, centered) =
         configure_viewport(base, couch, settings.window, platform::on_screen);
     let options = eframe::NativeOptions {
@@ -131,14 +148,6 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), UiError> {
             covers::install(&cc.egui_ctx);
             theme::install_fonts(&cc.egui_ctx);
             theme::apply(&cc.egui_ctx);
-            #[cfg(unix)]
-            let (screen_w, screen_h) = crate::backend::linux::display::enumerate_monitors()
-                .first()
-                .map_or((1280.0, 800.0), |m| {
-                    (m.bounds.width as f32, m.bounds.height as f32)
-                });
-            #[cfg(not(unix))]
-            let (screen_w, screen_h) = (1280.0, 800.0);
             let env_scale = std::env::var(peerparty_protocol::env::UI_SCALE).ok();
             let native_ppp = cc.egui_ctx.native_pixels_per_point().unwrap_or(1.0);
             let target_ppp = couch_target_ppp(couch, screen_w, screen_h, env_scale.as_deref());
