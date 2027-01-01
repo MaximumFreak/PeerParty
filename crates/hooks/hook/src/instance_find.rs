@@ -50,19 +50,29 @@ fn same_program(pid: u32) -> bool {
     if h.is_null() {
         return false;
     }
-    let mut buf = vec![0u16; 1024];
+    let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: `h` is non-null, `buf` has capacity `len` UTF-16 code units.
     let ok = unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) } != 0;
     // SAFETY: `h` is a valid handle owned by this function.
     unsafe { CloseHandle(h) };
-    let theirs = ok.then(|| {
-        String::from_utf16_lossy(buf.get(..len as usize).unwrap_or(&buf)).to_ascii_lowercase()
-    });
-    let mine = std::env::current_exe()
-        .ok()
-        .map(|p| p.to_string_lossy().to_ascii_lowercase());
-    theirs.is_some() && theirs == mine
+    if !ok {
+        return false;
+    }
+    static MINE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let Some(mine) = MINE
+        .get_or_init(|| {
+            std::env::current_exe()
+                .ok()
+                .map(|p| p.to_string_lossy().to_ascii_lowercase())
+        })
+        .as_deref()
+    else {
+        return false;
+    };
+    let mut theirs = String::from_utf16_lossy(buf.get(..len as usize).unwrap_or(&buf));
+    theirs.make_ascii_lowercase();
+    theirs == mine
 }
 
 // ---- FindWindow ----

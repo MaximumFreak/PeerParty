@@ -115,7 +115,13 @@ pub(super) fn opens_root(provider: *const u8, flags: u32, para: *const core::ffi
             break;
         }
     }
-    text[4] == 0 && String::from_utf16_lossy(&text[..4]).eq_ignore_ascii_case("ROOT")
+    let [a, b, c, d, 0] = text else {
+        return false;
+    };
+    [a, b, c, d]
+        .into_iter()
+        .zip(*b"ROOT")
+        .all(|(u, r)| u8::try_from(u).is_ok_and(|x| x.eq_ignore_ascii_case(&r)))
 }
 
 /// The real ROOT store and an in-memory store with PeerParty's session Root CA, as one
