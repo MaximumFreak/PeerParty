@@ -187,6 +187,15 @@ impl AudioTargets {
     }
 }
 
+fn encode_and_emit(opus: &mut Opus, frame: &Frame, mut emit: impl FnMut(&[u8])) {
+    if let Some(encoded) = opus.encode_slice(frame) {
+        emit(encoded);
+    } else {
+        let fallback = encode_audio(frame);
+        emit(&fallback);
+    }
+}
+
 /// Sends a frame the game (or the microphone) produced to the room. False if not in it.
 pub fn send_audio(lan: &Lan, room: &str, frame: &Frame) -> bool {
     let (members, gain, opus_enc) = {
@@ -227,30 +236,27 @@ pub fn send_audio(lan: &Lan, room: &str, frame: &Frame) -> bool {
         }
         (members, r.volume_in, std::sync::Arc::clone(&r.opus_enc))
     };
-    let msg = {
-        let mut enc = crate::sys::lock(&opus_enc);
-        if (gain - 1.0).abs() < f32::EPSILON {
-            enc.opus
-                .encode(frame)
-                .unwrap_or_else(|| encode_audio(frame))
-        } else {
-            let mut buf = std::mem::take(&mut enc.scale_buf);
-            scale_into(&frame.samples, gain, &mut buf);
-            let scaled_frame = Frame {
-                rate: frame.rate,
-                channels: frame.channels,
-                samples: buf,
-            };
-            let encoded = enc
-                .opus
-                .encode(&scaled_frame)
-                .unwrap_or_else(|| encode_audio(&scaled_frame));
-            enc.scale_buf = scaled_frame.samples;
-            encoded
-        }
-    };
-    for &p in members.as_slice() {
-        send(lan, p, room, CH_AUDIO, &msg, false);
+    let mut enc = crate::sys::lock(&opus_enc);
+    if (gain - 1.0).abs() < f32::EPSILON {
+        encode_and_emit(&mut enc.opus, frame, |encoded| {
+            for &p in members.as_slice() {
+                send(lan, p, room, CH_AUDIO, encoded, false);
+            }
+        });
+    } else {
+        let mut buf = std::mem::take(&mut enc.scale_buf);
+        scale_into(&frame.samples, gain, &mut buf);
+        let scaled_frame = Frame {
+            rate: frame.rate,
+            channels: frame.channels,
+            samples: buf,
+        };
+        encode_and_emit(&mut enc.opus, &scaled_frame, |encoded| {
+            for &p in members.as_slice() {
+                send(lan, p, room, CH_AUDIO, encoded, false);
+            }
+        });
+        enc.scale_buf = scaled_frame.samples;
     }
     true
 }
@@ -307,4 +313,47 @@ pub fn send_data_to(lan: &Lan, room: &str, peers: &[PeerId], data: &[u8]) -> boo
 /// room has them open; stereo stays stereo.
 pub fn play_local(f: &Frame, gain: f32) {
     devices::play("", PeerId([0; 16]), f, [gain, gain]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_and_emit_uses_opus_slice_and_pcm_fallback() {
+        let mut opus = Opus::default();
+        let opus_frame = Frame {
+            rate: 48_000,
+            channels: 1,
+            samples: vec![0i16; 960],
+        };
+        let mut first_tag = None;
+        let mut first_len = 0usize;
+        encode_and_emit(&mut opus, &opus_frame, |bytes| {
+            first_tag = bytes.first().copied();
+            first_len = bytes.len();
+        });
+        assert_eq!(first_tag, Some(OPUS));
+        assert!(first_len > 8);
+
+        let mut second_tag = None;
+        let mut second_len = 0usize;
+        encode_and_emit(&mut opus, &opus_frame, |bytes| {
+            second_tag = bytes.first().copied();
+            second_len = bytes.len();
+        });
+        assert_eq!(second_tag, Some(OPUS));
+        assert!(second_len > 8);
+
+        let fallback_frame = Frame {
+            rate: 44_100,
+            channels: 1,
+            samples: vec![0i16; 100],
+        };
+        let mut fb_tag = None;
+        encode_and_emit(&mut opus, &fallback_frame, |bytes| {
+            fb_tag = bytes.first().copied();
+        });
+        assert_eq!(fb_tag, Some(AUDIO));
+    }
 }

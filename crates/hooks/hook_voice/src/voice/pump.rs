@@ -51,10 +51,10 @@ pub(super) fn sweep(lan: &Lan) {
         s.swept = Some(Instant::now());
     }
     let strangers: Vec<(PeerId, bool)> = lan
-        .peers()
+        .peer_ids()
         .into_iter()
-        .filter(|(p, _)| lan.peer_trust(*p) == Some(peerparty_core::Trust::Public))
-        .map(|(p, _)| (p, lan.knows(p)))
+        .filter(|&p| lan.peer_trust(p) == Some(peerparty_core::Trust::Public))
+        .map(|p| (p, lan.knows(p)))
         .collect();
     if strangers.is_empty() {
         return;
@@ -103,125 +103,135 @@ fn flush_deferred_audio(
 
 /// Moves arrived room traffic into each room's events.
 pub fn pump(lan: &Lan) {
+    const PUMP_BATCH: usize = 64;
     sweep(lan);
     // Whether each sender is someone a room takes anything from, asked once a pass.
     let mut known: Vec<(PeerId, bool)> = Vec::new();
     // Played frames wait for the next `S` lock (next packet or end-of-pass) so FIFO order holds.
     let mut deferred_audio: Vec<(std::sync::Arc<str>, PeerId, Frame)> = Vec::new();
-    while let Some(p) = lan.receive_where(None, |s| s.starts_with(SOCKET_PREFIX)) {
-        let Some(room) = p.socket.strip_prefix(SOCKET_PREFIX) else {
-            continue;
-        };
-        let Some(&kind) = p.data.first() else {
-            continue;
-        };
-        // Saying "join", or sending audio, used to be all it took to be sent the
-        // room's microphones.
-        if kind != LEAVE {
-            let is_known =
-                if let Some((_, k)) = known.iter().copied().find(|(peer, _)| *peer == p.peer) {
-                    k
-                } else {
-                    let k = lan.knows(p.peer);
-                    known.push((p.peer, k));
-                    k
-                };
-            if !is_known {
-                continue;
-            }
-        }
-        let mut reply = false;
-        let mut left = false;
-        let mut pending_dec: Option<std::sync::Arc<Mutex<Opus>>> = None;
-        let mut decode_pcm = false;
-        {
-            let mut s = crate::sys::lock(&S);
-            flush_deferred_audio(&mut s, &mut deferred_audio);
-            let Some(r) = s.rooms.get_mut(room) else {
+    let mut batch: Vec<peerparty_core::Packet> = Vec::new();
+    while lan.receive_batch_where_channel(
+        PUMP_BATCH,
+        |_, s| s.starts_with(SOCKET_PREFIX),
+        &mut batch,
+    ) > 0
+    {
+        for p in batch.drain(..) {
+            let Some(room) = p.socket.strip_prefix(SOCKET_PREFIX) else {
                 continue;
             };
-            match kind {
-                JOIN | HERE => {
-                    if r.members.insert(p.peer) {
-                        r.push_event(RoomEvent::Joined(p.peer));
-                    }
-                    reply = kind == JOIN;
+            let Some(&kind) = p.data.first() else {
+                continue;
+            };
+            // Saying "join", or sending audio, used to be all it took to be sent the
+            // room's microphones.
+            if kind != LEAVE {
+                let is_known =
+                    if let Some((_, k)) = known.iter().copied().find(|(peer, _)| *peer == p.peer) {
+                        k
+                    } else {
+                        let k = lan.knows(p.peer);
+                        known.push((p.peer, k));
+                        k
+                    };
+                if !is_known {
+                    continue;
                 }
-                LEAVE => {
-                    left = r.peer_left(p.peer);
-                }
-                AUDIO | OPUS => {
-                    if !r.members.contains(&p.peer) {
-                        r.members.insert(p.peer);
-                        r.push_event(RoomEvent::Joined(p.peer));
-                    }
-                    if same_room_here(p.peer) {
-                        // Another copy of this session: its player is in the room here.
-                    } else if quiet_copy() {
-                        // Player 1's copy plays it: who's speaking is all this one shows.
-                        if r.hears(p.peer)
-                            && !player_muted(p.peer)
-                            && r.heard.insert(p.peer, Instant::now()).is_none()
-                        {
-                            r.push_event(RoomEvent::Speaking(p.peer, true));
-                        }
-                    } else if r.hears(p.peer) && !player_muted(p.peer) {
-                        if kind == OPUS {
-                            pending_dec = Some(std::sync::Arc::clone(&r.opus_dec));
-                        } else {
-                            decode_pcm = true;
-                        }
-                    }
-                }
-                DATA if r.blocked.contains(&p.peer) => {}
-                DATA => {
-                    if let Some(rest) = p.data.get(1..) {
-                        r.push_event(RoomEvent::Data(p.peer, rest.to_vec()));
-                    }
-                }
-                _ => {}
             }
-        }
-        let decoded = if let Some(dec_lock) = pending_dec {
-            let mut dec = crate::sys::lock(&dec_lock);
-            dec.decode(p.peer, &p.data)
-        } else if decode_pcm {
-            decode_audio(&p.data)
-        } else {
-            None
-        };
-        let mut play_gains: Option<[f32; 2]> = None;
-        let mut play_frame: Option<Frame> = None;
-        if let Some(f) = decoded {
-            let mut s = crate::sys::lock(&S);
-            if let Some(r) = s.rooms.get_mut(room)
-                && r.members.contains(&p.peer)
-                && r.hears(p.peer)
-                && !player_muted(p.peer)
+            let mut reply = false;
+            let mut left = false;
+            let mut pending_dec: Option<std::sync::Arc<Mutex<Opus>>> = None;
+            let mut decode_pcm = false;
             {
-                if r.heard.insert(p.peer, Instant::now()).is_none() {
-                    r.push_event(RoomEvent::Speaking(p.peer, true));
-                }
-                if r.device_out && !r.no_play.contains(&p.peer) {
-                    let gain = r.volume_out * r.peer_volume.get(&p.peer).copied().unwrap_or(1.0);
-                    let [l, ri] = pan_gains(r.peer_pan.get(&p.peer).copied().unwrap_or(0.0));
-                    play_gains = Some([gain * l, gain * ri]);
-                    play_frame = Some(f);
-                } else {
-                    r.push_event(RoomEvent::Audio(p.peer, f));
+                let mut s = crate::sys::lock(&S);
+                flush_deferred_audio(&mut s, &mut deferred_audio);
+                let Some(r) = s.rooms.get_mut(room) else {
+                    continue;
+                };
+                match kind {
+                    JOIN | HERE => {
+                        if r.members.insert(p.peer) {
+                            r.push_event(RoomEvent::Joined(p.peer));
+                        }
+                        reply = kind == JOIN;
+                    }
+                    LEAVE => {
+                        left = r.peer_left(p.peer);
+                    }
+                    AUDIO | OPUS => {
+                        if !r.members.contains(&p.peer) {
+                            r.members.insert(p.peer);
+                            r.push_event(RoomEvent::Joined(p.peer));
+                        }
+                        if same_room_here(p.peer) {
+                            // Another copy of this session: its player is in the room here.
+                        } else if quiet_copy() {
+                            // Player 1's copy plays it: who's speaking is all this one shows.
+                            if r.hears(p.peer)
+                                && !player_muted(p.peer)
+                                && r.heard.insert(p.peer, Instant::now()).is_none()
+                            {
+                                r.push_event(RoomEvent::Speaking(p.peer, true));
+                            }
+                        } else if r.hears(p.peer) && !player_muted(p.peer) {
+                            if kind == OPUS {
+                                pending_dec = Some(std::sync::Arc::clone(&r.opus_dec));
+                            } else {
+                                decode_pcm = true;
+                            }
+                        }
+                    }
+                    DATA if r.blocked.contains(&p.peer) => {}
+                    DATA => {
+                        if let Some(rest) = p.data.get(1..) {
+                            r.push_event(RoomEvent::Data(p.peer, rest.to_vec()));
+                        }
+                    }
+                    _ => {}
                 }
             }
-        }
-        if let (Some(f), Some(gains)) = (play_frame, play_gains) {
-            devices::play(room, p.peer, &f, gains);
-            deferred_audio.push((p.socket, p.peer, f));
-            continue;
-        }
-        if left {
-            devices::drop_room_peer(room, p.peer);
-        }
-        if reply {
-            send(lan, p.peer, room, CH_CTRL, &[HERE], true);
+            let decoded = if let Some(dec_lock) = pending_dec {
+                let mut dec = crate::sys::lock(&dec_lock);
+                dec.decode(p.peer, &p.data)
+            } else if decode_pcm {
+                decode_audio(&p.data)
+            } else {
+                None
+            };
+            let mut play_gains: Option<[f32; 2]> = None;
+            let mut play_frame: Option<Frame> = None;
+            if let Some(f) = decoded {
+                let mut s = crate::sys::lock(&S);
+                if let Some(r) = s.rooms.get_mut(room)
+                    && r.members.contains(&p.peer)
+                    && r.hears(p.peer)
+                    && !player_muted(p.peer)
+                {
+                    if r.heard.insert(p.peer, Instant::now()).is_none() {
+                        r.push_event(RoomEvent::Speaking(p.peer, true));
+                    }
+                    if r.device_out && !r.no_play.contains(&p.peer) {
+                        let gain =
+                            r.volume_out * r.peer_volume.get(&p.peer).copied().unwrap_or(1.0);
+                        let [l, ri] = pan_gains(r.peer_pan.get(&p.peer).copied().unwrap_or(0.0));
+                        play_gains = Some([gain * l, gain * ri]);
+                        play_frame = Some(f);
+                    } else {
+                        r.push_event(RoomEvent::Audio(p.peer, f));
+                    }
+                }
+            }
+            if let (Some(f), Some(gains)) = (play_frame, play_gains) {
+                devices::play(room, p.peer, &f, gains);
+                deferred_audio.push((p.socket, p.peer, f));
+                continue;
+            }
+            if left {
+                devices::drop_room_peer(room, p.peer);
+            }
+            if reply {
+                send(lan, p.peer, room, CH_CTRL, &[HERE], true);
+            }
         }
     }
     let now = Instant::now();
@@ -283,5 +293,51 @@ mod idle_wait_tests {
             "expected immediate wakeup when want flips true"
         );
         assert_eq!(clears.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn flush_deferred_audio_preserves_fifo_order() {
+        let mut st = State::default();
+        let peer = PeerId([7; 16]);
+        let mut room = Room::new(false, false);
+        room.members.insert(peer);
+        st.rooms.insert("r".to_string(), room);
+        let sock: std::sync::Arc<str> = std::sync::Arc::from(socket("r"));
+        let mut deferred = vec![
+            (
+                std::sync::Arc::clone(&sock),
+                peer,
+                Frame {
+                    rate: 48_000,
+                    channels: 1,
+                    samples: vec![1i16],
+                },
+            ),
+            (
+                sock,
+                peer,
+                Frame {
+                    rate: 48_000,
+                    channels: 1,
+                    samples: vec![2i16],
+                },
+            ),
+        ];
+        flush_deferred_audio(&mut st, &mut deferred);
+        assert!(deferred.is_empty());
+        let events: Vec<i16> = st
+            .rooms
+            .get_mut("r")
+            .map(|r| {
+                r.events
+                    .drain(..)
+                    .filter_map(|e| match e {
+                        RoomEvent::Audio(_, f) => f.samples.first().copied(),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(events, vec![1, 2]);
     }
 }
