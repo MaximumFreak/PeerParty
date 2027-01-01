@@ -563,7 +563,7 @@ fn inspect_with_known_reports_discovered_state_and_matches_inspect() {
     assert!(!empty_known);
     assert_eq!(empty_players.len(), g.inspect().len());
 
-    let real = b.join("appdata").join("real_save");
+    let real = b.join("real").join("Local").join("real_save");
     let _ = std::fs::create_dir_all(&real);
     assert!(g.add_discovered_folder(&real).is_ok());
     let (players, known) = g.inspect_with_known();
