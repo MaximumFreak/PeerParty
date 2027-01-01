@@ -68,10 +68,10 @@ pub fn inspect(exe: &Path, dir: &Path) -> CompatInfo {
     let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
     // Inspect the executable's own folder first when it lives in a subfolder so deep
     // sibling asset trees never starve the binary directory.
-    if let Some(parent) = exe
+    let skip_dir = exe
         .parent()
-        .filter(|p| !p.as_os_str().is_empty() && p.is_dir() && *p != root)
-    {
+        .filter(|p| !p.as_os_str().is_empty() && p.is_dir() && *p != root);
+    if let Some(parent) = skip_dir {
         queue.push_back((parent.to_path_buf(), 0));
     }
     queue.push_back((root.to_path_buf(), 0));
@@ -94,7 +94,10 @@ pub fn inspect(exe: &Path, dir: &Path) -> CompatInfo {
                     && !name_str.starts_with('.')
                     && !SKIP_DIRS.iter().any(|s| name_str.eq_ignore_ascii_case(s))
                 {
-                    queue.push_back((entry.path(), depth + 1));
+                    let child = entry.path();
+                    if skip_dir != Some(child.as_path()) {
+                        queue.push_back((child, depth + 1));
+                    }
                 }
             } else if (ft.is_file() || (ft.is_symlink() && entry.path().is_file()))
                 && let Some(sdk) = classify_filename(&name_str)
@@ -243,5 +246,27 @@ mod tests {
         assert_eq!(info.sdks, vec![DetectedSdk::Steamworks]);
         assert!(info.is_multiplayer_ready());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn nested_exe_does_not_double_traverse_parent() -> std::io::Result<()> {
+        let root = temp_root("no-double-parent");
+        let parent = root.join("Win64");
+        let other = root.join("Other").join("Sub");
+        fs::create_dir_all(&parent)?;
+        fs::create_dir_all(&other)?;
+        let exe = parent.join("SampleGame.exe");
+        fs::write(&exe, b"MZ")?;
+        // Half of MAX_ENTRIES plus margin: double-traversing `parent` would exhaust
+        // MAX_ENTRIES before BFS reaches `Other/Sub`.
+        for i in 0..2050usize {
+            fs::write(parent.join(format!("filler_{i:04}.dat")), b"")?;
+        }
+        fs::write(other.join("EOSSDK-Win64-Shipping.dll"), b"")?;
+
+        let info = inspect(&exe, &root);
+        assert_eq!(info.sdks, vec![DetectedSdk::Eos]);
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
     }
 }
