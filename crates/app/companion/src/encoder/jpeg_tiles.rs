@@ -56,11 +56,17 @@ impl Default for DirtyTileEncoder {
 /// Input frame parameters for [`DirtyTileEncoder::encode_frame_into`].
 #[derive(Clone, Copy)]
 pub struct TileFrame<'a> {
+    /// Raw RGBA or BGRA frame bytes.
     pub pixels: &'a [u8],
+    /// Byte stride between consecutive rows.
     pub stride: usize,
+    /// Frame width in pixels.
     pub width: usize,
+    /// Frame height in pixels.
     pub height: usize,
+    /// Whether `pixels` are BGRA (`true`) or RGBA (`false`).
     pub is_bgra: bool,
+    /// Forces a full-frame keyframe encode regardless of dirty tiles.
     pub force_full: bool,
 }
 
