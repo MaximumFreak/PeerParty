@@ -154,15 +154,12 @@ pub(super) fn build_game_data_group(game: &LocalGame) -> TdfValue {
     ])
 }
 
-fn build_player_data_group(gid: i64, uid: i64, name: &str, slot: i64, net: &NetInfo) -> TdfValue {
+fn build_player_data_group(gid: i64, uid: i64, name: String, slot: i64, net: &NetInfo) -> TdfValue {
     TdfValue::Group(vec![
         (TdfTag::from_str_lossy("EXID"), TdfValue::VarInt(uid)),
         (TdfTag::from_str_lossy("GID"), TdfValue::VarInt(gid)),
         (TdfTag::from_str_lossy("LOC"), TdfValue::VarInt(1701729619)),
-        (
-            TdfTag::from_str_lossy("NAME"),
-            TdfValue::String(name.to_string()),
-        ),
+        (TdfTag::from_str_lossy("NAME"), TdfValue::String(name)),
         (TdfTag::from_str_lossy("PID"), TdfValue::VarInt(uid)),
         (TdfTag::from_str_lossy("PNET"), build_network_address(net)),
         (TdfTag::from_str_lossy("SID"), TdfValue::VarInt(slot)),
@@ -209,10 +206,10 @@ pub(super) fn build_notify_game_setup(
         roster.swap(0, pos);
     }
     let players: Vec<TdfValue> = roster
-        .iter()
+        .into_iter()
         .enumerate()
         .map(|(slot, (uid, pname, pnet))| {
-            build_player_data_group(game.gid, *uid, pname, slot as i64, pnet)
+            build_player_data_group(game.gid, uid, pname, slot as i64, &pnet)
         })
         .collect();
     let mut w = TdfWriter::new();
@@ -237,7 +234,10 @@ pub(super) fn build_notify_player_joining(
 ) -> Vec<u8> {
     let mut w = TdfWriter::new();
     w.int("GID", gid);
-    w.field("PDAT", &build_player_data_group(gid, uid, name, slot, net));
+    w.field(
+        "PDAT",
+        &build_player_data_group(gid, uid, name.to_string(), slot, net),
+    );
     w.into_bytes()
 }
 
