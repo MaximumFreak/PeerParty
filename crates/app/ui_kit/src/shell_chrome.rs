@@ -76,17 +76,22 @@ pub fn brand_header(ui: &mut egui::Ui, title: &str, live_session: bool) {
 /// bottom accent bar glide smoothly between tabs on switch (matching `widgets::segmented`).
 pub struct TabStrip {
     id: egui::Id,
-    bg_slot: egui::layers::ShapeIdx,
+    bg_fill: egui::layers::ShapeIdx,
+    bg_stroke: egui::layers::ShapeIdx,
+    bg_top_hi: egui::layers::ShapeIdx,
     origin_x: Option<f32>,
     active_rect: Option<Rect>,
 }
 
 impl TabStrip {
-    /// Reserves a background painter slot before laying out `tab_pill_in_strip` items.
+    /// Reserves background painter slots before laying out `tab_pill_in_strip` items.
     pub fn begin(ui: &mut egui::Ui, id_salt: impl std::hash::Hash + std::fmt::Debug) -> Self {
+        let p = ui.painter();
         Self {
             id: ui.make_persistent_id(id_salt),
-            bg_slot: ui.painter().add(egui::Shape::Noop),
+            bg_fill: p.add(egui::Shape::Noop),
+            bg_stroke: p.add(egui::Shape::Noop),
+            bg_top_hi: p.add(egui::Shape::Noop),
             origin_x: None,
             active_rect: None,
         }
@@ -114,19 +119,25 @@ impl TabStrip {
             pill.min + vec2(6.0, 1.0),
             vec2((pill.width() - 12.0).max(0.0), 1.0),
         );
-        let bg_shapes = vec![
+        let p = ui.painter();
+        p.set(
+            self.bg_fill,
             egui::Shape::rect_filled(pill, radius, ACCENT.gamma_multiply(0.24)),
+        );
+        p.set(
+            self.bg_stroke,
             egui::Shape::rect_stroke(
                 pill,
                 radius,
                 Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.55)),
                 StrokeKind::Inside,
             ),
+        );
+        p.set(
+            self.bg_top_hi,
             egui::Shape::rect_filled(top_hi, 0.5, Color32::from_white_alpha(44)),
-        ];
-        ui.painter().set(self.bg_slot, egui::Shape::Vec(bg_shapes));
+        );
 
-        let p = ui.painter();
         let ind_w = (pill.width() - 18.0).clamp(12.0, 28.0);
         let ind =
             Rect::from_center_size(pos2(pill.center().x, pill.bottom() - 2.0), vec2(ind_w, 2.5));
@@ -268,6 +279,31 @@ fn tab_pill_inner(
     resp
 }
 
+/// Pre-shaped top-bar pill galley and its exact measured width, avoiding duplicate
+/// text layout and `String` allocations when fitting pills before rendering.
+pub struct PreparedPill {
+    width: f32,
+    gal: std::sync::Arc<egui::Galley>,
+    dot_w: f32,
+}
+
+impl PreparedPill {
+    /// Exact measured width in logical points (rounded up to whole pixels).
+    pub fn width(&self) -> f32 {
+        self.width
+    }
+}
+
+/// Shapes a [`status_pill`] label once and returns its measured width alongside the galley.
+pub fn prepare_status_pill(ui: &egui::Ui, text: &str, has_dot: bool) -> PreparedPill {
+    let gal = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), theme::strong(11.5), TEXT);
+    let dot_w = if has_dot { 12.0 } else { 0.0 };
+    let width = (gal.size().x + dot_w + 18.0).ceil();
+    PreparedPill { width, gal, dot_w }
+}
+
 /// Renders a sleek capsule status pill on the right of the top bar (e.g. `2P · 60 FPS`,
 /// `Room AB12`, or `v1.5.4`).
 pub fn status_pill(
@@ -276,12 +312,19 @@ pub fn status_pill(
     dot: Option<Color32>,
     clickable: bool,
 ) -> Response {
-    let gal = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), theme::strong(11.5), TEXT);
-    let dot_w = if dot.is_some() { 12.0 } else { 0.0 };
+    let pill = prepare_status_pill(ui, text, dot.is_some());
+    status_pill_prepared(ui, pill, dot, clickable)
+}
+
+/// Renders a [`status_pill`] from a pre-shaped [`PreparedPill`].
+pub fn status_pill_prepared(
+    ui: &mut egui::Ui,
+    pill: PreparedPill,
+    dot: Option<Color32>,
+    clickable: bool,
+) -> Response {
     let (rect, resp) = ui.allocate_exact_size(
-        vec2(gal.size().x + dot_w + 18.0, 26.0),
+        vec2(pill.gal.size().x + pill.dot_w + 18.0, 26.0),
         if clickable {
             Sense::click()
         } else {
@@ -320,14 +363,11 @@ pub fn status_pill(
     let border = theme::mix(base_border, theme::line_strong(), hot);
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(13), fill);
-    let top_hi = Rect::from_min_size(
-        rect.min + vec2(10.0, 1.0),
-        vec2((rect.width() - 20.0).max(0.0), 1.0),
-    );
-    p.rect_filled(
-        top_hi,
-        0.5,
-        Color32::from_white_alpha((14.0 + 10.0 * hot * (1.0 - 0.4 * press)) as u8),
+    fx::paint_top_hairline(
+        p,
+        rect,
+        10.0,
+        (14.0 + 10.0 * hot * (1.0 - 0.4 * press)) as u8,
     );
     p.rect_stroke(
         rect,
@@ -339,9 +379,9 @@ pub fn status_pill(
     let y = rect.center().y + 0.6 * press;
     if let Some(col) = dot {
         fx::dot(p, pos2(x + 3.0, y), 3.2, col);
-        x += dot_w;
+        x += pill.dot_w;
     }
-    p.galley(pos2(x, y - gal.size().y * 0.5), gal, TEXT);
+    p.galley(pos2(x, y - pill.gal.size().y * 0.5), pill.gal, TEXT);
     if clickable {
         widgets::ring(ui, &resp, 13.0);
     }
@@ -350,18 +390,26 @@ pub fn status_pill(
 
 /// Measures the exact rendered pixel width of a [`status_pill`] using `egui`'s font galley.
 pub fn status_pill_width(ui: &egui::Ui, text: &str, has_dot: bool) -> f32 {
+    prepare_status_pill(ui, text, has_dot).width
+}
+
+/// Shapes a [`gamepad_pill`] count once and returns its measured width alongside the galley.
+pub fn prepare_gamepad_pill(ui: &egui::Ui, count: usize, pad_active: bool) -> PreparedPill {
+    let fg = if pad_active { TEXT } else { TEXT2 };
     let gal = ui
         .painter()
-        .layout_no_wrap(text.to_string(), theme::strong(11.5), TEXT);
-    (gal.size().x + if has_dot { 12.0 } else { 0.0 } + 18.0).ceil()
+        .layout_no_wrap(count.to_string(), theme::strong(11.5), fg);
+    let width = (15.0 + gal.size().x + 18.0).ceil();
+    PreparedPill {
+        width,
+        gal,
+        dot_w: 15.0,
+    }
 }
 
 /// Measures the exact rendered pixel width of a [`gamepad_pill`] using `egui`'s font galley.
 pub fn gamepad_pill_width(ui: &egui::Ui, count: usize) -> f32 {
-    let gal = ui
-        .painter()
-        .layout_no_wrap(count.to_string(), theme::strong(11.5), TEXT);
-    (15.0 + gal.size().x + 18.0).ceil()
+    prepare_gamepad_pill(ui, count, false).width
 }
 
 /// Decides which right-side idle top-bar pills fit in `avail_w` (after window controls)
@@ -450,12 +498,17 @@ pub fn fit_session_status(
 
 /// Renders a compact capsule showing the number of connected controllers in the top bar.
 pub fn gamepad_pill(ui: &mut egui::Ui, count: usize, pad_active: bool) -> Response {
-    let label = count.to_string();
+    let pill = prepare_gamepad_pill(ui, count, pad_active);
+    gamepad_pill_prepared(ui, pill, pad_active)
+}
+
+/// Renders a [`gamepad_pill`] from a pre-shaped [`PreparedPill`].
+pub fn gamepad_pill_prepared(ui: &mut egui::Ui, pill: PreparedPill, pad_active: bool) -> Response {
     let fg = if pad_active { TEXT } else { TEXT2 };
-    let gal = ui.painter().layout_no_wrap(label, theme::strong(11.5), fg);
-    let icon_w = 15.0;
-    let (rect, resp) =
-        ui.allocate_exact_size(vec2(icon_w + gal.size().x + 18.0, 26.0), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(pill.dot_w + pill.gal.size().x + 18.0, 26.0),
+        Sense::hover(),
+    );
     let p = ui.painter();
     let fill = if pad_active {
         theme::mix(CARD, ACCENT, 0.14)
@@ -468,15 +521,7 @@ pub fn gamepad_pill(ui: &mut egui::Ui, count: usize, pad_active: bool) -> Respon
         theme::line()
     };
     p.rect_filled(rect, CornerRadius::same(13), fill);
-    let top_hi = Rect::from_min_size(
-        rect.min + vec2(10.0, 1.0),
-        vec2((rect.width() - 20.0).max(0.0), 1.0),
-    );
-    p.rect_filled(
-        top_hi,
-        0.5,
-        Color32::from_white_alpha(if pad_active { 24 } else { 14 }),
-    );
+    fx::paint_top_hairline(p, rect, 10.0, if pad_active { 24 } else { 14 });
     p.rect_stroke(
         rect,
         CornerRadius::same(13),
@@ -486,8 +531,11 @@ pub fn gamepad_pill(ui: &mut egui::Ui, count: usize, pad_active: bool) -> Respon
     let icon_col = if pad_active { ACCENT_HI } else { TEXT2 };
     Icon::Gamepad.paint(p, pos2(rect.left() + 14.0, rect.center().y), 12.5, icon_col);
     p.galley(
-        pos2(rect.left() + 24.0, rect.center().y - gal.size().y * 0.5),
-        gal,
+        pos2(
+            rect.left() + 24.0,
+            rect.center().y - pill.gal.size().y * 0.5,
+        ),
+        pill.gal,
         fg,
     );
     resp

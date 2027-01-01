@@ -451,6 +451,141 @@ impl Learner {
 /// - **Leaf locks**: `one`, `nav_one`, `multi_gamepads`, `stamps`, and each
 ///   `Learner::learnt` are leaf locks and must never be nested with any other WGI lock.
 const MULTI_GAMEPAD_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+const MULTI_GAMEPAD_REFRESH_MS: u64 = 100;
+
+fn coarse_ms() -> u64 {
+    #[cfg(windows)]
+    {
+        // SAFETY: `GetTickCount64` takes no arguments and reads kernel-shared tick time.
+        unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() }
+    }
+    #[cfg(not(windows))]
+    {
+        static BASE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        BASE.get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_millis() as u64
+    }
+}
+
+/// Bit-exact pack of the `VirtualPad` fields compared by [`stamp`].
+#[inline]
+fn pack_stamp_pad(pad: &VirtualPad) -> (u64, u64) {
+    let lo = u64::from(pad.connected)
+        | (u64::from(pad.buttons) << 1)
+        | (u64::from(pad.left_trigger) << 33)
+        | (u64::from(pad.right_trigger) << 41);
+    let hi = u64::from(pad.thumb_lx.cast_unsigned())
+        | (u64::from(pad.thumb_ly.cast_unsigned()) << 16)
+        | (u64::from(pad.thumb_rx.cast_unsigned()) << 32)
+        | (u64::from(pad.thumb_ry.cast_unsigned()) << 48);
+    (lo, hi)
+}
+
+/// Lock-free 1-slot `SeqLock` mirror of the most recently polled gamepad stamp.
+/// All writes and clears run while holding `WgiState::stamps`.
+struct StampCache {
+    seq: AtomicU32,
+    this: AtomicUsize,
+    lo: AtomicU64,
+    hi: AtomicU64,
+    ts: AtomicU64,
+}
+
+impl StampCache {
+    const fn new() -> Self {
+        Self {
+            seq: AtomicU32::new(0),
+            this: AtomicUsize::new(0),
+            lo: AtomicU64::new(0),
+            hi: AtomicU64::new(0),
+            ts: AtomicU64::new(0),
+        }
+    }
+
+    fn read(&self, this: usize, lo: u64, hi: u64) -> Option<u64> {
+        let (c_this, c_lo, c_hi, c_ts) = SeqLock::new(&self.seq).read_once(false, |_| {
+            (
+                self.this.load(Ordering::Relaxed),
+                self.lo.load(Ordering::Relaxed),
+                self.hi.load(Ordering::Relaxed),
+                self.ts.load(Ordering::Relaxed),
+            )
+        })?;
+        (c_this == this && c_this != 0 && c_lo == lo && c_hi == hi).then_some(c_ts)
+    }
+
+    fn write(&self, this: usize, lo: u64, hi: u64, ts: u64) {
+        SeqLock::new(&self.seq).write(|| {
+            self.this.store(this, Ordering::Relaxed);
+            self.lo.store(lo, Ordering::Relaxed);
+            self.hi.store(hi, Ordering::Relaxed);
+            self.ts.store(ts, Ordering::Relaxed);
+        });
+    }
+
+    fn clear(&self) {
+        self.write(0, 0, 0, 0);
+    }
+}
+
+/// Lock-free 1-slot `SeqLock` cache throttling `assign_multi_gamepad` TTL refreshes to
+/// roughly once per [`MULTI_GAMEPAD_REFRESH_MS`] when the active gamepad and seat are unchanged.
+/// All writes and clears run while holding `WgiState::multi_gamepads`.
+struct MultiGamepadCache {
+    seq: AtomicU32,
+    stamp: AtomicU64,
+    this: AtomicUsize,
+    port_count: AtomicUsize,
+    port: AtomicUsize,
+    last_refresh_ms: AtomicU64,
+}
+
+impl MultiGamepadCache {
+    const fn new() -> Self {
+        Self {
+            seq: AtomicU32::new(0),
+            stamp: AtomicU64::new(0),
+            this: AtomicUsize::new(0),
+            port_count: AtomicUsize::new(0),
+            port: AtomicUsize::new(0),
+            last_refresh_ms: AtomicU64::new(0),
+        }
+    }
+
+    fn read(&self, stamp: u64, this: usize, port_count: usize, now_ms: u64) -> Option<usize> {
+        let (c_stamp, c_this, c_count, c_port, c_ms) =
+            SeqLock::new(&self.seq).read_once(false, |_| {
+                (
+                    self.stamp.load(Ordering::Relaxed),
+                    self.this.load(Ordering::Relaxed),
+                    self.port_count.load(Ordering::Relaxed),
+                    self.port.load(Ordering::Relaxed),
+                    self.last_refresh_ms.load(Ordering::Relaxed),
+                )
+            })?;
+        (c_this == this
+            && c_this != 0
+            && c_stamp == stamp
+            && c_count == port_count
+            && now_ms.wrapping_sub(c_ms) < MULTI_GAMEPAD_REFRESH_MS)
+            .then_some(c_port)
+    }
+
+    fn write(&self, stamp: u64, this: usize, port_count: usize, port: usize, now_ms: u64) {
+        SeqLock::new(&self.seq).write(|| {
+            self.stamp.store(stamp, Ordering::Relaxed);
+            self.this.store(this, Ordering::Relaxed);
+            self.port_count.store(port_count, Ordering::Relaxed);
+            self.port.store(port, Ordering::Relaxed);
+            self.last_refresh_ms.store(now_ms, Ordering::Relaxed);
+        });
+    }
+
+    fn clear(&self) {
+        self.write(0, 0, 0, 0, 0);
+    }
+}
 
 pub(super) type MultiGamepadEntry = (usize, usize, std::time::Instant);
 
@@ -458,7 +593,7 @@ pub(super) type MultiGamepadMap =
     traced::Mutex<(u64, Vec<MultiGamepadEntry>, Option<std::time::Instant>)>;
 
 /// - **Lock-free paths**: `detours` are write-once `OnceLock`s, `counters` are atomics,
-///   and `Learner::is` uses a seqlock fast path.
+///   and `Learner::is`, `stamp_cache`, and `multi_gamepad_cache` use seqlock fast paths.
 pub(super) struct WgiState {
     pub(super) detours: WgiDetours,
     pub(super) counters: WgiCounters,
@@ -472,8 +607,10 @@ pub(super) struct WgiState {
     /// Multi-pad mapping from `IGamepad` COM object `this` -> `(port, last_read)` when a
     /// split-screen instance has >1 controllers assigned.
     pub(super) multi_gamepads: MultiGamepadMap,
+    multi_gamepad_cache: MultiGamepadCache,
     /// Each gamepad's last reading handed out: `(gamepad, what it said, its timestamp)`.
     pub(super) stamps: traced::Mutex<Vec<(usize, VirtualPad, u64)>>,
+    stamp_cache: StampCache,
     /// Raw controllers' axes when held, per controller (`MAX_HELD_RAW` of them at most).
     pub(super) axes: traced::Mutex<Vec<(usize, Vec<f64>)>>,
     /// Where each raw controller's axes sit while passing through.
@@ -493,7 +630,9 @@ impl WgiState {
             one: traced::Mutex::new("input.wgi.one", None),
             nav_one: traced::Mutex::new("input.wgi.nav_one", None),
             multi_gamepads: traced::Mutex::new("input.wgi.multi_gamepads", (0, Vec::new(), None)),
+            multi_gamepad_cache: MultiGamepadCache::new(),
             stamps: traced::Mutex::new("input.wgi.stamps", Vec::new()),
+            stamp_cache: StampCache::new(),
             axes: traced::Mutex::new("input.wgi.axes", Vec::new()),
             rest: traced::Mutex::new("input.wgi.rest", Vec::new()),
             raw_meta: RawMetaCache::new(),
@@ -513,8 +652,12 @@ impl WgiState {
             }
             g.1.clear();
             g.2 = None;
+            self.multi_gamepad_cache.clear();
         }
-        super::super::lock_state(&self.stamps, "wgi::stamps").clear();
+        {
+            super::super::lock_state(&self.stamps, "wgi::stamps").clear();
+            self.stamp_cache.clear();
+        }
         super::super::lock_state(&self.axes, "wgi::axes").clear();
         self.rest.lock().clear();
         // SAFETY: Cached `IWeakReference` pointers are live and owned by `raw_meta`.
@@ -625,14 +768,24 @@ pub(super) fn assign_multi_gamepad_in(
     None
 }
 
-pub(super) fn assign_multi_gamepad(
-    this: usize,
-    port_count: usize,
-    now: std::time::Instant,
-) -> Option<usize> {
+pub(super) fn assign_multi_gamepad(this: usize, port_count: usize) -> Option<usize> {
     let stamp = super::super::seat_stamp();
+    let now_ms = coarse_ms();
+    if let Some(port) = STATE
+        .multi_gamepad_cache
+        .read(stamp, this, port_count, now_ms)
+    {
+        return Some(port);
+    }
+    let now = std::time::Instant::now();
     let mut g = super::super::lock_state(&STATE.multi_gamepads, "wgi::multi_gamepads");
-    assign_multi_gamepad_in(&mut g, stamp, this, port_count, now)
+    let port = assign_multi_gamepad_in(&mut g, stamp, this, port_count, now);
+    if let Some(p) = port {
+        STATE
+            .multi_gamepad_cache
+            .write(stamp, this, port_count, p, now_ms);
+    }
+    port
 }
 
 /// The timestamp for gamepad `this`'s reading of `pad`: a new one whenever what it says
@@ -641,6 +794,10 @@ pub(super) fn assign_multi_gamepad(
 /// copy's stick where it was until the pad underneath moved, which could be another
 /// player's.
 pub(super) fn stamp(this: usize, pad: &VirtualPad, real_ts: u64) -> u64 {
+    let (lo, hi) = pack_stamp_pad(pad);
+    if let Some(ts) = STATE.stamp_cache.read(this, lo, hi) {
+        return ts;
+    }
     let mut stamps = super::super::lock_state(&STATE.stamps, "wgi::stamps");
     let same = |a: &VirtualPad, b: &VirtualPad| {
         (
@@ -663,7 +820,7 @@ pub(super) fn stamp(this: usize, pad: &VirtualPad, real_ts: u64) -> u64 {
             b.thumb_ry,
         )
     };
-    match stamps.iter_mut().find(|(p, _, _)| *p == this) {
+    let ts = match stamps.iter_mut().find(|(p, _, _)| *p == this) {
         Some((_, last, ts)) => {
             if !same(last, pad) {
                 *ts = real_ts.max(ts.saturating_add(1));
@@ -678,7 +835,9 @@ pub(super) fn stamp(this: usize, pad: &VirtualPad, real_ts: u64) -> u64 {
             stamps.push((this, *pad, real_ts));
             real_ts
         }
-    }
+    };
+    STATE.stamp_cache.write(this, lo, hi, ts);
+    ts
 }
 
 /// Whether controller `this` in `slot` is the one standing in for the copy's controller:

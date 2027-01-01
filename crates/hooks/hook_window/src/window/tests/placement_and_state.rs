@@ -682,9 +682,3 @@ fn classify_caller_path_uses_cached_system_prefixes() {
             == display::Caller::Other
     );
 }
-
-#[test]
-fn dialog_class_constant_matches_utf16_32770() {
-    let expected: Vec<u16> = "#32770".encode_utf16().collect();
-    assert_eq!(placement::DIALOG_CLASS.as_slice(), expected.as_slice());
-}

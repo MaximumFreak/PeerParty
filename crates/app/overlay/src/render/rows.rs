@@ -78,12 +78,14 @@ impl Overlay {
     ) {
         if row.header {
             let hw = (ui.available_width() - 8.0).max(80.0);
-            let hg = ui.painter().layout(
-                row.title.to_uppercase(),
-                theme::strong(11.5),
-                theme::TEXT3,
-                hw,
-            );
+            let title = if row.title.chars().any(char::is_lowercase) {
+                row.title.to_uppercase()
+            } else {
+                row.title.clone()
+            };
+            let hg = ui
+                .painter()
+                .layout(title, theme::strong(11.5), theme::TEXT3, hw);
             let (rect, _) = ui.allocate_exact_size(
                 Vec2::new(ui.available_width(), (hg.size().y + 14.0).max(28.0)),
                 egui::Sense::hover(),

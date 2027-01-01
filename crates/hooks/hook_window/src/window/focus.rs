@@ -73,12 +73,15 @@ pub(super) fn keep_focus(hwnd: usize) {
             unicode,
             owed_active: false,
         });
+        STATE.publish_primary_wrap(w.first());
     }
     // SAFETY: `wrap` is `focus_proc`, matching `HWND`'s WndProc ABI and `unicode` charset.
     let was = unsafe { set_real_proc(h, unicode, wrap) };
     {
         let mut w = lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped");
-        if !finish_wrap_old(&mut w, hwnd, old, was, wrap) {
+        let ok = finish_wrap_old(&mut w, hwnd, old, was, wrap);
+        STATE.publish_primary_wrap(w.first());
+        if !ok {
             return;
         }
     }
@@ -148,6 +151,7 @@ pub(super) fn owe_active_until_shown(hwnd: usize) -> bool {
         return false;
     };
     x.owed_active = true;
+    STATE.publish_primary_wrap(w.first());
     drop(w);
     log!(
         "window: the game's window 0x{hwnd:x} isn't shown yet as it's wrapped: it's told it's active once it is"
@@ -169,6 +173,7 @@ pub(super) fn tell_active_owed(h: usize) {
             return;
         };
         x.owed_active = false;
+        STATE.publish_primary_wrap(w.first());
     }
     tell_active_now(h);
 }
@@ -368,6 +373,7 @@ pub(super) fn proc_set_by_game(h: isize, unicode: bool, v: isize) -> Option<isiz
     let mut w = lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped");
     let e = w.iter_mut().find(|e| e.hwnd == h as usize)?;
     let prev = std::mem::replace(&mut e.old, v as usize);
+    STATE.publish_primary_wrap(w.first());
     drop(w);
     crate::log_throttled!(3, |_| {
         log!(
@@ -428,10 +434,20 @@ pub(crate) fn is_wrapped_for_test(hwnd: usize) -> bool {
         .any(|x| x.hwnd == hwnd)
 }
 
+fn lookup_wrapped(hwnd: usize) -> Option<Wrapped> {
+    if let Some(entry) = STATE.read_primary_wrap(hwnd) {
+        return Some(entry);
+    }
+    lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped")
+        .iter()
+        .find(|x| x.hwnd == hwnd)
+        .copied()
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn focus_proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
         use windows_sys::Win32::UI::WindowsAndMessaging::{CallWindowProcA, CallWindowProcW, DefWindowProcA, DefWindowProcW, WNDPROC};
-        let me = lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped").iter().find(|x| x.hwnd == h as usize).copied();
+        let me = lookup_wrapped(h as usize);
         let (old, unicode) = me.map_or((0, true), |x| (x.old, x.unicode));
         // The procedure it wraps handing the same message back: one that holds the wrapper as
         // its own previous procedure (set past PeerParty's hooks). Windows' default answers
@@ -489,10 +505,7 @@ crate::sys::ffi::ffi_fn! {
             // conversion) so re-entrant `SetWindowLongPtr(GWLP_WNDPROC)` or `WM_NCDESTROY`
             // never invokes a stale or freed WndProc.
             let (cur_old, cur_unicode) = if dispatched.replace(true) {
-                lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped")
-                    .iter()
-                    .find(|x| x.hwnd == h as usize)
-                    .map_or((0, unicode), |x| (x.old, x.unicode))
+                lookup_wrapped(h as usize).map_or((0, unicode), |x| (x.old, x.unicode))
             } else {
                 (old, unicode)
             };
@@ -537,7 +550,11 @@ crate::sys::ffi::ffi_fn! {
         }
         let spoof = STATE.focus_spoof.load(Ordering::Relaxed);
         if spoof && m == WM_MOUSEMOVE {
-            l = crate::input::on_forwarded_mouse_move(h as isize, l);
+            if !take_dequeued_mouse_move(h as usize, l) {
+                l = crate::input::on_forwarded_mouse_move(h as isize, l);
+            }
+        } else {
+            clear_dequeued_mouse_move();
         }
         let marked_key = spoof && matches!(m, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP) && l & peerparty_protocol::session::FORWARDED_KEY != 0;
         let clean_l = clean_forwarded_key_lparam(m, l, spoof);
@@ -608,7 +625,7 @@ crate::sys::ffi::ffi_fn! {
         // (pointer.rs).
         if let Some(msgs) = crate::pointer::convert(h, m, w, l) {
             let mut rc = 0;
-            for (m, w, l, p) in msgs {
+            for (m, w, l, p) in msgs.as_slice().iter().copied() {
                 crate::pointer::show(p);
                 rc = call(m, w, l);
             }
@@ -632,7 +649,10 @@ crate::sys::ffi::ffi_fn! {
         }
         if m == WM_NCDESTROY {
             // The window's last message: its entry goes (a later window may get its handle).
-            lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped").retain(|x| x.hwnd != h as usize);
+            let mut w = lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped");
+            w.retain(|x| x.hwnd != h as usize);
+            STATE.publish_primary_wrap(w.first());
+            drop(w);
             forget_window(h as usize);
         }
         rc

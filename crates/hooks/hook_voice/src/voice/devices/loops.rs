@@ -62,9 +62,10 @@ fn capture_with_aec(gate: &mut Gate, target: &[Option<Endpoint>; 2]) -> bool {
             at += FRAME;
         }
         pending.drain(..at);
+        let wait_ms = if pending.is_empty() { 20 } else { 10 };
         if wait_until_exit(
             &CAPTURE_WAKE,
-            Duration::from_millis(10),
+            Duration::from_millis(wait_ms),
             || !WANT_IN.load(Ordering::Relaxed),
             || !WANT_IN.load(Ordering::Relaxed) || targets() != *target,
         ) {

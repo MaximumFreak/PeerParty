@@ -648,12 +648,21 @@ struct Build {
 
 /// `exe`'s build, from its PE headers (`len` bytes long), or None if it isn't a PE file.
 fn build(exe: &Path, len: u64) -> Option<Build> {
-    let mut head = Vec::with_capacity(4096);
-    fs::File::open(exe)
-        .ok()?
-        .take(4096)
-        .read_to_end(&mut head)
-        .ok()?;
+    let mut buf = [0u8; 4096];
+    let mut file = fs::File::open(exe).ok()?;
+    let mut filled = 0usize;
+    while let Some(dst) = buf.get_mut(filled..) {
+        if dst.is_empty() {
+            break;
+        }
+        match file.read(dst) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    let head = buf.get(..filled)?;
     let rd16 = |o: usize| {
         let s: [u8; 2] = head.get(o..o.checked_add(2)?)?.try_into().ok()?;
         Some(u16::from_le_bytes(s))
@@ -776,7 +785,7 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
         .to_string_lossy()
         .to_string();
     let folder_key: String = words(&clean_name(&folder_name)).concat();
-    let mut candidates = Vec::new();
+    let mut surviving = Vec::new();
     for exe in exes {
         let Ok(rel) = exe.strip_prefix(folder) else {
             continue;
@@ -797,13 +806,23 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
         if !meta.is_file() {
             continue;
         }
+        let compat = dirs.iter().any(|d| is_compat_dir(d));
+        surviving.push((exe, parts, meta, compat));
+    }
+    let read_build = surviving.len() > 1;
+    let mut candidates = Vec::with_capacity(surviving.len());
+    for (exe, parts, meta, compat) in surviving {
         let dir = exe.parent().unwrap_or(folder).to_path_buf();
         let stem = exe
             .file_stem()
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
-        let b = build(exe, meta.len());
+        let b = if read_build {
+            build(exe, meta.len())
+        } else {
+            None
+        };
         let shortcut = shortcuts.is_some_and(|s| !s.is_empty() && s.contains(&norm_path(exe)));
         candidates.push(Candidate {
             path: exe.clone(),
@@ -812,7 +831,7 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
             build: b,
             shortcut,
             superseded: false,
-            compat: dirs.iter().any(|d| is_compat_dir(d)),
+            compat,
             depth: parts.len(),
             sort_key: parts.join("/").to_lowercase(),
             base: without_tags(&stem).to_lowercase(),

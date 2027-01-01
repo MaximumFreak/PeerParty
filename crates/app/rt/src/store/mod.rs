@@ -19,7 +19,10 @@ use serde_json::Value;
 
 mod options;
 
-pub use options::*;
+pub use options::{
+    GameOptions, Hotkeys, LastGoodRun, MAX_COMPANION_SERVERS, Prefs, SplitToggles, UiPrefs,
+    UpdateChannel, sdk_modes,
+};
 
 /// PeerParty's own folder (`platform::data_dir`: `%LOCALAPPDATA%\peerparty` on Windows,
 /// `$XDG_DATA_HOME/peerparty` on Linux).
@@ -37,6 +40,20 @@ pub fn unique_tmp_path(dst: &Path) -> PathBuf {
     let mut name = dst.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".tmp.{}.{seq}", std::process::id()));
     dst.with_file_name(name)
+}
+
+/// Returns `true` when `dst` exists with the same byte length as `src` and a modification
+/// time at least as recent as `src`.
+pub fn is_copy_up_to_date(src: &Path, dst: &Path) -> bool {
+    match (fs::metadata(src), fs::metadata(dst)) {
+        (Ok(s), Ok(d)) => {
+            s.len() == d.len()
+                && s.modified()
+                    .ok()
+                    .is_some_and(|sm| d.modified().ok().is_some_and(|dm| dm >= sm))
+        }
+        _ => false,
+    }
 }
 
 /// Copies `src` to `dst` via a sibling temporary file and atomic rename, optionally

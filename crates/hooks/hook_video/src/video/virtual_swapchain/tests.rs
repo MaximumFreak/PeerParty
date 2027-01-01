@@ -263,6 +263,7 @@ fn com_refcount_qi_and_private_data_lifecycle() {
         waitable_sem: std::ptr::null_mut(),
         slot_event: std::ptr::null_mut(),
         reported_epoch: 0,
+        viewport_dirty: false,
         current_slot: 0,
         present_count: 0,
         last_vsync_at: None,

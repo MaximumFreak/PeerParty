@@ -43,7 +43,14 @@ impl Drop for ConnGuard {
 
 #[path = "rs_wire.rs"]
 mod wire;
-pub use wire::*;
+#[cfg(test)]
+pub use wire::OOB_CONNECT_RESP;
+pub use wire::{
+    BRISK_MODE_NORMAL, BRISK_MODE_OOB, ConnectInfo, DEFAULT_MTU, DEFAULT_SEND_FREQ, MAX_RS_PACKET,
+    OOB_ACK, OOB_CHANGE_SEND_FREQ, OOB_CONNECT_REQ, OOB_DISCONNECT_REQ, OOB_KEEP_ALIVE,
+    OOB_KICK_REQUEST, OOB_SHUTDOWN_NOTICE, OOB_VALIDATE_REQ, OOB_VALIDATE_RESP, TCP_MAGIC_CODE,
+    TendHeader, encode_connect_response, encode_oob_ack, encode_oob_keep_alive, parse_connect_info,
+};
 
 #[derive(Clone)]
 enum ClientSink {

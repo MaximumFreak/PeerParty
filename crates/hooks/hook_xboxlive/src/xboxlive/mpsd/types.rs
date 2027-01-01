@@ -120,11 +120,7 @@ pub(super) fn peer_device_token(peer: PeerId) -> String {
     out
 }
 
-pub(crate) fn json_xuid(j: &Json) -> Option<u64> {
-    j.as_str()
-        .and_then(super::super::mpa::parse_user_id)
-        .or_else(|| j.as_u64())
-}
+pub(crate) use super::super::mpa::json_xuid;
 
 pub(super) fn permission_from_visibility(constants: &Json) -> Permission {
     let v = constants

@@ -160,7 +160,7 @@ crate::sys::ffi::ffi_fn! {
                 let buf = unsafe { &mut *(out as *mut [u8; 64]) };
                 let count = snap.effective_pad_count();
                 let pad = if count > 1 {
-                    match assign_multi_gamepad(this, count, std::time::Instant::now()) {
+                    match assign_multi_gamepad(this, count) {
                         Some(port) => own_pad_at(&snap, port),
                         None => VirtualPad::default(),
                     }

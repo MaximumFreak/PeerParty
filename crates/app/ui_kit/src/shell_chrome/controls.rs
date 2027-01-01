@@ -35,7 +35,6 @@ pub fn pill_button_resp(ui: &mut egui::Ui, label: &str, active: bool) -> Respons
         resp
     };
     if enabled {
-        crate::nav::register(ui, &resp);
         widgets::scroll_focused_into_view(ui, &resp);
     }
     if ui.is_rect_visible(rect) {
@@ -74,28 +73,12 @@ pub fn pill_button_resp(ui: &mut egui::Ui, label: &str, active: bool) -> Respons
                 0.14 * press,
             );
             fx::gradient(p, rect, r, false, &[(0.0, a), (1.0, b)]);
-            let top_hi = Rect::from_min_size(
-                rect.min + vec2(4.0, 1.0),
-                vec2((rect.width() - 8.0).max(0.0), 1.0),
-            );
-            p.rect_filled(
-                top_hi,
-                0.5,
-                Color32::from_white_alpha((58.0 * (1.0 - 0.45 * press)) as u8),
-            );
+            fx::paint_top_hairline(p, rect, 4.0, (58.0 * (1.0 - 0.45 * press)) as u8);
             Color32::WHITE
         } else {
             let base = theme::mix(CARD_HI, theme::CARD_HOVER, hot);
             p.rect_filled(rect, r, theme::mix(base, CARD, 0.35 * press));
-            let top_hi = Rect::from_min_size(
-                rect.min + vec2(4.0, 1.0),
-                vec2((rect.width() - 8.0).max(0.0), 1.0),
-            );
-            p.rect_filled(
-                top_hi,
-                0.5,
-                Color32::from_white_alpha((14.0 + 10.0 * hot) as u8),
-            );
+            fx::paint_top_hairline(p, rect, 4.0, (14.0 + 10.0 * hot) as u8);
             p.rect_stroke(
                 rect,
                 r,
@@ -143,7 +126,6 @@ pub fn danger_button_resp(ui: &mut egui::Ui, label: &str, armed: bool) -> Respon
         resp
     };
     if enabled {
-        crate::nav::register(ui, &resp);
         widgets::scroll_focused_into_view(ui, &resp);
     }
     if ui.is_rect_visible(rect) {
@@ -370,14 +352,11 @@ pub fn draw_toast_pill(
         if compact { 12.0 } else { 14.0 },
     );
     p.rect_filled(rect, radius, CARD_HI.gamma_multiply(fade));
-    let top_hi = Rect::from_min_size(
-        rect.min + vec2(radius, 1.0),
-        vec2((rect.width() - radius * 2.0).max(0.0), 1.0),
-    );
-    p.rect_filled(
-        top_hi,
-        0.5,
-        Color32::from_white_alpha(((if compact { 28.0 } else { 26.0 }) * fade) as u8),
+    fx::paint_top_hairline(
+        &p,
+        rect,
+        radius,
+        ((if compact { 28.0 } else { 26.0 }) * fade) as u8,
     );
     p.rect_stroke(
         rect,

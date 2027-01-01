@@ -33,9 +33,20 @@ fn lobby_change_number(id: &str) -> u64 {
 }
 
 fn bump_lobby_change_number(id: &str) -> u64 {
+    let lan = net::lan();
     let mut nums = crate::playfab::common::lock_sdk(&CHANGE_NUMS, "playfab.api.lobby.change_nums");
     let (map, order) = &mut *nums;
     let next = map.get(id).copied().unwrap_or(1).saturating_add(1);
+    if !map.contains_key(id) && map.len() >= MAX_CHANGE_NUMS {
+        // Prefer evicting the oldest inactive lobby so an active lobby's ChangeNumber
+        // is not reset back to 1 when MAX_CHANGE_NUMS is reached.
+        let inactive_pos = lan.and_then(|l| order.iter().position(|k| l.lobby(k).is_none()));
+        if let Some(pos) = inactive_pos
+            && let Some(old) = order.remove(pos)
+        {
+            map.remove(&old);
+        }
+    }
     bounded_fifo_insert(map, order, id.to_string(), next, MAX_CHANGE_NUMS, false);
     next
 }

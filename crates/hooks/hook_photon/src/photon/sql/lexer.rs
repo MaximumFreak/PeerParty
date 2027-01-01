@@ -142,10 +142,7 @@ pub(super) enum Expr {
 /// call themselves: past these it is refused, well short of what the stack holds. Real
 /// filters are a handful of comparisons.
 pub(super) const MAX_TOKENS: usize = 512;
-#[cfg(test)]
 pub(super) const MAX_NESTING: usize = 24;
-#[cfg(not(test))]
-const MAX_NESTING: usize = 24;
 
 pub(super) struct P {
     pub(super) t: Vec<Tok>,

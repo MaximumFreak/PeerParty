@@ -398,15 +398,7 @@ pub fn paint_device_card_frame(p: &egui::Painter, rect: Rect, frame: DeviceCardF
         theme::mix(theme::line(), theme::line_strong(), frame.hot)
     };
     p.rect_filled(rect, 9.0, bg);
-    let top_hi = Rect::from_min_size(
-        rect.min + vec2(9.0, 1.0),
-        vec2((rect.width() - 18.0).max(0.0), 1.0),
-    );
-    p.rect_filled(
-        top_hi,
-        0.5,
-        Color32::from_white_alpha((10.0 + 13.0 * frame.hot) as u8),
-    );
+    crate::fx::paint_top_hairline(p, rect, 9.0, (10.0 + 13.0 * frame.hot) as u8);
     p.rect_stroke(
         rect,
         9.0,

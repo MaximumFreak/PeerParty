@@ -443,24 +443,48 @@ pub(crate) fn register_host_hooks(hooks: IpfwdHostHooks) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LanGate {
+    Wait,
+    Abort,
+    Start,
+}
+
+pub(super) fn lan_gate(
+    handed_over_exclusively: bool,
+    sdk_seen: bool,
+    starter_pending: bool,
+    waited: std::time::Duration,
+) -> LanGate {
+    if handed_over_exclusively {
+        return LanGate::Abort;
+    }
+    if sdk_seen || (waited >= STARTER_WAIT && !starter_pending) || waited >= STARTER_WAIT_MAX {
+        return LanGate::Start;
+    }
+    LanGate::Wait
+}
+
 fn lan_once_the_game() -> Option<&'static peerparty_core::Lan> {
     let since = std::time::Instant::now();
     loop {
         if let Some(l) = crate::net::lan_if_started() {
             return Some(l);
         }
-        if HOST_HOOKS.get().is_some_and(|h| (h.ipc_handed_over)()) {
-            log!("ipfwd: a program this one started is the game; no LAN in this one");
-            return None;
+        let handed_over = HOST_HOOKS.get().is_some_and(|h| (h.ipc_handed_over)());
+        match lan_gate(
+            handed_over,
+            crate::child::sdk_seen(),
+            crate::child::starter_pending(),
+            since.elapsed(),
+        ) {
+            LanGate::Abort => {
+                log!("ipfwd: a program this one started is the game; no LAN in this one");
+                return None;
+            }
+            LanGate::Start => return crate::net::lan(),
+            LanGate::Wait => std::thread::sleep(std::time::Duration::from_millis(100)),
         }
-        let waited = since.elapsed();
-        if crate::child::sdk_seen()
-            || (waited >= STARTER_WAIT && !crate::child::starter_pending())
-            || waited >= STARTER_WAIT_MAX
-        {
-            return crate::net::lan();
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
 

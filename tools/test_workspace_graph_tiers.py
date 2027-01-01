@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -127,6 +130,62 @@ class WorkspaceGraphTierAndCfgTests(unittest.TestCase):
         unix_aff = g.affected_members_for_target(["crates/app/steamos"], "unix")
         self.assertIn("crates/app/host", unix_aff)
         self.assertNotIn("crates/app/host", win_aff)
+
+    def test_cycles_cli_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "c" / "src"
+            (src / "parent").mkdir(parents=True)
+            (root / "Cargo.toml").write_text('[workspace]\nmembers = ["c"]\n', encoding="utf-8")
+            (root / "c" / "Cargo.toml").write_text(
+                '[package]\nname = "c"\nversion = "0.1.0"\n', encoding="utf-8"
+            )
+            (src / "lib.rs").write_text("mod parent;\n", encoding="utf-8")
+            (src / "parent.rs").write_text(
+                "mod child;\npub(crate) use child::Helper;\npub struct Parent;\n",
+                encoding="utf-8",
+            )
+            (src / "parent" / "child.rs").write_text(
+                "use super::Parent;\npub struct Helper;\n", encoding="utf-8"
+            )
+
+            # Default: ignores parent-child cycles and exits 0.
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = wg_cli.main(["--root", str(root), "cycles", "--json"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(buf.getvalue())["module_cycles"], {})
+
+            # --include-parent-child reports the cycle, still exits 0 without --fail-on-module-cycles.
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = wg_cli.main(
+                    ["--root", str(root), "cycles", "--include-parent-child", "--json"]
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                json.loads(buf.getvalue())["module_cycles"],
+                {"c": [["parent", "parent::child"]]},
+            )
+
+            # --include-parent-child --fail-on-module-cycles exits 1.
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = wg_cli.main(
+                    [
+                        "--root",
+                        str(root),
+                        "cycles",
+                        "--include-parent-child",
+                        "--fail-on-module-cycles",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc, 1)
+            self.assertEqual(
+                json.loads(buf.getvalue())["module_cycles"],
+                {"c": [["parent", "parent::child"]]},
+            )
 
 
 if __name__ == "__main__":

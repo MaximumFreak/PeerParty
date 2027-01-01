@@ -174,7 +174,9 @@ impl<'a> Reader<'a> {
     }
 
     pub fn raw(&mut self, n: usize) -> Option<Vec<u8>> {
-        if n > self.data.len() {
+        let need_bits = n.checked_mul(8)?;
+        let total_bits = self.data.len().checked_mul(8)?;
+        if need_bits > total_bits.saturating_sub(self.at) {
             return None;
         }
         (0..n).map(|_| self.bits(8).map(|b| b as u8)).collect()

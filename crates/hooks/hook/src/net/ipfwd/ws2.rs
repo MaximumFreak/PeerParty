@@ -218,7 +218,7 @@ pub(super) unsafe fn dispatch_udp_send<'a>(
                         return fanout_sync_result(
                             targets.len(),
                             sync_len,
-                            targets.into_iter().map(|t| {
+                            targets.as_slice().iter().copied().map(|t| {
                                 // SAFETY: `plan_udp_send` parsed `to` for `len.min(28)` bytes matching `v6`.
                                 let buf = unsafe { rewritten(to, len, t, v6) };
                                 send_to(

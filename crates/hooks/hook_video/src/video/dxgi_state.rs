@@ -65,6 +65,8 @@ pub(super) struct State {
     pub(super) in_present: u32,
     pub(super) window: usize,
     pub(super) kind: Kind,
+    /// True once `ID3DDestructionNotifier` succeeded for this swap chain epoch.
+    pub(super) notifier_registered: bool,
     /// Made the first time the overlay is drawn.
     pub(super) drawer: Option<Drawer>,
     pub(super) capture11: D3d11Capture,
@@ -361,6 +363,7 @@ pub(super) fn state_for<'a>(
                 in_present: 0,
                 window,
                 kind,
+                notifier_registered: false,
                 drawer: None,
                 capture11: D3d11Capture::default(),
                 capture12: D3d12Frames::default(),
@@ -388,6 +391,7 @@ pub(super) fn state_for<'a>(
                     in_present: 0,
                     window,
                     kind,
+                    notifier_registered: false,
                     drawer: None,
                     capture11: D3d11Capture::default(),
                     capture12: D3d12Frames::default(),
@@ -480,9 +484,13 @@ crate::sys::ffi::ffi_fn! {
 /// holding a COM reference to the swap chain. Pairs the raw address with `epoch` so
 /// address reuse before the callback fires cannot evict a newer swap chain.
 /// Must be called outside `STATE.states`.
-pub(super) fn register_swap_destruction_notifier(swap_ref: &ComPtr<IDXGISwapChain>, epoch: u64) {
+/// Returns `true` when COM accepted registration.
+pub(super) fn register_swap_destruction_notifier(
+    swap_ref: &ComPtr<IDXGISwapChain>,
+    epoch: u64,
+) -> bool {
     let Some(notifier) = swap_ref.query::<ID3DDestructionNotifier>() else {
-        return;
+        return false;
     };
     let token = Box::into_raw(Box::new(SwapDestructionToken {
         swap: swap_ref.as_raw(),
@@ -501,7 +509,9 @@ pub(super) fn register_swap_destruction_notifier(swap_ref: &ComPtr<IDXGISwapChai
     if hr < 0 {
         // SAFETY: Registration failed so COM never took ownership of `token`.
         unsafe { drop(Box::from_raw(token)) };
+        return false;
     }
+    true
 }
 
 /// RAII guard that restores resources taken out of `states` during `on_present` and

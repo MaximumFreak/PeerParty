@@ -311,8 +311,8 @@ impl QuazalEndpoint {
                 }
                 let csum_key = st.checksum_key;
                 let csum4 = st.v0_csum4;
-                self.peers.insert(peer, st);
-                if !self.peer_order.contains(&peer) {
+                let existed = self.peers.insert(peer, st).is_some();
+                if !existed {
                     if self.peer_order.len() >= MAX_PEERS
                         && let Some(old) = self.peer_order.pop_front()
                     {
@@ -399,6 +399,8 @@ impl QuazalEndpoint {
                     .push(prudp::build_ack(&pkt, Vec::new()).encode_with_csum_len(csum_key, csum4));
 
                 if pkt.payload.is_empty() {
+                    self.peer_state(peer)
+                        .record_seq(pkt.seq_id, replies.clone());
                     return replies;
                 }
 
@@ -452,6 +454,8 @@ impl QuazalEndpoint {
                         self.peer_state(peer).rc4_in = trial_rc4;
                         (dec_reqs, true)
                     } else {
+                        self.peer_state(peer)
+                            .record_seq(pkt.seq_id, replies.clone());
                         return replies;
                     }
                 };

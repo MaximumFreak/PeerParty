@@ -43,6 +43,7 @@ fn any_player_to_any_player() {
     std::fs::write(real.join("save.dat"), "p1").unwrap();
     let p1 = peerparty_core::Identity::ensure_slot(&g.identity, 0).unwrap();
     let p2 = peerparty_core::Identity::ensure_slot(&g.identity, 1).unwrap();
+    assert_ne!(p1.0, p2.0);
     // A save keyed by player 1's SteamID (the game's account).
     let steam = 76561197960270388u64;
     std::fs::create_dir_all(real.join(steam.to_string())).unwrap();

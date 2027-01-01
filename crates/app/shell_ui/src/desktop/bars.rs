@@ -162,6 +162,78 @@ impl DesktopState {
     }
 }
 
+fn cached_version_tag(backend: &dyn crate::backend::AppBackend) -> String {
+    static VERSION_TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION_TAG.get_or_init(|| backend.version_tag()).clone()
+}
+
+fn cached_room_summary(
+    prefs: &peerparty_rt::store::Prefs,
+    backend: &dyn crate::backend::AppBackend,
+) -> String {
+    struct Entry {
+        room: String,
+        public: bool,
+        internet: bool,
+        lang: &'static str,
+        summary: String,
+    }
+    std::thread_local! {
+        static CACHE: std::cell::RefCell<Option<Entry>> = const { std::cell::RefCell::new(None) };
+    }
+    let lang = peerparty_rt::i18n::code();
+    CACHE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if let Some(entry) = guard.as_ref()
+            && entry.room == prefs.room
+            && entry.public == prefs.public
+            && entry.internet == prefs.internet
+            && entry.lang == lang
+        {
+            return entry.summary.clone();
+        }
+        let summary = together::summary(prefs, backend);
+        *guard = Some(Entry {
+            room: prefs.room.clone(),
+            public: prefs.public,
+            internet: prefs.internet,
+            lang,
+            summary: summary.clone(),
+        });
+        summary
+    })
+}
+
+fn cached_pad_tooltip(pads: &peerparty_ui_kit::pads::PadThread, pad_count: usize) -> String {
+    if pad_count == 0 {
+        return String::new();
+    }
+    std::thread_local! {
+        static CACHE: std::cell::RefCell<Option<(u64, String)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let devices_gen = pads.devices_gen();
+    CACHE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if let Some((cached_gen, text)) = guard.as_ref()
+            && *cached_gen == devices_gen
+        {
+            return text.clone();
+        }
+        let devs = pads.devices();
+        let cap: usize = devs.iter().map(|dev| dev.label.len() + 1).sum();
+        let mut out = String::with_capacity(cap);
+        for (i, dev) in devs.iter().enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            out.push_str(&dev.label);
+        }
+        *guard = Some((devices_gen, out.clone()));
+        out
+    })
+}
+
 impl IdleShellUi {
     /// Unified top navigation bar shared across Desktop, Couch / Steam Deck, and In-Session
     /// modes via [`ShellUi::draw_idle_top_bar`].
@@ -192,21 +264,8 @@ impl IdleShellUi {
                 .as_mut()
                 .is_some_and(|c| std::mem::take(&mut c.focus));
             let pad_count = d.nav.pads.device_count();
-            let pad_tooltip = if pad_count > 0 {
-                let devs = d.nav.pads.devices();
-                let cap: usize = devs.iter().map(|dev| dev.label.len() + 1).sum();
-                let mut out = String::with_capacity(cap);
-                for (i, dev) in devs.iter().enumerate() {
-                    if i > 0 {
-                        out.push('\n');
-                    }
-                    out.push_str(&dev.label);
-                }
-                out
-            } else {
-                String::new()
-            };
-            let room_summary = together::summary(&d.settings.prefs, &*d.backend);
+            let pad_tooltip = cached_pad_tooltip(&d.nav.pads, pad_count);
+            let room_summary = cached_room_summary(&d.settings.prefs, &*d.backend);
             let room_dot = if !d.settings.prefs.room.is_empty() || d.settings.prefs.public {
                 Some(if d.settings.prefs.internet {
                     theme::GOOD
@@ -216,7 +275,7 @@ impl IdleShellUi {
             } else {
                 Some(ACCENT)
             };
-            let version_tag = d.backend.version_tag();
+            let version_tag = cached_version_tag(&*d.backend);
             let pending_launch = d.sessions.pending.first().map(|pend| IdlePendingLaunch {
                 key: pend.key.clone(),
                 name: pend.name.clone(),
@@ -339,7 +398,7 @@ impl IdleShellUi {
             } else {
                 d.lib.grid_cols.max(1) * 2
             };
-            let version_tag = d.backend.version_tag();
+            let version_tag = cached_version_tag(&*d.backend);
             let state = IdleBottomBarState {
                 pad_mode: d.nav.pad_mode,
                 pad_style: d.glyph_style(),

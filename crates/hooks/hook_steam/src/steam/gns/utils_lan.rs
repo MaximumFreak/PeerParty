@@ -197,11 +197,7 @@ pub(super) fn global_cb(which: i32) -> usize {
         .unwrap_or(0)
 }
 
-pub(super) fn post(which: i32, id: i32, data: Vec<u8>) {
-    post_to(false, which, id, data);
-}
-
-/// `post`, for the game server's dispatch when `server`.
+/// Sends a GNS callback to the game's global handler or Steam's dispatch (`server` selects game server).
 pub(super) fn post_to(server: bool, which: i32, id: i32, mut data: Vec<u8>) {
     let f = global_cb(which);
     if f != 0 {
@@ -367,7 +363,8 @@ pub fn on_event(ev: &Event) {
         }
         Event::ChanRequest { peer, socket } if socket == MSG_SOCKET => {
             log!("steam-lan messages session request from {peer}");
-            post(
+            post_to(
+                false,
                 CB_SESSION_REQUEST,
                 SESSION_REQUEST,
                 bytes(&steam_identity(steam_id(*peer))),
@@ -386,7 +383,7 @@ pub fn on_event(ev: &Event) {
                 );
                 let mut info = session_conn_info(*peer, PROBLEM);
                 info.end_reason = END_REMOTE_TIMEOUT;
-                post(CB_SESSION_FAILED, SESSION_FAILED, bytes(&info));
+                post_to(false, CB_SESSION_FAILED, SESSION_FAILED, bytes(&info));
             }
         }
         Event::PeerLeft(peer) => {

@@ -339,6 +339,12 @@ impl InputHub {
     /// Raw Input thread so pinned keyboards and mice write straight into SHM and post
     /// directly to their target game windows with zero host-tick wait.
     pub fn set_direct_routing(&mut self, routing: DirectRouting) {
+        let _ = self.swap_direct_routing(routing);
+    }
+
+    /// Replaces the lock-free direct routing table and returns the previous
+    /// `DirectRouting` buffer for map reuse when no background reader still holds it.
+    pub fn swap_direct_routing(&mut self, routing: DirectRouting) -> Option<DirectRouting> {
         if !routing.keyboards.is_empty()
             || !routing.mice.is_empty()
             || routing.shared_mouse.is_some()
@@ -346,11 +352,18 @@ impl InputHub {
             self.want_kbm();
         }
         #[cfg(windows)]
-        raw::set_routing(routing);
+        {
+            raw::set_routing(routing)
+        }
         #[cfg(unix)]
-        linux_raw::set_routing(routing);
+        {
+            linux_raw::set_routing(routing)
+        }
         #[cfg(not(any(windows, unix)))]
-        let _ = routing;
+        {
+            let _ = routing;
+            None
+        }
     }
 
     /// Consumes a pending per-keyboard overlay open request (e.g. `Shift+Tab` pressed on

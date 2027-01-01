@@ -214,14 +214,12 @@ impl D3d12Capture {
         true
     }
 
-    /// Copies `buffer` (the back buffer about to be presented) into a free slot, returning
-    /// the signalled content-fence value if a copy was submitted.
-    pub(in crate::video) fn capture_and_signal(&mut self, buffer: usize) -> Option<u64> {
-        // SAFETY: `buffer` is a live `ID3D12Resource` pointer borrowed for this call.
-        let buf_ref = unsafe { ComRef::<ID3D12Resource>::from_raw(buffer) }?;
+    /// Checks fence completion, command-list availability, and ring slot availability
+    /// without querying the swapchain backbuffer. Sets `device_removed` if either fence
+    /// reports `u64::MAX`.
+    fn prepare_slot(&mut self) -> Option<(usize, usize)> {
         let content = self.content.as_ref()?;
         let release_fence = self.release_fence.as_ref()?;
-        let queue = self.queue.as_ref()?;
         let done = content.completed_value();
         let released = release_fence.completed_value();
         if is_fence_device_removed(done) || is_fence_device_removed(released) {
@@ -230,6 +228,22 @@ impl D3d12Capture {
         }
         let li = self.lists.iter().position(|l| l.value <= done)?;
         let slot = pick_ready(self.generation, released, done)?;
+        Some((li, slot))
+    }
+
+    /// Copies `buffer` (the back buffer about to be presented) into a free slot, returning
+    /// the signalled content-fence value if a copy was submitted.
+    pub(in crate::video) fn capture_and_signal(&mut self, buffer: usize) -> Option<u64> {
+        let (li, slot) = self.prepare_slot()?;
+        self.capture_prepared(buffer, li, slot)
+    }
+
+    /// Copies `buffer` into the pre-selected command list entry `li` and ring `slot`.
+    fn capture_prepared(&mut self, buffer: usize, li: usize, slot: usize) -> Option<u64> {
+        // SAFETY: `buffer` is a live `ID3D12Resource` pointer borrowed for this call.
+        let buf_ref = unsafe { ComRef::<ID3D12Resource>::from_raw(buffer) }?;
+        let content = self.content.as_ref()?;
+        let queue = self.queue.as_ref()?;
         let dst = self.textures.get(slot).and_then(Option::as_ref)?;
         let entry = self.lists.get_mut(li)?;
         if entry.allocator.reset() < 0 || entry.list.reset(&entry.allocator, 0) < 0 {
@@ -378,9 +392,44 @@ impl D3d12Frames {
         self.cap.as_ref().map(|c| c.generation)
     }
 
+    fn reset(&mut self) {
+        self.cap = None;
+        self.made_for = (
+            0,
+            0,
+            Kind {
+                width: 0,
+                height: 0,
+                format: 0,
+                color_space: 0,
+            },
+            0,
+        );
+    }
+
     /// Copies the buffer `swap` is about to present (its values in `color_space`), on
     /// `queue` of `device`.
     pub fn capture(&mut self, device: usize, queue: usize, swap: usize, color_space: u32) {
+        let cur_epoch = epoch();
+        let prepared = if self.made_for.0 == device
+            && self.made_for.1 == queue
+            && self.made_for.2.color_space == color_space
+            && self.made_for.3 == cur_epoch
+            && let Some(c) = self.cap.as_mut()
+        {
+            let Some(slot) = c.prepare_slot() else {
+                if c.is_device_removed() {
+                    log!(
+                        "video: Direct3D 12 fence reported device removed (u64::MAX); tearing down capture"
+                    );
+                    self.reset();
+                }
+                return;
+            };
+            Some(slot)
+        } else {
+            None
+        };
         // SAFETY: `swap` is a live COM interface pointer borrowed for this call.
         let Some(swap_ref) = (unsafe { ComRef::<IUnknown>::from_raw(swap) }) else {
             return;
@@ -405,8 +454,9 @@ impl D3d12Frames {
             color_space,
         };
         // The queue too: copies go on the queue the frames are presented on.
-        let want = (device, queue, kind, epoch());
-        if self.made_for != want {
+        let want = (device, queue, kind, cur_epoch);
+        let recreated = self.made_for != want;
+        if recreated {
             let prev_gen = self.generation();
             self.cap = None;
             self.made_for = want;
@@ -429,23 +479,16 @@ impl D3d12Frames {
             }
         }
         if let Some(c) = self.cap.as_mut() {
-            c.capture(buffer.as_raw());
+            if !recreated && let Some((li, slot)) = prepared {
+                let _ = c.capture_prepared(buffer.as_raw(), li, slot);
+            } else {
+                c.capture(buffer.as_raw());
+            }
             if c.is_device_removed() {
                 log!(
                     "video: Direct3D 12 fence reported device removed (u64::MAX); tearing down capture"
                 );
-                self.cap = None;
-                self.made_for = (
-                    0,
-                    0,
-                    Kind {
-                        width: 0,
-                        height: 0,
-                        format: 0,
-                        color_space: 0,
-                    },
-                    0,
-                );
+                self.reset();
             }
         }
     }

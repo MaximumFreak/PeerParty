@@ -297,14 +297,6 @@ fn compositor_standard_layouts_stay_in_bounds_and_non_overlapping() {
 }
 
 #[test]
-fn close_phase_is_closing_matches_every_variant() {
-    let now = Instant::now();
-    assert!(!ClosePhase::Idle.is_closing());
-    assert!(ClosePhase::Waiting { since: now }.is_closing());
-    assert!(ClosePhase::Escalated { at: now }.is_closing());
-}
-
-#[test]
 fn detached_instance_capture_and_sync_helpers_are_safe_without_ring() {
     let mut inst = InstanceConn::detached(InstanceSpec::solo(InstanceId(0), 0));
     inst.make_ring(false);

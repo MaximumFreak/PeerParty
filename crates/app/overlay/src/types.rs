@@ -78,13 +78,6 @@ pub struct NavDir {
     pub right: bool,
 }
 
-impl NavDir {
-    /// Returns `true` if any directional edge fired this frame.
-    pub fn any(&self) -> bool {
-        self.up || self.down || self.left || self.right
-    }
-}
-
 /// Face-button action edges pressed this frame.
 #[derive(Default, Clone, Copy, Debug)]
 pub struct NavAct {
@@ -96,13 +89,6 @@ pub struct NavAct {
     pub third: bool,
     /// East (B / Circle, Escape): go back or close.
     pub back: bool,
-}
-
-impl NavAct {
-    /// Returns `true` if any action edge fired this frame.
-    pub fn any(&self) -> bool {
-        self.select || self.second || self.third || self.back
-    }
 }
 
 /// One frame's navigation, as edges (pressed this frame).
@@ -123,7 +109,17 @@ pub struct Nav {
 impl Nav {
     /// Returns `true` if any navigation edge fired this frame.
     pub fn any(&self) -> bool {
-        self.dir.any() || self.act.any() || self.prev_tab || self.next_tab || self.close
+        self.dir.up
+            || self.dir.down
+            || self.dir.left
+            || self.dir.right
+            || self.act.select
+            || self.act.second
+            || self.act.third
+            || self.act.back
+            || self.prev_tab
+            || self.next_tab
+            || self.close
     }
 }
 

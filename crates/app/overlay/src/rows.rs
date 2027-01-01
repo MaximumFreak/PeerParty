@@ -260,36 +260,53 @@ impl Overlay {
     /// A player's line under their name: what they're doing, where they play from, their
     /// routable IP (if any), their ping over the internet, and a different version of the game.
     pub(super) fn peer_detail(&self, p: &Peer) -> String {
-        let mut parts = vec![if p.server {
-            t!("overlay.dedicated_server").to_string()
+        let mut out = String::with_capacity(64);
+        let push_sep = |buf: &mut String, part: &str| {
+            if !part.is_empty() {
+                if !buf.is_empty() {
+                    buf.push_str("  \u{b7}  ");
+                }
+                buf.push_str(part);
+            }
+        };
+        if p.server {
+            push_sep(&mut out, t!("overlay.dedicated_server"));
         } else if p.with_me {
-            t!("overlay.in_your_lobby").to_string()
+            push_sep(&mut out, t!("overlay.in_your_lobby"));
         } else if p.status.is_empty() {
-            t!("overlay.playing").to_string()
+            push_sep(&mut out, t!("overlay.playing"));
         } else {
-            p.status.clone()
-        }];
+            push_sep(&mut out, &p.status);
+        }
         let inet = self.internet_peer(p);
         if p.public() {
-            parts.push(t!("overlay.public_player").to_string());
-            if let Some((.., address, _)) = inet {
-                parts.extend(Self::format_ip_to_type(address));
+            push_sep(&mut out, t!("overlay.public_player"));
+            if let Some((.., address, _)) = inet
+                && !address.is_empty()
+                && address != "hidden"
+            {
+                push_sep(&mut out, address);
             }
         } else if p.via == "room" {
-            parts.push(t!("overlay.your_room").to_string());
-            if let Some((.., address, _)) = inet {
-                parts.extend(Self::format_ip_to_type(address));
+            push_sep(&mut out, t!("overlay.your_room"));
+            if let Some((.., address, _)) = inet
+                && !address.is_empty()
+                && address != "hidden"
+            {
+                push_sep(&mut out, address);
             }
         } else if let Some(ip) = p.shown_ip() {
-            parts.push(ip);
+            push_sep(&mut out, &ip);
         }
-        if let Some((_, rtt, _, _, v6)) = inet {
-            parts.extend(Self::format_ping(*rtt, *v6));
+        if let Some((_, rtt, _, _, v6)) = inet
+            && let Some(ping) = Self::format_ping(*rtt, *v6)
+        {
+            push_sep(&mut out, &ping);
         }
         if !p.same_build && !p.server {
-            parts.push(t!("overlay.other_version").to_string());
+            push_sep(&mut out, t!("overlay.other_version"));
         }
-        parts.join("  \u{b7}  ")
+        out
     }
 
     /// A player's one row, with the same buttons wherever it is: A does the likely thing

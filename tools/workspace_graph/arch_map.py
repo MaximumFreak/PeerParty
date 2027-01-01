@@ -166,11 +166,12 @@ def _check_edges_tier_direction(
     edge_label: str = "depends on",
 ) -> list[str]:
     """Verify no edge in `edge_map` points to a strictly higher tier
-    (0 -> 1 -> 2a/2b -> 2c -> 3), across Tier 1 sub-ranks (`{core, rt} -> hook_rt`,
-    `vk_layer` isolated), Tier 2a sub-ranks (2a-core -> 2a-platform -> 2a-feature ->
-    2a-shell), Tier 2b sub-ranks (`{hook_input, hook_video} -> hook_window ->
-    {hook_voice, hook_saves}`), across app/hook sibling tracks (2a <-> 2b/2c), or
-    between Tier 2c SDK stand-ins (2c -> 2c)."""
+    (0 -> 1 -> 2a/2b -> 2c -> 3), across Tier 1 sub-ranks (`core` rank 0 < `rt` rank 1
+    < `hook_rt` rank 2, `vk_layer` isolated at rank -1), Tier 2a sub-ranks (`2a-core` ->
+    `2a-ui-kit` -> `2a-platform` -> `2a-steamos` -> `2a-feature` -> `2a-shell`), Tier 2b
+    sub-ranks (`{hook_input, hook_video} -> hook_window -> {hook_voice, hook_saves}`),
+    across app/hook sibling tracks (2a <-> 2b/2c), or between Tier 2c SDK stand-ins
+    (2c -> 2c)."""
     t0, t1, t2a, t2b, t2c, t3 = _classify_tiers(graph)
     t1_sub = _tier1_subranks(graph, t1)
     t2a_sub = _tier2a_subranks(graph, t2a)
@@ -316,9 +317,11 @@ def _check_edges_tier_direction(
 
 def check_tier_direction(graph: WorkspaceGraph) -> list[str]:
     """Verify no workspace crate depends on a crate in a strictly higher tier
-    (0 -> 1 -> 2a/2b -> 2c -> 3), across Tier 2a sub-ranks
-    (2a-core -> 2a-platform -> 2a-feature -> 2a-shell), across app/hook sibling
-    tracks (2a <-> 2b/2c), or between Tier 2c SDK stand-ins (2c -> 2c)."""
+    (0 -> 1 -> 2a/2b -> 2c -> 3), across Tier 1 sub-ranks (`core` rank 0 < `rt` rank 1
+    < `hook_rt` rank 2, `vk_layer` isolated at rank -1), Tier 2a sub-ranks (`2a-core` ->
+    `2a-ui-kit` -> `2a-platform` -> `2a-steamos` -> `2a-feature` -> `2a-shell`), across
+    app/hook sibling tracks (2a <-> 2b/2c), or between Tier 2c SDK stand-ins
+    (2c -> 2c)."""
     return _check_edges_tier_direction(graph, graph.deps)
 
 

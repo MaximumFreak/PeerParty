@@ -44,7 +44,7 @@ impl Overlay {
         }
         let (rows, tabs, tab_i) = self.process_frame_nav_at(nav, prefs, out, now);
         let sel_before = self.sel;
-        let page_before = self.page.clone();
+        let page_before = page_sig(&self.page);
 
         // The panel: a lit card over the dimmed game.
         let panel = panel_rect(screen);
@@ -84,7 +84,7 @@ impl Overlay {
         self.paint_footer(&ctx, &rows);
         self.paint_bottom_plates(&painter, screen, panel, now);
 
-        let page_changed = self.page != page_before;
+        let page_changed = page_sig(&self.page) != page_before;
         if !page_changed {
             self.sel_key = rows.get(self.sel).filter(|r| r.selectable).map(Row::key);
         }
@@ -135,7 +135,7 @@ impl Overlay {
             }
         }
         // Page switching and closing.
-        let (page_before, mode_before) = (self.page.clone(), self.players_mode);
+        let (page_before, mode_before) = (page_sig(&self.page), self.players_mode);
         let tabs = self.tabs();
         let tab_i = tabs.iter().position(|p| *p == self.page.tab()).unwrap_or(0);
         if nav.close {
@@ -155,7 +155,7 @@ impl Overlay {
                 None => out.push(Cmd::Close),
             }
         }
-        if self.page != page_before || self.players_mode != mode_before {
+        if page_sig(&self.page) != page_before || self.players_mode != mode_before {
             rows = self.rows();
         }
         let (next_sel, scrolled) = move_sel(&rows, self.sel, nav.dir.down, nav.dir.up);
@@ -180,10 +180,18 @@ impl Overlay {
             }
         }
         let rows = if nav_action != Action::None {
+            let out_len_before = out.len();
             self.act(nav_action, prefs, out);
-            let rows = self.rows();
-            self.sel = clamp_sel(&rows, self.sel);
-            rows
+            let closing = out
+                .get(out_len_before..)
+                .is_some_and(|added| added.iter().any(|c| matches!(c, Cmd::Close)));
+            if closing {
+                rows
+            } else {
+                let rows = self.rows();
+                self.sel = clamp_sel(&rows, self.sel);
+                rows
+            }
         } else {
             rows
         };
@@ -293,6 +301,19 @@ pub(crate) fn telemetry_health_color(fps: Option<f32>, frame_ms: Option<f32>) ->
     } else {
         theme::TEXT3
     }
+}
+
+fn page_sig(page: &Page) -> (std::mem::Discriminant<Page>, u64) {
+    let disc = std::mem::discriminant(page);
+    let id_hash = match page {
+        Page::Profile(id) => {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(id, &mut h);
+            std::hash::Hasher::finish(&h)
+        }
+        _ => 0,
+    };
+    (disc, id_hash)
 }
 
 pub(crate) fn clamp_sel(rows: &[Row], sel: usize) -> usize {

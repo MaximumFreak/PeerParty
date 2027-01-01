@@ -19,8 +19,9 @@ unsafe extern "C" fn capture_result_u64(
             if ptr.is_null() {
                 u64::MAX
             } else {
-                let data = Box::from_raw(ptr.cast::<ClientResultData>());
-                data.error_type as u64
+                let err = (*ptr.cast::<ClientResultData>()).error_type as u64;
+                super::super::handles::drop_opaque::<ClientResultData>(&raw mut (*result).opaque);
+                err
             }
         }
     };

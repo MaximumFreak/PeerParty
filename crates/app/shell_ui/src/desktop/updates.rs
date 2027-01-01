@@ -51,14 +51,20 @@ fn draw_download_progress(ui: &mut egui::Ui, downloaded: u64, total: Option<u64>
             let fill = egui::Rect::from_min_size(rect.min, vec2(fill_w, rect.height()));
             p.rect_filled(fill, 4.0, ACCENT_HI);
         }
-    } else {
+    } else if theme::effects() {
         let t = ui.input(|i| i.time) as f32;
         let seg_w = (rect.width() * 0.28).clamp(32.0, 96.0);
         let travel = (rect.width() - seg_w).max(0.0);
         let x = rect.left() + travel * (0.5 - 0.5 * (t * 2.6).cos());
         let fill = egui::Rect::from_min_size(pos2(x, rect.top()), vec2(seg_w, rect.height()));
         p.rect_filled(fill, 4.0, ACCENT_HI);
-        ui.ctx().request_repaint();
+        if ui.is_rect_visible(rect) {
+            ui.ctx().request_repaint();
+        }
+    } else {
+        let seg_w = (rect.width() * 0.28).clamp(32.0, 96.0);
+        let fill = egui::Rect::from_min_size(rect.min, vec2(seg_w, rect.height()));
+        p.rect_filled(fill, 4.0, ACCENT_HI);
     }
 }
 

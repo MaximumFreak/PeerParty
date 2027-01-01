@@ -405,19 +405,6 @@ impl InputHub {
         }
     }
 
-    /// Writes each copy's block from its assignment (`route`). A copy given a keyboard
-    /// and mouse starts the raw input reader; its mouse's cursor is kept inside the
-    /// copy's screen.
-    pub fn publish<I: InputInstance>(&mut self, instances: &mut [I], overlay_open: bool) {
-        let open = vec![overlay_open; instances.len()];
-        let held = vec![false; instances.len()];
-        self.publish_session(
-            instances,
-            (&open, &held),
-            (None, None, PaneProjection::default(), &[]),
-        );
-    }
-
     /// Writes each copy's block from its assignment (`route`; `open[i]`: copy `i`'s
     /// overlay is open, and has its input; `pads_held[i]`: buttons from an overlay close
     /// or seat swap are still held), and in a split-screen session (`focus: Some(i)`) also

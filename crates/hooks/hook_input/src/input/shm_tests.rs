@@ -281,3 +281,36 @@ fn read_from_contention_falls_back_to_thread_local_seen() {
     assert_eq!(fallback.mode, InputMode::Virtual);
     assert_eq!(fallback.pad.buttons, 0x1000);
 }
+
+#[test]
+fn read_flags_and_pane_reads_stable_and_skips_odd_seq() {
+    let header = InputHeader::new();
+    header.init();
+    let pane = peerparty_protocol::input_shm::PaneProjection {
+        dest_x: 120,
+        dest_y: 80,
+        dest_w: 1280,
+        dest_h: 720,
+        uv_bits: [
+            0.0f32.to_bits(),
+            0.25f32.to_bits(),
+            1.0f32.to_bits(),
+            0.75f32.to_bits(),
+        ],
+        compositor_hwnd: 0x0000_0001_2345_6789,
+        flags: peerparty_protocol::input_shm::POINTER_LIVE_OS
+            | peerparty_protocol::input_shm::POINTER_COMPOSITOR_FRONT,
+    };
+    let flags = peerparty_protocol::input_shm::INPUT_FLAG_PAD_HELD;
+    header.publish(&InputSnapshot {
+        mode: InputMode::Virtual,
+        flags,
+        pane,
+        ..Default::default()
+    });
+    assert_eq!(read_flags_and_pane(&header), Some((flags, pane)));
+
+    // Mid-write (odd sequence): must return `None` so caller falls back to `read_from`.
+    header.seq.fetch_add(1, Ordering::AcqRel);
+    assert_eq!(read_flags_and_pane(&header), None);
+}

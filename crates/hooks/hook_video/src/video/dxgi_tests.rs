@@ -222,7 +222,7 @@ fn d3d12_presents_are_copied_for_the_session() {
         Some(queue.as_raw())
     );
     for _ in 0..3 {
-        on_present(swap.as_raw(), false);
+        on_present(swap.as_raw(), false, None);
         let hr = swap.present(0, 0);
         assert!(hr >= 0, "Present {hr:#x}");
     }
@@ -254,7 +254,7 @@ fn wm_ncdestroy_releases_d3d12_swap_chain_state() {
         .create_swap_chain_for_hwnd(queue.as_raw(), hwnd, &desc)
         .expect("CreateSwapChainForHwnd");
     d3d12::note_swap(swap.as_raw(), queue.as_raw());
-    on_present(swap.as_raw(), false);
+    on_present(swap.as_raw(), false, None);
     assert!(crate::sys::lock(&STATE.states).any(|s| s.swap == swap.as_raw() && s.window == hwnd));
     assert_eq!(
         d3d12::swap_queue(swap.as_raw()).map(|q| q.raw()),
@@ -382,6 +382,7 @@ fn test_state(swap: usize, epoch: u64, drawer: Option<Drawer>) -> State {
         in_present: 0,
         window: 0,
         kind: Kind::Other,
+        notifier_registered: false,
         drawer,
         capture11: D3d11Capture::default(),
         capture12: D3d12Frames::default(),

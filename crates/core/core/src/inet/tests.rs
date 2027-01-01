@@ -43,6 +43,7 @@ fn a_peers_ipv6_addresses_are_checked_and_capped() {
         signer: None,
         relay: None,
         tx: None,
+        relay_scratch: Vec::new(),
     };
     let now = Instant::now();
     let v4: SocketAddr = "203.0.113.5:4000".parse().unwrap();

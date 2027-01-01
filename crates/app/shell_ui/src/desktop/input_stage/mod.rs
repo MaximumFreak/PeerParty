@@ -131,11 +131,7 @@ pub fn show_modal(
             ui.set_clip_rect(modal_rect);
             let p = ui.painter();
             p.rect_filled(modal_rect, 16.0, theme::SURFACE);
-            let top_hi = Rect::from_min_size(
-                modal_rect.min + vec2(16.0, 1.0),
-                vec2((modal_rect.width() - 32.0).max(0.0), 1.0),
-            );
-            p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(28));
+            peerparty_ui_kit::fx::paint_top_hairline(p, modal_rect, 16.0, 28);
             p.rect_stroke(
                 modal_rect,
                 16.0,

@@ -188,9 +188,7 @@ pub(super) fn deliver_device_change(job: &DeviceNotifyJob) -> (usize, usize, u32
             }
         }
         ok |= iface_ok;
-        if iface_ok {
-            delivered += 1;
-        } else if let Some(e) = iface_err {
+        if let Some(e) = iface_err {
             failed += 1;
             last_err = e;
         } else if ok {

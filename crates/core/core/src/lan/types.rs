@@ -209,7 +209,7 @@ pub enum SendResult {
 pub struct ChanInfo {
     /// Current channel lifecycle state.
     pub state: ChanState,
-    /// Packets held until it opens, and their bytes.
+    /// Packets held until the channel opens.
     pub held_packets: usize,
     /// Total bytes held until the channel opens.
     pub held_bytes: usize,

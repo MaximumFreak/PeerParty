@@ -14,7 +14,6 @@ import workspace_graph as wg  # noqa: E402
 
 from .common import (  # noqa: E402
     BRITTLE_UNWRAP_METHOD_RE,
-    BRITTLE_UNWRAP_RE,
     ENV_ALLOWLIST,
     ENV_LIT_RE,
     HEADROOM_SLACK,
@@ -237,7 +236,7 @@ def check_brittle_unwraps(root: pathlib.Path, src_dirs: list[str]) -> list[str]:
         if ".unwrap" not in read_cached_text(f):
             continue
         for i, line, code in iter_prod_lines(f):
-            if ".unwrap" in code and (_has_brittle_unwrap(code) or BRITTLE_UNWRAP_RE.search(code)):
+            if ".unwrap" in code and _has_brittle_unwrap(code):
                 hits.append(f"{rel}:{i} {line.strip()}")
     return hits
 

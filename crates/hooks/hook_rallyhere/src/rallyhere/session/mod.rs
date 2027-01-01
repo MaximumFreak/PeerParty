@@ -45,8 +45,9 @@ use super::{etag_of, instance_view};
 use crate::log;
 use crate::util::json::Json;
 
-#[cfg_attr(not(test), expect(unused_imports, reason = "used only by unit tests"))]
-pub use events::{Why, changes, on_events, start_pump, told};
+pub use events::{Why, start_pump, told};
+#[cfg(test)]
+pub use events::{changes, on_events};
 #[cfg(feature = "test-util")]
 pub use routes::browser_entry;
 pub use routes::{

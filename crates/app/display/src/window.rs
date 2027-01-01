@@ -26,15 +26,15 @@ pub struct Layered {
 
 static CLASS: Once = Once::new();
 const CLASS_NAME: &[u16] = &[
-    b'l' as u16,
-    b'a' as u16,
-    b'n' as u16,
-    b'b' as u16,
-    b'r' as u16,
-    b'i' as u16,
-    b'd' as u16,
-    b'g' as u16,
+    b'p' as u16,
     b'e' as u16,
+    b'e' as u16,
+    b'r' as u16,
+    b'p' as u16,
+    b'a' as u16,
+    b'r' as u16,
+    b't' as u16,
+    b'y' as u16,
     b'-' as u16,
     b'o' as u16,
     b'v' as u16,

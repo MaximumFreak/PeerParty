@@ -470,6 +470,14 @@ pub const SYN_REPORT: u16 = 0;
 /// Ring-buffer overflow synchronization code (`SYN_DROPPED`).
 pub const SYN_DROPPED: u16 = 3;
 
+/// Case-insensitive ASCII substring search shared by HID and evdev device classifiers.
+pub(crate) fn contains_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
 /// One `input_event`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Event {

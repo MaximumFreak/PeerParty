@@ -463,12 +463,7 @@ impl App {
                 });
             });
         let rr = row_out.response.rect;
-        let top_hi = egui::Rect::from_min_size(
-            rr.min + egui::vec2(10.0, 1.0),
-            egui::vec2((rr.width() - 20.0).max(0.0), 1.0),
-        );
-        ui.painter()
-            .rect_filled(top_hi, 0.5, egui::Color32::from_white_alpha(14));
+        peerparty_ui_kit::fx::paint_top_hairline(ui.painter(), rr, 10.0, 14);
     }
 
     fn saves_transfer_fold(
@@ -485,11 +480,13 @@ impl App {
         if self.saves_view.from == self.saves_view.to {
             self.saves_view.to = (self.saves_view.from + 1) % shown;
         }
-        compact_fold(
+        super::game::fold_styled(
             ui,
             ("saves-transfer", key),
             Icon::Refresh,
             t!("saves.transfer"),
+            None,
+            true,
             |ui| {
                 let labels: Vec<String> = (0..shown)
                     .map(|k| t!("game.input_player", n = k + 1))
@@ -544,11 +541,13 @@ impl App {
         busy: bool,
         actions: &mut Vec<Action>,
     ) {
-        compact_fold(
+        super::game::fold_styled(
             ui,
             ("saves-backups", key),
             Icon::Folder,
             t!("saves.backups"),
+            None,
+            true,
             |ui| {
                 for p in players.iter().filter(|p| !p.backups.is_empty()) {
                     ui.label(
@@ -672,16 +671,4 @@ impl App {
             self.finish_launch(t!("snack.started", game = g.name));
         }
     }
-}
-
-/// Compact glassmorphic folding header for secondary tools inside a card (`saves.transfer`,
-/// `saves.backups`), matching `game::fold` without adding a full 50px sub-card.
-fn compact_fold(
-    ui: &mut egui::Ui,
-    id_salt: impl std::hash::Hash + std::fmt::Debug,
-    icon: Icon,
-    title: &str,
-    add: impl FnOnce(&mut egui::Ui),
-) {
-    super::game::fold_styled(ui, id_salt, icon, title, None, true, add);
 }

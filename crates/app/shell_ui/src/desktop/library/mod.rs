@@ -13,6 +13,7 @@ use eframe::egui::{
 use super::{App, Category, first_focus};
 #[cfg(test)]
 use chrome::pad_pill_layout;
+pub(crate) use grid::PictureMedia;
 #[cfg(test)]
 use grid::{CARD_H, CARD_W};
 use peerparty_rt::t;

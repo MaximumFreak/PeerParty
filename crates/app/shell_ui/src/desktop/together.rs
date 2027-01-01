@@ -121,7 +121,12 @@ pub fn summary(p: &Prefs, backend: &dyn crate::backend::AppBackend) -> String {
 
 /// The public-sessions switch and what it means. Off to on waits for a yes underneath,
 /// since it shows this PC's address to strangers; on to off is at once.
-pub(super) fn public_switch(ui: &mut egui::Ui, p: &mut Prefs, st: &mut State) -> egui::Response {
+pub(super) fn public_switch(
+    ui: &mut egui::Ui,
+    p: &mut Prefs,
+    st: &mut State,
+) -> (egui::Response, bool) {
+    let mut dirty = false;
     let switch_resp = widgets::setting(
         ui,
         t!("together.public_switch"),
@@ -141,7 +146,10 @@ pub(super) fn public_switch(ui: &mut egui::Ui, p: &mut Prefs, st: &mut State) ->
                     if matches!(st.prompt, InlinePrompt::ConfirmPublic { .. }) {
                         st.prompt = InlinePrompt::None;
                     }
-                    p.public = false;
+                    if p.public {
+                        p.public = false;
+                        dirty = true;
+                    }
                 }
             }
             #[cfg(test)]
@@ -184,6 +192,7 @@ pub(super) fn public_switch(ui: &mut egui::Ui, p: &mut Prefs, st: &mut State) ->
                         // Public sessions are on the internet: turned on, they turn it on.
                         p.internet = true;
                         st.prompt = InlinePrompt::None;
+                        dirty = true;
                     }
                     if widgets::button(ui, None, t!("common.cancel"), Kind::Ghost).clicked() {
                         st.prompt = InlinePrompt::None;
@@ -199,7 +208,7 @@ pub(super) fn public_switch(ui: &mut egui::Ui, p: &mut Prefs, st: &mut State) ->
         let cr = conf_out.response.rect;
         peerparty_ui_kit::fx::paint_top_hairline(ui.painter(), cr, 10.0, 20);
     }
-    switch_resp
+    (switch_resp, dirty)
 }
 
 /// A code with its middle hidden: "PP1-AB12-••••-••••-9F".
@@ -307,7 +316,7 @@ impl App {
         if self.together.blocked.is_none() {
             self.together.refresh(&*self.backend);
         }
-        let before = self.settings.prefs.clone();
+        let mut dirty = false;
         let incoming_focus = self.together.focus_target;
         // Room at the sides for the cards' shadows.
         widgets::bleed(ui, CARD_ROOM, |ui| {
@@ -330,8 +339,8 @@ impl App {
                             // Never wider than the window (set_max_width can widen a Ui), with a gutter for the scroll bar.
                             ui.set_max_width((ui.available_width() - 26.0).min(1040.0));
                             widgets::page_title(ui, t!("together.title"), t!("together.sub"));
-                            self.inet_warn_card(ui, 12.0);
-                            ui.push_id("together-name", |ui| self.name_card(ui));
+                            dirty |= self.inet_warn_card(ui, 12.0);
+                            ui.push_id("together-name", |ui| dirty |= self.name_card(ui));
                             ui.add_space(14.0);
                             let two = ui.available_width() > 880.0;
                             if two {
@@ -341,14 +350,16 @@ impl App {
                                         ui.push_id("together-home", |ui| self.home_card(ui));
                                         ui.add_space(14.0);
                                         ui.push_id("together-public", |ui| {
-                                            self.public_card(ui);
+                                            dirty |= self.public_card(ui);
                                         });
                                     });
                                     peerparty_ui_kit::nav::scope(col1, "together-col-1", |ui| {
-                                        ui.push_id("together-room", |ui| self.room_card(ui));
+                                        ui.push_id("together-room", |ui| {
+                                            dirty |= self.room_card(ui);
+                                        });
                                         ui.add_space(14.0);
                                         ui.push_id("together-invites", |ui| {
-                                            self.invites_card(ui);
+                                            dirty |= self.invites_card(ui);
                                         });
                                     });
                                 });
@@ -370,13 +381,13 @@ impl App {
                             } else {
                                 ui.push_id("together-home", |ui| self.home_card(ui));
                                 ui.add_space(14.0);
-                                ui.push_id("together-room", |ui| self.room_card(ui));
+                                ui.push_id("together-room", |ui| dirty |= self.room_card(ui));
                                 ui.add_space(14.0);
-                                ui.push_id("together-public", |ui| self.public_card(ui));
+                                ui.push_id("together-public", |ui| dirty |= self.public_card(ui));
                                 ui.add_space(14.0);
-                                ui.push_id("together-invites", |ui| self.invites_card(ui));
+                                ui.push_id("together-invites", |ui| dirty |= self.invites_card(ui));
                             }
-                            ui.push_id("together-internet", |ui| self.internet_card(ui));
+                            ui.push_id("together-internet", |ui| dirty |= self.internet_card(ui));
                             ui.add_space(30.0);
                         });
                 });
@@ -384,7 +395,7 @@ impl App {
         if incoming_focus.is_some() && self.together.focus_target == incoming_focus {
             self.together.focus_target = None;
         }
-        if self.settings.prefs != before {
+        if dirty {
             self.save_settings();
         }
     }
@@ -396,28 +407,29 @@ impl App {
         if self.together.blocked.is_none() {
             self.together.refresh(&*self.backend);
         }
-        let before = self.settings.prefs.clone();
+        let mut dirty = false;
         let incoming_focus = self.together.focus_target;
-        self.inet_warn_card(ui, 10.0);
-        ui.push_id("together-room", |ui| self.room_card(ui));
+        dirty |= self.inet_warn_card(ui, 10.0);
+        ui.push_id("together-room", |ui| dirty |= self.room_card(ui));
         ui.add_space(10.0);
-        ui.push_id("together-public", |ui| self.public_card(ui));
+        ui.push_id("together-public", |ui| dirty |= self.public_card(ui));
         ui.add_space(10.0);
-        ui.push_id("together-invites", |ui| self.invites_card(ui));
-        ui.push_id("together-internet", |ui| self.internet_card(ui));
+        ui.push_id("together-invites", |ui| dirty |= self.invites_card(ui));
+        ui.push_id("together-internet", |ui| dirty |= self.internet_card(ui));
         ui.add_space(10.0);
-        ui.push_id("together-name", |ui| self.name_card(ui));
+        ui.push_id("together-name", |ui| dirty |= self.name_card(ui));
         ui.add_space(10.0);
         ui.push_id("together-home", |ui| self.home_card(ui));
         if incoming_focus.is_some() && self.together.focus_target == incoming_focus {
             self.together.focus_target = None;
         }
-        if self.settings.prefs != before {
+        if dirty {
             self.save_settings();
         }
     }
 
-    fn inet_warn_card(&mut self, ui: &mut egui::Ui, after_space: f32) {
+    fn inet_warn_card(&mut self, ui: &mut egui::Ui, after_space: f32) -> bool {
+        let mut dirty = false;
         let has_online = self
             .backend
             .parse_room_code(self.settings.prefs.room.trim())
@@ -443,6 +455,7 @@ impl App {
                                 .clicked()
                                 {
                                     self.settings.prefs.internet = true;
+                                    dirty = true;
                                 }
                             },
                             |ui| {
@@ -460,9 +473,11 @@ impl App {
                 ui.add_space(after_space);
             }
         });
+        dirty
     }
 
-    fn name_card(&mut self, ui: &mut egui::Ui) {
+    fn name_card(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut dirty = false;
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
             widgets::card_title(ui, Icon::Person, ACCENT, t!("together.names_title"), "");
@@ -470,7 +485,7 @@ impl App {
             let p = &mut self.settings.prefs;
             // A controller lands on the room's buttons, not in a text field.
             widgets::setting(ui, t!("together.name"), t!("together.name_sub"), |ui| {
-                widgets::text_field(ui, &mut p.name, &user, 240.0, 32);
+                dirty |= widgets::text_field(ui, &mut p.name, &user, 240.0, 32).changed();
             });
             widgets::divider(ui);
             let main = match p.name.trim() {
@@ -534,6 +549,7 @@ impl App {
                             );
                             if val != p.local_name(slot) {
                                 p.set_local_name(slot, val);
+                                dirty = true;
                             }
                         } else {
                             ui.allocate_ui_with_layout(
@@ -559,8 +575,10 @@ impl App {
             }
             if add_player {
                 p.extra_names.resize(configured - 3, String::new());
+                dirty = true;
             }
         });
+        dirty
     }
 
     fn home_card(&mut self, ui: &mut egui::Ui) {

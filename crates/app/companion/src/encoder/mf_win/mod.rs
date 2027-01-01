@@ -78,6 +78,7 @@ pub struct MfHardwareEncoder {
     // Drop COM objects BEFORE `_mf_guard` shuts down MF/COM!
     codec_api: Option<RawCom>,
     event_gen: Option<RawCom>,
+    output_sample: Option<(RawCom, RawCom, u32)>,
     mft: RawCom,
     _mf_guard: MfSessionGuard,
     is_async: bool,
@@ -236,6 +237,7 @@ impl MfHardwareEncoder {
             procs,
             codec_api,
             event_gen,
+            output_sample: None,
             mft,
             _mf_guard: mf_guard,
             is_async,
@@ -440,7 +442,13 @@ impl MfHardwareEncoder {
         let mut frame_buf = Vec::new();
         while self.pending_have_output > 0 {
             self.pending_have_output -= 1;
-            match mft_process_output(&self.procs, &self.mft, self.codec, &mut frame_buf) {
+            match mft_process_output(
+                &self.procs,
+                &self.mft,
+                self.codec,
+                &mut self.output_sample,
+                &mut frame_buf,
+            ) {
                 ProcessOutResult::Frame(is_key) => {
                     out.push((std::mem::take(&mut frame_buf), is_key));
                 }
@@ -462,7 +470,13 @@ impl MfHardwareEncoder {
     fn drain_sync_output(&mut self, out: &mut Vec<(Vec<u8>, bool)>) -> bool {
         let mut frame_buf = Vec::new();
         for _ in 0..2 {
-            match mft_process_output(&self.procs, &self.mft, self.codec, &mut frame_buf) {
+            match mft_process_output(
+                &self.procs,
+                &self.mft,
+                self.codec,
+                &mut self.output_sample,
+                &mut frame_buf,
+            ) {
                 ProcessOutResult::Frame(is_key) => {
                     out.push((frame_buf, is_key));
                     return true;

@@ -247,7 +247,19 @@ impl App {
             let p = ui.painter();
             fx::shadow(p, rect, 10.0, 18, 6, 130);
             fx::glow(p, rect, 10.0, glow.gamma_multiply(0.28), 18.0);
-            self.paint_picture(ui, g, key, rect, CornerRadius::same(10), &mut need);
+            let (cover_uri, art_uri) = self.lib.entry_media_uris(key);
+            self.paint_picture(
+                ui,
+                g,
+                crate::desktop::library::PictureMedia {
+                    key,
+                    cover_uri: cover_uri.as_deref(),
+                    art_uri: art_uri.as_deref(),
+                    glow,
+                },
+                (rect, CornerRadius::same(10)),
+                &mut need,
+            );
             let p = ui.painter();
             fx::gradient(
                 p,
@@ -678,30 +690,32 @@ impl App {
                 resp
             }
         } else {
-            let label: String = match (o.uses_split_screen() && !xbox, o.players >= 2 && !xbox) {
+            let label: String = if let Some((player, left)) = waiting {
                 // The two-player start's second copy is waiting: Play starts it now.
-                _ if waiting.is_some() => {
-                    let (player, left) = waiting.unwrap_or_default();
-                    t!("game.start_now", player = player, n = left)
-                }
-                (true, _) => {
-                    let n = o.players.clamp(
-                        2,
-                        peerparty_rt::launch_types::SplitScreen::MAX_INSTANCES as u8,
-                    );
-                    if is_one_player_per_monitor(o, monitors(ui.ctx(), &self.backend).len().max(1))
-                    {
-                        t!("game.play_multi_screen", n = n)
-                    } else {
-                        t!("game.play_split", n = n)
+                t!("game.start_now", player = player, n = left)
+            } else {
+                match (o.uses_split_screen() && !xbox, o.players >= 2 && !xbox) {
+                    (true, _) => {
+                        let n = o.players.clamp(
+                            2,
+                            peerparty_rt::launch_types::SplitScreen::MAX_INSTANCES as u8,
+                        );
+                        if is_one_player_per_monitor(
+                            o,
+                            monitors(ui.ctx(), &self.backend).len().max(1),
+                        ) {
+                            t!("game.play_multi_screen", n = n)
+                        } else {
+                            t!("game.play_split", n = n)
+                        }
                     }
+                    (false, true) => t!("game.play_two").to_string(),
+                    (false, false) if o.play_as >= 2 => t!(
+                        "game.play_as",
+                        name = self.player_name(u32::from(o.play_as) - 1)
+                    ),
+                    (false, false) => t!("game.play").to_string(),
                 }
-                (false, true) => t!("game.play_two").to_string(),
-                (false, false) if o.play_as >= 2 => t!(
-                    "game.play_as",
-                    name = self.player_name(u32::from(o.play_as) - 1)
-                ),
-                (false, false) => t!("game.play").to_string(),
             };
             let resp = widgets::wide_button(ui, Some(Icon::Play), &label, Kind::Primary, 54.0);
             first_focus(&resp, &mut self.nav.focus_play);

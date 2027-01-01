@@ -64,9 +64,10 @@ fn windows_system_cpu_and_d3dkmt_gpu_queries_succeed() {
     std::thread::sleep(std::time::Duration::from_millis(80));
     let s2 = sampler.sample(&[pid], Instant::now());
     // On any Windows desktop/runner with a GPU adapter (even WARP/basic), sampling never panics.
-    if !s1.gpu_name.is_empty() {
-        assert_eq!(s1.gpu_name, s2.gpu_name);
-    }
+    assert_eq!(
+        s1.gpu_name, s2.gpu_name,
+        "GPU adapter name must stay consistent across samples"
+    );
     if let Some(pct) = s2.gpu_pct {
         assert!((0.0..=100.0).contains(&pct), "gpu_pct out of range: {pct}");
     }

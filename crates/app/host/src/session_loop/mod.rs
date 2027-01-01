@@ -879,6 +879,6 @@ impl SessionHost {
                 *self.input.routing.kbm_off,
             ));
         self.publish_tick_input(front, kbm_synced);
-        self.update_pointer(front);
+        self.update_pointer(front, shell_front);
     }
 }

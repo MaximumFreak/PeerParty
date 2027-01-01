@@ -208,7 +208,12 @@ pub(super) struct Room {
     greeted: HashSet<PeerId>,
     /// Members the player blocked: no audio or data either way (EOS BlockParticipant).
     blocked: HashSet<PeerId>,
+    /// Reusable scratch buffer for gain-scaled outgoing PCM frames.
+    scale_buf: Vec<i16>,
     opus: Opus,
+    /// Per-room decoder guarded separately from `S` so Opus decoding does not stall
+    /// capture, controls, or other rooms. Lock order: `S` -> `opus_dec` (never reverse).
+    opus_dec: std::sync::Arc<Mutex<Opus>>,
 }
 
 mod devices;
@@ -243,18 +248,24 @@ impl Room {
             last_sent: None,
             greeted: HashSet::new(),
             blocked: HashSet::new(),
+            scale_buf: Vec::new(),
             opus: Opus::default(),
+            opus_dec: std::sync::Arc::new(Mutex::new("voice.opus_dec", Opus::default())),
         }
     }
 
+    /// Whether `p` passes `send_to` and `blocked` filters for outgoing audio.
+    fn allows_audio_to(&self, p: PeerId) -> bool {
+        self.send_to.as_ref().is_none_or(|t| t.contains(&p)) && !self.blocked.contains(&p)
+    }
+
     /// Who gets our audio.
+    #[cfg(test)]
     fn audio_to(&self) -> Vec<PeerId> {
         self.members
             .iter()
             .copied()
-            .filter(|p| {
-                self.send_to.as_ref().is_none_or(|t| t.contains(p)) && !self.blocked.contains(p)
-            })
+            .filter(|p| self.allows_audio_to(*p))
             .collect()
     }
 
@@ -284,6 +295,7 @@ impl Room {
 
     fn peer_left(&mut self, peer: PeerId) -> bool {
         self.opus.forget(&peer);
+        crate::sys::lock(&self.opus_dec).forget(&peer);
         self.peer_volume.remove(&peer);
         self.peer_pan.remove(&peer);
         self.muted.remove(&peer);

@@ -685,7 +685,7 @@ fn state_lifecycle_and_reset() {
     assert!(!sdk_seen());
     assert!(!starter_pending());
 
-    STATE.push_grant(42, 0x1234);
+    STATE.push_grant(42, 0x1234, false);
     assert!(starter_pending());
     STATE.retain_grants_without(99);
     assert!(starter_pending());
@@ -693,7 +693,7 @@ fn state_lifecycle_and_reset() {
     assert_eq!(STATE.remove_grant(42), None);
     assert!(!starter_pending());
 
-    STATE.push_grant(7, 0x5678);
+    STATE.push_grant(7, 0x5678, false);
     assert!(starter_pending());
     assert!(!STATE.mark_sdk_seen());
     assert!(sdk_seen());

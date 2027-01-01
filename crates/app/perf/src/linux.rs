@@ -20,7 +20,11 @@ mod nvml;
 mod tests;
 
 #[cfg(unix)]
-pub use live::*;
+pub use live::{
+    PlatformGpuSampler, apply_cpu_affinity_pid, apply_cpu_balance_live, apply_priority_boost_live,
+    format_proton_cpu_topology, query_process_groups, query_system_cpu_ticks, query_system_ram_mib,
+    slot_cpu_partition,
+};
 
 // --- Pure parsers (compiled & unit-tested on both Windows and Linux!) -----------------
 

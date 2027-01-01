@@ -66,8 +66,23 @@ pub fn pace() {
     if !enabled() {
         return;
     }
-    let Some(link) = crate::sys::lock(&STATE.link).link.clone() else {
-        return;
+    let link = {
+        let guard = crate::sys::lock(&STATE.link);
+        let Some(link) = guard.link.as_ref() else {
+            return;
+        };
+        let Some(h) =
+            // SAFETY: `link.view` stays mapped for `BLOCK_SIZE` bytes for the duration of `guard`.
+            (unsafe {
+                RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE)
+            })
+        else {
+            return;
+        };
+        if !((!link.pace.is_null() && h.sync_active()) || h.pace_active()) {
+            return;
+        }
+        std::sync::Arc::clone(link)
     };
     let Some(h) =
         // SAFETY: `link` is held as an `Arc<Link>` so `link.view` stays mapped for `BLOCK_SIZE` bytes.

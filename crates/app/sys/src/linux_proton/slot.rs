@@ -3,7 +3,6 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::common::{is_container_reserved_path, prefix_slug};
 
@@ -25,31 +24,10 @@ pub fn stage_windows_exe_for_container(found: &Path, data_dir: &Path) -> PathBuf
     if !needs_container_staging(found) || found == staged {
         return found.to_path_buf();
     }
-    let up_to_date = match (fs::metadata(found), fs::metadata(&staged)) {
-        (Ok(src), Ok(dst)) => {
-            src.len() == dst.len()
-                && src
-                    .modified()
-                    .ok()
-                    .is_some_and(|sm| dst.modified().ok().is_some_and(|dm| dm >= sm))
-        }
-        _ => false,
-    };
-    if up_to_date {
+    if peerparty_rt::store::is_copy_up_to_date(found, &staged) {
         return staged;
     }
-    let _ = fs::create_dir_all(data_dir);
-    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = data_dir.join(format!(".peerparty.exe.tmp.{}.{seq}", std::process::id()));
-    let copy_res = fs::File::open(found).and_then(|mut src| {
-        let mut dst = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        std::io::copy(&mut src, &mut dst)
-    });
-    match copy_res.and_then(|_| fs::rename(&tmp, &staged)) {
+    match peerparty_rt::store::copy_atomic(found, &staged, None) {
         Ok(()) => {
             eprintln!(
                 "peerparty: staged Windows helper for Proton container: {}",
@@ -58,7 +36,6 @@ pub fn stage_windows_exe_for_container(found: &Path, data_dir: &Path) -> PathBuf
             staged
         }
         Err(e) => {
-            let _ = fs::remove_file(&tmp);
             eprintln!(
                 "peerparty: couldn't stage {} to {}: {e}",
                 found.display(),
@@ -234,11 +211,7 @@ pub fn seed_vkd3d_slot_cache(exe: &Path, data_dir: &Path, slot: u32) {
             let file_name = entry.file_name();
             let dst = dst_dir.join(&file_name);
             if !dst.exists() {
-                static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-                let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-                let mut tmp_name = file_name;
-                tmp_name.push(format!(".tmp.{}.{}", std::process::id(), seq));
-                let tmp = dst_dir.join(tmp_name);
+                let tmp = peerparty_rt::store::unique_tmp_path(&dst);
                 if clone_or_copy_file(&path, &tmp).is_ok() {
                     if fs::rename(&tmp, &dst).is_err() {
                         let _ = fs::remove_file(&tmp);

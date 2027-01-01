@@ -75,13 +75,13 @@ fn room_join_form(
     st: &mut State,
     backend: &dyn crate::backend::AppBackend,
     room: &str,
-) {
+) -> bool {
     let InlinePrompt::Join {
         code,
         focus: join_focus,
     } = &mut st.prompt
     else {
-        return;
+        return false;
     };
     let done = draw_room_join_form(
         ui,
@@ -92,6 +92,7 @@ fn room_join_form(
         theme::WARN,
         true,
     );
+    let mut dirty = false;
     if let Some(d) = done {
         if let Some(c) = d {
             if backend.parse_room_code(room).is_some() && room != c {
@@ -100,12 +101,14 @@ fn room_join_form(
             p.room = c;
             p.internet = true;
             st.show_code = false;
+            dirty = true;
         }
         st.prompt = InlinePrompt::None;
         if widgets::nav_mode(ui.ctx()) {
             st.focus_target = Some(CardFocus::Room);
         }
     }
+    dirty
 }
 
 struct RoomLeaveConfirmArgs<'a> {
@@ -177,7 +180,7 @@ fn danger_confirm_banner(
     (btn_id, confirmed, cancelled)
 }
 
-fn room_leave_confirm(ui: &mut egui::Ui, args: RoomLeaveConfirmArgs<'_>) {
+fn room_leave_confirm(ui: &mut egui::Ui, args: RoomLeaveConfirmArgs<'_>) -> bool {
     let RoomLeaveConfirmArgs {
         p,
         st,
@@ -188,7 +191,7 @@ fn room_leave_confirm(ui: &mut egui::Ui, args: RoomLeaveConfirmArgs<'_>) {
         leave_btn_id,
     } = args;
     let InlinePrompt::ConfirmLeave { focus: leave_focus } = &mut st.prompt else {
-        return;
+        return false;
     };
     let take_focus = std::mem::take(leave_focus);
     let (id, confirmed, cancelled) = danger_confirm_banner(
@@ -213,12 +216,14 @@ fn room_leave_confirm(ui: &mut egui::Ui, args: RoomLeaveConfirmArgs<'_>) {
         if pad_mode || widgets::nav_mode(ui.ctx()) {
             st.focus_target = Some(CardFocus::Room);
         }
+        return true;
     } else if cancelled {
         st.prompt = InlinePrompt::None;
         if pad_mode || widgets::nav_mode(ui.ctx()) {
             st.focus_target = Some(CardFocus::Room);
         }
     }
+    false
 }
 
 struct RoomActiveCardArgs<'a> {
@@ -234,7 +239,7 @@ struct RoomActiveCardArgs<'a> {
     say: &'a mut Option<String>,
 }
 
-fn room_active_card(ui: &mut egui::Ui, args: RoomActiveCardArgs<'_>) {
+fn room_active_card(ui: &mut egui::Ui, args: RoomActiveCardArgs<'_>) -> bool {
     let RoomActiveCardArgs {
         p,
         st,
@@ -302,7 +307,7 @@ fn room_active_card(ui: &mut egui::Ui, args: RoomActiveCardArgs<'_>) {
             st.prompt = InlinePrompt::ConfirmLeave { focus: true };
         }
     });
-    room_leave_confirm(
+    let dirty = room_leave_confirm(
         ui,
         RoomLeaveConfirmArgs {
             p,
@@ -316,6 +321,7 @@ fn room_active_card(ui: &mut egui::Ui, args: RoomActiveCardArgs<'_>) {
     );
     ui.add_space(4.0);
     widgets::note(ui, Icon::Lock, TEXT3, t!("together.room_private"));
+    dirty
 }
 
 fn room_empty_card(
@@ -324,7 +330,8 @@ fn room_empty_card(
     st: &mut State,
     focus: &mut bool,
     backend: &dyn crate::backend::AppBackend,
-) {
+) -> bool {
+    let mut dirty = false;
     ui.add(egui::Label::new(RichText::new(t!("together.room_text")).color(TEXT2)).wrap());
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
@@ -339,6 +346,7 @@ fn room_empty_card(
             // play was paused would otherwise do nothing.
             p.internet = true;
             st.show_code = true;
+            dirty = true;
         }
         if widgets::button(ui, Some(Icon::Link), t!("together.join"), Kind::Secondary).clicked() {
             st.prompt = InlinePrompt::Join {
@@ -358,14 +366,17 @@ fn room_empty_card(
         {
             p.room = st.left.take().unwrap_or_default();
             p.internet = true;
+            dirty = true;
         }
     });
+    dirty
 }
 
 impl App {
-    pub(super) fn room_card(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn room_card(&mut self, ui: &mut egui::Ui) -> bool {
         let mut say = None;
         let mut leave_btn_id = None;
+        let mut dirty = false;
         let pad_mode = self.nav.pad_mode && !self.shell.embedded_live_session;
         let hold_prog = self.nav.close_hold.progress(std::time::Instant::now());
         let g_style = self.glyph_style();
@@ -390,24 +401,26 @@ impl App {
             let focus = &mut self.nav.focus_first;
             let room = p.room.trim().to_string();
             if matches!(st.prompt, InlinePrompt::Join { .. }) {
-                room_join_form(ui, p, st, &*self.backend, &room);
+                dirty |= room_join_form(ui, p, st, &*self.backend, &room);
             } else {
                 match self.backend.parse_room_code(&room) {
-                    Some(code) => room_active_card(
-                        ui,
-                        RoomActiveCardArgs {
-                            p,
-                            st,
-                            focus,
-                            room: &room,
-                            fingerprint: &code.fingerprint,
-                            pad_mode,
-                            hold_prog,
-                            g_style,
-                            leave_btn_id: &mut leave_btn_id,
-                            say: &mut say,
-                        },
-                    ),
+                    Some(code) => {
+                        dirty |= room_active_card(
+                            ui,
+                            RoomActiveCardArgs {
+                                p,
+                                st,
+                                focus,
+                                room: &room,
+                                fingerprint: &code.fingerprint,
+                                pad_mode,
+                                hold_prog,
+                                g_style,
+                                leave_btn_id: &mut leave_btn_id,
+                                say: &mut say,
+                            },
+                        );
+                    }
                     None if !room.is_empty() => {
                         widgets::note(ui, Icon::Warning, theme::BAD, t!("together.bad_code"));
                         let r = widgets::button(ui, None, t!("common.clear"), Kind::Secondary);
@@ -417,9 +430,10 @@ impl App {
                         }
                         if r.clicked() {
                             p.room.clear();
+                            dirty = true;
                         }
                     }
-                    None => room_empty_card(ui, p, st, focus, &*self.backend),
+                    None => dirty |= room_empty_card(ui, p, st, focus, &*self.backend),
                 }
             }
         });
@@ -433,12 +447,14 @@ impl App {
         if let Some(s) = say {
             self.say(s, true);
         }
+        dirty
     }
 
-    pub(super) fn public_card(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn public_card(&mut self, ui: &mut egui::Ui) -> bool {
         let mut unblock = false;
         let mut reblock = false;
         let mut unblock_btn_id = None;
+        let mut dirty = false;
         let pad_mode = self.nav.pad_mode && !self.shell.embedded_live_session;
         let hold_prog = self.nav.close_hold.progress(std::time::Instant::now());
         let g_style = self.glyph_style();
@@ -459,7 +475,8 @@ impl App {
                 t!("together.public_sub"),
             );
             let p = &mut self.settings.prefs;
-            let switch_resp = public_switch(ui, p, &mut self.together);
+            let (switch_resp, sw_dirty) = public_switch(ui, p, &mut self.together);
+            dirty |= sw_dirty;
             if p.public {
                 widgets::divider(ui);
                 let fallback = if p.name.trim().is_empty() {
@@ -472,7 +489,8 @@ impl App {
                     t!("together.public_name"),
                     t!("together.public_name_sub"),
                     |ui| {
-                        widgets::text_field(ui, &mut p.public_name, fallback, 200.0, 32);
+                        dirty |= widgets::text_field(ui, &mut p.public_name, fallback, 200.0, 32)
+                            .changed();
                     },
                 );
                 widgets::divider(ui);
@@ -481,7 +499,7 @@ impl App {
                     t!("together.public_voice"),
                     t!("together.public_voice_sub"),
                     |ui| {
-                        widgets::switch(ui, &mut p.public_voice);
+                        dirty |= widgets::switch(ui, &mut p.public_voice).changed();
                     },
                 );
                 widgets::divider(ui);
@@ -592,9 +610,11 @@ impl App {
                 ok,
             );
         }
+        dirty
     }
 
-    pub(super) fn invites_card(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn invites_card(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut dirty = false;
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
             widgets::card_title(ui, Icon::Bell, theme::WARN, t!("together.invites"), "");
@@ -604,23 +624,25 @@ impl App {
                 t!("together.auto_accept"),
                 t!("together.auto_accept_sub"),
                 |ui| {
-                    widgets::switch(ui, &mut p.auto_accept);
+                    dirty |= widgets::switch(ui, &mut p.auto_accept).changed();
                 },
             );
             widgets::divider(ui);
             widgets::setting(ui, t!("together.voice"), t!("together.voice_sub"), |ui| {
-                widgets::switch(ui, &mut p.voice);
+                dirty |= widgets::switch(ui, &mut p.voice).changed();
             });
         });
+        dirty
     }
 
     /// The switch that pauses internet play: only once there's a room or public sessions
     /// to pause.
-    pub(super) fn internet_card(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn internet_card(&mut self, ui: &mut egui::Ui) -> bool {
         let p = &mut self.settings.prefs;
         if self.backend.parse_room_code(p.room.trim()).is_none() && !p.public {
-            return;
+            return false;
         }
+        let mut dirty = false;
         ui.add_space(14.0);
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -629,12 +651,13 @@ impl App {
                 t!("together.internet"),
                 t!("together.internet_sub"),
                 |ui| {
-                    widgets::switch(ui, &mut p.internet);
+                    dirty |= widgets::switch(ui, &mut p.internet).changed();
                 },
             );
             ui.add_space(2.0);
             widgets::note(ui, Icon::Info, TEXT3, t!("together.internet_how"));
         });
+        dirty
     }
 }
 
@@ -726,9 +749,11 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            ctx.run_ui(input, |ui| app.room_card(ui))
-                .textures_delta
-                .clear();
+            ctx.run_ui(input, |ui| {
+                let _ = app.room_card(ui);
+            })
+            .textures_delta
+            .clear();
         };
         run(&mut app, Vec::new(), 0.5);
         // Verify the Join form shows even when already in a room, and Enter switches rooms.

@@ -191,11 +191,9 @@ crate::sys::ffi::ffi_fn! {
         let Some(hook) = REDRAW_WINDOW.get() else {
             return 0;
         };
-        let (target, lprc, hrgn) = if h == 0 && in_pane() {
-            scoped_redraw_args(h, true, live_primary(), lprc_update, hrgn_update)
-        } else {
-            (h, lprc_update, hrgn_update)
-        };
+        let in_p = in_pane();
+        let (target, lprc, hrgn) =
+            scoped_redraw_args(h, in_p, if in_p { live_primary() } else { 0 }, lprc_update, hrgn_update);
         // SAFETY: Forwarding validated/scoped arguments to the detoured RedrawWindow.
         unsafe { hook.call(target, lprc, hrgn, flags) }
     }

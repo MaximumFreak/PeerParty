@@ -23,12 +23,6 @@ impl Server {
         }
     }
 
-    /// The lobby's visible rooms, joinable first, then full, then closed (Luxon
-    /// `Lobby::get_game_list`), at most 500.
-    pub(super) fn game_list(&self, lk: &LobbyKey) -> Table {
-        self.game_list_where(lk, None)
-    }
-
     /// The lobby's rooms, those an SQL filter passes when there is one (in its order).
     pub(super) fn game_list_where(&self, lk: &LobbyKey, filter: Option<&sql::Filter>) -> Table {
         let rank = |g: &Game| {
@@ -143,7 +137,7 @@ impl Server {
         // Only the default lobby type pushes room lists (SQL lobbies use GetGameList,
         // async-random lobbies have none).
         if ty == 0 {
-            let list = self.game_list(&lk);
+            let list = self.game_list_where(&lk, None);
             let e = EventMsg {
                 code: ev::GAME_LIST,
                 params: vec![(key::GAME_LIST, Value::Hashtable(list))],
@@ -750,12 +744,5 @@ mod tests {
 
         let rooms = [("a", 2), ("b", 5), ("c", 5), ("d", 1), ("e", 5)];
         assert_eq!(pick_max_first_tie(&rooms, |x| x.1), Some(&("b", 5)));
-    }
-
-    #[test]
-    fn ordered_min_by_keeps_first_tie() {
-        let rooms = [("a", 4), ("b", 2), ("c", 2), ("d", 3)];
-        let picked = rooms.iter().min_by(|x, y| x.1.cmp(&y.1));
-        assert_eq!(picked, Some(&("b", 2)));
     }
 }

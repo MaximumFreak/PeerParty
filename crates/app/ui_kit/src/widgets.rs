@@ -37,13 +37,9 @@ pub fn set_pad_mode(ctx: &egui::Context, on: bool) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(PAD_MODE_KEY), on));
 }
 
-fn focused(r: &Response) -> bool {
-    r.has_focus() && nav_mode(&r.ctx)
-}
-
 /// Whether `r` currently owns keyboard or controller focus (in nav mode).
 pub fn is_focused(r: &Response) -> bool {
-    focused(r)
+    r.has_focus() && nav_mode(&r.ctx)
 }
 
 /// Whether the currently focused widget is an active `TextEdit` (as opposed to a button,
@@ -187,7 +183,7 @@ fn scroll_focused_inner(ui: &Ui, r: &Response) {
 /// does not report `r.gained_focus()` or the control starts outside the visible viewport.
 pub fn scroll_focused_into_view(ui: &Ui, r: &Response) {
     nav::register(ui, r);
-    if !focused(r) {
+    if !is_focused(r) {
         return;
     }
     scroll_focused_inner(ui, r);
@@ -203,7 +199,7 @@ pub fn ring(ui: &Ui, r: &Response, radius: f32) {
 /// Paints the focus ring without registering `r` in D-pad spatial navigation (for
 /// controls like window Minimize/Maximize/Close that should remain Tab/mouse-only).
 pub fn ring_only(ui: &Ui, r: &Response, radius: f32) {
-    if focused(r) {
+    if is_focused(r) {
         if !r.sense.senses_click() {
             fx::focus_ring(ui.painter(), r.rect, radius);
             return;
@@ -321,11 +317,7 @@ pub fn wide_status(
                 (0.5, Color32::TRANSPARENT),
             ],
         );
-        let top_hi = Rect::from_min_size(
-            rect.min + vec2(r, 1.0),
-            vec2((rect.width() - 2.0 * r).max(0.0), 1.0),
-        );
-        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(40));
+        fx::paint_top_hairline(p, rect, r, 40);
         p.rect_stroke(
             rect,
             r,
@@ -369,7 +361,6 @@ fn paint_button(
     kind: Kind,
     r: f32,
 ) {
-    nav::register(ui, resp);
     scroll_focused_into_view(ui, resp);
     if !ui.is_rect_visible(rect) {
         return;
@@ -378,7 +369,7 @@ fn paint_button(
     let hot = theme::anim(
         ui.ctx(),
         resp.id.with("hot"),
-        enabled && (resp.hovered() || focused(resp)),
+        enabled && (resp.hovered() || is_focused(resp)),
     );
     let press = theme::anim(
         ui.ctx(),
@@ -442,15 +433,7 @@ fn paint_button(
                 );
             }
             if enabled {
-                let top_hi = Rect::from_min_size(
-                    rect.min + vec2(r, 1.0),
-                    vec2((rect.width() - 2.0 * r).max(0.0), 1.0),
-                );
-                p.rect_filled(
-                    top_hi,
-                    0.5,
-                    Color32::from_white_alpha((16.0 + 10.0 * hot) as u8),
-                );
+                fx::paint_top_hairline(p, rect, r, (16.0 + 10.0 * hot) as u8);
             }
             p.rect_stroke(
                 rect,
@@ -521,7 +504,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
     let hot = theme::anim(
         ui.ctx(),
         resp.id.with("hot"),
-        enabled && (resp.hovered() || focused(&resp)),
+        enabled && (resp.hovered() || is_focused(&resp)),
     );
     let press = theme::anim(
         ui.ctx(),
@@ -562,7 +545,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
         resp.mark_changed();
     }
     let t = theme::anim(ui.ctx(), resp.id, *on);
-    let hot = enabled && (resp.hovered() || focused(&resp));
+    let hot = enabled && (resp.hovered() || is_focused(&resp));
     super::shared::paint_switch(ui.painter(), rect, t, hot, enabled);
     ring(ui, &resp, rect.height() / 2.0);
     resp

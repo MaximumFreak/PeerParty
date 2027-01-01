@@ -95,12 +95,6 @@ pub(super) fn hook_kbm() -> usize {
     n + cursor::hook()
 }
 
-/// Pure helper: answers `GetAsyncKeyState(vkey)` from a `Virtual` snapshot.
-#[cfg(test)]
-pub(crate) fn virtual_async_key_state(vkey: i32, snap: &InputSnapshot) -> i16 {
-    virtual_kbm_key_state(vkey, &snap.keyboard, &snap.mouse)
-}
-
 /// Lock-free virtual keyboard/mouse key-transition and last-cursor state for a split-screen copy.
 pub(super) struct KbmState {
     /// Keys seen down at the last `GetAsyncKeyState` of a `Virtual` copy.
@@ -194,7 +188,7 @@ pub(super) fn toggle_on_press(down: bool, seen: &AtomicBool, toggled: &AtomicBoo
     i16::from(toggled.load(Ordering::Relaxed))
 }
 
-enum KbmPolicy {
+pub(super) enum KbmPolicy {
     PassThrough,
     BlockAll,
     Virtual(
@@ -203,9 +197,9 @@ enum KbmPolicy {
     ),
 }
 
-/// Fast KB/M policy for `GetAsyncKeyState` / `GetKeyState`: avoids copying the full
-/// ~560-byte `InputSnapshot` + `MultiPadsBlock` + seat hashing on 256-VK polling loops.
-fn kbm_policy() -> KbmPolicy {
+/// Fast KB/M policy for `GetAsyncKeyState` / `GetKeyState` / Raw Input KB/M: avoids copying
+/// the full ~560-byte `InputSnapshot` + `MultiPadsBlock` + seat hashing on hot polling paths.
+pub(super) fn kbm_policy() -> KbmPolicy {
     #[cfg(test)]
     if let Some(p) = *test_policy().lock() {
         return match p {
@@ -228,7 +222,41 @@ fn kbm_policy() -> KbmPolicy {
     KbmPolicy::PassThrough
 }
 
-fn virtual_kbm_key_state(
+pub(super) enum CursorPolicy {
+    PassThrough,
+    BlockAll,
+    Virtual(
+        peerparty_protocol::input_shm::VirtualMouse,
+        peerparty_protocol::input_shm::PaneProjection,
+    ),
+}
+
+/// Fast cursor policy for `GetCursorPos` / `on_forwarded_mouse_move`: avoids copying the
+/// full ~560-byte `InputSnapshot` + `MultiPadsBlock` + seat hashing on cursor queries.
+pub(super) fn cursor_policy() -> CursorPolicy {
+    #[cfg(test)]
+    if let Some(p) = *test_policy().lock() {
+        return match p {
+            Policy::PassThrough => CursorPolicy::PassThrough,
+            Policy::BlockAll => CursorPolicy::BlockAll,
+            Policy::Virtual(s) => CursorPolicy::Virtual(s.mouse, s.pane),
+        };
+    }
+    if pads_held_back() {
+        return CursorPolicy::BlockAll;
+    }
+    if let Some((mode, flags, mouse, pane)) = shm::read_cursor_fast() {
+        return match mode {
+            InputMode::PassThrough => CursorPolicy::PassThrough,
+            InputMode::BlockAll => CursorPolicy::BlockAll,
+            InputMode::Virtual if flags & INPUT_FLAG_PAD_HELD != 0 => CursorPolicy::BlockAll,
+            InputMode::Virtual => CursorPolicy::Virtual(mouse, pane),
+        };
+    }
+    CursorPolicy::PassThrough
+}
+
+pub(super) fn virtual_kbm_key_state(
     vkey: i32,
     kb: &peerparty_protocol::input_shm::VirtualKeyboard,
     mouse: &peerparty_protocol::input_shm::VirtualMouse,
@@ -376,6 +404,50 @@ fn mask_keyboard_state_hotkeys(buf: &mut [u8], shift_down: impl FnOnce() -> bool
     }
 }
 
+/// Fills a 256-byte Win32 `GetKeyboardState` buffer directly from `kb.keys` (`8 x u32`
+/// bitmask words), clears `VK_LWIN`/`VK_RWIN` (`0x5B`/`0x5C`), and writes the 5 mouse
+/// button slots (`0x01`, `0x02`, `0x04`, `0x05`, `0x06`).
+pub(super) fn fill_virtual_keyboard_state(
+    buf: &mut [u8],
+    kb: &peerparty_protocol::input_shm::VirtualKeyboard,
+    mouse: &peerparty_protocol::input_shm::VirtualMouse,
+) {
+    buf.fill(0);
+    if kb.active {
+        for (word_idx, word) in kb.keys.iter().copied().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if let Some(slot) = buf.get_mut(word_idx * 32 + bit) {
+                    *slot = 0x80;
+                }
+            }
+        }
+    }
+    if let Some(slot) = buf.get_mut(0x5B) {
+        *slot = 0;
+    }
+    if let Some(slot) = buf.get_mut(0x5C) {
+        *slot = 0;
+    }
+    for (vk, bit) in [
+        (0x01usize, MOUSE_LEFT),
+        (0x02, MOUSE_RIGHT),
+        (0x04, MOUSE_MIDDLE),
+        (0x05, MOUSE_X1),
+        (0x06, MOUSE_X2),
+    ] {
+        if let Some(slot) = buf.get_mut(vk) {
+            *slot = if mouse.active && mouse.is_down(bit) {
+                0x80
+            } else {
+                0
+            };
+        }
+    }
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn keyboard_state(out: *mut u8) -> i32 {
         if out.is_null() {
@@ -427,9 +499,7 @@ crate::sys::ffi::ffi_fn! {
                 }
                 // SAFETY: `out` is non-null and writable for 256 bytes per `GetKeyboardState` contract.
                 let buf = unsafe { std::slice::from_raw_parts_mut(out, 256) };
-                for (vk, slot) in buf.iter_mut().enumerate() {
-                    *slot = if virtual_kbm_key_state(vk as i32, &kb, &mouse) < 0 { 0x80 } else { 0 };
-                }
+                fill_virtual_keyboard_state(buf, &kb, &mouse);
                 for vk in [0x14usize, 0x90, 0x91] {
                     if let Some(slot) = buf.get_mut(vk) {
                         *slot |= toggle_of(vk as i32) as u8;
@@ -467,16 +537,19 @@ crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn cursor_pos(pt: *mut POINT) -> i32 {
         // While a split-screen copy's overlay has its input, the real cursor (another
         // pane's, or over the overlay) isn't its: it stays where it last was.
-        let p = match policy() {
-            Policy::BlockAll if shm::attached() => Policy::Virtual(InputSnapshot { mode: InputMode::Virtual, ..Default::default() }),
+        let p = match cursor_policy() {
+            CursorPolicy::BlockAll if shm::attached() => CursorPolicy::Virtual(
+                peerparty_protocol::input_shm::VirtualMouse::default(),
+                peerparty_protocol::input_shm::PaneProjection::default(),
+            ),
             p => p,
         };
-        let block_all = matches!(p, Policy::BlockAll);
-        if let Policy::Virtual(snap) = p
+        let block_all = matches!(p, CursorPolicy::BlockAll);
+        if let CursorPolicy::Virtual(mouse, pane) = p
             && !pt.is_null()
         {
-            if snap.mouse.active {
-                let (x, y) = cursor::now(&snap);
+            if mouse.active {
+                let (x, y) = cursor::now(&mouse, &pane);
                 // SAFETY: `pt` is a non-null writable `POINT` pointer from `GetCursorPos`.
                 unsafe {
                     (*pt).x = x;
@@ -627,9 +700,6 @@ mod tests {
         snap.keyboard.set(0x5B, true);
         snap.keyboard.set(0x5C, true);
         snap.keyboard.set(0x57, true);
-        assert_eq!(virtual_async_key_state(0x5B, &snap), 0);
-        assert_eq!(virtual_async_key_state(0x5C, &snap), 0);
-        assert_eq!(virtual_async_key_state(0x57, &snap), i16::MIN);
         assert_eq!(virtual_kbm_key_state(0x5B, &snap.keyboard, &snap.mouse), 0);
         assert_eq!(virtual_kbm_key_state(0x5C, &snap.keyboard, &snap.mouse), 0);
         assert_eq!(

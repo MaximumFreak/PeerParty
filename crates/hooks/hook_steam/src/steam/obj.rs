@@ -38,31 +38,7 @@ pub(super) use crate::log;
 pub(super) use crate::sys::pe::Export;
 pub(super) use crate::sys::vtable::{self, Names, exec_block, vmethod};
 
-pub(crate) use crate::steam::abi::{call_real, call_vmethod, vtable_group};
-
-/// Calls steam_api's flat function `$f` that returns a CSteamID, the way this build's
-/// flat API returns one (`flat_id`): through a hidden pointer before `self`, or as a
-/// plain number in a register. Gives the SteamID.
-macro_rules! call_flat_id {
-    ($f:expr, $self:expr $(, $a:expr => $t:ty)* $(,)?) => {{
-        let f: usize = $f;
-        let this: usize = $self;
-        let class = |out: *mut u64| -> u64 {
-            // SAFETY: caller supplies a valid flat Steam API function pointer matching the class-return ABI.
-            let f: unsafe extern "C" fn(*mut u64, usize $(, $t)*) -> u64 = unsafe { std::mem::transmute(f) };
-            // SAFETY: caller passes a valid `this` pointer, writable `out`, and ABI-compatible arguments.
-            unsafe { f(out, this $(, $a)*) }
-        };
-        let register = || {
-            // SAFETY: caller supplies a valid flat Steam API function pointer matching the register-return ABI.
-            let f: unsafe extern "C" fn(usize $(, $t)*) -> u64 = unsafe { std::mem::transmute(f) };
-            // SAFETY: caller passes a valid `this` pointer and ABI-compatible arguments.
-            unsafe { f(this $(, $a)*) }
-        };
-        $crate::steam::obj::flat_id(0 $(+ std::mem::size_of::<$t>())*, &class, &register)
-    }};
-}
-pub(crate) use call_flat_id;
+pub(crate) use crate::steam::abi::{call_flat_id, call_real, call_vmethod, vtable_group};
 
 /// The stand-in object. `real` sits right after the vtable pointer, where the
 /// forwarding stubs read it.

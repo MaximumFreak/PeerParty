@@ -335,6 +335,15 @@ pub(super) struct WindowState {
     contained_at_create: traced::Mutex<Vec<usize>>,
     /// Every focus-wrapped game window, until it is destroyed (`WM_NCDESTROY`).
     wrapped: traced::Mutex<Vec<focus::Wrapped>>,
+    /// Lock-free seqlock cache for the primary (first) wrapped window entry so
+    /// `focus_proc` avoids acquiring `wrapped` on the hot message-pump path.
+    /// `primary_wrap_seq` is even when stable and odd while being updated; writers
+    /// always hold `wrapped`.
+    primary_wrap_seq: AtomicU64,
+    primary_wrap_hwnd: AtomicUsize,
+    primary_wrap_old: AtomicUsize,
+    primary_wrap_unicode: AtomicBool,
+    primary_wrap_owed_active: AtomicBool,
     /// HWNDs that registered `RIDEV_DEVNOTIFY` for HID gamepads/joysticks via
     /// `RegisterRawInputDevices`, so `notify_devices_changed` can synthesize
     /// `WM_INPUT_DEVICE_CHANGE` (`GIDC_ARRIVAL` / `GIDC_REMOVAL`).
@@ -365,10 +374,64 @@ impl WindowState {
             primary_drawn: AtomicBool::new(false),
             contained_at_create: traced::Mutex::new("window.contained_at_create", Vec::new()),
             wrapped: traced::Mutex::new("window.wrapped", Vec::new()),
+            primary_wrap_seq: AtomicU64::new(0),
+            primary_wrap_hwnd: AtomicUsize::new(0),
+            primary_wrap_old: AtomicUsize::new(0),
+            primary_wrap_unicode: AtomicBool::new(true),
+            primary_wrap_owed_active: AtomicBool::new(false),
             raw_devnotify_hwnds: traced::Mutex::new("window.raw_devnotify_hwnds", Vec::new()),
             devnotify_tx: OnceLock::new(),
             spec: traced::Mutex::new("window.spec", None),
         }
+    }
+
+    /// Publishes the primary wrapped window entry to the seqlock cache.
+    /// Callers MUST hold `self.wrapped` so writers are serialized.
+    fn publish_primary_wrap(&self, entry: Option<&focus::Wrapped>) {
+        let s = self.primary_wrap_seq.load(Ordering::Relaxed);
+        self.primary_wrap_seq
+            .store(s.wrapping_add(1), Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::SeqCst);
+        if let Some(e) = entry {
+            self.primary_wrap_hwnd.store(e.hwnd, Ordering::Relaxed);
+            self.primary_wrap_old.store(e.old, Ordering::Relaxed);
+            self.primary_wrap_unicode
+                .store(e.unicode, Ordering::Relaxed);
+            self.primary_wrap_owed_active
+                .store(e.owed_active, Ordering::Relaxed);
+        } else {
+            self.primary_wrap_hwnd.store(0, Ordering::Relaxed);
+            self.primary_wrap_old.store(0, Ordering::Relaxed);
+            self.primary_wrap_unicode.store(true, Ordering::Relaxed);
+            self.primary_wrap_owed_active
+                .store(false, Ordering::Relaxed);
+        }
+        self.primary_wrap_seq
+            .store(s.wrapping_add(2), Ordering::Release);
+    }
+
+    /// Lock-free lookup of the cached primary wrapped window entry.
+    /// Returns `None` on cache miss or concurrent update; callers fall back to `self.wrapped`.
+    fn read_primary_wrap(&self, hwnd: usize) -> Option<focus::Wrapped> {
+        let s1 = self.primary_wrap_seq.load(Ordering::Acquire);
+        if s1 & 1 != 0 {
+            return None;
+        }
+        let h = self.primary_wrap_hwnd.load(Ordering::Relaxed);
+        if h != hwnd || h == 0 {
+            return None;
+        }
+        let old = self.primary_wrap_old.load(Ordering::Relaxed);
+        let unicode = self.primary_wrap_unicode.load(Ordering::Relaxed);
+        let owed_active = self.primary_wrap_owed_active.load(Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Acquire);
+        let s2 = self.primary_wrap_seq.load(Ordering::Relaxed);
+        (s1 == s2).then_some(focus::Wrapped {
+            hwnd: h,
+            old,
+            unicode,
+            owed_active,
+        })
     }
 
     pub(super) fn session_slot(&self) -> Option<u32> {
@@ -396,7 +459,11 @@ impl WindowState {
             self.primary_drawn.store(false, Ordering::Release);
         }
         self.contained_at_create.lock().clear();
-        self.wrapped.lock().clear();
+        {
+            let mut w = self.wrapped.lock();
+            w.clear();
+            self.publish_primary_wrap(None);
+        }
         self.raw_devnotify_hwnds.lock().clear();
         *self.spec.lock() = None;
     }
