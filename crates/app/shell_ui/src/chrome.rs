@@ -435,10 +435,13 @@ impl ShellUi {
                 || std::borrow::Cow::Owned(format!("M{}", m + 1)),
                 std::borrow::Cow::Borrowed,
             );
-            let gal = mon_painter.layout_no_wrap(
-                lbl.into_owned(),
+            let text_col = if active_m { Color32::WHITE } else { TEXT2 };
+            let gal = cached_pill_galley(
+                ui.ctx(),
+                &mon_painter,
+                egui::Id::unique(("stage-mon-pill-galley", m)),
+                &lbl,
                 theme::strong(11.0),
-                if active_m { Color32::WHITE } else { TEXT2 },
             );
             let mr = Rect::from_min_size(pos2(mx, my), gal.size() + vec2(14.0, 8.0));
             let hov_m = mr.contains(ctx.cursor)
@@ -481,7 +484,7 @@ impl ShellUi {
                 ),
                 StrokeKind::Inside,
             );
-            mon_painter.galley(mr.center() - gal.size() * 0.5, gal, Color32::WHITE);
+            mon_painter.galley(mr.center() - gal.size() * 0.5, gal, text_col);
             if ctx.pressed_now && hov_m {
                 self.studio
                     .set_active_monitor(m, ctx.view.chrome.monitor_count);
@@ -602,7 +605,13 @@ impl ShellUi {
             let pill_bg = Color32::from_rgba_unmultiplied(18, 22, 32, (232.0 * a) as u8);
             let lbl = t!("shell.click_to_resume");
             let text_col = TEXT.gamma_multiply(a);
-            let gal = bg_painter.layout_no_wrap(lbl.into(), theme::strong(13.0), text_col);
+            let gal = cached_pill_galley(
+                ui.ctx(),
+                bg_painter,
+                egui::Id::unique("stage-resume-pill-galley"),
+                lbl,
+                theme::strong(13.0),
+            );
             let y_off = (1.0 - resume_t) * 6.0;
             let pr = Rect::from_center_size(
                 pos2(ctx.sr.center().x, ctx.sr.bottom() - 26.0 + y_off),
@@ -627,6 +636,44 @@ impl ShellUi {
             }
         }
     }
+}
+
+struct CachedPillGalley {
+    ppp_bits: u32,
+    lang: &'static str,
+    text: String,
+    galley: std::sync::Arc<egui::Galley>,
+}
+
+fn cached_pill_galley(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    id: egui::Id,
+    text: &str,
+    font: egui::FontId,
+) -> std::sync::Arc<egui::Galley> {
+    let ppp_bits = ctx.pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    if let Some(hit) = ctx.data(|d| d.get_temp::<std::sync::Arc<CachedPillGalley>>(id))
+        && hit.ppp_bits == ppp_bits
+        && hit.lang == lang
+        && hit.text == text
+    {
+        return std::sync::Arc::clone(&hit.galley);
+    }
+    let galley = painter.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            id,
+            std::sync::Arc::new(CachedPillGalley {
+                ppp_bits,
+                lang,
+                text: text.to_owned(),
+                galley: std::sync::Arc::clone(&galley),
+            }),
+        );
+    });
+    galley
 }
 
 struct CachedHintGalley {
@@ -822,4 +869,69 @@ pub(super) fn draw_gpu_cursor(ctx: &egui::Context, tip: Pos2, icon: egui::Cursor
         egui::Id::unique("shell-gpu-cursor"),
     ));
     p.extend(shapes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pill_galley_cache_hits_and_invalidates_on_ppp_and_text() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("test-pill-galley");
+        let font = theme::strong(11.0);
+        let mut first = None;
+        let mut second = None;
+        let mut other = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            first = Some(cached_pill_galley(
+                ui.ctx(),
+                ui.painter(),
+                id,
+                "M1",
+                font.clone(),
+            ));
+            second = Some(cached_pill_galley(
+                ui.ctx(),
+                ui.painter(),
+                id,
+                "M1",
+                font.clone(),
+            ));
+            other = Some(cached_pill_galley(
+                ui.ctx(),
+                ui.painter(),
+                id,
+                "M2",
+                font.clone(),
+            ));
+        })
+        .textures_delta
+        .clear();
+        if let (Some(a), Some(b), Some(c)) = (first.as_ref(), second.as_ref(), other.as_ref()) {
+            assert!(std::sync::Arc::ptr_eq(a, b));
+            assert!(!std::sync::Arc::ptr_eq(a, c));
+        } else {
+            panic!("expected cached pill galleys to be produced");
+        }
+
+        ctx.set_pixels_per_point(2.0);
+        let mut scaled = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            scaled = Some(cached_pill_galley(
+                ui.ctx(),
+                ui.painter(),
+                id,
+                "M2",
+                font.clone(),
+            ));
+        })
+        .textures_delta
+        .clear();
+        if let (Some(c), Some(s)) = (other.as_ref(), scaled.as_ref()) {
+            assert!(!std::sync::Arc::ptr_eq(c, s));
+        } else {
+            panic!("expected scaled pill galley to be produced");
+        }
+    }
 }

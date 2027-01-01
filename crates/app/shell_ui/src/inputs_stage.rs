@@ -453,7 +453,13 @@ impl ShellUi {
         // Watch toggle mini-pill.
         let w_lbl = t!("shell.inputs_watch_short");
         let w_col = if watch_on { WARN } else { TEXT2 };
-        let w_gal = clip.layout_no_wrap(w_lbl.to_string(), theme::strong(10.5), w_col);
+        let w_gal = cached_no_wrap_galley(
+            clip,
+            egui::Id::unique("stage-pane-watch-pill"),
+            w_lbl,
+            theme::strong(10.5),
+            Color32::PLACEHOLDER,
+        );
         let w_rect = Rect::from_min_size(
             pos2(right_x - w_gal.size().x - 12.0, header_y),
             vec2(w_gal.size().x + 12.0, 20.0),
@@ -505,7 +511,13 @@ impl ShellUi {
         // Reset to Auto mini-pill (shown when customized).
         if show_reset {
             let a_lbl = t!("input_stage.preset_auto");
-            let a_gal = clip.layout_no_wrap(a_lbl.to_string(), theme::strong(10.5), TEXT2);
+            let a_gal = cached_no_wrap_galley(
+                clip,
+                egui::Id::unique("stage-pane-auto-pill"),
+                a_lbl,
+                theme::strong(10.5),
+                Color32::PLACEHOLDER,
+            );
             let a_rect = Rect::from_min_size(
                 pos2(right_x - a_gal.size().x - 12.0, header_y),
                 vec2(a_gal.size().x + 12.0, 20.0),
@@ -706,18 +718,24 @@ impl ShellUi {
                 + (row.len().saturating_sub(1)) as f32 * chip_gap;
             let mut cx = (card.center().x - row_w * 0.5).max(card.left() + pane.pad_in);
             for &(idx, cw) in row {
-                let (Some(chip), Some(&(_, extra_w))) = (chips.get(idx), measured.get(idx)) else {
+                let (Some(chip), Some(&(_, extra_w, ref cached_gal))) =
+                    (chips.get(idx), measured.get(idx))
+                else {
                     continue;
                 };
                 let removable = chip.pinned_dev.is_some();
                 let text_max = (cw - extra_w).max(24.0);
-                let mut cjob = egui::text::LayoutJob::simple_singleline(
-                    chip.label.clone(),
-                    theme::strong(chip_font),
-                    TEXT,
-                );
-                cjob.wrap = egui::text::TextWrapping::truncate_at_width(text_max);
-                let cgal = clip.layout_job(cjob);
+                let cgal = if let Some(gal) = cached_gal {
+                    std::sync::Arc::clone(gal)
+                } else {
+                    let mut cjob = egui::text::LayoutJob::simple_singleline(
+                        chip.label.clone(),
+                        theme::strong(chip_font),
+                        TEXT,
+                    );
+                    cjob.wrap = egui::text::TextWrapping::truncate_at_width(text_max);
+                    clip.layout_job(cjob)
+                };
                 let cr = Rect::from_min_size(pos2(cx, cy), vec2(cw, chip_h));
                 let x_rect = removable.then(|| {
                     Rect::from_min_size(

@@ -391,11 +391,51 @@ pub(super) fn draw_perf_hud_card(
     });
 }
 
+#[derive(Clone, Default)]
+struct MiniBadgeGalleyCache {
+    ppp_bits: u32,
+    entries: std::collections::HashMap<String, std::sync::Arc<egui::Galley>>,
+}
+
+const MINI_BADGE_CACHE_CAP: usize = 64;
+
+fn cached_mini_badge_galley(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    text: &str,
+) -> std::sync::Arc<egui::Galley> {
+    let ppp_bits = ctx.pixels_per_point().to_bits();
+    let id = egui::Id::unique("perf-mini-badge-galleys");
+    if let Some(hit) = ctx.data_mut(|d| {
+        let cache = d.get_temp_mut_or_insert_with(id, MiniBadgeGalleyCache::default);
+        if cache.ppp_bits != ppp_bits {
+            cache.ppp_bits = ppp_bits;
+            cache.entries.clear();
+        }
+        cache.entries.get(text).cloned()
+    }) {
+        return hit;
+    }
+    let gal = painter.layout_no_wrap(text.to_owned(), theme::strong(9.5), Color32::PLACEHOLDER);
+    ctx.data_mut(|d| {
+        let cache = d.get_temp_mut_or_insert_with(id, MiniBadgeGalleyCache::default);
+        if cache.ppp_bits != ppp_bits {
+            cache.ppp_bits = ppp_bits;
+            cache.entries.clear();
+        }
+        if cache.entries.len() >= MINI_BADGE_CACHE_CAP {
+            cache.entries.clear();
+        }
+        cache
+            .entries
+            .insert(text.to_owned(), std::sync::Arc::clone(&gal));
+    });
+    gal
+}
+
 /// Renders a crisp, compact inline status badge (e.g. `Live`, `Restart required`, `64°C`).
 pub(super) fn mini_badge(ui: &mut egui::Ui, text: &str, col: Color32) {
-    let gal = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), theme::strong(9.5), col);
+    let gal = cached_mini_badge_galley(ui.ctx(), ui.painter(), text);
     let (r, _) = ui.allocate_exact_size(gal.size() + vec2(10.0, 5.0), egui::Sense::hover());
     let p = ui.painter();
     p.rect_filled(r, CornerRadius::same(5), col.gamma_multiply(0.16));
@@ -430,6 +470,45 @@ pub(crate) fn copy_target_fps(
             peerparty_layout::StudioSync::Half => hz * 0.5,
             peerparty_layout::StudioSync::Third => hz / 3.0,
             _ => hz,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mini_badge_galley_cache_hits_and_invalidates_on_ppp_and_text() {
+        let ctx = egui::Context::default();
+        let mut first = None;
+        let mut second = None;
+        let mut other = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            first = Some(cached_mini_badge_galley(ui.ctx(), ui.painter(), "Live"));
+            second = Some(cached_mini_badge_galley(ui.ctx(), ui.painter(), "Live"));
+            other = Some(cached_mini_badge_galley(ui.ctx(), ui.painter(), "Restart"));
+        })
+        .textures_delta
+        .clear();
+        if let (Some(a), Some(b), Some(c)) = (first.as_ref(), second.as_ref(), other.as_ref()) {
+            assert!(std::sync::Arc::ptr_eq(a, b));
+            assert!(!std::sync::Arc::ptr_eq(a, c));
+        } else {
+            panic!("expected cached galleys to be produced");
+        }
+
+        ctx.set_pixels_per_point(2.0);
+        let mut scaled = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            scaled = Some(cached_mini_badge_galley(ui.ctx(), ui.painter(), "Live"));
+        })
+        .textures_delta
+        .clear();
+        if let (Some(a), Some(s)) = (first.as_ref(), scaled.as_ref()) {
+            assert!(!std::sync::Arc::ptr_eq(a, s));
+        } else {
+            panic!("expected scaled galley to be produced");
         }
     }
 }
