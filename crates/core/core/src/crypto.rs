@@ -77,6 +77,9 @@ impl Keys {
         // The HKDF state holds the PRK and doesn't wipe it on drop: it's wiped here (it
         // is plain arrays, so all zeros is still a valid value, and it is never used or
         // dropped again).
+        const {
+            assert!(!std::mem::needs_drop::<Hkdf<Sha256>>());
+        }
         let mut hk = std::mem::ManuallyDrop::new(Hkdf::<Sha256>::new(Some(psk), dh.as_bytes()));
         let mut okm = [0u8; 64];
         let expanded = hk.expand_multi_info(&[b"peerparty inet v1 keys", lo, hi], &mut okm);

@@ -99,6 +99,13 @@ const MUL13: [u8; 256] = mul_table(13);
 const MUL14: [u8; 256] = mul_table(14);
 
 /// AES with a 128-, 192- or 256-bit key.
+///
+/// # Threat model
+/// This is a table-driven (non-constant-time) AES implementation intended strictly for
+/// non-secret local protocol-compatibility contexts (e.g., local stand-ins).
+/// It is **not** hardened against cache-timing side-channel attacks and must never be used
+/// for secret-key network encryption; PeerParty's tunnel transport uses
+/// `peerparty_core::crypto`'s `chacha20poly1305`.
 pub struct Aes {
     rk: Vec<[u8; 16]>,
 }
