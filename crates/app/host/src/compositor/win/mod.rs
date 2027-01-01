@@ -333,6 +333,7 @@ impl HostWindow {
             zorder_checked_at: None,
             active_pids_scratch: Vec::new(),
             alive_dialogs_scratch: Vec::new(),
+            changed_updates_scratch: Vec::new(),
             last_clip: None,
         }
     }

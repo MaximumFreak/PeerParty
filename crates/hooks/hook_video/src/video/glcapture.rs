@@ -478,6 +478,9 @@ impl GlCapture {
             unsafe { guard.set_read_buffer(BACK) };
             // SAFETY: Guard is active and `obj` is locked on the current OpenGL context.
             let ok = unsafe { self.resolve_multisampled(wi, hi) };
+            if ok && self.resolve.is_some() {
+                guard.mark_read_fbo_changed();
+            }
             if ok {
                 // SAFETY: `fbo` and `tex` are valid on the current context while `obj` is locked.
                 let detach_after = unsafe { self.prepare_slot_fbo(fbo, fbo_idx, tex) };
