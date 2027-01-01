@@ -54,7 +54,10 @@ use hid::xinput;
 #[cfg(windows)]
 use hid::xinput_pair;
 use types::disambiguate_device_labels;
-pub use types::*;
+pub use types::{
+    BACK, DOWN, DeviceInfo, DeviceKind, DevicePin, EAST, HOME, Haptic, LB, LEFT, LSTICK, NORTH,
+    QUICK_ACCESS, RB, RIGHT, RSTICK, SOUTH, START, State, Style, TRIG_LT, TRIG_RT, UP, WEST, names,
+};
 use worker::ScanWorker;
 #[cfg(test)]
 pub(crate) use worker::TEST_WAKE_LOCK;

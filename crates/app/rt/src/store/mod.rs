@@ -19,7 +19,10 @@ use serde_json::Value;
 
 mod options;
 
-pub use options::*;
+pub use options::{
+    GameOptions, Hotkeys, LastGoodRun, MAX_COMPANION_SERVERS, Prefs, SplitToggles, UiPrefs,
+    UpdateChannel, sdk_modes,
+};
 
 /// PeerParty's own folder (`platform::data_dir`: `%LOCALAPPDATA%\peerparty` on Windows,
 /// `$XDG_DATA_HOME/peerparty` on Linux).

@@ -31,11 +31,22 @@ use super::{
 
 #[path = "swapchain_ext.rs"]
 mod ext;
-pub(super) use ext::*;
+pub(super) use ext::{
+    get_calibrated_timestamps_ext, get_calibrated_timestamps_khr, get_latency_timings_nv,
+    get_past_presentation_timing_ext, get_swapchain_time_domain_properties_ext,
+    get_swapchain_timing_properties_ext, latency_sleep_nv, release_swapchain_images_ext,
+    release_swapchain_images_khr, set_hdr_metadata_ext, set_latency_marker_nv,
+    set_latency_sleep_mode_nv, set_swapchain_present_timing_queue_size_ext, wait_for_present_khr,
+    wait_for_present2_khr,
+};
 
 #[path = "swapchain_present.rs"]
 mod present;
-pub(super) use present::*;
+pub(super) use present::queue_present_khr;
+#[cfg(test)]
+pub(super) use present::{
+    RealCheckout, checkout_real_swapchain_locked, commit_frame_submit_locked,
+};
 
 pub(super) fn refresh_has_virtual_swapchain(state: &DeviceState, inner: &DeviceInner) {
     let any_virtual = inner

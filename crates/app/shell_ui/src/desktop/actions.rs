@@ -11,7 +11,13 @@ mod launch;
 mod ops;
 pub(in crate::desktop) use ops::AnalyzeRunEndArgs;
 
-pub(super) use super::actions_helpers::*;
+#[cfg(test)]
+pub(super) use super::actions_helpers::{Plan, bat_arg, plan};
+#[cfg(all(test, windows))]
+pub(super) use super::actions_helpers::{bat_file, bat_text};
+pub(super) use super::actions_helpers::{
+    compat_worker, icon_worker, source_name, start_scan, why_text,
+};
 
 impl App {
     pub(super) fn rebuild(&mut self) {
