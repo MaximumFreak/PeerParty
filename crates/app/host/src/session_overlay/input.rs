@@ -137,7 +137,14 @@ impl OverlayController {
         }
         if moved {
             n.pointer = true;
-            events.insert(0, egui::Event::PointerMoved(n.cursor));
+            if events.is_empty() {
+                events.push(egui::Event::PointerMoved(n.cursor));
+            } else {
+                let mut out = Vec::with_capacity(events.len() + 1);
+                out.push(egui::Event::PointerMoved(n.cursor));
+                out.extend(events);
+                events = out;
+            }
         }
         if kbm_owner && global_poll {
             let keys_now = [
