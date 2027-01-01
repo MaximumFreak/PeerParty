@@ -25,8 +25,8 @@
 //!   file/HID I/O (`ReadFile`, `ReadFileEx`, `WriteFile`, `DeviceIoControl`, `CloseHandle`,
 //!   `HidD_GetAttributes`, `device::of_handle`, `device::build_rest_report`,
 //!   `device::may_unplug_for`) or game APC completion callbacks (`held_done`).
-//! - Lock-free fast paths: `counters.dll_loaded`, `known_any`, `gone_any`, `pending_any`
-//!   (`Acquire`/`Release`), `handle_cache` (wait-free 8-way set-associative `AtomicU64`
+//! - Lock-free fast paths: `counters.dll_loaded`, `known_any`, `gone_any`, `pending_any`,
+//!   `ex_pending_any` (`Acquire`/`Release`), `handle_cache` (wait-free 8-way set-associative `AtomicU64`
 //!   handle classifier safe inside `CloseHandle` and under the loader lock), and
 //!   `verdict_cache` (lock-free seqlock `judge(h)` cache for steady-state polling).
 
@@ -174,6 +174,7 @@ struct HidState {
     pending_any: AtomicBool,
     /// `ReadFileEx` reads held still in flight: `(overlapped, handle, buffer, completion)`.
     ex_pending: Mutex<VecDeque<(usize, usize, usize, usize)>>,
+    ex_pending_any: AtomicBool,
     /// What each HID handle read last (`judge`, split screen), so transitions are logged.
     last_read: Mutex<VecDeque<(usize, Read)>>,
     /// Wait-free handle classification cache (`NonHid` vs `Hid`).
@@ -195,6 +196,7 @@ impl HidState {
             pending: Mutex::new("input.hid.pending", VecDeque::new()),
             pending_any: AtomicBool::new(false),
             ex_pending: Mutex::new("input.hid.ex_pending", VecDeque::new()),
+            ex_pending_any: AtomicBool::new(false),
             last_read: Mutex::new("input.hid.last_read", VecDeque::new()),
             handle_cache: HandleTypeCache::new(),
             verdict_cache: VerdictCache::new(),

@@ -176,6 +176,7 @@ struct GlContextEntry {
     last_drawable: Option<usize>,
     last_real_swap_size: Option<(u32, u32)>,
     skipped_since_real: u32,
+    last_upgrade_caps: Option<Arc<peerparty_vk_proto::dmabuf::DmabufHostCaps>>,
 }
 
 struct GlInner {
