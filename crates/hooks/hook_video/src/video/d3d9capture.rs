@@ -505,67 +505,15 @@ fn shared_copy(
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CaptureKey {
-    device: usize,
-    size: (u32, u32),
-    pixels: bool,
-    epoch: u64,
-}
+#[path = "d3d9capture_slot.rs"]
+mod d3d9capture_slot;
+use d3d9capture_slot::{CaptureKey, CaptureSlot};
 
-impl CaptureKey {
-    fn matches_capture(self, c: &D3d9Capture) -> bool {
-        c.device.as_raw() == self.device
-            && c.size == self.size
-            && c.pixels == self.pixels
-            && c.epoch == self.epoch
-    }
-}
-
-/// Active Direct3D 9 capture pipeline paired with the last failed `(device, size, pixels,
-/// epoch)` key so a failed configuration isn't retried every frame.
-struct CaptureSlot {
-    active: Option<D3d9Capture>,
-    failed_for: Option<CaptureKey>,
-    seq: u64,
-    in_use: bool,
-}
-
-impl CaptureSlot {
-    const fn new() -> Self {
-        Self {
-            active: None,
-            failed_for: None,
-            seq: 0,
-            in_use: false,
-        }
-    }
-
-    fn invalidate_if_stale(&mut self, key: CaptureKey) -> Option<D3d9Capture> {
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|c| !key.matches_capture(c))
-        {
-            self.active.take()
-        } else {
-            None
-        }
-    }
-
-    fn is_failed(&self, key: CaptureKey) -> bool {
-        self.failed_for == Some(key)
-    }
-
-    fn mark_failed(&mut self, key: CaptureKey) {
-        self.failed_for = Some(key);
-    }
-
-    fn clear_active_gen(&mut self) -> Option<D3d9Capture> {
-        self.failed_for = None;
-        self.seq = self.seq.wrapping_add(1);
-        self.active.take()
-    }
+fn key_matches_capture(key: CaptureKey, c: &D3d9Capture) -> bool {
+    c.device.as_raw() == key.device
+        && c.size == key.size
+        && c.pixels == key.pixels
+        && c.epoch == key.epoch
 }
 
 /// Armed Direct3D 9 entry-point detours (`DetourSlot`, write-once during `redirect`,
@@ -589,7 +537,8 @@ impl D3d9CaptureHooks {
 /// Lock discipline: `slot` (`video.d3d9.capture`) is a leaf `traced::Mutex` released before
 /// `D3d9Capture::new` (`private_device`), `collect`/`start` (`CpuFrames::deliver`), and drops.
 struct D3d9CaptureState {
-    slot: peerparty_base::sync::traced::Mutex<CaptureSlot>,
+    slot: peerparty_base::sync::traced::Mutex<CaptureSlot<D3d9Capture>>,
+    slot_cv: peerparty_base::sync::Condvar,
     /// Handle of system `d3d9.dll` for looking up `Direct3DCreate9On12`.
     system_d3d9: AtomicUsize,
     /// Where DXVK's d3d9.dll is, and the game's own d3d9.dll (set by `redirect`).
@@ -611,6 +560,7 @@ impl D3d9CaptureState {
                 "video.d3d9.capture",
                 CaptureSlot::new(),
             ),
+            slot_cv: peerparty_base::sync::Condvar::new(),
             system_d3d9: AtomicUsize::new(0),
             dxvk_path: OnceLock::new(),
             dxvk: OnceLock::new(),
@@ -650,10 +600,10 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
     };
     let (stale, need_new) = {
         let mut slot = crate::sys::lock(&STATE.slot);
-        if slot.in_use {
+        if slot.in_use_by.is_some() {
             return;
         }
-        let stale = slot.invalidate_if_stale(key);
+        let stale = slot.invalidate_if_stale(key, key_matches_capture);
         let need_new = slot.active.is_none() && d.width > 0 && d.height > 0;
         if need_new && slot.is_failed(key) {
             drop(slot);
@@ -669,10 +619,10 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
         .flatten();
     let (taken, removed, drop_after, log_fail) = {
         let mut slot = crate::sys::lock(&STATE.slot);
-        if slot.in_use {
+        if slot.in_use_by.is_some() {
             (None, None, (None, created), false)
         } else {
-            let stale2 = slot.invalidate_if_stale(key);
+            let stale2 = slot.invalidate_if_stale(key, key_matches_capture);
             let mut raced = None;
             let mut log_fail = false;
             if need_new {
@@ -694,8 +644,9 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
             {
                 (None, slot.clear_active_gen(), (stale2, raced), log_fail)
             } else {
+                let me = std::thread::current().id();
                 let t = slot.active.take().map(|c| {
-                    slot.in_use = true;
+                    slot.in_use_by = Some(me);
                     (c, slot.seq)
                 });
                 (t, None, (stale2, raced), log_fail)
@@ -719,7 +670,7 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
         }
         return;
     }
-    if let Some((mut c, seq)) = taken {
+    if let Some((c, seq)) = taken {
         struct InUseGuard {
             seq: u64,
             armed: bool,
@@ -728,25 +679,29 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
             fn finish(mut self, c: D3d9Capture) {
                 self.armed = false;
                 let mut slot = crate::sys::lock(&STATE.slot);
-                slot.in_use = false;
                 if slot.seq == self.seq && slot.active.is_none() {
                     slot.active = Some(c);
+                    slot.in_use_by = None;
                     drop(slot);
                 } else {
                     drop(slot);
-                    drop(c);
+                    drop(c); // Drop resources before waking Reset waiters.
+                    crate::sys::lock(&STATE.slot).in_use_by = None;
                 }
+                STATE.slot_cv.notify_all();
             }
         }
         impl Drop for InUseGuard {
             fn drop(&mut self) {
                 if self.armed {
-                    crate::sys::lock(&STATE.slot).in_use = false;
+                    crate::sys::lock(&STATE.slot).in_use_by = None;
+                    STATE.slot_cv.notify_all();
                 }
             }
         }
-
+        // Declare guard before c so unwinding drops c before clearing in_use_by.
         let guard = InUseGuard { seq, armed: true };
+        let mut c = c;
         if matches!(c.way, Way::On12 { .. }) {
             c.capture_on12(&back);
         } else {
@@ -757,9 +712,21 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
     }
 }
 
-/// Before Reset: default-pool surfaces must go.
+/// Before Reset: default-pool surfaces must go. Waits (bounded) for an in-flight
+/// `capture_swap` on another thread to drop its capture first.
 pub(super) fn release_all() {
-    let _removed = crate::sys::lock(&STATE.slot).clear_active_gen();
+    let me = std::thread::current().id();
+    let mut slot = crate::sys::lock(&STATE.slot);
+    let removed = slot.clear_active_gen();
+    if slot.in_use_by.is_some_and(|owner| owner != me) {
+        let (g, _) =
+            slot.wait_timeout_while(&STATE.slot_cv, std::time::Duration::from_secs(1), |s| {
+                s.in_use_by.is_some_and(|owner| owner != me)
+            });
+        slot = g;
+    }
+    drop(slot);
+    drop(removed);
 }
 
 /// The device's frames go through Vulkan underneath (DXVK) and are copied there: this

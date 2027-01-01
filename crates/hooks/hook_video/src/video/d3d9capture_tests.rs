@@ -351,7 +351,7 @@ fn dxvk_is_found_by_setting() {
 
 #[test]
 fn capture_slot_tracks_failed_keys_and_pitch_validation() {
-    let mut slot = CaptureSlot::new();
+    let mut slot = CaptureSlot::<D3d9Capture>::new();
     let k1 = CaptureKey {
         device: 0x1000,
         size: (1280, 720),

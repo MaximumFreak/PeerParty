@@ -748,6 +748,7 @@ fn swap_turn(
     let need_private_ctx = f.is_some() || old_ctx == 0;
     let mut to_retire = Vec::new();
     let mut deferred_copy: Option<(usize, u32, u32)> = None;
+    let mut deferred_readback: Option<Option<glcapture::GlReadback>> = None;
     let mut restore_after_draw = false;
     let mut ensure_failed = false;
 
@@ -806,7 +807,11 @@ fn swap_turn(
             let active_ctx = if old_ctx == 0 { c.ctx } else { old_ctx };
             if drop_readback {
                 sync_capture_ctx(c, active_ctx);
-                c.readback = None;
+                if old_ctx != 0 {
+                    deferred_readback = c.readback.take();
+                } else {
+                    c.readback = None;
+                }
             }
             if cap
                 && let Some((w, h, _)) = size
@@ -840,6 +845,7 @@ fn swap_turn(
             unsafe { (g.make_current)(old_dc, old_ctx) };
             restore_after_draw = false;
         }
+        drop(deferred_readback.take());
         copy_for_key(key, active_ctx, w, h, drop_readback)
     } else {
         false
@@ -848,6 +854,7 @@ fn swap_turn(
         // SAFETY: Restoring caller's previous DC and context.
         unsafe { (g.make_current)(old_dc, old_ctx) };
     }
+    drop(deferred_readback);
     let mut all = crate::sys::lock(&STATE.ctx);
     let skip_real = if let Some(c) = all.peek_mut(key) {
         let dims = size.map(|(w, h, _)| (w, h));
