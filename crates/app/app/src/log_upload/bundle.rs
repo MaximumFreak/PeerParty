@@ -63,7 +63,7 @@ pub(super) fn build_bundle(log_dir: &Path) -> Result<LogBundle, LogUploadError> 
 
     let mut files = BTreeMap::new();
     let mut total = 0usize;
-    let mut manifest = Vec::new();
+    let mut manifest = Vec::with_capacity(paths.len());
 
     for (path, _, orig_len) in &paths {
         if total >= MAX_TOTAL_BYTES {
@@ -179,52 +179,58 @@ fn safe_gist_filename(path: &Path, existing: &BTreeMap<String, String>) -> Strin
 }
 
 fn system_info_text(manifest: &[String]) -> String {
+    use std::fmt::Write as _;
+
     let mut out = String::new();
-    let sha = if BUILD_SHA.is_empty() {
-        "dev".to_string()
-    } else {
-        BUILD_SHA.chars().take(7).collect::<String>()
-    };
     if crate::update::is_nightly_build() {
-        out.push_str(&format!(
-            "PeerParty: {} (base v{})\n",
+        let _ = writeln!(
+            out,
+            "PeerParty: {} (base v{})",
             crate::update::current_version_tag(),
             env!("CARGO_PKG_VERSION")
-        ));
+        );
     } else {
-        out.push_str(&format!(
-            "PeerParty: {} ({sha})\n",
+        let sha = if BUILD_SHA.is_empty() {
+            "dev"
+        } else {
+            BUILD_SHA
+                .char_indices()
+                .nth(7)
+                .map_or(BUILD_SHA, |(i, _)| BUILD_SHA.get(..i).unwrap_or(BUILD_SHA))
+        };
+        let _ = writeln!(
+            out,
+            "PeerParty: {} ({sha})",
             crate::update::current_version_tag()
-        ));
+        );
     }
-    out.push_str(&format!(
-        "OS: {}/{}\n",
+    let _ = writeln!(
+        out,
+        "OS: {}/{}",
         std::env::consts::OS,
         std::env::consts::ARCH
-    ));
+    );
     #[cfg(target_os = "linux")]
     {
         if let Ok(os_release) = fs::read_to_string("/etc/os-release") {
             for key in ["PRETTY_NAME=", "VERSION_ID="] {
-                if let Some(line) = os_release.lines().find(|l| l.starts_with(key)) {
-                    let val = line[key.len()..].trim().trim_matches('"');
+                if let Some(raw_val) = os_release.lines().find_map(|l| l.strip_prefix(key)) {
+                    let val = raw_val.trim().trim_matches('"');
                     let label = if key.starts_with("PRETTY") {
                         "Distro"
                     } else {
                         "Distro Version"
                     };
-                    out.push_str(&format!(
-                        "{label}: {}\n",
-                        peerparty_core::redact::log_line(val)
-                    ));
+                    let _ = writeln!(out, "{label}: {}", peerparty_core::redact::log_line(val));
                 }
             }
         }
         let gaming = crate::backend::linux::display::in_gamescope();
-        out.push_str(&format!(
-            "SteamOS Gaming Mode: {}\n",
+        let _ = writeln!(
+            out,
+            "SteamOS Gaming Mode: {}",
             if gaming { "yes" } else { "no" }
-        ));
+        );
     }
     out.push_str("\nAttached logs:\n");
     for item in manifest {
