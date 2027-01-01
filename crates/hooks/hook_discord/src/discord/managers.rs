@@ -150,6 +150,7 @@ ffi_fn! {
             return;
         }
         let ptr = core.cast::<CoreObject>();
+        network_overlay::bump_net_route_epoch();
         // SAFETY: `ptr` is a live `CoreObject` allocated by `create_core`.
         let was_active = clear_active_state_if(&unsafe { &*ptr }.state);
         // Leave any LAN lobbies this instance owned or joined and close open P2P peers.

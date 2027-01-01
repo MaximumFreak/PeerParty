@@ -4,6 +4,27 @@ use super::*;
 // IDiscordNetworkManager
 // ============================================================================
 
+/// Bumped whenever network peer/channel routing or core lifetime changes so the
+/// thread-local `net_send_message` route cache never serves a stale `(PeerId, reliable)`.
+static NET_ROUTE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+type NetRouteCache = (
+    u64,
+    usize,
+    DiscordNetworkPeerId,
+    DiscordNetworkChannelId,
+    PeerId,
+    bool,
+);
+
+thread_local! {
+    static NET_ROUTE_CACHE: std::cell::Cell<Option<NetRouteCache>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn bump_net_route_epoch() {
+    NET_ROUTE_EPOCH.fetch_add(1, Ordering::Release);
+}
+
 pub fn network_vtable() -> IDiscordNetworkManager {
     IDiscordNetworkManager {
         get_peer_id: net_get_peer_id,
@@ -52,6 +73,7 @@ ffi_fn! {
         let mut st = lock_sdk(&core.state, "discord.net");
         let resolved = peer_from_route(&route).or_else(|| peer_of_user(&mut st, peer_id as i64));
         st.insert_net_peer(peer_id, resolved);
+        bump_net_route_epoch();
         DISCORD_RESULT_OK
     }
 }
@@ -81,6 +103,7 @@ ffi_fn! {
             let p = st.net_peers.remove(&peer_id).flatten();
             st.net_channels.retain(|&(pid, _), _| pid != peer_id);
             st.order.net_channels.retain(|&(pid, _)| pid != peer_id);
+            bump_net_route_epoch();
             p
         };
         if let Some(peer) = peer_to_close
@@ -104,6 +127,7 @@ ffi_fn! {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
         lock_sdk(&core.state, "discord.net").open_net_channel(peer_id, channel_id, reliable);
+        bump_net_route_epoch();
         DISCORD_RESULT_OK
     }
 }
@@ -123,6 +147,7 @@ ffi_fn! {
         st.order
             .net_channels
             .retain(|&k| k != (peer_id, channel_id));
+        bump_net_route_epoch();
         DISCORD_RESULT_OK
     }
 }
@@ -144,23 +169,52 @@ ffi_fn! {
         else {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         };
-        let (reliable, peer) = {
-            let mut st = lock_sdk(&core.state, "discord.net");
-            let reliable = st
-                .net_channels
-                .get(&(peer_id, channel_id))
-                .copied()
-                .unwrap_or(true);
-            let peer = st
-                .net_peers
-                .get(&peer_id)
-                .copied()
-                .flatten()
-                .or_else(|| peer_of_user(&mut st, peer_id as i64));
-            (reliable, peer)
-        };
-        let Some(peer) = peer else {
-            return DISCORD_RESULT_NOT_FOUND;
+        let core_key = core as *const CoreObject as usize;
+        let epoch = NET_ROUTE_EPOCH.load(Ordering::Acquire);
+        let cached = NET_ROUTE_CACHE.with(|c| {
+            c.get().and_then(|(e, ck, pid, cid, peer, rel)| {
+                if e == epoch && ck == core_key && pid == peer_id && cid == channel_id {
+                    Some((rel, peer))
+                } else {
+                    None
+                }
+            })
+        });
+        let (reliable, peer) = match cached {
+            Some(hit) => hit,
+            None => {
+                let (reliable, peer) = {
+                    let mut st = lock_sdk(&core.state, "discord.net");
+                    let reliable = st
+                        .net_channels
+                        .get(&(peer_id, channel_id))
+                        .copied()
+                        .unwrap_or(true);
+                    let peer = st
+                        .net_peers
+                        .get(&peer_id)
+                        .copied()
+                        .flatten()
+                        .or_else(|| peer_of_user(&mut st, peer_id as i64));
+                    (reliable, peer)
+                };
+                let Some(peer) = peer else {
+                    return DISCORD_RESULT_NOT_FOUND;
+                };
+                if NET_ROUTE_EPOCH.load(Ordering::Acquire) == epoch {
+                    NET_ROUTE_CACHE.with(|c| {
+                        c.set(Some((
+                            epoch,
+                            core_key,
+                            peer_id,
+                            channel_id,
+                            peer,
+                            reliable,
+                        )));
+                    });
+                }
+                (reliable, peer)
+            }
         };
         if let Some(lan) = lan() {
             lan.send(
