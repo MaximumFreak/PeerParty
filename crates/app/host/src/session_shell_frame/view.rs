@@ -82,9 +82,13 @@ fn project_players_view(host: &SessionHost, total_players: usize) -> shell_ui::S
             });
         }
     }
-    let game = host.cur().map(|c| c.state.clone()).unwrap_or_default();
     let copies: Vec<ui::GameState> = host.instances.iter().map(|i| i.state.clone()).collect();
     let focus_copy = (*host.focus).min(copies.len().saturating_sub(1));
+    let game = copies
+        .get(*host.focus)
+        .or_else(|| copies.first())
+        .cloned()
+        .unwrap_or_default();
     let gone_count = host.instances.iter().filter(|i| i.is_gone()).count();
     shell_ui::ShellPlayersView {
         game_name: host.lifecycle.game_title.clone(),

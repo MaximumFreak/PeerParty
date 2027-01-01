@@ -134,6 +134,9 @@ pub(super) fn poll_session_focus_and_hotkeys(
         (compositor.hwnd() != 0 && desktop::in_front(std::process::id()))
             || instances.iter().any(|i| i.in_front())
     });
+    if !chord && !overlay.nav.session_keys.as_array().iter().any(|&b| b) {
+        return actions;
+    }
     for (k, vk) in SESSION_KEYS.iter().enumerate() {
         if overlay.nav.session_keys.update(k, chord && down(*vk))
             && session_key_acts(k, shell.ui.single_copy())
