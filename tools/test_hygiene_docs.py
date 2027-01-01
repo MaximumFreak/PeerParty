@@ -681,6 +681,57 @@ class HygieneDocsTests(unittest.TestCase):
             ],
         )
 
+    def test_check_cli_doc_parity_passes_and_flags_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "docs" / "usage").mkdir(parents=True)
+            (root / "crates" / "core" / "protocol" / "src").mkdir(parents=True)
+            (root / "crates" / "app" / "app" / "src").mkdir(parents=True)
+
+            (root / "crates" / "core" / "protocol" / "src" / "env.rs").write_text(
+                'pub const MODE_ALPHA: &str = "PEERPARTY_MODE_ALPHA";\n'
+                'pub const MODE_BETA: &str = "PEERPARTY_MODE_BETA";\n',
+                encoding="utf-8",
+            )
+            (root / "crates" / "core" / "protocol" / "src" / "catalog.rs").write_text(
+                "pub const LAYERS: &[LayerEntry] = &[\n"
+                '    service("alpha"),\n'
+                '    service("beta"),\n'
+                "];\n",
+                encoding="utf-8",
+            )
+            (root / "crates" / "app" / "app" / "src" / "cli.rs").write_text(
+                "pub(crate) const KNOWN_FLAGS: &[(&str, bool)] = &[\n"
+                '    ("--public-flag", true),\n'
+                '    ("--hidden-flag", false),\n'
+                "];\n",
+                encoding="utf-8",
+            )
+            cli_md = root / "docs" / "usage" / "cli.md"
+            cli_md.write_text(
+                "Use `--public-flag` to launch.\n\n"
+                "- `PEERPARTY_MODE_<SERVICE>` — `ALPHA`, `BETA`.\n"
+                "- `PEERPARTY_SKIP=` — `alpha`, `beta`.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_cli_doc_parity(root), [])
+
+            # Now drop BETA, beta, and --public-flag and verify each drift is reported.
+            cli_md.write_text(
+                "No documented public flag here.\n\n"
+                "- `PEERPARTY_MODE_<SERVICE>` — `ALPHA`.\n"
+                "- `PEERPARTY_SKIP=` — `alpha`.\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_cli_doc_parity(root)
+            self.assertEqual(len(errs), 3, errs)
+            self.assertTrue(
+                any("PEERPARTY_MODE_<SERVICE>" in e and "BETA" in e for e in errs), errs
+            )
+            self.assertTrue(any("beta" in e and "PEERPARTY_SKIP" in e for e in errs), errs)
+            self.assertTrue(any("--public-flag" in e for e in errs), errs)
+            self.assertFalse(any("--hidden-flag" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()

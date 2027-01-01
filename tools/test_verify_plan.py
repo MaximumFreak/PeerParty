@@ -820,6 +820,9 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         )
         self.assertNotIn("check-notices", [s.name for s in steps_docs])
 
+    def test_map_regen_trigger_includes_workspace_graph(self) -> None:
+        self.assertTrue(vp._needs_map_regen(["tools/workspace_graph.py"]))
+
 
 if __name__ == "__main__":
     unittest.main()
