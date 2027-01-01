@@ -157,7 +157,7 @@ pub(in crate::window) fn caller_kind(m: usize) -> Caller {
     });
     let kind = classify_caller_path(&path, sys32, syswow64);
     if kind == Caller::Driver {
-        let name = path.rsplit('\\').next().unwrap_or(&path).to_string();
+        let name = path.rsplit('\\').next().unwrap_or(&path);
         log!(
             "window: {name} (a graphics driver) asks for the screen's size: it's told the real one, not the pane's (told the pane's, it takes the display for the game's window as fullscreen)"
         );

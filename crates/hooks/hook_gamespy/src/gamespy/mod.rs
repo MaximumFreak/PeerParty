@@ -194,20 +194,20 @@ pub fn handle(req: &Request) -> (u16, String) {
     // Sake StorageServer SOAP endpoints return empty successful SOAP envelopes.
     if path_lc.contains("storageserver") || path_lc.contains("sake") {
         let soap_body = String::from_utf8_lossy(&req.body);
-        let action = if soap_body.contains("GetMyRecords") {
-            "GetMyRecordsResponse"
+        let (action, result) = if soap_body.contains("GetMyRecords") {
+            ("GetMyRecordsResponse", "GetMyRecordsResult")
         } else if soap_body.contains("SearchForRecords") {
-            "SearchForRecordsResponse"
+            ("SearchForRecordsResponse", "SearchForRecordsResult")
         } else if soap_body.contains("GetSpecificRecords") {
-            "GetSpecificRecordsResponse"
+            ("GetSpecificRecordsResponse", "GetSpecificRecordsResult")
         } else if soap_body.contains("CreateRecord") {
-            "CreateRecordResponse"
+            ("CreateRecordResponse", "CreateRecordResult")
         } else if soap_body.contains("UpdateRecord") {
-            "UpdateRecordResponse"
+            ("UpdateRecordResponse", "UpdateRecordResult")
         } else if soap_body.contains("DeleteRecord") {
-            "DeleteRecordResponse"
+            ("DeleteRecordResponse", "DeleteRecordResult")
         } else {
-            "SakeResponse"
+            ("SakeResponse", "SakeResult")
         };
         let xml = format!(
             concat!(
@@ -220,7 +220,7 @@ pub fn handle(req: &Request) -> (u16, String) {
                 r#"</soap:Body></soap:Envelope>"#
             ),
             action = action,
-            result = action.replace("Response", "Result"),
+            result = result,
         );
         return (200, xml);
     }
