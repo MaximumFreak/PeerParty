@@ -116,6 +116,7 @@ itself still runs. PeerParty moves that part onto the players' own PCs:
 | **GameSpy** | Local LAN stand-in for QR2/QR1 availability and heartbeats (UDP 27900), Master Server Browser V2 (`enctypex`, TCP 28910) and V1 (TCP 28900), GPCM presence/buddies (TCP 29900), GPSP search (TCP 29901), GameStats (TCP 29920), NAT Negotiation (UDP 27901), and MOTD/Sake HTTP endpoints; storefront, account, CD-key validation, and telemetry hosts are excluded and store/entitlement paths stay locked. |
 | **RallyHere** | Sign-in and identity, sessions on the LAN with their templates, notifications, a player-hosted instance's connection strings, platform sessions (a Steam lobby), friends and presence, and session voice through Epic; inventory and entitlements answer empty. Matchmaking tickets and other voice aren't carried. |
 | **Xbox app games** | Started as packages with PeerParty inside; PlayFab Party's Xbox Live helper, Xbox Live friends, profile, presence, privacy, Multiplayer Session Directory (MPSD) sessions and handles, Real-Time Activity (RTA) WebSocket notifications, and Multiplayer Activity (MPA) are answered on the LAN. |
+| **Bethesda.net** | Local LAN stand-in for Bethesda.net (`*.bethesda.net`) sign-in and online services; store, DLC, and entitlement endpoints stay locked or answer empty. |
 | **Other extracted BaaS / legacy layers** | Local LAN stand-ins for **AccelByte**, **Beamable**, **brainCloud**, **Coherence**, **Colyseus**, **Games for Windows Live (GFWL)**, **Hydra**, **LootLocker**, **Nakama**, **Normcore**, **Pragma**, **PROS**, and **SHiFT** (sign-in, sessions/lobbies, presence, matchmaking, and relay where applicable; store, DLC, and entitlement endpoints stay locked or answer empty). |
 
 Anything PeerParty doesn't carry behaves as if that service were offline or had nothing
@@ -340,7 +341,9 @@ peerparty "C:\Games\Some Game\game.exe"
 ```
 
 Settings made in the PeerParty window apply however the game is started, a launch option
-included. Options for one run go in front of the game's path (or of `%command%`):
+included. Below is a curated subset of common options for one run (go in front of the
+game's path, or of `%command%`); see [docs/usage/cli.md](docs/usage/cli.md) for the full
+list including `--relay`, `--why`, `--hosted`, and split-screen tuning flags:
 
 | Option | What it does |
 |---|---|

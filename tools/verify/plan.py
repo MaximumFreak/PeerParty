@@ -878,7 +878,7 @@ def build_plan(
 
 _MAP_REGEN_RE = re.compile(
     r"^(?:Cargo\.toml|crates/[^/]+/[^/]+/(?:Cargo\.toml|src/(?:lib|main)\.rs|AGENTS\.md)"
-    r"|tools/workspace_graph/)"
+    r"|tools/workspace_graph/|tools/workspace_graph\.py$)"
 )
 
 
