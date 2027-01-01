@@ -263,12 +263,17 @@ pub(crate) fn finish_shell_close(host: &mut SessionHost, why: &str) {
     );
     let invoker = host.shell.invoker.take();
     host.shell.ui.close_now();
-    let eviction = host.shell.ui.drain_eviction_delta();
+    let mut eviction = host.shell.ui.drain_eviction_delta();
     host.shell.opened_by_guide_at = None;
     host.shell.unfocused = false;
     host.shell.monitor = None;
     host.shell.last_gpu_mon = None;
-    if let Some(delta) = eviction.clone() {
+    let delta_for_cache = if host.compositor.is_some() && shell_mon_opt.is_some() {
+        eviction.clone()
+    } else {
+        eviction.take()
+    };
+    if let Some(delta) = delta_for_cache {
         host.shell.tex_cache.apply_delta(delta);
     }
     if let Some(c) = host.compositor.as_mut() {
@@ -280,12 +285,8 @@ pub(crate) fn finish_shell_close(host: &mut SessionHost, why: &str) {
             c.set_stage_monitor_on(sm, None, &host.instances);
             c.clear_overlay_ui(sm);
             c.set_shell_cursor_on(sm, None);
-        } else if let Some(mut delta) = eviction {
-            delta.clear();
         }
         c.set_shell_host_monitor(None);
-    } else if let Some(mut delta) = eviction {
-        delta.clear();
     }
     if let Some(sm) = shell_mon_opt {
         host.shell.set_monitor_overlay_owner(sm, None);
