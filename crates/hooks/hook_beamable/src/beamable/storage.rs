@@ -271,21 +271,32 @@ fn manifest_json(st: &StorageState, player_id: i64) -> Json {
     ])
 }
 
-fn write_manifest_snapshot(rev: u64, bytes: &str) -> std::io::Result<()> {
+fn write_manifest_snapshot_locked(
+    last_rev: &mut u64,
+    rev: u64,
+    bytes: &str,
+) -> std::io::Result<()> {
     let Some(dir) = saves_dir() else {
         return Ok(());
     };
-    let mut last_rev = lock_ordered(
-        saves_persist_lock(),
-        LockLevel::SdkState,
-        "beamable.storage.saves.persist",
-    );
     if rev <= *last_rev {
         return Ok(());
     }
     atomic_write(&dir.join("manifest.json"), bytes.as_bytes())?;
     *last_rev = rev;
     Ok(())
+}
+
+fn write_manifest_snapshot(rev: u64, bytes: &str) -> std::io::Result<()> {
+    if saves_dir().is_none() {
+        return Ok(());
+    }
+    let mut last_rev = lock_ordered(
+        saves_persist_lock(),
+        LockLevel::SdkPersist,
+        "beamable.storage.saves.persist",
+    );
+    write_manifest_snapshot_locked(&mut last_rev, rev, bytes)
 }
 
 fn extract_tag_from_object_id(object_id: &str, fallback: i64) -> i64 {
@@ -726,6 +737,14 @@ pub fn handle_cloudsave_blob(method: &str, key: &str, body: &[u8]) -> (u16, Vec<
                     error_json(413, "ERR_TOO_LARGE", "cloudsave blob exceeds limit").into_bytes(),
                 );
             }
+            // Hold `saves_persist_lock` across backup, blob write, manifest update, and
+            // rollback (strict order: `SdkPersist` -> `SdkState`) so concurrent PUTs cannot
+            // restore a stale `prev_bytes` backup over a newer write.
+            let mut last_rev = lock_ordered(
+                saves_persist_lock(),
+                LockLevel::SdkPersist,
+                "beamable.storage.saves.persist",
+            );
             let (is_new, limit_reached) = {
                 let st = lock_saves_loaded();
                 let exists = st.saves.contains_key(&clean_key);
@@ -782,7 +801,9 @@ pub fn handle_cloudsave_blob(method: &str, key: &str, body: &[u8]) -> (u16, Vec<
                 }
             };
             if let Some((my_rev, prev_rev, prev_entry, manifest_bytes)) = pending {
-                if let Err(e) = write_manifest_snapshot(my_rev, &manifest_bytes) {
+                if let Err(e) =
+                    write_manifest_snapshot_locked(&mut last_rev, my_rev, &manifest_bytes)
+                {
                     let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
                     if st.saves_rev == my_rev {
                         st.saves_rev = prev_rev;

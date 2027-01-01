@@ -92,10 +92,12 @@ pub fn handle_leaderboards(
             };
             // Hold `persist_lock` across mutation, disk write, and rollback (strict order:
             // `lootlocker.storage.persist` -> `lootlocker.storage`) while dropping `state()`
-            // across disk I/O so readers never block on persistence. Note: `persist_lock()`
-            // uses `.lock()` directly rather than `lock_ordered(SdkState)` because
-            // `lock_order` rejects two nested `SdkState` guards on the same thread.
-            let mut revs = persist_lock().lock();
+            // across disk I/O so readers never block on persistence.
+            let mut revs = lock_ordered(
+                persist_lock(),
+                LockLevel::SdkPersist,
+                "lootlocker.storage.persist",
+            );
             let (board_existed, prev, rev, doc, resp) = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
                 ensure_loaded(&mut st, &me.player_ulid);
@@ -396,7 +398,11 @@ fn mutate_progression(
     key: String,
     mutate: impl FnOnce(&mut StoreState, &str) -> Result<(u16, String), (u16, String)>,
 ) -> (u16, String) {
-    let mut revs = persist_lock().lock();
+    let mut revs = lock_ordered(
+        persist_lock(),
+        LockLevel::SdkPersist,
+        "lootlocker.storage.persist",
+    );
     let (prev, rev, doc, resp) = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
         ensure_loaded(&mut st, player_ulid);
