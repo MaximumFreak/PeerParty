@@ -166,6 +166,7 @@ fn test_conn(
         seq_in: Mutex::new(PeerSeq::default()),
         peer_seq: AtomicBool::new(false),
         dgram_drops: AtomicU64::new(0),
+        last_reprobe_ms: AtomicU64::new(0),
         queued,
         overflowed: AtomicBool::new(false),
         ending,
