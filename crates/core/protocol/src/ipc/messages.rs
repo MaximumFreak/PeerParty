@@ -342,6 +342,40 @@ impl HostMsg {
 
     /// The message as one line, without its `\n`.
     pub fn to_line(&self) -> String {
+        if let HostMsg::WinInput(ev) = self {
+            use std::fmt::Write as _;
+            let mut s = String::with_capacity(72);
+            let _ = match *ev {
+                WinInput::MouseMove { x, y, buttons } => write!(
+                    s,
+                    r#"{{"t":"win_input","ev":{{"kind":"mm","x":{x},"y":{y},"b":{buttons}}}}}"#
+                ),
+                WinInput::MouseButton {
+                    x,
+                    y,
+                    bit,
+                    down,
+                    buttons,
+                } => write!(
+                    s,
+                    r#"{{"t":"win_input","ev":{{"kind":"mb","x":{x},"y":{y},"bit":{bit},"d":{down},"b":{buttons}}}}}"#
+                ),
+                WinInput::MouseWheel {
+                    x,
+                    y,
+                    delta,
+                    buttons,
+                } => write!(
+                    s,
+                    r#"{{"t":"win_input","ev":{{"kind":"mw","x":{x},"y":{y},"w":{delta},"b":{buttons}}}}}"#
+                ),
+                WinInput::Key { vk, down } => write!(
+                    s,
+                    r#"{{"t":"win_input","ev":{{"kind":"k","vk":{vk},"d":{down}}}}}"#
+                ),
+            };
+            return s;
+        }
         self.to_json().to_string()
     }
 

@@ -566,22 +566,13 @@ impl ShellUi {
                 bg_painter.rect_filled(bar, 1.5, GOOD);
             }
             if !ctx.view.chrome.overlay_hint.is_empty() && ctx.sr.height() > 140.0 {
-                let hint_lbl = format!(
-                    "{} · {}",
-                    t!("toast.overlay_menu_title"),
-                    t!(
-                        "toast.overlay_menu_detail",
-                        keys = &ctx.view.chrome.overlay_hint
-                    )
-                );
                 let max_hw = (ctx.sr.width() - 36.0).max(120.0);
-                let mut hjob = egui::text::LayoutJob::simple_singleline(
-                    hint_lbl,
-                    theme::font(11.5),
-                    TEXT2.gamma_multiply(ctx.ease),
+                let hgal = cached_overlay_hint_galley(
+                    ui.ctx(),
+                    bg_painter,
+                    &ctx.view.chrome.overlay_hint,
+                    max_hw,
                 );
-                hjob.wrap = egui::text::TextWrapping::truncate_at_width(max_hw);
-                let hgal = bg_painter.layout_job(hjob);
                 let hr = Rect::from_center_size(
                     pos2(ctx.sr.center().x, pr.top() - 18.0),
                     hgal.size() + vec2(20.0, 10.0),
@@ -636,6 +627,56 @@ impl ShellUi {
             }
         }
     }
+}
+
+struct CachedHintGalley {
+    ppp_bits: u32,
+    lang: &'static str,
+    max_hw_bits: u32,
+    hint: String,
+    galley: std::sync::Arc<egui::Galley>,
+}
+
+fn cached_overlay_hint_galley(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    hint_key: &str,
+    max_hw: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let ppp_bits = ctx.pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let max_hw_bits = max_hw.to_bits();
+    let id = egui::Id::unique("stage-overlay-hint-galley");
+    if let Some(hit) = ctx.data(|d| d.get_temp::<std::sync::Arc<CachedHintGalley>>(id))
+        && hit.ppp_bits == ppp_bits
+        && hit.lang == lang
+        && hit.max_hw_bits == max_hw_bits
+        && hit.hint == hint_key
+    {
+        return std::sync::Arc::clone(&hit.galley);
+    }
+    let hint_lbl = format!(
+        "{} · {}",
+        t!("toast.overlay_menu_title"),
+        t!("toast.overlay_menu_detail", keys = hint_key)
+    );
+    let mut hjob =
+        egui::text::LayoutJob::simple_singleline(hint_lbl, theme::font(11.5), Color32::PLACEHOLDER);
+    hjob.wrap = egui::text::TextWrapping::truncate_at_width(max_hw);
+    let galley = painter.layout_job(hjob);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            id,
+            std::sync::Arc::new(CachedHintGalley {
+                ppp_bits,
+                lang,
+                max_hw_bits,
+                hint: hint_key.to_owned(),
+                galley: std::sync::Arc::clone(&galley),
+            }),
+        );
+    });
+    galley
 }
 
 fn paint_stage_outer_backdrop(

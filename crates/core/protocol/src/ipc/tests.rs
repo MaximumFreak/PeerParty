@@ -574,3 +574,63 @@ fn hotkeys_are_bounded_to_max_hotkeys() {
         other => panic!("expected bounded Hotkeys, got {other:?}"),
     }
 }
+
+#[test]
+fn win_input_to_line_matches_to_json_byte_for_byte() {
+    let cases = [
+        WinInput::MouseMove {
+            x: 0,
+            y: 0,
+            buttons: 0,
+        },
+        WinInput::MouseMove {
+            x: -320,
+            y: 1080,
+            buttons: 0b111,
+        },
+        WinInput::MouseMove {
+            x: i32::MIN,
+            y: i32::MAX,
+            buttons: u32::MAX,
+        },
+        WinInput::MouseButton {
+            x: -15,
+            y: -240,
+            bit: 1,
+            down: true,
+            buttons: 3,
+        },
+        WinInput::MouseButton {
+            x: 1920,
+            y: 1080,
+            bit: 4,
+            down: false,
+            buttons: 0,
+        },
+        WinInput::MouseWheel {
+            x: 640,
+            y: -480,
+            delta: -120,
+            buttons: 2,
+        },
+        WinInput::MouseWheel {
+            x: i32::MIN,
+            y: i32::MAX,
+            delta: i32::MIN,
+            buttons: u32::MAX,
+        },
+        WinInput::Key {
+            vk: 0x41,
+            down: true,
+        },
+        WinInput::Key {
+            vk: u8::MAX,
+            down: false,
+        },
+    ];
+    for ev in cases {
+        let msg = HostMsg::WinInput(ev);
+        assert_eq!(msg.to_line(), msg.to_json().to_string(), "{ev:?}");
+        assert_eq!(HostMsg::from_line(&msg.to_line()), Some(msg));
+    }
+}
