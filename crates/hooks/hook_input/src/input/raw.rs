@@ -336,7 +336,7 @@ crate::sys::ffi::ffi_fn! {
         };
         let log_dropped = !STATE.dropped_list_told.load(Ordering::Relaxed);
         let before = all.len();
-        let mut dropped = Vec::new();
+        let mut dropped: Option<Vec<String>> = log_dropped.then(Vec::new);
         all.retain(|d| match d.kind {
             RIM_TYPEHID => {
                 if standby_anchor != 0 && d.handle == standby_anchor {
@@ -345,8 +345,8 @@ crate::sys::ffi::ffi_fn! {
                 if let Some(h) = device::of_raw(d.handle)
                     && device::is_others(&h, &snap)
                 {
-                    if log_dropped {
-                        dropped.push(format!("{:04x}:{:04x}", h.vid, h.pid));
+                    if let Some(list) = &mut dropped {
+                        list.push(format!("{:04x}:{:04x}", h.vid, h.pid));
                     }
                     return false;
                 }
@@ -361,7 +361,8 @@ crate::sys::ffi::ffi_fn! {
             _ => true,
         });
         if before != all.len() && !STATE.dropped_list_told.swap(true, Ordering::Relaxed) {
-            log!("input: Raw Input's device list leaves out {} other players' controllers ({})", before - all.len(), dropped.join(", "));
+            let summary = dropped.map(|v| v.join(", ")).unwrap_or_default();
+            log!("input: Raw Input's device list leaves out {} other players' controllers ({})", before - all.len(), summary);
         }
         let n = all.len() as u32;
         if list.is_null() {

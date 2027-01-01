@@ -175,14 +175,25 @@ pub fn evdev_has_mouse() -> bool {
 }
 
 fn dispatch_events(events: &[RawEvent], record_activity: bool) {
+    let mut cleared_kbs: Vec<u64> = Vec::new();
+    let mut mouse_batch: Vec<RawEvent> = Vec::new();
+    dispatch_events_with_scratch(events, record_activity, &mut cleared_kbs, &mut mouse_batch);
+}
+
+fn dispatch_events_with_scratch(
+    events: &[RawEvent],
+    record_activity: bool,
+    cleared_kbs: &mut Vec<u64>,
+    mouse_batch: &mut Vec<RawEvent>,
+) {
     if events.is_empty() {
         return;
     }
-    let mut cleared_kbs: Vec<u64> = Vec::new();
+    cleared_kbs.clear();
+    mouse_batch.clear();
     {
         let mut st = direct_state().lock();
         refresh_routing(&mut st);
-        let mut mouse_batch: Vec<RawEvent> = Vec::new();
         let mut mouse_dev: Option<u64> = None;
         for &ev in events {
             match ev {
@@ -231,7 +242,7 @@ fn dispatch_events(events: &[RawEvent], record_activity: bool) {
                     if let Some(prev) = mouse_dev
                         && prev != device
                     {
-                        st.engine.apply_mouse(prev, &mouse_batch);
+                        st.engine.apply_mouse(prev, mouse_batch);
                         mouse_batch.clear();
                     }
                     mouse_dev = Some(device);
@@ -242,7 +253,7 @@ fn dispatch_events(events: &[RawEvent], record_activity: bool) {
         if let Some(dev) = mouse_dev
             && !mouse_batch.is_empty()
         {
-            st.engine.apply_mouse(dev, &mouse_batch);
+            st.engine.apply_mouse(dev, mouse_batch);
         }
     }
     let mut kbm = raw_kbm().lock();
@@ -254,8 +265,8 @@ fn dispatch_events(events: &[RawEvent], record_activity: bool) {
         }
         kbm.apply(ev);
     }
-    for kb in cleared_kbs {
-        if let Some(state) = kbm.keyboards.get_mut(&kb) {
+    for kb in &*cleared_kbs {
+        if let Some(state) = kbm.keyboards.get_mut(kb) {
             state.keys = [0u32; 8];
         }
     }
@@ -554,6 +565,9 @@ fn run_evdev_monitor() {
     let mut acl_retry_at: Option<Instant> = None;
     let mut buf = [0u8; EVENT_SIZE * 64];
     let mut inotify_buf = [0u8; 4096];
+    let mut pfds: Vec<libc::pollfd> = Vec::new();
+    let mut cleared_kbs: Vec<u64> = Vec::new();
+    let mut mouse_batch: Vec<RawEvent> = Vec::new();
     EVDEV
         .inotify_active
         .store(inotify_fd >= 0, Ordering::Release);
@@ -569,8 +583,8 @@ fn run_evdev_monitor() {
             last_scan = Instant::now();
         }
 
-        let mut pfds: Vec<libc::pollfd> =
-            Vec::with_capacity(devs.len() + usize::from(inotify_fd >= 0));
+        pfds.clear();
+        pfds.reserve(devs.len() + usize::from(inotify_fd >= 0));
         if inotify_fd >= 0 {
             pfds.push(libc::pollfd {
                 fd: inotify_fd,
@@ -586,14 +600,14 @@ fn run_evdev_monitor() {
             });
         }
 
-        let timeout_ms = if let Some(at) = acl_retry_at {
-            let rem = at.saturating_duration_since(Instant::now());
-            ((rem.as_nanos().saturating_add(999_999) / 1_000_000) as i32).clamp(1, 250)
-        } else if devs.is_empty() {
-            500
-        } else {
-            250
+        let next_fallback_scan = last_scan + fallback_scan_interval;
+        let next_deadline = match acl_retry_at {
+            Some(at) => at.min(next_fallback_scan),
+            None => next_fallback_scan,
         };
+        let rem = next_deadline.saturating_duration_since(Instant::now());
+        let rem_ms = rem.as_nanos().saturating_add(999_999) / 1_000_000;
+        let timeout_ms = i32::try_from(rem_ms.clamp(1, 30_000)).unwrap_or(30_000);
 
         if pfds.is_empty() {
             std::thread::sleep(Duration::from_millis(timeout_ms as u64));
@@ -661,7 +675,12 @@ fn run_evdev_monitor() {
                         for ev in events(buf.get(..n).unwrap_or(&buf)) {
                             match dev.packet.push(ev, dev.kb_key, dev.ms_key) {
                                 PacketStep::Pending => {}
-                                PacketStep::Emit(raw_evs) => dispatch_events(&raw_evs, true),
+                                PacketStep::Emit(raw_evs) => dispatch_events_with_scratch(
+                                    &raw_evs,
+                                    true,
+                                    &mut cleared_kbs,
+                                    &mut mouse_batch,
+                                ),
                                 PacketStep::Dropped => release_device(dev.kb_key, dev.ms_key),
                             }
                         }
