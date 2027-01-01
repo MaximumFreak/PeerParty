@@ -88,6 +88,9 @@ pub(super) struct SteamAtomics {
     /// `outstanding`'s length: avoids locking `outstanding` on `FreeLastCallback` when
     /// none of PeerParty's injected callbacks is currently out.
     pub(super) outstanding_n: AtomicUsize,
+    /// `inject`'s length: avoids locking `inject` (and calling `server_dispatch`) when
+    /// no injected callback or call result is waiting.
+    pub(super) inject_n: AtomicUsize,
     /// The game dispatches manually (it called `SteamAPI_ManualDispatch_RunFrame`).
     pub(super) manual: AtomicBool,
     /// When the game last dispatched, in milliseconds from `dispatch_epoch` plus one
@@ -105,6 +108,7 @@ impl SteamAtomics {
             client_started: AtomicBool::new(false),
             next_call: AtomicU64::new(0x5050_0000_0000_0001),
             outstanding_n: AtomicUsize::new(0),
+            inject_n: AtomicUsize::new(0),
             manual: AtomicBool::new(false),
             dispatch_seen: AtomicU64::new(0),
             run_callbacks_export: AtomicUsize::new(0),
@@ -204,6 +208,7 @@ impl SteamCallbackState {
         lock_sdk(&self.outstanding, "steam.outstanding").clear();
         self.atomics.outstanding_n.store(0, Ordering::Release);
         crate::sys::lock(&self.inject).clear();
+        self.atomics.inject_n.store(0, Ordering::Release);
         crate::sys::lock(&self.completed).clear();
         lock_sdk(&self.result_objs, "steam.result_objs").clear();
         lock_sdk(&self.registered, "steam.registered").clear();
@@ -350,6 +355,7 @@ pub fn clear_server_callbacks() -> usize {
     let before = q.len();
     q.retain(|p| !p.server);
     let dropped = before - q.len();
+    STATE.atomics.inject_n.store(q.len(), Ordering::Release);
     drop(q);
     if dropped > 0 {
         log!("steam-lan dropped {dropped} stale game server callback(s)");
@@ -436,6 +442,7 @@ fn push(call: u64, id: i32, data: Vec<u8>, server: bool) {
         waited: 0,
         at: std::time::Instant::now(),
     });
+    STATE.atomics.inject_n.store(q.len(), Ordering::Release);
     drop(q);
     if !cfg!(test) {
         watch_undelivered();
