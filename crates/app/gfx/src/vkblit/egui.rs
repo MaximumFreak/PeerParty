@@ -704,13 +704,12 @@ impl Blitter {
         true
     }
 
-    /// Records pre-render-pass texture uploads for any dirty `EguiTextureCache` entries.
-    pub(super) fn record_egui_uploads(&mut self, cmd: usize, slot: usize) {
-        let Some(egui) = self.egui.as_mut() else {
-            return;
-        };
+    /// Pushes pre-copy barriers for dirty `EguiTextureCache` entries into
+    /// `self.barriers_scratch` and returns the staging buffer handle when copies are queued.
+    pub(super) fn push_egui_pre_barriers(&mut self, slot: usize) -> Option<u64> {
+        let egui = self.egui.as_mut()?;
         if egui.pending_uploads.is_empty() {
-            return;
+            return None;
         }
         let Some(stage_buf) = egui
             .upload_stage
@@ -719,9 +718,8 @@ impl Blitter {
             .map(|b| b.buffer)
         else {
             egui.pending_uploads.clear();
-            return;
+            return None;
         };
-        self.barriers_scratch.clear();
         for u in &egui.pending_uploads {
             if let Some(t) = egui.textures.get(&(u.cache_id, u.tex_id)) {
                 let src_acc = if t.layout == SHADER_READ { 0x20 } else { 0 };
@@ -734,50 +732,40 @@ impl Blitter {
                 ));
             }
         }
-        // SAFETY: `cmd` is in the recording state for `slot` and all image/buffer handles and barrier slices remain valid for this call.
-        unsafe {
-            if !self.barriers_scratch.is_empty() {
-                (self.fx.barrier)(
-                    cmd,
-                    0x80 | 0x1,
-                    0x1000,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    self.barriers_scratch.len() as u32,
-                    self.barriers_scratch.as_ptr(),
-                );
-            }
-            self.barriers_scratch.clear();
-            for u in egui.pending_uploads.drain(..) {
-                if let Some(t) = egui.textures.get_mut(&(u.cache_id, u.tex_id)) {
-                    let region = BufferImageCopy::color_2d(u.offset, 0, 0, u.width, u.height);
+        Some(stage_buf)
+    }
+
+    /// Issues `vkCmdCopyBufferToImage` for all queued `EguiTextureCache` uploads and appends
+    /// their post-copy `TRANSFER_DST -> SHADER_READ` barriers to `self.barriers_scratch`.
+    ///
+    /// # Safety
+    ///
+    /// `cmd` must be in the recording state after the pre-copy barrier for the queued egui
+    /// textures has been recorded, and `stage_buf` must be the live buffer returned by
+    /// `push_egui_pre_barriers`.
+    pub(super) unsafe fn record_egui_copies_and_post_barriers(
+        &mut self,
+        cmd: usize,
+        stage_buf: u64,
+    ) {
+        let Some(egui) = self.egui.as_mut() else {
+            return;
+        };
+        for u in egui.pending_uploads.drain(..) {
+            if let Some(t) = egui.textures.get_mut(&(u.cache_id, u.tex_id)) {
+                let region = BufferImageCopy::color_2d(u.offset, 0, 0, u.width, u.height);
+                // SAFETY: Caller guarantees `cmd` is recording after the pre-copy barrier and `stage_buf` matches `egui.upload_stage`.
+                unsafe {
                     (self.fx.copy_to_image)(cmd, stage_buf, t.image, TRANSFER_DST, 1, &region);
-                    t.layout = SHADER_READ;
-                    self.barriers_scratch.push(image_barrier(
-                        t.image,
-                        TRANSFER_DST,
-                        SHADER_READ,
-                        0x1000,
-                        0x20,
-                    ));
                 }
-            }
-            if !self.barriers_scratch.is_empty() {
-                (self.fx.barrier)(
-                    cmd,
+                t.layout = SHADER_READ;
+                self.barriers_scratch.push(image_barrier(
+                    t.image,
+                    TRANSFER_DST,
+                    SHADER_READ,
                     0x1000,
-                    0x80,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    self.barriers_scratch.len() as u32,
-                    self.barriers_scratch.as_ptr(),
-                );
+                    0x20,
+                ));
             }
         }
     }
