@@ -81,6 +81,16 @@ def save_calls(slot):
     ]
     k.CopyFile2.restype = ctypes.c_long
     k.CopyFile2.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_void_p]
+    k.WriteFile.restype = ctypes.c_int
+    k.WriteFile.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.c_void_p,
+    ]
+    k.CloseHandle.restype = ctypes.c_int
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
     out = {"slot": slot}
     # Together: each waits for the other before touching anything.
     with open(os.path.join(DIR, f"ready-{slot}"), "w"):
@@ -397,7 +407,7 @@ mine = glob.glob(
 )
 mine_text = None
 if len(mine) == 1:
-    with open(mine[0]) as fh:
+    with open(mine[0], encoding="utf-8") as fh:
         mine_text = fh.read()
 check(
     "player 2's save is in its own folder",

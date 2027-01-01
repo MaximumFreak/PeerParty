@@ -51,7 +51,7 @@ def wait_mark(name, secs=30):
     end = time.time() + secs
     while time.time() < end:
         if os.path.exists(path):
-            with open(path) as fh:
+            with open(path, encoding="utf-8") as fh:
                 text = fh.read()
             if text or name != "steamid":
                 return text

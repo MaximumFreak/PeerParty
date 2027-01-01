@@ -126,7 +126,7 @@ def write(path, text):
 
 def read(path):
     try:
-        with open(path) as fh:
+        with open(path, encoding="utf-8") as fh:
             return fh.read()
     except OSError as e:
         return f"<{e.__class__.__name__}>"

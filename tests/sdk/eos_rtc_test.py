@@ -9,7 +9,10 @@ from eos_common import *
 plat = start()
 me = login(plat)
 other = "B" if ROLE == "A" else "A"
-rtc = fn("EOS_Platform_GetRTCInterface", C.c_void_p, C.c_void_p)(plat) or 1
+rtc = fn("EOS_Platform_GetRTCInterface", C.c_void_p, C.c_void_p)(plat)
+check("RTC interface", rtc)
+if not rtc:
+    finish()
 audio = fn("EOS_RTC_GetAudioInterface", C.c_void_p, C.c_void_p)(rtc)
 data = fn("EOS_RTC_GetDataInterface", C.c_void_p, C.c_void_p)(rtc)
 check("audio and data interfaces", audio and data, (audio, data))
