@@ -87,27 +87,24 @@ fn epic(send: &dyn Fn(Game)) {
     let Ok(entries) = fs::read_dir(data.join("Manifests")) else {
         return;
     };
-    for e in entries.flatten() {
-        if !e
-            .path()
-            .extension()
-            .is_some_and(|x| x.eq_ignore_ascii_case("item"))
-        {
-            continue;
-        }
-        let Ok(text) = crate::read_to_string_bounded(&e.path(), crate::MAX_SCAN_FILE_BYTES) else {
-            continue;
-        };
-        let Ok(m) = serde_json::from_str::<serde_json::Value>(&text) else {
-            continue;
-        };
+    let manifests: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("item"))
+        })
+        .collect();
+    let games = crate::scan::par_filter_map(&manifests, |path| {
+        let text = crate::read_to_string_bounded(path, crate::MAX_SCAN_FILE_BYTES).ok()?;
+        let m = serde_json::from_str::<serde_json::Value>(&text).ok()?;
         let s = |k: &str| {
             m.get(k)
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default()
         };
         if m.get("bIsIncompleteInstall").and_then(|v| v.as_bool()) == Some(true) {
-            continue;
+            return None;
         }
         let (name, location, launch) = (
             s("DisplayName"),
@@ -115,21 +112,24 @@ fn epic(send: &dyn Fn(Game)) {
             s("LaunchExecutable"),
         );
         if name.is_empty() || location.is_empty() || launch.is_empty() {
-            continue;
+            return None;
         }
         let dir = PathBuf::from(location);
         let exe = dir.join(launch.replace('/', "\\"));
         if !exe.is_file() {
-            continue;
+            return None;
         }
-        send(Game {
+        Some(Game {
             name: name.to_string(),
             exe,
             dir,
             source: Source::Epic,
             cover: None,
             art: None,
-        });
+        })
+    });
+    for g in games {
+        send(g);
     }
 }
 
