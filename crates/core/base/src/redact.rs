@@ -268,7 +268,7 @@ pub fn is_local(ip: IpAddr) -> bool {
 /// Whether text has something that reads as an IP address in it ("1.2.3.4", with or
 /// without a port, or an IPv6 address): display names that do are replaced.
 pub fn has_address(s: &str) -> bool {
-    if s.chars().any(is_wide) {
+    if !s.is_ascii() && s.chars().any(is_wide) {
         return has_address(&narrow(s));
     }
     // Dotted quads anywhere, with any separators around them.
@@ -558,10 +558,49 @@ pub fn scrub_int(key: &str, v: i64, with: Ipv4Addr) -> Option<i64> {
 /// Full-width digits ("２０３．０．１１３．５") are read as ASCII; a value with an
 /// address in them comes back in ASCII.
 pub fn scrub(key: &str, s: &str, with: Ipv4Addr) -> Option<String> {
-    if s.chars().any(is_wide) {
+    if !s.is_ascii() && s.chars().any(is_wide) {
         return scrub_ascii(key, &narrow(s), with);
     }
     scrub_ascii(key, s, with)
+}
+
+/// Fixed stack buffer for formatting an [`Ipv4Addr`] (at most 15 bytes) without heap allocation.
+struct Ipv4FmtBuf {
+    buf: [u8; 15],
+    len: usize,
+}
+
+impl Ipv4FmtBuf {
+    fn fmt(ip: Ipv4Addr) -> Self {
+        use std::fmt::Write as _;
+        let mut buf = Self {
+            buf: [0u8; 15],
+            len: 0,
+        };
+        let ok = write!(buf, "{ip}").is_ok();
+        debug_assert!(ok, "Ipv4Addr formatting exceeded 15-byte Ipv4FmtBuf");
+        buf
+    }
+
+    fn as_str(&self) -> &str {
+        self.buf
+            .get(..self.len)
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .unwrap_or_default()
+    }
+}
+
+impl std::fmt::Write for Ipv4FmtBuf {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let bytes = s.as_bytes();
+        let end = self.len.checked_add(bytes.len()).ok_or(std::fmt::Error)?;
+        self.buf
+            .get_mut(self.len..end)
+            .ok_or(std::fmt::Error)?
+            .copy_from_slice(bytes);
+        self.len = end;
+        Ok(())
+    }
 }
 
 fn scrub_ascii(key: &str, s: &str, with: Ipv4Addr) -> Option<String> {
@@ -573,8 +612,8 @@ fn scrub_ascii(key: &str, s: &str, with: Ipv4Addr) -> Option<String> {
     let versiony = names_a_version(key);
     let whole = s.trim();
     let b = s.as_bytes();
-    let repl = with.to_string();
-    let mut out = String::with_capacity(s.len());
+    let mut repl: Option<Ipv4FmtBuf> = None;
+    let mut out: Option<String> = None;
     let mut last = 0;
     let mut i = 0;
     // What sets an item apart inside a value: quotes, and the punctuation of lists,
@@ -624,8 +663,10 @@ fn scrub_ascii(key: &str, s: &str, with: Ipv4Addr) -> Option<String> {
                 hides(ip, port, apart && !versiony)
             };
             if hide && let Some(prefix) = s.get(last..i) {
-                out.push_str(prefix);
-                out.push_str(&repl);
+                let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
+                let r = repl.get_or_insert_with(|| Ipv4FmtBuf::fmt(with));
+                buf.push_str(prefix);
+                buf.push_str(r.as_str());
                 last = end;
             }
             i = end;
@@ -669,8 +710,10 @@ fn scrub_ascii(key: &str, s: &str, with: Ipv4Addr) -> Option<String> {
                     if from >= last
                         && let Some(prefix) = s.get(last..from)
                     {
-                        out.push_str(prefix);
-                        out.push_str(&repl);
+                        let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
+                        let r = repl.get_or_insert_with(|| Ipv4FmtBuf::fmt(with));
+                        buf.push_str(prefix);
+                        buf.push_str(r.as_str());
                         last = to;
                     }
                 }
@@ -682,9 +725,7 @@ fn scrub_ascii(key: &str, s: &str, with: Ipv4Addr) -> Option<String> {
         }
         i += 1;
     }
-    if last == 0 {
-        return None;
-    }
+    let mut out = out?;
     if let Some(tail) = s.get(last..) {
         out.push_str(tail);
     }

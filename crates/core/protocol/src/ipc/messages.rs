@@ -632,6 +632,22 @@ impl HookMsg {
 
     /// The message as one line, without its `\n`.
     pub fn to_line(&self) -> String {
+        if let HookMsg::State(v) = self {
+            let obj = v.as_obj();
+            let mut s = String::with_capacity(14 + obj.len().saturating_mul(24));
+            s.push_str(r#"{"t":"state""#);
+            for (k, val) in obj {
+                if k == "t" {
+                    continue;
+                }
+                s.push(',');
+                let _ = crate::json::write_str(&mut s, k);
+                s.push(':');
+                let _ = crate::json::write_value(&mut s, val);
+            }
+            s.push('}');
+            return s;
+        }
         self.to_json().to_string()
     }
 
