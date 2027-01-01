@@ -254,9 +254,8 @@ crate::sys::ffi::ffi_fn! {
         }) else {
             return E_BAD_ARG;
         };
-        let bytes = bytes.to_vec();
         let (kind, chat) = (st.kind, st.chat);
-        let frame = to_frame(&st.format, &bytes);
+        let frame = to_frame(&st.format, bytes);
         let Some(c) = s.chats.get(&chat) else {
             return E_BAD_HANDLE;
         };
