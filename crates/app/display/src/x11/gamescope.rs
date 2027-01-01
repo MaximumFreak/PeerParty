@@ -507,6 +507,7 @@ fn watch_gamescope_overlay() {
 /// Returns `true` when an XWayland window should be demoted below PeerParty's native
 /// Wayland compositor windows. Strictly scoped to tracked PeerParty session PIDs so
 /// unrelated Wine/Proton windows on the desktop are never pushed behind other apps.
+#[cfg(test)]
 pub(super) fn should_demote_xwayland_window(
     is_peer: bool,
     is_self: bool,

@@ -75,6 +75,7 @@ pub(super) fn is_session_pid_in(pid: u32, self_pid: u32, session_pids: &[u32]) -
     })
 }
 
+#[cfg(test)]
 pub(super) fn is_session_pid(pid: u32) -> bool {
     if pid == 0 {
         return false;
