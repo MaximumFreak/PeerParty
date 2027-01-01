@@ -140,7 +140,10 @@ pub(super) static STATE: ScreenLearnState = ScreenLearnState::new();
 pub(crate) fn file_id(path: &str) -> String {
     let mut parts = [""; 3];
     let mut n = 0usize;
-    for (slot, p) in parts.iter_mut().zip(path.rsplit(['\\', '/']).filter(|p| !p.is_empty()).take(3)) {
+    for (slot, p) in parts
+        .iter_mut()
+        .zip(path.rsplit(['\\', '/']).filter(|p| !p.is_empty()).take(3))
+    {
         *slot = p;
         n += 1;
     }
