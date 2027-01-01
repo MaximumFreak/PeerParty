@@ -37,28 +37,17 @@ const MAX_BATCH_MESSAGES: usize = 64;
 /// `*.braincloudservers.com`) plus any custom hosts configured via
 /// `PEERPARTY_BRAINCLOUD_HOSTS` or `config.json`.
 pub fn cert_names() -> Vec<&'static str> {
-    let mut names = vec!["braincloudservers.com", "*.braincloudservers.com"];
-    for host in config::custom_hosts() {
-        if !names.contains(&host.as_str()) {
-            names.push(host.as_str());
-        }
-    }
-    names
+    crate::util::baas::cert_names_with_custom(
+        &["braincloudservers.com", "*.braincloudservers.com"],
+        config::custom_hosts(),
+    )
 }
 
 /// Whether the brainCloud stand-in should activate early for this game.
 pub fn wanted() -> bool {
-    if !crate::net::enabled()
-        || crate::net::skip("braincloud")
-        || crate::config::modes::official("braincloud")
-    {
-        return false;
-    }
-    match HookConfig::global().sdk.braincloud {
-        Some(false) => false,
-        Some(true) => true,
-        None => !config::custom_hosts().is_empty() || config::sdk_detected(),
-    }
+    crate::util::baas::sdk_wanted("braincloud", HookConfig::global().sdk.braincloud, || {
+        !config::custom_hosts().is_empty() || config::sdk_detected()
+    })
 }
 
 /// Redirects brainCloud hosts to PeerParty's local loopback HTTPS/WSS server.

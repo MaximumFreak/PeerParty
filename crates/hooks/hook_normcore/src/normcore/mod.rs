@@ -45,32 +45,21 @@ const MAX_HTTP_BODY: usize = 2 * 1024 * 1024;
 /// Wildcard SANs covering Normcore Cloud (`*.normcore.io`, `normcore.io`) plus any
 /// custom hosts configured via `PEERPARTY_NORMCORE_HOSTS` or `config.json`.
 pub fn cert_names() -> Vec<&'static str> {
-    let mut names = vec![
-        "normcore.io",
-        "*.normcore.io",
-        "normcore-matcher.normcore.io",
-    ];
-    for host in config::custom_hosts() {
-        if !names.contains(&host.as_str()) {
-            names.push(host.as_str());
-        }
-    }
-    names
+    crate::util::baas::cert_names_with_custom(
+        &[
+            "normcore.io",
+            "*.normcore.io",
+            "normcore-matcher.normcore.io",
+        ],
+        config::custom_hosts(),
+    )
 }
 
 /// Whether the Normcore stand-in should activate early for this game.
 pub fn wanted() -> bool {
-    if !crate::net::enabled()
-        || crate::net::skip("normcore")
-        || crate::config::modes::official("normcore")
-    {
-        return false;
-    }
-    match HookConfig::global().sdk.normcore {
-        Some(false) => false,
-        Some(true) => true,
-        None => !config::custom_hosts().is_empty() || config::sdk_detected(),
-    }
+    crate::util::baas::sdk_wanted("normcore", HookConfig::global().sdk.normcore, || {
+        !config::custom_hosts().is_empty() || config::sdk_detected()
+    })
 }
 
 /// Ensures a listener on `<ip>:3000` (Normcore Matcher's default port) is bound once,

@@ -41,32 +41,23 @@ pub const INVITE_SOCK: &str = "pros:invite";
 /// Wildcard SANs covering PROS (`*.prismray.io`) and Hydra (`*.hydrapi.net`) plus any
 /// custom hosts configured via `PEERPARTY_PROS_HOSTS` or `config.json`.
 pub fn cert_names() -> Vec<&'static str> {
-    let mut names = vec![
-        "*.prismray.io",
-        "*.hydrapi.net",
-        "global-eds.prismray.io",
-        "local.prismray.io",
-        "push.prismray.io",
-    ];
-    for host in config::custom_hosts() {
-        if !names.contains(&host.as_str()) {
-            names.push(host.as_str());
-        }
-    }
-    names
+    crate::util::baas::cert_names_with_custom(
+        &[
+            "*.prismray.io",
+            "*.hydrapi.net",
+            "global-eds.prismray.io",
+            "local.prismray.io",
+            "push.prismray.io",
+        ],
+        config::custom_hosts(),
+    )
 }
 
 /// Whether the PROS stand-in should activate early for this game.
 pub fn wanted() -> bool {
-    if !crate::net::enabled() || crate::net::skip("pros") || crate::config::modes::official("pros")
-    {
-        return false;
-    }
-    match HookConfig::global().sdk.pros {
-        Some(false) => false,
-        Some(true) => true,
-        None => !config::custom_hosts().is_empty() || config::sdk_detected(),
-    }
+    crate::util::baas::sdk_wanted("pros", HookConfig::global().sdk.pros, || {
+        !config::custom_hosts().is_empty() || config::sdk_detected()
+    })
 }
 
 /// Ensures a listener on `<ip>:11702` (PROS Global Endpoint Dispatcher port) is bound once,

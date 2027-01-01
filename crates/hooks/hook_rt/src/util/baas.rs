@@ -672,6 +672,26 @@ impl LanWaits {
     }
 }
 
+/// Merges static certificate SANs with deduplicated custom host patterns.
+pub fn cert_names_with_custom(
+    base: &[&'static str],
+    custom: &'static [String],
+) -> Vec<&'static str> {
+    let mut names = base.to_vec();
+    for host in custom.iter().map(String::as_str) {
+        if !names.contains(&host) {
+            names.push(host);
+        }
+    }
+    names
+}
+
+/// Returns whether a BaaS SDK stand-in should activate early for this game.
+pub fn sdk_wanted(name: &'static str, flag: Option<bool>, detect: impl FnOnce() -> bool) -> bool {
+    use crate::host::{modes, net};
+    net::enabled() && !net::skip(name) && !modes::official(name) && flag.unwrap_or_else(detect)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
