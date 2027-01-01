@@ -333,11 +333,11 @@ fn tls_reader_bounds_skipped_and_ccs_records_across_calls() {
 }
 
 #[test]
-fn tls_writer_write_vectored_coalesces_into_single_record() {
+fn tls_writer_write_vectored_coalesces_into_single_record() -> io::Result<()> {
     let secret = [0x55u8; 32];
     let mut writer = TlsWriter {
         inner: Vec::new(),
-        cipher: TrafficCipher::from_secret(&secret).expect("enc"),
+        cipher: TrafficCipher::from_secret(&secret)?,
         write_scratch: Vec::new(),
         key_update_requested: Arc::new(AtomicBool::new(false)),
     };
@@ -347,31 +347,183 @@ fn tls_writer_write_vectored_coalesces_into_single_record() {
         IoSlice::new(b"vectored "),
         IoSlice::new(b"tls13"),
     ];
-    let n = writer.write_vectored(&slices).expect("write_vectored");
+    let n = writer.write_vectored(&slices)?;
     assert_eq!(n, b"hello vectored tls13".len());
 
     // Must produce exactly one TLS 1.3 record containing all non-empty slices.
     let mut wire = writer.inner;
     assert_eq!(wire.len(), 5 + n + 1 + 16);
-    let hdr: [u8; 5] = wire[..5].try_into().expect("hdr");
-    let mut dec = TrafficCipher::from_secret(&secret).expect("dec");
-    let (inner_type, plain_len) = dec.decrypt_record(&hdr, &mut wire[5..]).expect("decrypt");
+    let hdr_slice = wire
+        .get(..5)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "missing hdr"))?;
+    let hdr: [u8; 5] = hdr_slice
+        .try_into()
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad hdr len"))?;
+    let mut dec = TrafficCipher::from_secret(&secret)?;
+    let body = wire
+        .get_mut(5..)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "missing body"))?;
+    let (inner_type, plain_len) = dec.decrypt_record(&hdr, body)?;
     assert_eq!(inner_type, REC_APP_DATA);
-    assert_eq!(&wire[5..5 + plain_len], b"hello vectored tls13");
+    assert_eq!(
+        body.get(..plain_len),
+        Some(b"hello vectored tls13".as_slice())
+    );
 
-    // Must cap a single vectored write at MAX_RECORD_PLAINTEXT.
-    let mut capped = TlsWriter {
+    // Batches across record boundaries up to MAX_BATCH_PLAINTEXT (2 TLS 1.3 records here).
+    let mut batched = TlsWriter {
         inner: Vec::new(),
-        cipher: TrafficCipher::from_secret(&secret).expect("enc2"),
+        cipher: TrafficCipher::from_secret(&secret)?,
         write_scratch: Vec::new(),
         key_update_requested: Arc::new(AtomicBool::new(false)),
     };
     let a = vec![b'A'; MAX_RECORD_PLAINTEXT - 10];
     let b = vec![b'B'; 64];
     let big_slices = [IoSlice::new(&a), IoSlice::new(&b)];
-    let written = capped.write_vectored(&big_slices).expect("capped write");
-    assert_eq!(written, MAX_RECORD_PLAINTEXT);
-    assert_eq!(capped.inner.len(), 5 + MAX_RECORD_PLAINTEXT + 1 + 16);
+    let written = batched.write_vectored(&big_slices)?;
+    assert_eq!(written, MAX_RECORD_PLAINTEXT + 54);
+    assert_eq!(batched.inner.len(), written + 2 * (5 + 1 + 16));
+    Ok(())
+}
+
+struct CountingWriter {
+    buf: Vec<u8>,
+    writes: usize,
+}
+
+impl CountingWriter {
+    fn new() -> Self {
+        Self {
+            buf: Vec::new(),
+            writes: 0,
+        }
+    }
+}
+
+impl Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.writes = self.writes.saturating_add(1);
+        self.buf.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn decrypt_all_records(secret: &[u8; 32], mut wire: &[u8]) -> io::Result<(Vec<u8>, usize)> {
+    let mut dec = TrafficCipher::from_secret(secret)?;
+    let mut plain = Vec::new();
+    let mut record_count = 0usize;
+    while !wire.is_empty() {
+        let Some(hdr_slice) = wire.get(..5) else {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated record header",
+            ));
+        };
+        let hdr: [u8; 5] = hdr_slice
+            .try_into()
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad header len"))?;
+        let Some(&len_hi) = hdr.get(3) else {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "missing hi"));
+        };
+        let Some(&len_lo) = hdr.get(4) else {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "missing lo"));
+        };
+        let rec_len = usize::from(u16::from_be_bytes([len_hi, len_lo]));
+        let rec_end = 5usize.saturating_add(rec_len);
+        let Some(body_slice) = wire.get(5..rec_end) else {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated record body",
+            ));
+        };
+        let mut body = body_slice.to_vec();
+        let (inner_type, plen) = dec.decrypt_record(&hdr, &mut body)?;
+        assert_eq!(inner_type, REC_APP_DATA);
+        let Some(chunk) = body.get(..plen) else {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "bad plain len"));
+        };
+        plain.extend_from_slice(chunk);
+        record_count = record_count.saturating_add(1);
+        wire = wire.get(rec_end..).unwrap_or_default();
+    }
+    Ok((plain, record_count))
+}
+
+#[test]
+fn tls_write_all_and_vectored_batch_large_payloads_with_parity() -> io::Result<()> {
+    let secret = [0x33u8; 32];
+
+    // 1. write_all on >64 KB payload coalesces into a single inner write call.
+    let large_payload: Vec<u8> = (0..(120 * 1024 + 73)).map(|i| (i % 251) as u8).collect();
+    let mut writer_all = TlsWriter {
+        inner: CountingWriter::new(),
+        cipher: TrafficCipher::from_secret(&secret)?,
+        write_scratch: Vec::new(),
+        key_update_requested: Arc::new(AtomicBool::new(false)),
+    };
+    writer_all.write_all(&large_payload)?;
+    assert_eq!(writer_all.inner.writes, 1);
+    let (decoded_all, recs_all) = decrypt_all_records(&secret, &writer_all.inner.buf)?;
+    assert_eq!(recs_all, large_payload.len().div_ceil(MAX_RECORD_PLAINTEXT));
+    assert_eq!(decoded_all, large_payload);
+
+    // 2. write_vectored with [hdr, prefix, 120 KB payload] coalesces into a single inner write.
+    let hdr = [0x82u8, 0x7E, 0xFF, 0xEE];
+    let prefix = b"frame-prefix:";
+    let body: Vec<u8> = (0..(120 * 1024)).map(|i| ((i * 7) % 253) as u8).collect();
+    let mut expected_vec = Vec::with_capacity(hdr.len() + prefix.len() + body.len());
+    expected_vec.extend_from_slice(&hdr);
+    expected_vec.extend_from_slice(prefix);
+    expected_vec.extend_from_slice(&body);
+    let mut writer_vec = TlsWriter {
+        inner: CountingWriter::new(),
+        cipher: TrafficCipher::from_secret(&secret)?,
+        write_scratch: Vec::new(),
+        key_update_requested: Arc::new(AtomicBool::new(false)),
+    };
+    let slices = [
+        IoSlice::new(&hdr),
+        IoSlice::new(b""),
+        IoSlice::new(prefix),
+        IoSlice::new(&body),
+    ];
+    let n = writer_vec.write_vectored(&slices)?;
+    assert_eq!(n, expected_vec.len());
+    assert_eq!(writer_vec.inner.writes, 1);
+    let (decoded_vec, recs_vec) = decrypt_all_records(&secret, &writer_vec.inner.buf)?;
+    assert_eq!(recs_vec, expected_vec.len().div_ceil(MAX_RECORD_PLAINTEXT));
+    assert_eq!(decoded_vec, expected_vec);
+
+    // 3. MaybeTlsWriter::write_all forwards to TlsWriter::write_all with byte-for-byte parity.
+    let (mut client_sock, server_sock) = loopback_pair();
+    let mut maybe_writer = MaybeTlsWriter::Tls(Box::new(TlsWriter {
+        inner: server_sock,
+        cipher: TrafficCipher::from_secret(&secret)?,
+        write_scratch: Vec::new(),
+        key_update_requested: Arc::new(AtomicBool::new(false)),
+    }));
+    let payload_clone = large_payload.clone();
+    let sender = std::thread::spawn(move || -> io::Result<()> {
+        maybe_writer.write_all(&payload_clone)?;
+        maybe_writer.flush()?;
+        Ok(())
+    });
+    let mut wire = Vec::new();
+    client_sock.read_to_end(&mut wire)?;
+    sender
+        .join()
+        .map_err(|_| io::Error::other("sender thread panicked"))??;
+    let (decoded_maybe, recs_maybe) = decrypt_all_records(&secret, &wire)?;
+    assert_eq!(
+        recs_maybe,
+        large_payload.len().div_ceil(MAX_RECORD_PLAINTEXT)
+    );
+    assert_eq!(decoded_maybe, large_payload);
+    Ok(())
 }
 
 #[test]

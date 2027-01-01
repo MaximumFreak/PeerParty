@@ -824,6 +824,13 @@ impl Write for MaybeTlsWriter {
         }
     }
 
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        match self {
+            MaybeTlsWriter::Plain(s) => s.write_all(buf),
+            MaybeTlsWriter::Tls(t) => t.write_all(buf),
+        }
+    }
+
     fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
         match self {
             MaybeTlsWriter::Plain(s) => s.write_vectored(bufs),
