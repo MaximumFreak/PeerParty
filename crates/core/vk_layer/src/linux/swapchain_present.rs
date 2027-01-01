@@ -952,7 +952,7 @@ ffi_fn! {
     ) -> vk::VkResult {
         // SAFETY: Caller supplies valid Vulkan queue and present info pointers.
         unsafe {
-            if let Some(res) = super::fast_device::try_fast_queue_present(queue, p_present_info) {
+            if let Some(res) = crate::linux::fast_device::try_fast_queue_present(queue, p_present_info) {
                 return res;
             }
             let Some(state) = devices().read().get(&dispatch_key(queue)).cloned() else {
