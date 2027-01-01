@@ -661,6 +661,18 @@ ffi_fn! {
                     capture_funcs,
                     capture_enabled,
                 });
+                let fast_fns = super::fast_device::FastDeviceFns {
+                    capture_enabled: state.capture_enabled,
+                    has_virtual_swapchain: false,
+                    acquire_next_image: state
+                        .acquire_next_image
+                        .map_or(0, |f| f as *const () as usize),
+                    acquire_next_image2: state
+                        .acquire_next_image2
+                        .map_or(0, |f| f as *const () as usize),
+                    queue_present: state.queue_present.map_or(0, |f| f as *const () as usize),
+                };
+                super::fast_device::FAST_DEVICE_TABLE.insert(key, fast_fns);
                 devices().write().insert(key, state);
             }
             res
@@ -712,6 +724,7 @@ ffi_fn! {
                     });
                 }
                 clear_fast_queues_for_device(key);
+                super::fast_device::FAST_DEVICE_TABLE.clear(key);
                 if let Some(destroy) = state.destroy_device {
                     destroy(device, p_allocator);
                 }

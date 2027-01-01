@@ -700,7 +700,18 @@ ffi_fn! {
     ) -> vk::VkResult {
         // SAFETY: Caller supplies valid Vulkan arguments for `vkAcquireNextImageKHR`.
         unsafe {
-            let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
+            let key = dispatch_key(device);
+            if let Some(slot) = super::fast_device::FAST_DEVICE_TABLE.fast_slot(key)
+                && !slot.has_virtual_swapchain()
+            {
+                let raw = slot.acquire_next_image_ptr();
+                if !raw.is_null() {
+                    let next_acquire =
+                        std::mem::transmute::<*const (), vk::PfnVkAcquireNextImageKHR>(raw);
+                    return next_acquire(device, swapchain, timeout, semaphore, fence, p_image_index);
+                }
+            }
+            let Some(state) = devices().read().get(&key).cloned() else {
                 return vk::VK_ERROR_INITIALIZATION_FAILED;
             };
             if let Some(res) = acquire_virtual_swapchain(
@@ -731,7 +742,18 @@ ffi_fn! {
     ) -> vk::VkResult {
         // SAFETY: Caller supplies valid Vulkan arguments for `vkAcquireNextImage2KHR`.
         unsafe {
-            let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
+            let key = dispatch_key(device);
+            if let Some(slot) = super::fast_device::FAST_DEVICE_TABLE.fast_slot(key)
+                && !slot.has_virtual_swapchain()
+            {
+                let raw = slot.acquire_next_image2_ptr();
+                if !raw.is_null() {
+                    let next_acquire2 =
+                        std::mem::transmute::<*const (), vk::PfnVkAcquireNextImage2KHR>(raw);
+                    return next_acquire2(device, p_acquire_info, p_image_index);
+                }
+            }
+            let Some(state) = devices().read().get(&key).cloned() else {
                 return vk::VK_ERROR_INITIALIZATION_FAILED;
             };
             if !p_acquire_info.is_null() {
