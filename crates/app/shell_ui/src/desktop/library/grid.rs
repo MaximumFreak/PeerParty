@@ -5,8 +5,8 @@ use eframe::egui::{
 };
 
 use super::chrome::{
-    PadPillStyle, QuickPlayStyle, pad_pill_layout, paint_live_badge, paint_pad_pill_chrome,
-    paint_quick_play_button,
+    PadPillStyle, QuickPlayStyle, pad_pill_layout, paint_badge_galley, paint_live_badge,
+    paint_pad_pill_chrome, paint_quick_play_button,
 };
 use crate::backend::{GameEntry as Game, GameSource as Source};
 use crate::desktop::{Action, App, IconSlot, file_uri, hover_in};
@@ -313,9 +313,9 @@ impl App {
 }
 
 pub(super) enum StatusBadge {
-    Live(&'static str, f32),
-    Anticheat(&'static str, f32),
-    Players(String, f32),
+    Live(std::sync::Arc<egui::Galley>, f32),
+    Anticheat(std::sync::Arc<egui::Galley>, f32),
+    Players(std::sync::Arc<egui::Galley>, f32),
     None,
 }
 
@@ -329,12 +329,12 @@ impl StatusBadge {
 
     pub(super) fn paint(&self, p: &egui::Painter, pos: egui::Pos2, max_w: f32) {
         match self {
-            Self::Live(lbl, w) => paint_live_badge(p, pos, *w, lbl),
-            Self::Anticheat(lbl, _) => {
-                widgets::badge_capped(p, pos, lbl, theme::WARN, false, max_w);
+            Self::Live(gal, w) => paint_live_badge(p, pos, *w, std::sync::Arc::clone(gal)),
+            Self::Anticheat(gal, _) => {
+                paint_badge_galley(p, pos, std::sync::Arc::clone(gal), theme::WARN, max_w);
             }
-            Self::Players(lbl, _) => {
-                widgets::badge(p, pos, lbl, ACCENT, false);
+            Self::Players(gal, _) => {
+                paint_badge_galley(p, pos, std::sync::Arc::clone(gal), ACCENT, f32::INFINITY);
             }
             Self::None => {}
         }
@@ -357,29 +357,34 @@ impl App {
             .is_some_and(|c| c.anticheat.is_some());
         if running {
             let lbl = t!("library.live");
-            let w = p
-                .layout_no_wrap(lbl.into(), theme::strong(10.5), theme::GOOD)
-                .size()
-                .x
-                + 22.0;
-            StatusBadge::Live(lbl, w)
+            let gal = p.layout_no_wrap(lbl.into(), theme::strong(10.5), theme::GOOD);
+            let w = gal.size().x + 22.0;
+            StatusBadge::Live(gal, w)
         } else if anticheat {
             let lbl = t!("library.anticheat");
-            let w = (p
-                .layout_no_wrap(lbl.into(), theme::strong(11.0), theme::WARN)
-                .size()
-                .x
-                + 14.0)
-                .min(max_w);
-            StatusBadge::Anticheat(lbl, w)
+            let mut job = egui::text::LayoutJob::simple_singleline(
+                lbl.into(),
+                theme::strong(11.0),
+                Color32::PLACEHOLDER,
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width((max_w - 14.0).max(20.0));
+            let gal = p.layout_job(job);
+            let w = (gal.size().x + 14.0).min(max_w);
+            StatusBadge::Anticheat(gal, w)
         } else if players > 1 {
-            let lbl = format!("{players}P");
-            let w = p
-                .layout_no_wrap(lbl.clone(), theme::strong(11.0), Color32::WHITE)
-                .size()
-                .x
-                + 14.0;
-            StatusBadge::Players(lbl, w)
+            let lbl = match players {
+                2 => std::borrow::Cow::Borrowed("2P"),
+                3 => std::borrow::Cow::Borrowed("3P"),
+                4 => std::borrow::Cow::Borrowed("4P"),
+                5 => std::borrow::Cow::Borrowed("5P"),
+                6 => std::borrow::Cow::Borrowed("6P"),
+                7 => std::borrow::Cow::Borrowed("7P"),
+                8 => std::borrow::Cow::Borrowed("8P"),
+                _ => std::borrow::Cow::Owned(format!("{players}P")),
+            };
+            let gal = p.layout_no_wrap(lbl.into_owned(), theme::strong(11.0), Color32::PLACEHOLDER);
+            let w = gal.size().x + 14.0;
+            StatusBadge::Players(gal, w)
         } else {
             StatusBadge::None
         }
