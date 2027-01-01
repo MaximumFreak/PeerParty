@@ -138,7 +138,7 @@ pub trait LibraryBackend: Send + Sync + 'static {
             .file_stem()
             .unwrap_or_default()
             .to_string_lossy()
-            .to_string();
+            .into_owned();
         GameEntry {
             name,
             exe: exe.to_path_buf(),

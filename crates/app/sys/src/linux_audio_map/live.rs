@@ -65,18 +65,22 @@ pub fn read_alsa_elds() -> Vec<AlsaEld> {
         return out;
     };
     for entry in cards.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let raw_name = entry.file_name();
+        let name = raw_name.to_string_lossy();
         let Some(card_str) = name.strip_prefix("card") else {
             continue;
         };
         let Ok(card_num) = card_str.parse::<u32>() else {
             continue;
         };
-        let Ok(files) = std::fs::read_dir(entry.path()) else {
+        let card_path = entry.path();
+        let Ok(files) = std::fs::read_dir(&card_path) else {
             continue;
         };
+        let mut hdmi_pcms: Option<Option<Vec<u32>>> = None;
         for f in files.flatten() {
-            let fname = f.file_name().to_string_lossy().into_owned();
+            let raw_fname = f.file_name();
+            let fname = raw_fname.to_string_lossy();
             if !fname.starts_with("eld#") {
                 continue;
             }
@@ -85,12 +89,17 @@ pub fn read_alsa_elds() -> Vec<AlsaEld> {
             };
             if let Some(mut eld) = parse_eld(card_num, &fname, &text) {
                 // Best-effort PCM device hint from eld#0.<idx> if matching pcm*p exists.
-                if let Some(dev_idx) = fname
+                if let Some(idx) = fname
                     .rsplit_once('.')
                     .and_then(|(_, n)| n.parse::<u32>().ok())
-                    .and_then(|idx| find_hdmi_pcm_for_eld(entry.path().as_path(), idx))
                 {
-                    eld.pcm_device = Some(dev_idx);
+                    let pcms = hdmi_pcms.get_or_insert_with(|| list_hdmi_pcms(&card_path));
+                    if let Some(dev_idx) = pcms
+                        .as_deref()
+                        .and_then(|list| list.get(idx as usize).copied())
+                    {
+                        eld.pcm_device = Some(dev_idx);
+                    }
                 }
                 out.push(eld);
             }
@@ -104,24 +113,35 @@ pub fn read_alsa_elds() -> Vec<AlsaEld> {
     out
 }
 
-fn find_hdmi_pcm_for_eld(card_dir: &Path, eld_idx: u32) -> Option<u32> {
+fn contains_ascii_icase(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
+fn list_hdmi_pcms(card_dir: &Path) -> Option<Vec<u32>> {
     let mut hdmi_pcms: Vec<u32> = std::fs::read_dir(card_dir)
         .ok()?
         .flatten()
         .filter_map(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
+            let raw_name = e.file_name();
+            let n = raw_name.to_string_lossy();
             let dev = n
                 .strip_prefix("pcm")?
                 .strip_suffix('p')?
                 .parse::<u32>()
                 .ok()?;
             let info = std::fs::read_to_string(e.path().join("info")).ok()?;
-            let lower = info.to_ascii_lowercase();
-            (lower.contains("hdmi") || lower.contains("displayport")).then_some(dev)
+            let bytes = info.as_bytes();
+            (contains_ascii_icase(bytes, b"hdmi") || contains_ascii_icase(bytes, b"displayport"))
+                .then_some(dev)
         })
         .collect();
     hdmi_pcms.sort_unstable();
-    hdmi_pcms.get(eld_idx as usize).copied()
+    Some(hdmi_pcms)
 }
 
 /// Captures a fresh snapshot of sinks, ALSA ELDs, DRM displays, and resolved routes.
