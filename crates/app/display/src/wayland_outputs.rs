@@ -1,7 +1,7 @@
 //! Native Wayland output enumeration via `wl_output` and `zxdg_output_v1`.
 
 use std::ffi::OsString;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wayland_client::protocol::{wl_output, wl_registry};
@@ -302,7 +302,7 @@ impl CachedOutput {
 struct ProbeCache {
     display: OsString,
     probed_at: Instant,
-    outputs: Vec<CachedOutput>,
+    outputs: Arc<[CachedOutput]>,
 }
 
 static PROBE_CACHE: Mutex<Option<ProbeCache>> = Mutex::new(None);
@@ -317,21 +317,21 @@ fn cache_lookup(
     slot: &Option<ProbeCache>,
     display: &OsString,
     now: Instant,
-) -> Option<Vec<CachedOutput>> {
+) -> Option<Arc<[CachedOutput]>> {
     let entry = slot.as_ref()?;
     if &entry.display != display
         || now.saturating_duration_since(entry.probed_at) >= PROBE_CACHE_TTL
     {
         return None;
     }
-    Some(entry.outputs.clone())
+    Some(Arc::clone(&entry.outputs))
 }
 
 fn cache_store(
     slot: &mut Option<ProbeCache>,
     display: OsString,
     now: Instant,
-    outputs: Option<Vec<CachedOutput>>,
+    outputs: Option<Arc<[CachedOutput]>>,
 ) {
     match outputs {
         Some(outputs) => {
@@ -347,7 +347,7 @@ fn cache_store(
     }
 }
 
-fn probe_uncached() -> Option<Vec<CachedOutput>> {
+fn probe_uncached() -> Option<Arc<[CachedOutput]>> {
     let conn = Connection::connect_to_env().ok()?;
     let mut queue = conn.new_event_queue::<ProbeState>();
     let qh = queue.handle();
@@ -373,11 +373,11 @@ fn probe_uncached() -> Option<Vec<CachedOutput>> {
         mgr.destroy();
     }
     let _ = conn.flush();
-    let cached: Vec<CachedOutput> = state.outputs.iter().map(CachedOutput::from_info).collect();
+    let cached: Arc<[CachedOutput]> = state.outputs.iter().map(CachedOutput::from_info).collect();
     (!cached.is_empty()).then_some(cached)
 }
 
-fn probe() -> Option<Vec<CachedOutput>> {
+fn probe() -> Option<Arc<[CachedOutput]>> {
     let display = std::env::var_os("WAYLAND_DISPLAY").filter(|v| !v.is_empty())?;
     let now = Instant::now();
     {
@@ -398,7 +398,7 @@ pub fn scale_map() -> Vec<(String, f32)> {
         return Vec::new();
     };
     entries
-        .into_iter()
+        .iter()
         .filter(|o| !o.name.is_empty() && o.phys_w > 0 && o.phys_h > 0)
         .map(|o| {
             let scale = wayland_fractional_scale(
@@ -409,7 +409,7 @@ pub fn scale_map() -> Vec<(String, f32)> {
                 o.log_h,
                 o.int_scale,
             );
-            (o.name, scale)
+            (o.name.clone(), scale)
         })
         .collect()
 }
@@ -419,7 +419,7 @@ pub fn scale_map() -> Vec<(String, f32)> {
 pub fn enumerate() -> Option<Vec<MonitorInfo>> {
     let entries = probe()?;
     let mut out_list: Vec<MonitorInfo> = Vec::with_capacity(entries.len());
-    for (idx, o) in entries.into_iter().enumerate() {
+    for (idx, o) in entries.iter().enumerate() {
         let (pw, ph) = o.rotated_phys();
         let (w, h) = if pw > 0 && ph > 0 {
             (pw, ph)
@@ -440,7 +440,7 @@ pub fn enumerate() -> Option<Vec<MonitorInfo>> {
         let name = if o.name.is_empty() {
             format!("Output {}", idx + 1)
         } else {
-            o.name
+            o.name.clone()
         };
         record_output_dpi_source(&name, true);
         let (x, y) = if o.has_log_pos {
@@ -516,11 +516,11 @@ mod tests {
             &mut slot,
             display.clone(),
             t0,
-            Some(vec![sample_output("DP-1")]),
+            Some(Arc::from([sample_output("DP-1")])),
         );
 
         let hit = cache_lookup(&slot, &display, t0 + Duration::from_millis(100));
-        assert_eq!(hit.as_ref().map(Vec::len), Some(1));
+        assert_eq!(hit.as_deref().map(<[_]>::len), Some(1));
         assert!(
             cache_lookup(&slot, &display, t0 + PROBE_CACHE_TTL).is_none(),
             "cache must expire at PROBE_CACHE_TTL"
@@ -538,7 +538,7 @@ mod tests {
             &mut slot,
             d0.clone(),
             t0,
-            Some(vec![sample_output("eDP-1")]),
+            Some(Arc::from([sample_output("eDP-1")])),
         );
         assert!(cache_lookup(&slot, &d1, t0).is_none());
 
