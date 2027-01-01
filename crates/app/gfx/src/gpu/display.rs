@@ -348,13 +348,13 @@ impl DisplayProbe {
                             && !p.stop.load(std::sync::atomic::Ordering::Acquire)
                             && !p.probe_now.load(std::sync::atomic::Ordering::Acquire)
                         {
-                            let _ = p.wake_cv.wait_while(guard, |_| {
+                            let _guard = p.wake_cv.wait_while(guard, |_| {
                                 !p.stop.load(std::sync::atomic::Ordering::Acquire)
                                     && !p.probe_now.load(std::sync::atomic::Ordering::Acquire)
                                     && p.paused.load(std::sync::atomic::Ordering::Acquire)
                             });
                         } else {
-                            let _ = p.wake_cv.wait_timeout_while(
+                            let _guard = p.wake_cv.wait_timeout_while(
                                 guard,
                                 std::time::Duration::from_secs(5),
                                 |_| {
