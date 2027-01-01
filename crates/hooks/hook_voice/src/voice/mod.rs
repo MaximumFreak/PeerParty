@@ -231,7 +231,9 @@ mod tests;
 
 #[cfg(any(windows, test))]
 use opus::Gate;
+#[cfg(test)]
 use opus::encode_audio;
+use opus::encode_audio_samples;
 pub use opus::{Opus, decode_audio, pan_gains, resample, to_device, to_stereo};
 
 impl Room {

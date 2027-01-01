@@ -187,17 +187,35 @@ impl AudioTargets {
     }
 }
 
-fn encode_and_emit(opus: &mut Opus, frame: &Frame, mut emit: impl FnMut(&[u8])) {
-    if let Some(encoded) = opus.encode_slice(frame) {
+fn encode_and_emit_samples(
+    opus: &mut Opus,
+    rate: u32,
+    channels: u32,
+    samples: &[i16],
+    mut emit: impl FnMut(&[u8]),
+) {
+    if let Some(encoded) = opus.encode_slice_samples(rate, channels, samples) {
         emit(encoded);
     } else {
-        let fallback = encode_audio(frame);
+        let fallback = encode_audio_samples(rate, channels, samples);
         emit(&fallback);
     }
 }
 
 /// Sends a frame the game (or the microphone) produced to the room. False if not in it.
 pub fn send_audio(lan: &Lan, room: &str, frame: &Frame) -> bool {
+    send_audio_samples(lan, room, frame.rate, frame.channels, &frame.samples)
+}
+
+/// Sends borrowed PCM samples to the room without allocating an owned [`Frame`].
+/// Returns `false` if not in `room`.
+pub fn send_audio_samples(
+    lan: &Lan,
+    room: &str,
+    rate: u32,
+    channels: u32,
+    samples: &[i16],
+) -> bool {
     let (members, gain, opus_enc) = {
         let mut s = crate::sys::lock(&S);
         let Some(r) = s.rooms.get_mut(room) else {
@@ -238,25 +256,20 @@ pub fn send_audio(lan: &Lan, room: &str, frame: &Frame) -> bool {
     };
     let mut enc = crate::sys::lock(&opus_enc);
     if (gain - 1.0).abs() < f32::EPSILON {
-        encode_and_emit(&mut enc.opus, frame, |encoded| {
+        encode_and_emit_samples(&mut enc.opus, rate, channels, samples, |encoded| {
             for &p in members.as_slice() {
                 send(lan, p, room, CH_AUDIO, encoded, false);
             }
         });
     } else {
         let mut buf = std::mem::take(&mut enc.scale_buf);
-        scale_into(&frame.samples, gain, &mut buf);
-        let scaled_frame = Frame {
-            rate: frame.rate,
-            channels: frame.channels,
-            samples: buf,
-        };
-        encode_and_emit(&mut enc.opus, &scaled_frame, |encoded| {
+        scale_into(samples, gain, &mut buf);
+        encode_and_emit_samples(&mut enc.opus, rate, channels, &buf, |encoded| {
             for &p in members.as_slice() {
                 send(lan, p, room, CH_AUDIO, encoded, false);
             }
         });
-        enc.scale_buf = scaled_frame.samples;
+        enc.scale_buf = buf;
     }
     true
 }

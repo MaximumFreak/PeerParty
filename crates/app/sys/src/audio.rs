@@ -161,9 +161,7 @@ impl AudioMixer {
 /// its Linux process group (`PGID == root_pid`).
 #[cfg(unix)]
 pub fn in_same_process_tree(root_pid: u32, candidate: u32) -> bool {
-    root_pid != 0
-        && candidate != 0
-        && unix_audio::process_tree_and_pgid(root_pid).contains(&candidate)
+    unix_audio::in_same_process_tree(root_pid, candidate)
 }
 
 #[cfg(unix)]
