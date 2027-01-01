@@ -54,25 +54,32 @@ pub(super) struct ExtInbox {
     pub(super) total_bytes: usize,
 }
 
-impl ExtInbox {
-    fn account_removed(&mut self, key: (bool, i32), peer: peerparty_core::PeerId, len: usize) {
-        self.total_packets = self.total_packets.saturating_sub(1);
-        self.total_bytes = self.total_bytes.saturating_sub(len);
-        if let Some(usage) = self.peers.get_mut(&peer) {
-            usage.packets = usage.packets.saturating_sub(1);
-            usage.bytes = usage.bytes.saturating_sub(len);
-            if let Some(c) = usage.channels.get_mut(&key) {
-                *c = c.saturating_sub(1);
-                if *c == 0 {
-                    usage.channels.remove(&key);
-                }
-            }
-            if usage.packets == 0 {
-                self.peers.remove(&peer);
+fn account_removed(
+    peers: &mut std::collections::HashMap<peerparty_core::PeerId, PeerExtUsage>,
+    total_packets: &mut usize,
+    total_bytes: &mut usize,
+    key: (bool, i32),
+    peer: peerparty_core::PeerId,
+    len: usize,
+) {
+    *total_packets = total_packets.saturating_sub(1);
+    *total_bytes = total_bytes.saturating_sub(len);
+    if let Some(usage) = peers.get_mut(&peer) {
+        usage.packets = usage.packets.saturating_sub(1);
+        usage.bytes = usage.bytes.saturating_sub(len);
+        if let Some(c) = usage.channels.get_mut(&key) {
+            *c = c.saturating_sub(1);
+            if *c == 0 {
+                usage.channels.remove(&key);
             }
         }
+        if usage.packets == 0 {
+            peers.remove(&peer);
+        }
     }
+}
 
+impl ExtInbox {
     pub(super) fn push(&mut self, server: bool, packet: peerparty_core::Packet) {
         let Some((chan, p)) = decode_ext_packet(packet) else {
             return;
@@ -110,12 +117,11 @@ impl ExtInbox {
             if len > MAX_EXT_PEER_BYTES {
                 return;
             }
-            let mut usage = PeerExtUsage {
+            let usage = PeerExtUsage {
                 packets: 1,
                 bytes: len,
-                channels: std::collections::HashMap::new(),
+                channels: std::collections::HashMap::from([(key, 1)]),
             };
-            usage.channels.insert(key, 1);
             self.peers.insert(peer, usage);
         }
         self.total_packets += 1;
@@ -147,7 +153,14 @@ impl ExtInbox {
         if q.is_empty() {
             self.queues.remove(&key);
         }
-        self.account_removed(key, p.peer, p.data.len());
+        account_removed(
+            &mut self.peers,
+            &mut self.total_packets,
+            &mut self.total_bytes,
+            key,
+            p.peer,
+            p.data.len(),
+        );
         Some(p)
     }
 
@@ -158,14 +171,19 @@ impl ExtInbox {
         peer: peerparty_core::PeerId,
         socket: Option<&str>,
     ) {
-        let mut removed = Vec::new();
-        self.queues.retain(|&key, q| {
+        let Self {
+            queues,
+            peers,
+            total_packets,
+            total_bytes,
+        } = self;
+        queues.retain(|&key, q| {
             if key.0 != server || chan.is_some_and(|c| key.1 != c) {
                 return true;
             }
             q.retain(|p| {
                 if p.peer == peer && socket.is_none_or(|s| p.socket.as_ref() == s) {
-                    removed.push((key, p.peer, p.data.len()));
+                    account_removed(peers, total_packets, total_bytes, key, p.peer, p.data.len());
                     false
                 } else {
                     true
@@ -173,9 +191,6 @@ impl ExtInbox {
             });
             !q.is_empty()
         });
-        for (key, peer, len) in removed {
-            self.account_removed(key, peer, len);
-        }
     }
 
     pub(super) fn drop_peer(
