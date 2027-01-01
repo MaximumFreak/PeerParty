@@ -245,7 +245,7 @@ fn local_dns_ip_matches_empty_real_and_synthetic_hostnames() {
         synthetic_hostname: Some("player-000001".into()),
         real_ifaces: OnceLock::new(),
         board: None,
-        snap: traced::RwLock::new("vlan.test.dns_snap", SnapCache::new()),
+        snap: peerparty_core::sync::RwLock::new(SnapCache::new()),
     };
 
     assert_eq!(local_dns_ip_in(&st, ""), Some(vip.to_string()));
@@ -318,7 +318,7 @@ fn claim_slot_reserves_pid_atomically_and_skips_unregistered_in_snapshot() {
         synthetic_hostname: None,
         real_ifaces: OnceLock::new(),
         board: Some(board),
-        snap: traced::RwLock::new("vlan.test.claim_snap", SnapCache::new()),
+        snap: peerparty_core::sync::RwLock::new(SnapCache::new()),
     };
     // Slot 1 has a reserved PID but no backing_ip yet, so snapshots must omit it.
     let slots: Vec<usize> = with_snapshot(&st, true, |snap| snap.iter().map(|s| s.slot).collect());
@@ -362,7 +362,7 @@ fn with_snapshot_preserves_cached_entries_on_board_mutex_timeout() {
         synthetic_hostname: None,
         real_ifaces: OnceLock::new(),
         board: Some(board),
-        snap: traced::RwLock::new("vlan.test.timeout_snap", SnapCache::new()),
+        snap: peerparty_core::sync::RwLock::new(SnapCache::new()),
     };
 
     let initial: Vec<usize> =
@@ -414,7 +414,7 @@ fn board_port_op_clears_mcast_entries_when_udp_port_closes() {
         synthetic_hostname: None,
         real_ifaces: OnceLock::new(),
         board: Some(board),
-        snap: traced::RwLock::new("vlan.test.mcast_snap", SnapCache::new()),
+        snap: peerparty_core::sync::RwLock::new(SnapCache::new()),
     };
 
     let g1 = Ipv4Addr::new(239, 1, 2, 3);
