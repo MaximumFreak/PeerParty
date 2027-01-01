@@ -18,9 +18,9 @@ pub fn pill_button(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
 /// Like `pill_button`, returning the full `Response` so callers can request focus or attach tooltips.
 pub fn pill_button_resp(ui: &mut egui::Ui, label: &str, active: bool) -> Response {
     let enabled = ui.is_enabled();
-    let gal = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), theme::strong(11.5), TEXT);
+    let gal =
+        ui.painter()
+            .layout_no_wrap(label.to_string(), theme::strong(11.5), Color32::PLACEHOLDER);
     let (rect, resp) = ui.allocate_exact_size(
         vec2(gal.size().x + 18.0, 26.0),
         if enabled {
@@ -104,11 +104,6 @@ pub fn pill_button_resp(ui: &mut egui::Ui, label: &str, active: bool) -> Respons
             );
             theme::mix(TEXT2, TEXT, hot.max(0.65))
         };
-        let gal = if fg == TEXT {
-            gal
-        } else {
-            p.layout_no_wrap(label.to_string(), theme::strong(11.5), fg)
-        };
         p.galley(
             rect.center() - gal.size() * 0.5 + vec2(0.0, 0.6 * press),
             gal,
@@ -131,9 +126,9 @@ pub fn danger_button(ui: &mut egui::Ui, label: &str, armed: bool) -> bool {
 /// Like `danger_button`, returning the full `Response` for focus management.
 pub fn danger_button_resp(ui: &mut egui::Ui, label: &str, armed: bool) -> Response {
     let enabled = ui.is_enabled();
-    let gal = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), theme::strong(12.0), TEXT);
+    let gal =
+        ui.painter()
+            .layout_no_wrap(label.to_string(), theme::strong(12.0), Color32::PLACEHOLDER);
     let (rect, resp) = ui.allocate_exact_size(
         vec2(gal.size().x + 20.0, 28.0),
         if enabled {
@@ -196,11 +191,6 @@ pub fn danger_button_resp(ui: &mut egui::Ui, label: &str, armed: bool) -> Respon
                 StrokeKind::Inside,
             );
             theme::mix(BAD, Color32::WHITE, 0.15 * hot)
-        };
-        let gal = if fg == TEXT {
-            gal
-        } else {
-            p.layout_no_wrap(label.to_string(), theme::strong(12.0), fg)
         };
         p.galley(
             rect.center() - gal.size() * 0.5 + vec2(0.0, 0.6 * press),

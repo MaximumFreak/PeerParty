@@ -138,18 +138,22 @@ pub fn sparkline(
         pts.push(pos2(x, y));
     }
 
-    // Translucent area fill rendered as convex trapezoids per segment (zero concave artifacts).
+    // Translucent area fill rendered as a single indexed mesh (2*n verts, 6*(n-1) indices).
     let fill_col = color.gamma_multiply(0.18);
-    for w in pts.windows(2) {
-        let [p0, p1] = w else { continue };
-        let quad = vec![
-            *p0,
-            *p1,
-            pos2(p1.x, inner.bottom()),
-            pos2(p0.x, inner.bottom()),
-        ];
-        p.add(egui::Shape::convex_polygon(quad, fill_col, Stroke::NONE));
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve(n * 2);
+    mesh.indices.reserve((n - 1) * 6);
+    let base_y = inner.bottom();
+    for (i, &pt) in pts.iter().enumerate() {
+        let v = (i * 2) as u32;
+        mesh.colored_vertex(pt, fill_col);
+        mesh.colored_vertex(pos2(pt.x, base_y), fill_col);
+        if i + 1 < n {
+            mesh.add_triangle(v, v + 2, v + 3);
+            mesh.add_triangle(v, v + 3, v + 1);
+        }
     }
+    p.add(egui::Shape::mesh(mesh));
     let hover_idx = resp
         .hover_pos()
         .filter(|pos| rect.contains(*pos))

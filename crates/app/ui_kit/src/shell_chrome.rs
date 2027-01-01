@@ -175,7 +175,7 @@ fn tab_pill_inner(
     };
     let label_gal =
         ui.painter()
-            .layout_no_wrap(label.to_string(), theme::strong(12.5), preliminary_fg);
+            .layout_no_wrap(label.to_string(), theme::strong(12.5), Color32::PLACEHOLDER);
     let badge_gal = badge.map(|b| {
         let col = if !enabled && !active {
             TEXT3
@@ -248,12 +248,6 @@ fn tab_pill_inner(
         );
         x += icon_w;
     }
-    let label_gal = if fg == preliminary_fg {
-        label_gal
-    } else {
-        ui.painter()
-            .layout_no_wrap(label.to_string(), theme::strong(12.5), fg)
-    };
     p.galley(pos2(x, y - label_gal.size().y * 0.5), label_gal, fg);
     if let Some(bg) = badge_gal {
         let bx = rect.right() - pad_x - bg.size().x - 8.0;

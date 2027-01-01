@@ -1,6 +1,6 @@
 use egui::{
-    self, Align2, Color32, EventFilter, Key, Margin, Pos2, Rect, Response, Sense, Stroke,
-    StrokeKind, Ui, pos2, vec2,
+    self, Color32, EventFilter, Key, Margin, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui,
+    pos2, vec2,
 };
 
 use super::super::fx;
@@ -15,17 +15,14 @@ pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, options: &[(T
     let mut changed = false;
     let enabled = ui.is_enabled();
     let font = theme::strong(13.0);
-    let widths: Vec<f32> = options
+    let galleys: Vec<std::sync::Arc<egui::Galley>> = options
         .iter()
         .map(|(_, l)| {
             ui.painter()
-                .layout_no_wrap(l.to_string(), font.clone(), TEXT)
-                .size()
-                .x
-                + 26.0
+                .layout_no_wrap(l.to_string(), font.clone(), Color32::PLACEHOLDER)
         })
         .collect();
-    let total: f32 = widths.iter().sum::<f32>() + 6.0;
+    let total: f32 = galleys.iter().map(|g| g.size().x + 26.0).sum::<f32>() + 6.0;
     let (track, track_resp) = ui.allocate_exact_size(vec2(total, 32.0), Sense::hover());
     let p = ui.painter().clone();
     p.rect_filled(track, 9.0, FIELD);
@@ -39,7 +36,8 @@ pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, options: &[(T
     // Compute segment rects first so the active illuminated pill can slide smoothly.
     let mut rects = Vec::with_capacity(options.len());
     let mut x = track.left() + 3.0;
-    for &w in &widths {
+    for g in &galleys {
+        let w = g.size().x + 26.0;
         rects.push(Rect::from_min_size(
             pos2(x, track.top() + 3.0),
             vec2(w, track.height() - 6.0),
@@ -83,7 +81,7 @@ pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, options: &[(T
         }
     }
 
-    for (idx, ((v, label), r)) in options.iter().zip(rects).enumerate() {
+    for (idx, (((v, _), r), gal)) in options.iter().zip(rects).zip(galleys).enumerate() {
         let id = ui.scope_id().with(("seg", idx));
         let mut resp = ui.interact(r, id, Sense::click());
         if enabled {
@@ -103,7 +101,7 @@ pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, options: &[(T
         } else {
             TEXT3
         };
-        p.text(r.center(), Align2::CENTER_CENTER, *label, font.clone(), fg);
+        p.galley(r.center() - gal.size() * 0.5, gal, fg);
         ring(ui, &resp, 7.0);
     }
     changed

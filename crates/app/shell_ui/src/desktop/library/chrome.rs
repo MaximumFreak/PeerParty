@@ -1,6 +1,6 @@
 //! Shared visual chrome helpers for Library cards and list rows.
 
-use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use peerparty_rt::t;
 use peerparty_ui_kit::fx;
@@ -70,7 +70,12 @@ pub(super) fn paint_pad_pill_chrome(p: &egui::Painter, pill: Rect, sel: f32, sty
     );
 }
 
-pub(super) fn paint_live_badge(p: &egui::Painter, pos: egui::Pos2, width: f32, label: &str) {
+pub(super) fn paint_live_badge(
+    p: &egui::Painter,
+    pos: egui::Pos2,
+    width: f32,
+    gal: std::sync::Arc<egui::Galley>,
+) {
     let lr = Rect::from_min_size(pos, vec2(width, 20.0));
     p.rect_filled(lr, 10.0, Color32::from_black_alpha(185));
     p.rect_stroke(
@@ -80,12 +85,32 @@ pub(super) fn paint_live_badge(p: &egui::Painter, pos: egui::Pos2, width: f32, l
         StrokeKind::Inside,
     );
     fx::dot(p, pos2(lr.left() + 9.5, lr.center().y), 3.2, theme::GOOD);
-    p.text(
-        pos2(lr.left() + 16.5, lr.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        theme::strong(10.5),
+    p.galley(
+        pos2(lr.left() + 16.5, lr.center().y - gal.size().y * 0.5),
+        gal,
         theme::GOOD,
+    );
+}
+
+pub(super) fn paint_badge_galley(
+    p: &egui::Painter,
+    at: egui::Pos2,
+    gal: std::sync::Arc<egui::Galley>,
+    color: Color32,
+    max_w: f32,
+) {
+    let r = Rect::from_min_size(at, vec2((gal.size().x + 14.0).min(max_w), 20.0));
+    p.rect_filled(r, 10.0, color.gamma_multiply(0.18));
+    p.rect_stroke(
+        r,
+        10.0,
+        Stroke::new(1.0, color.gamma_multiply(0.45)),
+        StrokeKind::Inside,
+    );
+    p.with_clip_rect(r.shrink2(vec2(6.0, 0.0))).galley(
+        pos2(r.left() + 7.0, r.center().y - gal.size().y * 0.5),
+        gal,
+        theme::mix(color, Color32::WHITE, 0.35),
     );
 }
 
