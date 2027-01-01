@@ -93,10 +93,45 @@ pub(crate) fn draw_device_section_header(
                 .color(TEXT3),
         );
         if let Some(n) = count {
-            let badge = format!("{n}");
-            let gal = ui
-                .painter()
-                .layout_no_wrap(badge, theme::strong(9.5), TEXT2);
+            let ppp_bits = ui.ctx().pixels_per_point().to_bits();
+            let font_gen = theme::font_gen();
+            let cache_id = egui::Id::unique("input-section-count-galleys");
+            type CountCache = (
+                u32,
+                u64,
+                std::collections::HashMap<usize, std::sync::Arc<egui::Galley>>,
+            );
+            let gal = match ui.ctx().data_mut(|d| {
+                let c = d.get_temp_mut_or_insert_with::<CountCache>(cache_id, || {
+                    (ppp_bits, font_gen, std::collections::HashMap::new())
+                });
+                if c.0 != ppp_bits || c.1 != font_gen {
+                    c.0 = ppp_bits;
+                    c.1 = font_gen;
+                    c.2.clear();
+                }
+                c.2.get(&n).cloned()
+            }) {
+                Some(g) => g,
+                None => {
+                    let g = ui.painter().layout_no_wrap(
+                        format!("{n}"),
+                        theme::strong(9.5),
+                        Color32::PLACEHOLDER,
+                    );
+                    let saved = std::sync::Arc::clone(&g);
+                    ui.ctx().data_mut(|d| {
+                        let c = d.get_temp_mut_or_insert_with::<CountCache>(cache_id, || {
+                            (ppp_bits, font_gen, std::collections::HashMap::new())
+                        });
+                        if c.2.len() >= 64 {
+                            c.2.clear();
+                        }
+                        c.2.insert(n, saved);
+                    });
+                    g
+                }
+            };
             let (br, _) = ui.allocate_exact_size(vec2(gal.size().x + 8.0, 15.0), Sense::hover());
             ui.painter()
                 .rect_filled(br, 4.0, Color32::from_white_alpha(12));

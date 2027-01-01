@@ -452,9 +452,13 @@ fn cached_stage_galley(
         font_gen: theme::font_gen(),
     };
     let cache_id = egui::Id::unique("ui-kit-input-stage-galleys");
-    if let Some(gal) = p.ctx().data(|d| {
-        d.get_temp::<HashMap<StageGalleyKey, std::sync::Arc<egui::Galley>>>(cache_id)
-            .and_then(|m| m.get(&key).cloned())
+    if let Some(gal) = p.ctx().data_mut(|d| {
+        let map = d
+            .get_temp_mut_or_insert_with::<HashMap<StageGalleyKey, std::sync::Arc<egui::Galley>>>(
+                cache_id,
+                HashMap::new,
+            );
+        map.get(&key).cloned()
     }) {
         return gal;
     }
@@ -468,14 +472,15 @@ fn cached_stage_galley(
     };
     let cached = std::sync::Arc::clone(&gal);
     p.ctx().data_mut(|d| {
-        let mut map = d
-            .get_temp::<HashMap<StageGalleyKey, std::sync::Arc<egui::Galley>>>(cache_id)
-            .unwrap_or_default();
+        let map = d
+            .get_temp_mut_or_insert_with::<HashMap<StageGalleyKey, std::sync::Arc<egui::Galley>>>(
+                cache_id,
+                HashMap::new,
+            );
         if map.len() >= MAX_STAGE_GALLEY_CACHE {
             map.clear();
         }
         map.insert(key, cached);
-        d.insert_temp(cache_id, map);
     });
     gal
 }

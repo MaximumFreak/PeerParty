@@ -131,11 +131,34 @@ impl App {
             peerparty_ui_kit::icons::glyph_width(peerparty_ui_kit::icons::Glyph::South);
         let pad_play_galley = if self.nav.pad_mode && list_focused && self.modals.welcome.is_none()
         {
-            Some(ui.painter().layout_no_wrap(
-                pad_play_lbl.into(),
-                theme::strong(11.5),
-                Color32::PLACEHOLDER,
-            ))
+            let ppp_bits = ui.ctx().pixels_per_point().to_bits();
+            let lang = peerparty_rt::i18n::code();
+            let font_gen = theme::font_gen();
+            let cache_id = egui::Id::unique("library-list-pad-play-galley");
+            type HintCache = (u32, &'static str, u64, std::sync::Arc<egui::Galley>);
+            let hit = ui.ctx().data_mut(|d| {
+                d.get_temp_mut_or_insert_with::<Option<HintCache>>(cache_id, || None)
+                    .as_ref()
+                    .filter(|c| c.0 == ppp_bits && c.1 == lang && c.2 == font_gen)
+                    .map(|c| std::sync::Arc::clone(&c.3))
+            });
+            Some(match hit {
+                Some(g) => g,
+                None => {
+                    let g = ui.painter().layout_no_wrap(
+                        pad_play_lbl.into(),
+                        theme::strong(11.5),
+                        Color32::PLACEHOLDER,
+                    );
+                    let saved = std::sync::Arc::clone(&g);
+                    ui.ctx().data_mut(|d| {
+                        let slot =
+                            d.get_temp_mut_or_insert_with::<Option<HintCache>>(cache_id, || None);
+                        *slot = Some((ppp_bits, lang, font_gen, saved));
+                    });
+                    g
+                }
+            })
         } else {
             None
         };
