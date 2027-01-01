@@ -24,19 +24,23 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use peerparty_base::com::ComPtr;
+#[cfg(test)]
+use peerparty_base::com::ComRef;
 use peerparty_base::com::d3d11::{
     ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, Texture2dDesc,
 };
-use peerparty_base::com::{ComPtr, ComRef};
 
 use super::super::capture::{D3d11Ring, D3d12Capture, Kind, private_device, typeless};
 use super::super::pixels::CpuFrames;
 use super::com;
+#[cfg(test)]
+use super::d3d9_com::back_buffer;
 use super::d3d9_com::{
     D3D12DeviceExt, D3D12ResourceExt, Direct3D9ExExt, Direct3DDevice9Ext, Direct3DDevice9On12Ext,
     Direct3DQuery9Ext, Direct3DSurface9Ext, Direct3DTexture9Ext, DxgiResourceExt,
     ID3D12CommandQueue, IDXGIResource, IDirect3D9Ex, IDirect3DDevice9, IDirect3DDevice9Ex,
-    IDirect3DDevice9On12, IDirect3DQuery9, IDirect3DSurface9, IDirect3DSwapChain9, back_buffer,
+    IDirect3DDevice9On12, IDirect3DQuery9, IDirect3DSurface9, SurfaceDesc,
 };
 use crate::log;
 use crate::sys::detour::DetourSlot;
@@ -578,20 +582,25 @@ static STATE: D3d9CaptureState = D3d9CaptureState::new();
 
 #[cfg(test)]
 fn capture(device: usize) {
-    capture_swap(device, None);
-}
-
-/// At present, after the overlay: copies `device`'s (or `secondary`'s) back buffer for the session.
-pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwapChain9>>) {
-    // SAFETY: Caller passes the live `IDirect3DDevice9*` from the active `Present` hook.
+    // SAFETY: Test callers pass a live `IDirect3DDevice9*`.
     let Some(dev_ref) = (unsafe { ComRef::<IDirect3DDevice9>::from_raw(device) }) else {
         return;
     };
-    let Some(back) = back_buffer(&dev_ref, secondary) else {
+    let Some(back) = back_buffer(&dev_ref, None) else {
         return;
     };
     // IDirect3DSurface9::GetDesc is slot 12.
     let Some(d) = back.get_desc() else { return };
+    capture_swap(&dev_ref, &back, d);
+}
+
+/// At present, after the overlay: copies `back` (with its surface descriptor `d`) for the session.
+pub(super) fn capture_swap(
+    dev_ref: &ComPtr<IDirect3DDevice9>,
+    back: &ComPtr<IDirect3DSurface9>,
+    d: SurfaceDesc,
+) {
+    let device = dev_ref.as_raw();
     let key = CaptureKey {
         device,
         size: (d.width, d.height),
