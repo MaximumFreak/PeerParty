@@ -65,14 +65,20 @@ impl HostWindow {
             return;
         };
         let (mut client, mut dwm_src) = ((0, 0), (0, 0));
-        let src_size = frames.unwrap_or_else(|| {
+        let src_size = if let Some(f) = frames {
+            f
+        } else if let Some(v) = viewport.filter(|&(w, h)| w > 0 && h > 0) {
+            v
+        } else {
             client = client_size(s.source as HWND);
-            dwm_src = match dwm {
-                Some(d) if s.thumbnail != 0 => dwm_source_size(d, s.thumbnail),
-                _ => (0, 0),
-            };
+            if client.0 == 0 || client.1 == 0 {
+                dwm_src = match dwm {
+                    Some(d) if s.thumbnail != 0 => dwm_source_size(d, s.thumbnail),
+                    _ => (0, 0),
+                };
+            }
             effective_source_size(client, dwm_src, viewport)
-        });
+        };
         let (dest, uv) = compute_fit_rotated_aspect(
             display_pane,
             src_size.0,
@@ -97,10 +103,18 @@ impl HostWindow {
             let from = match (frames, viewport) {
                 (Some(_), _) => "its frames".to_string(),
                 (None, Some(v)) if v == src_size => "the game's viewport".to_string(),
-                _ => format!(
-                    "its window (client {}x{}, thumbnail {}x{})",
-                    client.0, client.1, dwm_src.0, dwm_src.1
-                ),
+                _ => {
+                    if dwm_src == (0, 0)
+                        && let Some(d) = dwm
+                        && s.thumbnail != 0
+                    {
+                        dwm_src = dwm_source_size(d, s.thumbnail);
+                    }
+                    format!(
+                        "its window (client {}x{}, thumbnail {}x{})",
+                        client.0, client.1, dwm_src.0, dwm_src.1
+                    )
+                }
             };
             let d = dest;
             self.notes.push((
