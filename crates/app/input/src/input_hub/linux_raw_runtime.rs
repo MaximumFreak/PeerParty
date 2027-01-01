@@ -332,33 +332,7 @@ fn release_device(kb_key: Option<u64>, ms_key: Option<u64>) {
     }
 }
 
-fn dispatch_single_event(ev: RawEvent) {
-    let mut cleared_kb: Option<u64> = None;
-    {
-        let mut st = direct_state().lock();
-        refresh_routing(&mut st);
-        match ev {
-            RawEvent::Key { device, vk, down } => {
-                if matches!(
-                    st.engine.apply_keyboard(
-                        device,
-                        vk,
-                        down,
-                        |v| v == 0x09 || direct::is_watched_hotkey(u32::from(v)),
-                        release_held_keys_state
-                    ),
-                    KbStep::HotkeyTriggered
-                ) {
-                    cleared_kb = Some(device);
-                }
-            }
-            RawEvent::Motion { device, .. }
-            | RawEvent::Buttons { device, .. }
-            | RawEvent::Wheel { device, .. } => {
-                st.engine.apply_mouse(device, std::slice::from_ref(&ev));
-            }
-        }
-    }
+fn apply_raw_kbm_single(ev: RawEvent, cleared_kb: Option<u64>) {
     let mut kbm = raw_kbm().lock();
     if let Some(kb) = cleared_kb {
         if let Some(state) = kbm.keyboards.get_mut(&kb) {
@@ -369,19 +343,55 @@ fn dispatch_single_event(ev: RawEvent) {
     kbm.apply(ev);
 }
 
+fn dispatch_single_event_locked(st: &mut DirectState, ev: RawEvent) -> Option<u64> {
+    refresh_routing(st);
+    match ev {
+        RawEvent::Key { device, vk, down } => {
+            if matches!(
+                st.engine.apply_keyboard(
+                    device,
+                    vk,
+                    down,
+                    |v| v == 0x09 || direct::is_watched_hotkey(u32::from(v)),
+                    release_held_keys_state
+                ),
+                KbStep::HotkeyTriggered
+            ) {
+                return Some(device);
+            }
+        }
+        RawEvent::Motion { device, .. }
+        | RawEvent::Buttons { device, .. }
+        | RawEvent::Wheel { device, .. } => {
+            st.engine.apply_mouse(device, std::slice::from_ref(&ev));
+        }
+    }
+    None
+}
+
+fn dispatch_single_event(ev: RawEvent) {
+    let cleared_kb = {
+        let mut st = direct_state().lock();
+        dispatch_single_event_locked(&mut st, ev)
+    };
+    apply_raw_kbm_single(ev, cleared_kb);
+}
+
 /// Feeds a shared-focus X11 key event when evdev keyboards are unavailable.
 pub fn feed_x11_key(vk: u8, down: bool) {
-    {
+    let ev = RawEvent::Key {
+        device: X11_FALLBACK_KB_KEY,
+        vk,
+        down,
+    };
+    let cleared_kb = {
         let mut st = direct_state().lock();
         if let Some(slot) = st.x11_held_keys.get_mut(vk as usize) {
             *slot = down;
         }
-    }
-    dispatch_single_event(RawEvent::Key {
-        device: X11_FALLBACK_KB_KEY,
-        vk,
-        down,
-    });
+        dispatch_single_event_locked(&mut st, ev)
+    };
+    apply_raw_kbm_single(ev, cleared_kb);
 }
 
 /// Feeds a shared-focus X11 mouse motion delta when evdev mice are unavailable.
@@ -401,14 +411,6 @@ pub fn feed_x11_button(bit: u32, down: bool) {
     if bit == 0 {
         return;
     }
-    {
-        let mut st = direct_state().lock();
-        if down {
-            st.x11_held_buttons |= bit;
-        } else {
-            st.x11_held_buttons &= !bit;
-        }
-    }
     let ev = if down {
         RawEvent::Buttons {
             device: X11_FALLBACK_MS_KEY,
@@ -422,7 +424,16 @@ pub fn feed_x11_button(bit: u32, down: bool) {
             up: bit,
         }
     };
-    dispatch_single_event(ev);
+    let cleared_kb = {
+        let mut st = direct_state().lock();
+        if down {
+            st.x11_held_buttons |= bit;
+        } else {
+            st.x11_held_buttons &= !bit;
+        }
+        dispatch_single_event_locked(&mut st, ev)
+    };
+    apply_raw_kbm_single(ev, cleared_kb);
 }
 
 /// Feeds a shared-focus X11 mouse wheel delta when evdev mice are unavailable.
@@ -789,4 +800,27 @@ pub(crate) fn test_release_device_for_tests(kb_key: Option<u64>, ms_key: Option<
 #[cfg(test)]
 pub(crate) fn test_physical_kb_down_for_tests(vk: u8) -> bool {
     EVDEV.physical_kb_down[vk as usize].load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+mod x11_lock_tests {
+    use super::*;
+
+    #[test]
+    fn x11_key_and_button_update_held_state_and_dispatch_once() {
+        let vk = b'Z';
+        feed_x11_key(vk, true);
+        feed_x11_button(MOUSE_LEFT, true);
+        {
+            let st = direct_state().lock();
+            assert_eq!(st.x11_held_keys.get(vk as usize).copied(), Some(true));
+            assert_ne!(st.x11_held_buttons & MOUSE_LEFT, 0);
+        }
+        release_x11_fallback();
+        {
+            let st = direct_state().lock();
+            assert_eq!(st.x11_held_keys.get(vk as usize).copied(), Some(false));
+            assert_eq!(st.x11_held_buttons & MOUSE_LEFT, 0);
+        }
+    }
 }

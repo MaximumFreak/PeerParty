@@ -50,57 +50,80 @@ impl InputHub {
     ) {
         self.kbm_focus = focus;
         self.collect_pinned_kbm(instances, profiles);
-        #[cfg(any(windows, unix))]
-        let kbm_guard = raw_kbm().lock();
-        #[cfg(any(windows, unix))]
-        let k: &Kbm = &kbm_guard;
-        #[cfg(not(any(windows, unix)))]
-        let k: &Kbm = &self.kbm;
+        let any_kbm = focus.is_some()
+            || !self.scratch_pinned_kbs.is_empty()
+            || !self.scratch_pinned_mice.is_empty();
         let pinned_kbs = &self.scratch_pinned_kbs;
         let pinned_mice = &self.scratch_pinned_mice;
-        for (idx, inst) in instances.iter_mut().enumerate() {
-            let Some(block) = inst.input_block_mut() else {
-                continue;
+        let mut pending = std::mem::take(&mut self.scratch_pending_publish);
+        pending.clear();
+        {
+            #[cfg(any(windows, unix))]
+            let kbm_guard = any_kbm.then(|| raw_kbm().lock());
+            #[cfg(any(windows, unix))]
+            let empty_kbm = Kbm::default();
+            #[cfg(any(windows, unix))]
+            let k: &Kbm = match kbm_guard.as_ref() {
+                Some(g) => g,
+                None => &empty_kbm,
             };
-            let Some(mut s) = block.last.filter(|s| s.mode == InputMode::Virtual) else {
-                continue;
-            };
-            let Some(prof) = profiles.get(idx) else {
-                continue;
-            };
-            if prof.mode == InstanceInputMode::WatchOnly {
-                continue;
+            #[cfg(not(any(windows, unix)))]
+            let k: &Kbm = &self.kbm;
+            for (idx, inst) in instances.iter_mut().enumerate() {
+                let Some(block) = inst.input_block_mut() else {
+                    continue;
+                };
+                let Some(mut s) = block.last.filter(|s| s.mode == InputMode::Virtual) else {
+                    continue;
+                };
+                let Some(prof) = profiles.get(idx) else {
+                    continue;
+                };
+                if prof.mode == InstanceInputMode::WatchOnly {
+                    continue;
+                }
+                let is_focus = focus == Some(idx);
+                let pane_hwnd = pane_hwnd_for(pane_hwnds, idx, focus_pane.compositor_hwnd);
+                let idle_pane = PaneProjection {
+                    compositor_hwnd: pane_hwnd,
+                    ..Default::default()
+                };
+                let active_focus_pane = PaneProjection {
+                    compositor_hwnd: pane_hwnd,
+                    ..focus_pane
+                };
+                s.pane = idle_pane;
+                apply_kbm_profile(
+                    &mut s,
+                    prof,
+                    &k.keyboards,
+                    &k.mice,
+                    (pinned_kbs, pinned_mice),
+                    (is_focus, multi_mouse, focus_cursor, active_focus_pane),
+                );
+                let (mut rm, mut rk) = (false, false);
+                if let Some(ov) = self.remote_overlay
+                    && ov.instance == idx
+                {
+                    rm = ov.mouse.active;
+                    rk = ov.keyboard.active;
+                    merge_overlay_kbm(&mut s, &ov);
+                }
+                pending.push((idx, s, rm, rk));
             }
-            let is_focus = focus == Some(idx);
-            let pane_hwnd = pane_hwnd_for(pane_hwnds, idx, focus_pane.compositor_hwnd);
-            let idle_pane = PaneProjection {
-                compositor_hwnd: pane_hwnd,
-                ..Default::default()
-            };
-            let active_focus_pane = PaneProjection {
-                compositor_hwnd: pane_hwnd,
-                ..focus_pane
-            };
-            s.pane = idle_pane;
-            apply_kbm_profile(
-                &mut s,
-                prof,
-                &k.keyboards,
-                &k.mice,
-                (pinned_kbs, pinned_mice),
-                (is_focus, multi_mouse, focus_cursor, active_focus_pane),
-            );
-            let (mut rm, mut rk) = (false, false);
-            if let Some(ov) = self.remote_overlay
-                && ov.instance == idx
-            {
-                rm = ov.mouse.active;
-                rk = ov.keyboard.active;
-                merge_overlay_kbm(&mut s, &ov);
-            }
-            block.set_remote_kbm(rm, rk);
-            block.publish(&s);
+            #[cfg(any(windows, unix))]
+            drop(kbm_guard);
         }
+        for (idx, s, rm, rk) in pending.drain(..) {
+            if let Some(block) = instances
+                .get_mut(idx)
+                .and_then(InputInstance::input_block_mut)
+            {
+                block.set_remote_kbm(rm, rk);
+                block.publish(&s);
+            }
+        }
+        self.scratch_pending_publish = pending;
     }
 
     /// Fast controller-only publish for composable `InstanceInputs` profiles (runs between
@@ -242,50 +265,96 @@ impl InputHub {
         self.kbm_focus = focus.filter(|&f| !is_open(f));
         self.collect_pinned_kbm(instances, profiles);
         let mut pad_notes_needed: Vec<(usize, InputSnapshot)> = Vec::new();
+        let mut pending_publish = std::mem::take(&mut self.scratch_pending_publish);
+        pending_publish.clear();
         {
             #[cfg(any(windows, unix))]
-            let mut kbm_guard = raw_kbm().lock();
+            let mut kbm_guard = any_kbm.then(|| raw_kbm().lock());
             #[cfg(any(windows, unix))]
-            let kbm_mut: &mut Kbm = &mut kbm_guard;
-            #[cfg(not(any(windows, unix)))]
-            let kbm_mut: &mut Kbm = &mut self.kbm;
-            self.scratch_pinned_bounds.clear();
-            let pinned_bounds = &mut self.scratch_pinned_bounds;
-            let unpinned = &mut self.scratch_unpinned_mice;
-            for (idx, inst) in instances.iter().enumerate() {
-                if !inst.has_input_block() {
-                    continue;
+            let empty_kbm = Kbm::default();
+            #[cfg(any(windows, unix))]
+            let kbm: &Kbm = if let Some(kbm_mut) = kbm_guard.as_deref_mut() {
+                self.scratch_pinned_bounds.clear();
+                let pinned_bounds = &mut self.scratch_pinned_bounds;
+                let unpinned = &mut self.scratch_unpinned_mice;
+                for (idx, inst) in instances.iter().enumerate() {
+                    if !inst.has_input_block() {
+                        continue;
+                    }
+                    if let Some(prof) = profiles.get(idx)
+                        && let KbmDeviceBinding::Pinned(ms_key) = prof.mouse
+                        && let Some((w, h)) = inst.screen_size()
+                    {
+                        pinned_bounds.push(ms_key);
+                        kbm_mut.set_bounds(ms_key, w, h);
+                    }
                 }
-                if let Some(prof) = profiles.get(idx)
-                    && let KbmDeviceBinding::Pinned(ms_key) = prof.mouse
-                    && let Some((w, h)) = inst.screen_size()
+                if multi_mouse
+                    && let Some(f) = focus
+                    && profiles
+                        .get(f)
+                        .is_some_and(|p| p.mouse == KbmDeviceBinding::Shared)
+                    && let Some((w, h)) = instances.get(f).and_then(|inst| inst.screen_size())
                 {
-                    pinned_bounds.push(ms_key);
-                    kbm_mut.set_bounds(ms_key, w, h);
+                    unpinned.clear();
+                    unpinned.extend(
+                        kbm_mut
+                            .mice
+                            .keys()
+                            .copied()
+                            .filter(|id| !pinned_bounds.contains(id)),
+                    );
+                    for &id in unpinned.iter() {
+                        kbm_mut.set_bounds(id, w, h);
+                    }
                 }
-            }
-            if multi_mouse
-                && let Some(f) = focus
-                && profiles
-                    .get(f)
-                    .is_some_and(|p| p.mouse == KbmDeviceBinding::Shared)
-                && let Some((w, h)) = instances.get(f).and_then(|inst| inst.screen_size())
-            {
-                unpinned.clear();
-                unpinned.extend(
-                    kbm_mut
-                        .mice
-                        .keys()
-                        .copied()
-                        .filter(|id| !pinned_bounds.contains(id)),
-                );
-                for &id in unpinned.iter() {
-                    kbm_mut.set_bounds(id, w, h);
+                &*kbm_mut
+            } else {
+                &empty_kbm
+            };
+            #[cfg(not(any(windows, unix)))]
+            let kbm: &Kbm = {
+                let kbm_mut: &mut Kbm = &mut self.kbm;
+                if any_kbm {
+                    self.scratch_pinned_bounds.clear();
+                    let pinned_bounds = &mut self.scratch_pinned_bounds;
+                    let unpinned = &mut self.scratch_unpinned_mice;
+                    for (idx, inst) in instances.iter().enumerate() {
+                        if !inst.has_input_block() {
+                            continue;
+                        }
+                        if let Some(prof) = profiles.get(idx)
+                            && let KbmDeviceBinding::Pinned(ms_key) = prof.mouse
+                            && let Some((w, h)) = inst.screen_size()
+                        {
+                            pinned_bounds.push(ms_key);
+                            kbm_mut.set_bounds(ms_key, w, h);
+                        }
+                    }
+                    if multi_mouse
+                        && let Some(f) = focus
+                        && profiles
+                            .get(f)
+                            .is_some_and(|p| p.mouse == KbmDeviceBinding::Shared)
+                        && let Some((w, h)) = instances.get(f).and_then(|inst| inst.screen_size())
+                    {
+                        unpinned.clear();
+                        unpinned.extend(
+                            kbm_mut
+                                .mice
+                                .keys()
+                                .copied()
+                                .filter(|id| !pinned_bounds.contains(id)),
+                        );
+                        for &id in unpinned.iter() {
+                            kbm_mut.set_bounds(id, w, h);
+                        }
+                    }
                 }
-            }
-            let kbm: &Kbm = &*kbm_mut;
+                &*kbm_mut
+            };
             let default_prof = InstanceInputs::default();
-            for (idx, inst) in instances.iter_mut().enumerate() {
+            for (idx, inst) in instances.iter().enumerate() {
                 let prof = profiles.get(idx).unwrap_or(&default_prof);
                 let flat_seats = seat_map.get(idx).map(Vec::as_slice).unwrap_or(&[]);
                 let pane_hwnd = pane_hwnd_for(pane_hwnds, idx, focus_pane.compositor_hwnd);
@@ -357,15 +426,26 @@ impl InputHub {
                 if is_held(idx) {
                     apply_pad_held(&mut snapshot);
                 }
-                if let Some(block) = inst.input_block_mut() {
-                    block.set_remote_kbm(rm, rk);
-                    block.publish(&snapshot);
-                    if block.note_pad(&snapshot) {
-                        pad_notes_needed.push((idx, snapshot));
-                    }
+                if inst.has_input_block() {
+                    pending_publish.push((idx, snapshot, rm, rk));
+                }
+            }
+            #[cfg(any(windows, unix))]
+            drop(kbm_guard);
+        }
+        for (idx, snapshot, rm, rk) in pending_publish.drain(..) {
+            if let Some(block) = instances
+                .get_mut(idx)
+                .and_then(InputInstance::input_block_mut)
+            {
+                block.set_remote_kbm(rm, rk);
+                block.publish(&snapshot);
+                if block.note_pad(&snapshot) {
+                    pad_notes_needed.push((idx, snapshot));
                 }
             }
         }
+        self.scratch_pending_publish = pending_publish;
         if !pad_notes_needed.is_empty() {
             let named = self.pads.readings();
             for (idx, snapshot) in pad_notes_needed {
