@@ -3,7 +3,6 @@ use std::ffi::OsString;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use peerparty_host::{self as host, SessionLaunch};
@@ -11,8 +10,9 @@ use peerparty_protocol::env as penv;
 use peerparty_protocol::session::{InstanceId, InstanceSpec};
 
 use super::run::{
-    GroupStop, Target, Waiter, abandon, apply_cpu_affinity, disable_wine_x11_pointer_grab,
-    is_unified_launch_canceled, kill_descendants, prepare_command, stop_and_wait_copies,
+    GroupStop, ProcessGroup, Target, Waiter, abandon, apply_cpu_affinity,
+    disable_wine_x11_pointer_grab, is_unified_launch_canceled, prepare_command,
+    stop_and_wait_copies,
 };
 use crate::backend::linux::control;
 use crate::launch::{self, ChildEnv, Exited, LaunchError, SplitScreen};
@@ -46,7 +46,7 @@ struct SlotSpawnContext {
     shared_pids: SharedPids,
 }
 
-type SharedPids = Arc<peerparty_core::sync::Mutex<Vec<(u32, Arc<AtomicBool>)>>>;
+type SharedPids = Arc<peerparty_core::sync::Mutex<Vec<ProcessGroup>>>;
 
 impl SlotSpawnContext {
     fn build_slot_spec(
@@ -504,7 +504,7 @@ impl SlotSpawnContext {
         cmd.args(rest);
         env.apply(&mut cmd);
         cmd.process_group(0);
-        let mut child = cmd
+        let child = cmd
             .spawn()
             .map_err(|e| LaunchError::os(format!("{}: {e}", Path::new(program).display()), &e))?;
         let pid = child.id();
@@ -536,21 +536,17 @@ impl SlotSpawnContext {
             apply_cpu_affinity(pid, slot, self.count);
         }
         let started = Instant::now();
-        let ended = Arc::new(AtomicBool::new(false));
-        let done = ended.clone();
+        let group = ProcessGroup::new(pid);
+        let waiter_group = group.clone();
         // How long this copy ran, its own clock.
         let waiter = std::thread::spawn(move || {
-            let status = child.wait();
-            done.store(true, Ordering::SeqCst);
-            host::notify_ended();
+            let status = waiter_group.wait_and_reap(child);
             (status, started.elapsed())
         });
-        self.shared_pids.lock().push((pid, ended.clone()));
+        self.shared_pids.lock().push(group.clone());
         self.shared_waiters.lock().push((pid, waiter));
-        let stop = GroupStop {
-            pid,
-            ended: ended.clone(),
-        };
+        let ended = group.ended.clone();
+        let stop = GroupStop { group };
         Ok(SessionLaunch {
             process: ended,
             pid,
@@ -597,6 +593,7 @@ fn initial_slot_geometry(
 }
 
 fn collect_session_exits(
+    groups: &[ProcessGroup],
     waiters: Vec<(u32, Waiter)>,
     log_dir: &Path,
     exe: &Path,
@@ -612,12 +609,9 @@ fn collect_session_exits(
             std::thread::sleep(Duration::from_millis(20));
         }
         if !waiter.is_finished() {
-            // Collect and signal `/proc` descendants before killing `bwrap` so
-            // `pv-adverb` is not reparented away before the PPID walk completes.
-            kill_descendants(pid, libc::SIGKILL);
-            // SAFETY: `pid` is a child process spawned with its own process group (`process_group(0)`),
-            // so `-(pid as pid_t)` targets only that child's group and sends a plain signal.
-            unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+            if let Some(group) = groups.iter().find(|g| g.pid == pid) {
+                group.signal(libc::SIGKILL);
+            }
             launch::shell_note(&format!(
                 "session: player {} (pid {pid}) waiter did not exit within {}s; detaching",
                 i + 1,
@@ -842,6 +836,7 @@ pub fn start_session(
     };
     host::run_session(launches, look, spawner, &t.exe, prefs, false);
 
+    let groups = std::mem::take(&mut *shared_pids.lock());
     let waiters = std::mem::take(&mut *shared_waiters.lock());
-    collect_session_exits(waiters, log_dir, &t.exe)
+    collect_session_exits(&groups, waiters, log_dir, &t.exe)
 }

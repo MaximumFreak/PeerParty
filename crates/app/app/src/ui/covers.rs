@@ -103,10 +103,15 @@ fn path_of(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(decoded))
 }
 
+/// The maximum cover file size read into memory.
+const MAX_COVER_FILE_BYTES: u64 = 32 << 20;
+
 #[derive(Debug, thiserror::Error)]
 enum DecodeError {
     #[error("not a file")]
     NotAFile,
+    #[error("cover file too large ({0} bytes)")]
+    TooLarge(u64),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -116,6 +121,10 @@ enum DecodeError {
 /// The picture at `uri`, decoded and no larger than `MAX_SIDE`.
 fn decode(uri: &str) -> Result<ColorImage, DecodeError> {
     let path = path_of(uri).ok_or(DecodeError::NotAFile)?;
+    let len = std::fs::metadata(&path)?.len();
+    if len > MAX_COVER_FILE_BYTES {
+        return Err(DecodeError::TooLarge(len));
+    }
     let bytes = std::fs::read(&path)?;
     let mut img = image::load_from_memory(&bytes)?;
     if img.width().max(img.height()) > MAX_SIDE {
