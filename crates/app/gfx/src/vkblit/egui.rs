@@ -85,6 +85,8 @@ pub(super) struct VulkanEgui {
     slot_batches: [Vec<EguiDrawBatch>; FRAMES],
     /// `(cache_id, layer_rev, width, height)` cached in each swapchain frame slot.
     slot_key: [(u64, u64, u32, u32); FRAMES],
+    /// `(cache_id, cache_rev)` from the last completed texture sync pass.
+    synced_tex_state: Option<(u64, u64)>,
     verts_scratch: Vec<EguiVertex>,
     idxs_scratch: Vec<u32>,
     dirty_ids_scratch: Vec<(egui::TextureId, u32, u32, usize)>,
@@ -108,6 +110,7 @@ impl VulkanEgui {
             ib: std::array::from_fn(|_| None),
             slot_batches: std::array::from_fn(|_| Vec::new()),
             slot_key: [(0, 0, 0, 0); FRAMES],
+            synced_tex_state: None,
             verts_scratch: Vec::new(),
             idxs_scratch: Vec::new(),
             dirty_ids_scratch: Vec::new(),
@@ -355,6 +358,16 @@ impl VulkanEgui {
         Some(pipe)
     }
 
+    fn abort_pending_uploads(&mut self) {
+        for u in self.pending_uploads.drain(..) {
+            if let Some(t) = self.textures.get_mut(&(u.cache_id, u.tex_id)) {
+                t.uploaded = false;
+                t.rev = 0;
+            }
+        }
+        self.synced_tex_state = None;
+    }
+
     pub(super) fn finish_slot(&mut self, slot: usize, dev: usize, fx: &DeviceFns, g: &Gfx) {
         let Some(retired) = self.retired.get_mut(slot) else {
             return;
@@ -494,120 +507,134 @@ impl Blitter {
         };
 
         let cache_id = cache.id();
-
-        // 1. Retire textures removed from this cache (leaving other caches warm in VRAM).
-        egui.textures.retain(|&(cid, id), old| {
-            if cid == cache_id && cache.get(&id).is_none() {
-                if let Some(retired) = egui.retired.get_mut(slot) {
-                    retired.push(RetiredTex {
-                        image: old.image,
-                        mem: old.mem,
-                        view: old.view,
-                        set: old.set,
-                    });
-                }
-                false
-            } else {
-                true
-            }
-        });
-
-        // 2. Identify new or updated textures and allocate/recreate VkImages as needed.
+        let cache_rev = cache.rev();
         egui.pending_uploads.clear();
-        egui.dirty_ids_scratch.clear();
-        let mut total_bytes: usize = 0;
-        for (&id, c) in cache.iter() {
-            let Some(bytes) = c.byte_len() else {
-                continue;
-            };
-            let linear = c.uses_linear_filter();
-            let tex_key = (cache_id, id);
-            let need_alloc = match egui.textures.get(&tex_key) {
-                Some(t)
-                    if t.uploaded
-                        && t.rev == c.rev
-                        && t.width == c.width
-                        && t.height == c.height
-                        && t.linear == linear =>
-                {
-                    continue;
-                }
-                Some(t) => t.width != c.width || t.height != c.height || t.linear != linear,
-                None => true,
-            };
-            if need_alloc {
-                let Some((image, mem)) =
-                    self.image_fmt(c.width, c.height, R8G8B8A8_UNORM, 0x2 | 0x4)
-                else {
-                    continue;
-                };
-                let Some((view, set)) = egui.alloc_tex_set(self.dev, g, image, linear) else {
-                    // SAFETY: `image` and `mem` were just allocated and are unused because descriptor allocation failed.
-                    unsafe {
-                        (self.fx.destroy_image)(self.dev, image, 0);
-                        (self.fx.free_mem)(self.dev, mem, 0);
-                    }
-                    continue;
-                };
-                if let Some(old) = egui.textures.remove(&tex_key)
-                    && let Some(retired) = egui.retired.get_mut(slot)
-                {
-                    retired.push(RetiredTex {
-                        image: old.image,
-                        mem: old.mem,
-                        view: old.view,
-                        set: old.set,
-                    });
-                }
-                egui.textures.insert(
-                    tex_key,
-                    VkEguiTex {
-                        width: c.width,
-                        height: c.height,
-                        rev: 0,
-                        uploaded: false,
-                        linear,
-                        image,
-                        mem,
-                        view,
-                        set,
-                        layout: UNDEFINED,
-                    },
-                );
-            }
-            let Some(next_total) = total_bytes.checked_add(bytes) else {
-                egui.pending_uploads.clear();
-                egui.dirty_ids_scratch.clear();
-                return false;
-            };
-            egui.dirty_ids_scratch.push((id, c.width, c.height, bytes));
-            total_bytes = next_total;
-        }
+        let mut tex_sync_ok = true;
 
-        if total_bytes > 0
-            && let Some(upload_slot) = egui.upload_stage.get_mut(slot)
-            && ensure_host_buf(self, upload_slot, total_bytes, VK_BUFFER_USAGE_TRANSFER_SRC)
-            && let Some(stage) = upload_slot.as_ref()
-        {
-            let dst_base = stage.mapped;
-            let mut off: usize = 0;
-            for (id, w, h, bytes) in egui.dirty_ids_scratch.drain(..) {
-                if let (Some(c), Some(t)) = (cache.get(&id), egui.textures.get_mut(&(cache_id, id)))
-                {
-                    // SAFETY: `upload_stage[slot]` is sized for `total_bytes`, `off + bytes <= total_bytes`, and `c.rgba` has at least `bytes`.
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(c.rgba.as_ptr(), dst_base.add(off), bytes);
+        if egui.synced_tex_state != Some((cache_id, cache_rev)) {
+            // 1. Retire textures removed from this cache (leaving other caches warm in VRAM).
+            egui.textures.retain(|&(cid, id), old| {
+                if cid == cache_id && cache.get(&id).is_none() {
+                    if let Some(retired) = egui.retired.get_mut(slot) {
+                        retired.push(RetiredTex {
+                            image: old.image,
+                            mem: old.mem,
+                            view: old.view,
+                            set: old.set,
+                        });
                     }
-                    t.rev = c.rev;
-                    t.uploaded = true;
-                    egui.pending_uploads.push(PendingUpload {
-                        cache_id,
-                        tex_id: id,
-                        width: w,
-                        height: h,
-                        offset: off as u64,
-                    });
-                    off += bytes;
+                    false
+                } else {
+                    true
+                }
+            });
+
+            // 2. Identify new or updated textures and allocate/recreate VkImages as needed.
+            egui.dirty_ids_scratch.clear();
+            let mut total_bytes: usize = 0;
+            for (&id, c) in cache.iter() {
+                let Some(bytes) = c.byte_len() else {
+                    continue;
+                };
+                let linear = c.uses_linear_filter();
+                let tex_key = (cache_id, id);
+                let need_alloc = match egui.textures.get(&tex_key) {
+                    Some(t)
+                        if t.uploaded
+                            && t.rev == c.rev
+                            && t.width == c.width
+                            && t.height == c.height
+                            && t.linear == linear =>
+                    {
+                        continue;
+                    }
+                    Some(t) => t.width != c.width || t.height != c.height || t.linear != linear,
+                    None => true,
+                };
+                if need_alloc {
+                    let Some((image, mem)) =
+                        self.image_fmt(c.width, c.height, R8G8B8A8_UNORM, 0x2 | 0x4)
+                    else {
+                        tex_sync_ok = false;
+                        continue;
+                    };
+                    let Some((view, set)) = egui.alloc_tex_set(self.dev, g, image, linear) else {
+                        // SAFETY: `image` and `mem` were just allocated and are unused because descriptor allocation failed.
+                        unsafe {
+                            (self.fx.destroy_image)(self.dev, image, 0);
+                            (self.fx.free_mem)(self.dev, mem, 0);
+                        }
+                        tex_sync_ok = false;
+                        continue;
+                    };
+                    if let Some(old) = egui.textures.remove(&tex_key)
+                        && let Some(retired) = egui.retired.get_mut(slot)
+                    {
+                        retired.push(RetiredTex {
+                            image: old.image,
+                            mem: old.mem,
+                            view: old.view,
+                            set: old.set,
+                        });
+                    }
+                    egui.textures.insert(
+                        tex_key,
+                        VkEguiTex {
+                            width: c.width,
+                            height: c.height,
+                            rev: 0,
+                            uploaded: false,
+                            linear,
+                            image,
+                            mem,
+                            view,
+                            set,
+                            layout: UNDEFINED,
+                        },
+                    );
+                }
+                let Some(next_total) = total_bytes.checked_add(bytes) else {
+                    egui.dirty_ids_scratch.clear();
+                    egui.abort_pending_uploads();
+                    return false;
+                };
+                egui.dirty_ids_scratch.push((id, c.width, c.height, bytes));
+                total_bytes = next_total;
+            }
+
+            if total_bytes > 0 {
+                if let Some(upload_slot) = egui.upload_stage.get_mut(slot)
+                    && ensure_host_buf(self, upload_slot, total_bytes, VK_BUFFER_USAGE_TRANSFER_SRC)
+                    && let Some(stage) = upload_slot.as_ref()
+                {
+                    let dst_base = stage.mapped;
+                    let mut off: usize = 0;
+                    for (id, w, h, bytes) in egui.dirty_ids_scratch.drain(..) {
+                        if let (Some(c), Some(t)) =
+                            (cache.get(&id), egui.textures.get_mut(&(cache_id, id)))
+                        {
+                            // SAFETY: `upload_stage[slot]` is sized for `total_bytes`, `off + bytes <= total_bytes`, and `c.rgba` has at least `bytes`.
+                            unsafe {
+                                std::ptr::copy_nonoverlapping(
+                                    c.rgba.as_ptr(),
+                                    dst_base.add(off),
+                                    bytes,
+                                );
+                            }
+                            t.rev = c.rev;
+                            t.uploaded = true;
+                            egui.pending_uploads.push(PendingUpload {
+                                cache_id,
+                                tex_id: id,
+                                width: w,
+                                height: h,
+                                offset: off as u64,
+                            });
+                            off += bytes;
+                        }
+                    }
+                } else {
+                    tex_sync_ok = false;
                 }
             }
         }
@@ -620,6 +647,7 @@ impl Blitter {
             egui.vb.get_mut(slot),
             egui.ib.get_mut(slot),
         ) else {
+            egui.abort_pending_uploads();
             return false;
         };
         let hit = egui_mesh_cache_hit(
@@ -638,6 +666,7 @@ impl Blitter {
             );
             if slot_batches.is_empty() {
                 *slot_key = key;
+                egui.synced_tex_state = tex_sync_ok.then_some((cache_id, cache_rev));
                 return true;
             }
             let vb_bytes = egui.verts_scratch.len() * std::mem::size_of::<EguiVertex>();
@@ -647,11 +676,13 @@ impl Blitter {
             {
                 slot_batches.clear();
                 *slot_key = (0, 0, 0, 0);
+                egui.abort_pending_uploads();
                 return false;
             }
             let (Some(vb), Some(ib)) = (vb_slot.as_ref(), ib_slot.as_ref()) else {
                 slot_batches.clear();
                 *slot_key = (0, 0, 0, 0);
+                egui.abort_pending_uploads();
                 return false;
             };
             // SAFETY: `vb[slot]` and `ib[slot]` are persistently mapped buffers allocated for at least `vb_bytes` and `ib_bytes`.
@@ -669,6 +700,7 @@ impl Blitter {
             }
             *slot_key = key;
         }
+        egui.synced_tex_state = tex_sync_ok.then_some((cache_id, cache_rev));
         true
     }
 

@@ -200,6 +200,14 @@ fn idle_poll_timeout_avoids_500hz_polling_for_dmabuf() {
         50
     );
     assert_eq!(
+        idle_poll_timeout_ms(true, false, Duration::from_millis(120)),
+        200
+    );
+    assert_eq!(
+        idle_poll_timeout_ms(true, false, Duration::from_millis(200)),
+        200
+    );
+    assert_eq!(
         idle_poll_timeout_ms(true, true, Duration::from_millis(5)),
         2
     );

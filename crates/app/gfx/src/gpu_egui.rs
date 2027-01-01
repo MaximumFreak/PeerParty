@@ -222,6 +222,7 @@ pub struct EguiTextureCache {
     id: u64,
     textures: HashMap<egui::TextureId, CachedTexture>,
     next_rev: u64,
+    rev: u64,
 }
 
 impl Default for EguiTextureCache {
@@ -230,6 +231,7 @@ impl Default for EguiTextureCache {
             id: NEXT_TEXTURE_CACHE_ID.fetch_add(1, Ordering::Relaxed),
             textures: HashMap::new(),
             next_rev: 0,
+            rev: 0,
         }
     }
 }
@@ -239,6 +241,12 @@ impl EguiTextureCache {
     /// multiple independent `egui::Context` texture caches warm without `TextureId` collisions.
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// Monotonic mutation revision bumped whenever textures are inserted, patched,
+    /// removed, or cleared in this cache.
+    pub fn rev(&self) -> u64 {
+        self.rev
     }
 
     /// Applies incoming `egui::TexturesDelta` updates and frees into the CPU mirror.
@@ -251,6 +259,7 @@ impl EguiTextureCache {
                 }
                 self.next_rev = self.next_rev.wrapping_add(1).max(1);
                 let rev = self.next_rev;
+                self.rev = self.rev.wrapping_add(1).max(1);
                 if let Some(pos) = img_delta.pos {
                     if let Some(existing) = self.textures.get_mut(id) {
                         let ew = existing.width as usize;
@@ -313,7 +322,9 @@ impl EguiTextureCache {
             }
         }
         for id in &delta.free {
-            self.textures.remove(id);
+            if self.textures.remove(id).is_some() {
+                self.rev = self.rev.wrapping_add(1).max(1);
+            }
         }
         delta.clear();
     }
@@ -326,7 +337,10 @@ impl EguiTextureCache {
     /// Evicts all CPU-mirrored textures for this layer (e.g., freeing launcher cover art
     /// when transitioning the persistent window into gameplay, or overlay textures on exit).
     pub fn clear(&mut self) {
-        self.textures.clear();
+        if !self.textures.is_empty() {
+            self.textures.clear();
+            self.rev = self.rev.wrapping_add(1).max(1);
+        }
     }
 
     /// Iterates over all mirrored `(TextureId, CachedTexture)` entries.
