@@ -193,6 +193,51 @@ fn notify_lobby_updated(lan: &Lan, lobby_id: &str) {
     }
 }
 
+/// Collects and truncates Match2 candidates for `ticket`, returning `None` if fewer than
+/// `min_players` are present or if truncation drops the local peer `me`.
+pub(super) fn select_matchmaking_peers(
+    me: PeerId,
+    ticket: &MatchTicket,
+    found: &[Lobby],
+) -> Option<Vec<(PeerId, String)>> {
+    let mut peers: Vec<(PeerId, String)> = Vec::new();
+    for l in found {
+        if l.namespace != MM_NS {
+            continue;
+        }
+        let pool = l
+            .attr("match_pool")
+            .map(|a| a.value.text())
+            .unwrap_or_default();
+        if pool != ticket.match_pool {
+            continue;
+        }
+        let tid = l
+            .attr("ticket_id")
+            .map(|a| a.value.text())
+            .unwrap_or_else(|| l.id.clone());
+        if !peers.iter().any(|(p, _)| *p == l.owner) {
+            peers.push((l.owner, tid));
+        }
+    }
+    if !peers.iter().any(|(p, _)| *p == me) {
+        peers.push((me, ticket.ticket_id.clone()));
+    }
+    if peers.len() < ticket.min_players.max(1) {
+        return None;
+    }
+    let cap = ticket.max_players.max(2);
+    if peers.len() > cap {
+        peers.select_nth_unstable_by_key(cap - 1, |(p, _)| p.0);
+        peers.truncate(cap);
+    }
+    if !peers.iter().any(|(p, _)| *p == me) {
+        return None;
+    }
+    peers.sort_by_key(|(p, _)| p.0);
+    Some(peers)
+}
+
 /// Converges Match2 tickets in `MM_NS` onto a deterministic game session lobby when
 /// enough peers sharing the same `matchPool` are present.
 fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
@@ -211,38 +256,9 @@ fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
     let me = lan.me();
 
     for ticket in open_tickets {
-        let mut peers: Vec<(PeerId, String)> = Vec::new();
-        for l in found {
-            if l.namespace != MM_NS {
-                continue;
-            }
-            let pool = l
-                .attr("match_pool")
-                .map(|a| a.value.text())
-                .unwrap_or_default();
-            if pool != ticket.match_pool {
-                continue;
-            }
-            let tid = l
-                .attr("ticket_id")
-                .map(|a| a.value.text())
-                .unwrap_or_else(|| l.id.clone());
-            if !peers.iter().any(|(p, _)| *p == l.owner) {
-                peers.push((l.owner, tid));
-            }
-        }
-        if !peers.iter().any(|(p, _)| *p == me) {
-            peers.push((me, ticket.ticket_id.clone()));
-        }
-        if peers.len() < ticket.min_players.max(1) {
+        let Some(peers) = select_matchmaking_peers(me, &ticket, found) else {
             continue;
-        }
-        let cap = ticket.max_players.max(2);
-        if peers.len() > cap {
-            peers.select_nth_unstable_by_key(cap - 1, |(p, _)| p.0);
-            peers.truncate(cap);
-        }
-        peers.sort_by_key(|(p, _)| p.0);
+        };
 
         let mut hash_input = Vec::with_capacity(14 + ticket.match_pool.len() + peers.len() * 16);
         hash_input.extend_from_slice(b"accelbyte.mm:");

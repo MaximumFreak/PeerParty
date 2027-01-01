@@ -174,6 +174,26 @@ fn collect_matchmaker_candidates_large_uses_hashset_and_preserves_order() {
 }
 
 #[test]
+fn select_matchmaker_candidates_skips_when_local_peer_is_truncated_out() {
+    let found = vec![
+        mm_lobby("p1", MM_NS, 1, "ranked"),
+        mm_lobby("p2", MM_NS, 2, "ranked"),
+        mm_lobby("p3", MM_NS, 3, "ranked"),
+    ];
+
+    // Local peer with higher PeerId is truncated out of max_count=2; ticket stays queued.
+    assert!(select_matchmaker_candidates(pid(10), "self-lobby", "ranked", 2, 2, &found).is_none());
+
+    // Local peer within lowest max_count=2 peers still completes.
+    let got = select_matchmaker_candidates(pid(2), "self-lobby", "ranked", 2, 2, &found)
+        .expect("local peer within max_count should match");
+    assert_eq!(
+        got,
+        vec![(pid(1), "p1".to_owned()), (pid(2), "self-lobby".to_owned()),]
+    );
+}
+
+#[test]
 fn pending_join_enforces_caps_and_rolls_back_only_failed_waiter() {
     let joins = Mutex::new("nakama.rt.joins.test", HashMap::new());
     let mut joined_calls = 0usize;
