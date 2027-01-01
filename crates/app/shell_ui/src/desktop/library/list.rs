@@ -429,14 +429,7 @@ impl App {
         right_anchor: f32,
     ) -> f32 {
         let origin = self.origin(g, key);
-        let mut job = egui::text::LayoutJob::simple_singleline(
-            origin.to_string(),
-            theme::strong(11.0),
-            Color32::WHITE,
-        );
-        job.wrap = egui::text::TextWrapping::truncate_at_width((110.0_f32 - 14.0).max(20.0));
-        let origin_gal = p.layout_job(job);
-        let bw = (origin_gal.size().x + 14.0).min(110.0);
+        let (origin_gal, bw) = cached_origin_badge(p, origin);
         let badge = self.resolve_status_badge(p, key, running, 110.0);
         let badge_w = badge.width();
         let extra_right = if badge_w > 0.0 { badge_w + 6.0 } else { 0.0 };
@@ -510,4 +503,66 @@ impl App {
             Color32::WHITE.gamma_multiply(sel),
         );
     }
+}
+
+const ORIGIN_BADGE_MAX_W: f32 = 110.0;
+const ORIGIN_BADGE_CACHE_CAP: usize = 32;
+
+#[derive(Clone)]
+struct CachedOriginBadge {
+    ppp_bits: u32,
+    lang: &'static str,
+    origin: String,
+    galley: Arc<egui::Galley>,
+    width: f32,
+}
+
+fn cached_origin_badge(p: &egui::Painter, origin: &str) -> (Arc<egui::Galley>, f32) {
+    let ppp_bits = p.ctx().pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let id = egui::Id::unique("list-origin-badge-cache");
+    if let Some(hit) = p.ctx().data(|d| {
+        d.get_temp::<Arc<Vec<CachedOriginBadge>>>(id)
+            .and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|e| e.ppp_bits == ppp_bits && e.lang == lang && e.origin == origin)
+                    .map(|e| (Arc::clone(&e.galley), e.width))
+            })
+    }) {
+        return hit;
+    }
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        origin.to_owned(),
+        theme::strong(11.0),
+        Color32::WHITE,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width((ORIGIN_BADGE_MAX_W - 14.0).max(20.0));
+    let gal = p.layout_job(job);
+    let bw = (gal.size().x + 14.0).min(ORIGIN_BADGE_MAX_W);
+    let entry = CachedOriginBadge {
+        ppp_bits,
+        lang,
+        origin: origin.to_owned(),
+        galley: Arc::clone(&gal),
+        width: bw,
+    };
+    p.ctx().data_mut(|d| {
+        let mut next: Vec<CachedOriginBadge> = d
+            .get_temp::<Arc<Vec<CachedOriginBadge>>>(id)
+            .filter(|entries| entries.len() < ORIGIN_BADGE_CACHE_CAP)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter(|e| e.ppp_bits == ppp_bits && e.lang == lang)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !next.iter().any(|e| e.origin == origin) {
+            next.push(entry);
+        }
+        d.insert_temp(id, Arc::new(next));
+    });
+    (gal, bw)
 }
