@@ -32,11 +32,22 @@ pub(super) fn account_name_of(uri: &str) -> String {
 
 /// A channel's room: the URI without its positional properties, so copies agree.
 pub(super) fn room_of(uri: &str) -> String {
-    let base = match (uri.find("!p-"), uri.rfind('@')) {
-        (Some(p), Some(at)) if p < at => format!("{}{}", &uri[..p], &uri[at..]),
-        _ => uri.to_string(),
+    let parts = match (uri.find("!p-"), uri.rfind('@')) {
+        (Some(p), Some(at)) if p < at => uri.get(..p).zip(uri.get(at..)),
+        _ => None,
     };
-    format!("{ROOM_PREFIX}{base}")
+    if let Some((head, tail)) = parts {
+        let mut s = String::with_capacity(ROOM_PREFIX.len() + head.len() + tail.len());
+        s.push_str(ROOM_PREFIX);
+        s.push_str(head);
+        s.push_str(tail);
+        s
+    } else {
+        let mut s = String::with_capacity(ROOM_PREFIX.len() + uri.len());
+        s.push_str(ROOM_PREFIX);
+        s.push_str(uri);
+        s
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -129,7 +140,8 @@ pub(super) fn pan(listener: [f64; 3], at: [f64; 3], up: [f64; 3], speaker: [f64;
 }
 
 pub(super) fn hello(name: &str, display: &str) -> Vec<u8> {
-    let mut m = vec![HELLO];
+    let mut m = Vec::with_capacity(2 + name.len() + display.len());
+    m.push(HELLO);
     m.extend_from_slice(name.as_bytes());
     m.push(b'\n');
     m.extend_from_slice(display.as_bytes());
@@ -154,7 +166,8 @@ pub(super) fn parse_hello(b: &[u8]) -> Option<(String, String)> {
 }
 
 pub(super) fn position_msg(p: [f64; 3]) -> Vec<u8> {
-    let mut m = vec![POSITION];
+    let mut m = Vec::with_capacity(25);
+    m.push(POSITION);
     for v in p {
         m.extend_from_slice(&v.to_le_bytes());
     }

@@ -74,9 +74,8 @@ fn epic(send: &dyn Fn(Game)) {
         };
         let s = |k: &str| {
             m.get(k)
-                .and_then(|v| v.as_str())
+                .and_then(serde_json::Value::as_str)
                 .unwrap_or_default()
-                .to_string()
         };
         if m.get("bIsIncompleteInstall").and_then(|v| v.as_bool()) == Some(true) {
             continue;
@@ -89,13 +88,13 @@ fn epic(send: &dyn Fn(Game)) {
         if name.is_empty() || location.is_empty() || launch.is_empty() {
             continue;
         }
-        let dir = PathBuf::from(&location);
+        let dir = PathBuf::from(location);
         let exe = dir.join(launch.replace('/', "\\"));
         if !exe.is_file() {
             continue;
         }
         send(Game {
-            name,
+            name: name.to_string(),
             exe,
             dir,
             source: Source::Epic,
