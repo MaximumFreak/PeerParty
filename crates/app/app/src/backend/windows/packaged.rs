@@ -372,6 +372,21 @@ pub fn wait_for_game(pkg: &Package, helper: u32) -> Option<(HANDLE, u32)> {
     let want_utf16: Vec<u16> = want.encode_utf16().collect();
     let mut pids = Vec::with_capacity(4096);
     let mut buf = [0u16; 1024];
+    // Fast path: when Windows launched the game directly (no launch helper), skip
+    // full-system `EnumProcesses` scanning.
+    if helper != 0 && image_matches(helper, &want_utf16, &want, &mut buf) {
+        // SAFETY: `OpenProcess` takes plain integer access flags and PID; result is null-checked.
+        let h = unsafe {
+            OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                helper,
+            )
+        };
+        if !h.is_null() {
+            return Some((h, helper));
+        }
+    }
     let started = Instant::now();
     let deadline = started + Duration::from_secs(120);
     let mut checked: HashSet<u32> = HashSet::new();
