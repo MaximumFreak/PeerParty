@@ -366,6 +366,43 @@ struct TileRegion<'a> {
     is_bgra: bool,
 }
 
+#[inline]
+fn sample_row8_420<const BGRA: bool>(
+    row32: &[u8],
+    y_out: &mut [i32; 8],
+    cb_out: &mut [i32],
+    cr_out: &mut [i32],
+) {
+    let (px_pairs, _) = row32.as_chunks::<8>();
+    for (((px2, [y0, y1]), cb_s), cr_s) in px_pairs
+        .iter()
+        .zip(y_out.as_chunks_mut::<2>().0.iter_mut())
+        .zip(cb_out.iter_mut())
+        .zip(cr_out.iter_mut())
+    {
+        let [p0, p1, p2, _, p4, p5, p6, _] = *px2;
+        let (r0, g0, b0) = if BGRA {
+            (i32::from(p2), i32::from(p1), i32::from(p0))
+        } else {
+            (i32::from(p0), i32::from(p1), i32::from(p2))
+        };
+        let (r1, g1, b1) = if BGRA {
+            (i32::from(p6), i32::from(p5), i32::from(p4))
+        } else {
+            (i32::from(p4), i32::from(p5), i32::from(p6))
+        };
+        // ITU-R BT.601 full-range JFIF RGB -> YCbCr shifted to [-128, 127].
+        *y0 = ((19_595 * r0 + 38_470 * g0 + 7_471 * b0 + 32_768) >> 16) - 128;
+        *y1 = ((19_595 * r1 + 38_470 * g1 + 7_471 * b1 + 32_768) >> 16) - 128;
+        let cb0 = (-11_056 * r0 - 21_712 * g0 + 32_768 * b0 + 32_768) >> 16;
+        let cb1 = (-11_056 * r1 - 21_712 * g1 + 32_768 * b1 + 32_768) >> 16;
+        let cr0 = (32_768 * r0 - 27_440 * g0 - 5_328 * b0 + 32_768) >> 16;
+        let cr1 = (32_768 * r1 - 27_440 * g1 - 5_328 * b1 + 32_768) >> 16;
+        *cb_s += cb0 + cb1;
+        *cr_s += cr0 + cr1;
+    }
+}
+
 fn sample_mcu_420_interior<const BGRA: bool>(
     pixels: &[u8],
     stride: usize,
@@ -376,36 +413,37 @@ fn sample_mcu_420_interior<const BGRA: bool>(
     cr_block: &mut [i32; 64],
 ) {
     let (mut cb_sum, mut cr_sum) = ([0i32; 64], [0i32; 64]);
+    let [y_tl, y_tr, y_bl, y_br] = y_mcu;
+    let (cb_top, cb_bot) = cb_sum.split_at_mut(32);
+    let (cr_top, cr_bot) = cr_sum.split_at_mut(32);
     let row_base = base_y * stride + base_x * 4;
-    for dy in 0..16 {
-        let off = row_base + dy * stride;
-        let Some(row_slice) = pixels.get(off..off + 64) else {
-            return;
-        };
-        let (chunks, _) = row_slice.as_chunks::<4>();
-        let (by, ly, cy) = (dy >> 3, dy & 7, dy >> 1);
-        for (dx, px) in chunks.iter().enumerate() {
-            let (r, g, b) = if BGRA {
-                (i32::from(px[2]), i32::from(px[1]), i32::from(px[0]))
-            } else {
-                (i32::from(px[0]), i32::from(px[1]), i32::from(px[2]))
+    let halves = [
+        (0usize, y_tl, y_tr, cb_top, cr_top),
+        (8usize, y_bl, y_br, cb_bot, cr_bot),
+    ];
+    for (y_off, y_left, y_right, cb_half, cr_half) in halves {
+        let mut cb_rows = cb_half.as_chunks_mut::<8>().0.iter_mut();
+        let mut cr_rows = cr_half.as_chunks_mut::<8>().0.iter_mut();
+        let mut yl_rows = y_left.as_chunks_mut::<8>().0.iter_mut();
+        let mut yr_rows = y_right.as_chunks_mut::<8>().0.iter_mut();
+        for pair in 0..4 {
+            let (Some(cb_row), Some(cr_row)) = (cb_rows.next(), cr_rows.next()) else {
+                break;
             };
-            // ITU-R BT.601 full-range JFIF RGB -> YCbCr shifted to [-128, 127].
-            let y = ((19_595 * r + 38_470 * g + 7_471 * b + 32_768) >> 16) - 128;
-            let cb = (-11_056 * r - 21_712 * g + 32_768 * b + 32_768) >> 16;
-            let cr = (32_768 * r - 27_440 * g - 5_328 * b + 32_768) >> 16;
-            if let Some(slot) = y_mcu
-                .get_mut(by * 2 + (dx >> 3))
-                .and_then(|blk| blk.get_mut(ly * 8 + (dx & 7)))
-            {
-                *slot = y;
-            }
-            let cidx = cy * 8 + (dx >> 1);
-            if let Some(slot) = cb_sum.get_mut(cidx) {
-                *slot += cb;
-            }
-            if let Some(slot) = cr_sum.get_mut(cidx) {
-                *slot += cr;
+            for sub in 0..2 {
+                let dy = y_off + pair * 2 + sub;
+                let off = row_base + dy * stride;
+                let Some(row_slice) = pixels.get(off..off + 64) else {
+                    return;
+                };
+                let (Some(yl_row), Some(yr_row)) = (yl_rows.next(), yr_rows.next()) else {
+                    return;
+                };
+                let (left_px, right_px) = row_slice.split_at(32);
+                let (cb_l, cb_r) = cb_row.split_at_mut(4);
+                let (cr_l, cr_r) = cr_row.split_at_mut(4);
+                sample_row8_420::<BGRA>(left_px, yl_row, cb_l, cr_l);
+                sample_row8_420::<BGRA>(right_px, yr_row, cb_r, cr_r);
             }
         }
     }
@@ -561,25 +599,35 @@ fn fdct_8x8(block: &mut [i32; 64]) {
         row_out[7] = d0 * 0.097_545_16 - d1 * 0.277_785_12 + d2 * 0.415_734_8 - d3 * 0.490_392_63;
     }
     // Vertical 1D DCT
-    let tmp_rows = tmp.as_chunks::<8>().0;
-    let blk_rows = block.as_chunks_mut::<8>().0;
-    for col in 0..8 {
-        let get_t = |r: usize| {
-            tmp_rows
-                .get(r)
-                .and_then(|row| row.get(col))
-                .copied()
-                .unwrap_or(0.0)
-        };
-        let x0 = get_t(0);
-        let x1 = get_t(1);
-        let x2 = get_t(2);
-        let x3 = get_t(3);
-        let x4 = get_t(4);
-        let x5 = get_t(5);
-        let x6 = get_t(6);
-        let x7 = get_t(7);
-
+    let [tr0, tr1, tr2, tr3, tr4, tr5, tr6, tr7] = tmp.as_chunks::<8>().0 else {
+        return;
+    };
+    let [br0, br1, br2, br3, br4, br5, br6, br7] = block.as_chunks_mut::<8>().0 else {
+        return;
+    };
+    let in_cols = tr0
+        .iter()
+        .zip(tr1)
+        .zip(tr2)
+        .zip(tr3)
+        .zip(tr4)
+        .zip(tr5)
+        .zip(tr6)
+        .zip(tr7);
+    let out_cols = br0
+        .iter_mut()
+        .zip(br1)
+        .zip(br2)
+        .zip(br3)
+        .zip(br4)
+        .zip(br5)
+        .zip(br6)
+        .zip(br7);
+    for (
+        (((((((&x0, &x1), &x2), &x3), &x4), &x5), &x6), &x7),
+        (((((((y0, y1), y2), y3), y4), y5), y6), y7),
+    ) in in_cols.zip(out_cols)
+    {
         let s0 = x0 + x7;
         let s1 = x1 + x6;
         let s2 = x2 + x5;
@@ -594,48 +642,19 @@ fn fdct_8x8(block: &mut [i32; 64]) {
         let e2 = s0 - s3;
         let e3 = s1 - s2;
 
-        let set_b = |rows: &mut [[i32; 8]], r: usize, val: i32| {
-            if let Some(slot) = rows.get_mut(r).and_then(|row| row.get_mut(col)) {
-                *slot = val;
-            }
-        };
-        set_b(blk_rows, 0, ((e0 + e1) * 0.353_553_38).round() as i32);
-        set_b(blk_rows, 4, ((e0 - e1) * 0.353_553_38).round() as i32);
-        set_b(
-            blk_rows,
-            2,
-            (e2 * 0.461_939_75 + e3 * 0.191_341_71).round() as i32,
-        );
-        set_b(
-            blk_rows,
-            6,
-            (e2 * 0.191_341_71 - e3 * 0.461_939_75).round() as i32,
-        );
+        *y0 = ((e0 + e1) * 0.353_553_38).round() as i32;
+        *y4 = ((e0 - e1) * 0.353_553_38).round() as i32;
+        *y2 = (e2 * 0.461_939_75 + e3 * 0.191_341_71).round() as i32;
+        *y6 = (e2 * 0.191_341_71 - e3 * 0.461_939_75).round() as i32;
 
-        set_b(
-            blk_rows,
-            1,
-            (d0 * 0.490_392_63 + d1 * 0.415_734_8 + d2 * 0.277_785_12 + d3 * 0.097_545_16).round()
-                as i32,
-        );
-        set_b(
-            blk_rows,
-            3,
-            (d0 * 0.415_734_8 - d1 * 0.097_545_16 - d2 * 0.490_392_63 - d3 * 0.277_785_12).round()
-                as i32,
-        );
-        set_b(
-            blk_rows,
-            5,
-            (d0 * 0.277_785_12 - d1 * 0.490_392_63 + d2 * 0.097_545_16 + d3 * 0.415_734_8).round()
-                as i32,
-        );
-        set_b(
-            blk_rows,
-            7,
-            (d0 * 0.097_545_16 - d1 * 0.277_785_12 + d2 * 0.415_734_8 - d3 * 0.490_392_63).round()
-                as i32,
-        );
+        *y1 = (d0 * 0.490_392_63 + d1 * 0.415_734_8 + d2 * 0.277_785_12 + d3 * 0.097_545_16).round()
+            as i32;
+        *y3 = (d0 * 0.415_734_8 - d1 * 0.097_545_16 - d2 * 0.490_392_63 - d3 * 0.277_785_12).round()
+            as i32;
+        *y5 = (d0 * 0.277_785_12 - d1 * 0.490_392_63 + d2 * 0.097_545_16 + d3 * 0.415_734_8).round()
+            as i32;
+        *y7 = (d0 * 0.097_545_16 - d1 * 0.277_785_12 + d2 * 0.415_734_8 - d3 * 0.490_392_63).round()
+            as i32;
     }
 }
 
