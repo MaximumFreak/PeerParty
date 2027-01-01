@@ -701,14 +701,29 @@ fn players_saves(
     }
     let session = l.split.as_ref().map(|s| s.instances.min(MAX_PLAYERS));
     // Copies first: the players aren't held yet.
-    if !shared {
+    if !shared && (l.copy_saves || seed) {
         let later: Vec<u32> = match (session, l.player) {
             (Some(n), _) => (1..n).collect(),
             (None, Some(p)) if p > 0 => vec![p],
             _ => Vec::new(),
         };
-        for p in later {
-            copy_from_first(&saves, p, l.copy_saves, seed);
+        if !later.is_empty() {
+            let discovered_empty = saves.discovered().is_empty();
+            let inspected = if !l.copy_saves {
+                Some(saves.inspect())
+            } else {
+                None
+            };
+            for p in later {
+                copy_from_first(
+                    &saves,
+                    p,
+                    l.copy_saves,
+                    seed,
+                    discovered_empty,
+                    inspected.as_deref(),
+                );
+            }
         }
     }
     if let Some(n) = session {
@@ -786,22 +801,29 @@ fn players_saves(
 /// (`--copy-saves`: replacing its own, kept as a backup; "Start new players from Player
 /// 1's saves": only while it has none). A game folder not known yet is copied by the
 /// hook when the game first uses it.
-fn copy_from_first(saves: &peerparty_scan::saves::GameSaves, slot: u32, replace: bool, seed: bool) {
+fn copy_from_first(
+    saves: &peerparty_scan::saves::GameSaves,
+    slot: u32,
+    replace: bool,
+    seed: bool,
+    discovered_empty: bool,
+    inspected: Option<&[peerparty_scan::saves::PlayerSaves]>,
+) {
     if !replace && !seed {
         return;
     }
-    let has = saves
-        .inspect()
-        .get(slot as usize)
-        .is_some_and(|p| p.has_saves());
-    if !replace && has {
+    if !replace
+        && inspected
+            .and_then(|all| all.get(slot as usize))
+            .is_some_and(|p| p.has_saves())
+    {
         shell_note(&format!(
             "player {} has saves of its own; player 1's aren't copied over them",
             slot + 1
         ));
         return;
     }
-    if saves.discovered().is_empty() {
+    if discovered_empty {
         shell_note(&format!(
             "where player 1's saves are isn't known yet: player {}'s start as a copy of player 1's as the game opens them",
             slot + 1
