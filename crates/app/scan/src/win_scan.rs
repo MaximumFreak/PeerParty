@@ -76,6 +76,18 @@ fn heroic(send: &dyn Fn(Game)) {
 
 // ---- Epic ----
 
+#[derive(serde::Deserialize)]
+struct EpicManifest {
+    #[serde(rename = "bIsIncompleteInstall")]
+    incomplete: Option<bool>,
+    #[serde(rename = "DisplayName")]
+    display_name: Option<String>,
+    #[serde(rename = "InstallLocation")]
+    install_location: Option<String>,
+    #[serde(rename = "LaunchExecutable")]
+    launch_executable: Option<String>,
+}
+
 fn epic(send: &dyn Fn(Game)) {
     let data = reg_string(
         Hive::Machine,
@@ -97,20 +109,13 @@ fn epic(send: &dyn Fn(Game)) {
         .collect();
     let games = crate::scan::par_filter_map(&manifests, |path| {
         let text = crate::read_to_string_bounded(path, crate::MAX_SCAN_FILE_BYTES).ok()?;
-        let m = serde_json::from_str::<serde_json::Value>(&text).ok()?;
-        let s = |k: &str| {
-            m.get(k)
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-        };
-        if m.get("bIsIncompleteInstall").and_then(|v| v.as_bool()) == Some(true) {
+        let m: EpicManifest = serde_json::from_str(&text).ok()?;
+        if m.incomplete == Some(true) {
             return None;
         }
-        let (name, location, launch) = (
-            s("DisplayName"),
-            s("InstallLocation"),
-            s("LaunchExecutable"),
-        );
+        let name = m.display_name.unwrap_or_default();
+        let location = m.install_location.unwrap_or_default();
+        let launch = m.launch_executable.unwrap_or_default();
         if name.is_empty() || location.is_empty() || launch.is_empty() {
             return None;
         }
@@ -120,7 +125,7 @@ fn epic(send: &dyn Fn(Game)) {
             return None;
         }
         Some(Game {
-            name: name.to_string(),
+            name,
             exe,
             dir,
             source: Source::Epic,
@@ -137,30 +142,38 @@ fn epic(send: &dyn Fn(Game)) {
 
 fn gog(send: &dyn Fn(Game)) {
     const KEY: &str = r"SOFTWARE\GOG.com\Games";
-    for id in reg_subkeys(Hive::Machine, KEY) {
-        let key = format!(r"{KEY}\{id}");
-        let get = |v: &str| reg_string(Hive::Machine, &key, v).unwrap_or_default();
-        let (name, exe, path) = (get("gameName"), get("exe"), get("path"));
-        if name.is_empty() || exe.is_empty() {
-            continue;
-        }
-        let exe = PathBuf::from(exe);
+    let candidates: Vec<(String, PathBuf, String)> = reg_subkeys(Hive::Machine, KEY)
+        .into_iter()
+        .filter_map(|id| {
+            let key = format!(r"{KEY}\{id}");
+            let get = |v: &str| reg_string(Hive::Machine, &key, v).unwrap_or_default();
+            let (name, exe, path) = (get("gameName"), get("exe"), get("path"));
+            if name.is_empty() || exe.is_empty() {
+                return None;
+            }
+            Some((name, PathBuf::from(exe), path))
+        })
+        .collect();
+    let games = crate::scan::par_filter_map(&candidates, |(name, exe, path)| {
         if !exe.is_file() {
-            continue;
+            return None;
         }
         let dir = if path.is_empty() {
             exe.parent().unwrap_or(Path::new("")).to_path_buf()
         } else {
             PathBuf::from(path)
         };
-        send(Game {
-            name,
-            exe,
+        Some(Game {
+            name: name.clone(),
+            exe: exe.clone(),
             dir,
             source: Source::Gog,
             cover: None,
             art: None,
-        });
+        })
+    });
+    for g in games {
+        send(g);
     }
 }
 

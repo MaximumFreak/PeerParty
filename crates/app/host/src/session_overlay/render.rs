@@ -375,11 +375,29 @@ pub(in super::super) fn frame_open(host: &mut SessionHost, i: usize) {
     });
     let (nav, events, moved) = host.gather(i, r);
     let frame = OpenFrameInput { nav, events, moved };
+    let gpu_target =
+        OverlayController::gpu_overlay_target(i, host.compositor.as_ref(), host.shell.monitor);
+    let needs_recomposite = gpu_target.is_none() && platform::needs_software_recomposite(host, i);
+    let needs_render = host.overlay.panes.get(i).is_some_and(|p| {
+        if gpu_target.is_some() {
+            p.render.dirty || frame.nav.any() || !frame.events.is_empty() || frame.moved
+        } else {
+            let want_pointer =
+                p.nav.pointer && !matches!(p.render.cursor_icon, egui::CursorIcon::None);
+            let pointer_changed = frame.moved || want_pointer != p.render.render.pointer_shown();
+            p.render.dirty
+                || frame.nav.any()
+                || !frame.events.is_empty()
+                || pointer_changed
+                || needs_recomposite
+        }
+    });
+    if !needs_render {
+        return;
+    }
     let mut cmds = Vec::new();
     let mut prefs = (*host.prefs).clone();
-    if let Some(target) =
-        OverlayController::gpu_overlay_target(i, host.compositor.as_ref(), host.shell.monitor)
-    {
+    if let Some(target) = gpu_target {
         host.overlay.render_open_pane_gpu(RenderOpenPaneGpuArgs {
             i,
             target,
@@ -391,7 +409,6 @@ pub(in super::super) fn frame_open(host: &mut SessionHost, i: usize) {
             shell: &mut host.shell,
         });
     } else {
-        let needs_recomposite = platform::needs_software_recomposite(host, i);
         match host.overlay.render_open_pane_software_pass(
             i,
             frame,
