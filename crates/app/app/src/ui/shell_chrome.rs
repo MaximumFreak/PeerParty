@@ -96,12 +96,18 @@ pub struct LaunchingShellArgs<'a> {
     pub slots: &'a [peerparty_protocol::session::PaneSlot],
     /// Whether instances launch staggered.
     pub staggered: bool,
-    /// Number of games in the library badge.
-    pub lib_count: usize,
+    /// Pre-formatted library count badge text, if any.
+    pub lib_badge: Option<&'a str>,
     /// Whether the shell window is currently maximized.
     pub maximized: bool,
     /// Whether custom window chrome controls should be drawn.
     pub show_window_controls: bool,
+}
+
+#[cfg(windows)]
+fn version_banner() -> &'static str {
+    static BANNER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BANNER.get_or_init(|| format!("PeerParty {}", crate::update::current_version_tag()))
 }
 
 /// Renders the seamless "Launching Session" view inside the desktop GPU shell window
@@ -119,7 +125,7 @@ pub fn draw_launching_shell(
         player_count,
         slots,
         staggered,
-        lib_count,
+        lib_badge,
         maximized,
         show_window_controls,
     } = args;
@@ -135,7 +141,7 @@ pub fn draw_launching_shell(
         screen,
         game_name,
         player_count,
-        lib_count,
+        lib_badge,
         maximized,
         show_window_controls,
     );
@@ -155,12 +161,7 @@ pub fn draw_launching_shell(
                 (None, "Shift+Tab", t!("shell.hint_resume")),
                 (None, "Esc", t!("shell.hint_resume")),
             ];
-            bottom_hint_bar(
-                ui,
-                &hints,
-                Style::Xbox,
-                &format!("PeerParty {}", crate::update::current_version_tag()),
-            );
+            bottom_hint_bar(ui, &hints, Style::Xbox, version_banner());
         });
 
     (cancelled, chrome_action, titlebar_drag_rect)
@@ -172,13 +173,12 @@ fn draw_launching_top_bar(
     screen: egui::Vec2,
     game_name: &str,
     player_count: usize,
-    lib_count: usize,
+    lib_badge: Option<&str>,
     maximized: bool,
     show_window_controls: bool,
 ) -> (Option<WindowChromeAction>, Option<Rect>) {
     let mut chrome_action = None;
     let mut titlebar_drag_rect = None;
-    let lib_badge = (lib_count > 0).then(|| lib_count.to_string());
     egui::Area::new(egui::Id::unique("launching-top-bar"))
         .order(egui::Order::Foreground)
         .fade_in(false)
@@ -214,7 +214,7 @@ fn draw_launching_top_bar(
                             if idx == 3 {
                                 top_bar_divider(ui);
                             }
-                            let badge = if idx == 0 { lib_badge.as_deref() } else { None };
+                            let badge = if idx == 0 { lib_badge } else { None };
                             let _ = tab_pill_in_strip(
                                 ui,
                                 &mut tab_strip,

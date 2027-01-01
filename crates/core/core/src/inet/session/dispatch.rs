@@ -58,6 +58,12 @@ fn try_handle_data_on_slot(
     }
 }
 
+pub(in crate::inet) struct SessionScratch<'a> {
+    pub(in crate::inet) acts: &'a mut ActBuf,
+    pub(in crate::inet) tx: &'a mut TxBatch,
+    pub(in crate::inet) slots: &'a mut Vec<(SocketAddr, Arc<SessionSlot>)>,
+}
+
 pub(in crate::inet) fn on_packet_into(
     sh: &Arc<Shared>,
     from: SocketAddr,
@@ -65,8 +71,10 @@ pub(in crate::inet) fn on_packet_into(
     now: Instant,
     acts: &mut ActBuf,
     tx: &mut TxBatch,
+    slots: &mut Vec<(SocketAddr, Arc<SessionSlot>)>,
 ) {
-    on_packet_relayed_into(sh, from, d, now, None, acts, tx);
+    let mut scratch = SessionScratch { acts, tx, slots };
+    on_packet_relayed_into(sh, from, d, now, None, &mut scratch);
 }
 
 #[cfg(test)]
@@ -78,7 +86,8 @@ pub(in crate::inet) fn on_packet(
 ) -> Vec<Act> {
     let mut acts = ActBuf::default();
     let mut tx = TxBatch::default();
-    on_packet_into(sh, from, d, now, &mut acts, &mut tx);
+    let mut slots = Vec::new();
+    on_packet_into(sh, from, d, now, &mut acts, &mut tx, &mut slots);
     tx.flush(&sh.sock, sh.sock6.as_ref());
     acts.acts
 }
@@ -89,11 +98,10 @@ pub(in crate::inet) fn on_packet_relayed_into(
     d: &mut [u8],
     now: Instant,
     relay_token: Option<[u8; 16]>,
-    acts: &mut ActBuf,
-    tx: &mut TxBatch,
+    scratch: &mut SessionScratch<'_>,
 ) {
     let reg = SessionRegistry::new(sh);
-    let mut cx = sh.cx_batched(tx);
+    let mut cx = sh.cx_batched(scratch.tx);
     let Some(&msg_type) = d.get(2) else { return };
     match msg_type {
         T_INIT => handle_init_packet(
@@ -103,14 +111,15 @@ pub(in crate::inet) fn on_packet_relayed_into(
                 from,
                 now,
                 relay_token,
+                slots: scratch.slots,
             },
             d,
             &mut cx,
-            acts,
+            scratch.acts,
         ),
         T_COOKIE => handle_cookie_packet(reg, from, d, now, &mut cx),
-        T_CONFIRM => handle_confirm_packet(sh, reg, from, d, now, &mut cx, acts),
-        T_DATA => handle_data_packet(reg, from, d, now, &mut cx, acts),
+        T_CONFIRM => handle_confirm_packet(sh, reg, from, d, now, &mut cx, scratch.acts),
+        T_DATA => handle_data_packet(reg, from, d, now, &mut cx, scratch.acts),
         _ => {}
     }
 }
@@ -121,6 +130,7 @@ struct InitPacketCtx<'a> {
     from: SocketAddr,
     now: Instant,
     relay_token: Option<[u8; 16]>,
+    slots: &'a mut Vec<(SocketAddr, Arc<SessionSlot>)>,
 }
 
 fn handle_init_packet(ctx: InitPacketCtx<'_>, d: &mut [u8], cx: &mut Ctx<'_>, acts: &mut ActBuf) {
@@ -130,6 +140,7 @@ fn handle_init_packet(ctx: InitPacketCtx<'_>, d: &mut [u8], cx: &mut Ctx<'_>, ac
         from,
         now,
         relay_token,
+        slots,
     } = ctx;
     let Some(pkt) = parse_init(d, &cx.room_id, cx.init_key) else {
         return;
@@ -153,12 +164,19 @@ fn handle_init_packet(ctx: InitPacketCtx<'_>, d: &mut [u8], cx: &mut Ctx<'_>, ac
             if sh.allow_cookie(now) {
                 let h = head(T_COOKIE);
                 let cookie = sh.cookie_jar.make(from, &pkt.blob, now);
-                let mut p =
-                    Vec::with_capacity(h.len() + cx.room_id.len() + pkt.blob.len() + cookie.len());
-                p.extend_from_slice(&h);
-                p.extend_from_slice(&cx.room_id);
-                p.extend_from_slice(&pkt.blob);
-                p.extend_from_slice(&cookie);
+                let mut p = [0u8; COOKIE_LEN];
+                if let Some(dst) = p.get_mut(..HEAD) {
+                    dst.copy_from_slice(&h);
+                }
+                if let Some(dst) = p.get_mut(HEAD..HEAD + 8) {
+                    dst.copy_from_slice(&cx.room_id);
+                }
+                if let Some(dst) = p.get_mut(HEAD + 8..HEAD + 56) {
+                    dst.copy_from_slice(&pkt.blob);
+                }
+                if let Some(dst) = p.get_mut(HEAD + 56..COOKIE_LEN) {
+                    dst.copy_from_slice(&cookie);
+                }
                 cx.send_session(from, relay_token, &p);
             }
             return;
@@ -179,7 +197,8 @@ fn handle_init_packet(ctx: InitPacketCtx<'_>, d: &mut [u8], cx: &mut Ctx<'_>, ac
                 let mut same_ip = 0usize;
                 let mut half_open_ip = 0usize;
                 let mut half_open_total = 0usize;
-                for (a, slot) in reg.snapshot() {
+                reg.snapshot_into(slots);
+                for (a, slot) in &*slots {
                     let is_same = public::limit_key(a.ip()) == from_key;
                     if is_same {
                         same_ip += 1;
@@ -192,6 +211,7 @@ fn handle_init_packet(ctx: InitPacketCtx<'_>, d: &mut [u8], cx: &mut Ctx<'_>, ac
                         }
                     }
                 }
+                slots.clear();
                 if same_ip >= PUBLIC_PER_IP
                     || half_open_ip >= PUBLIC_HALF_OPEN_PER_IP
                     || half_open_total >= PUBLIC_HALF_OPEN_TOTAL

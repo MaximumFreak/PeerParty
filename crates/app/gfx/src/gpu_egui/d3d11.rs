@@ -174,6 +174,8 @@ impl LayerMesh {
 pub struct D3d11Egui {
     /// GPU textures mirrored per layer namespace (`0` = underlay, `1` = overlay).
     textures: [HashMap<egui::TextureId, GpuTex>; 2],
+    /// `(cache_id, cache_rev)` from the last completed texture sync pass per layer namespace.
+    synced_tex_state: [Option<(u64, u64)>; 2],
     /// Per-layer cached vertex/index buffers & coalesced draw batches (`0` = underlay, `1` = overlay).
     meshes: [LayerMesh; 2],
     cb: ComPtr<ID3D11Buffer>,
@@ -278,6 +280,7 @@ impl D3d11Egui {
         let cb = dev.create_buffer(&cb_desc).ok()?;
         Some(D3d11Egui {
             textures: [HashMap::new(), HashMap::new()],
+            synced_tex_state: [None, None],
             meshes: [LayerMesh::default(), LayerMesh::default()],
             cb,
             layout,
@@ -294,6 +297,9 @@ impl D3d11Egui {
         if let Some(map) = self.textures.get_mut(ns) {
             map.clear();
         }
+        if let Some(state) = self.synced_tex_state.get_mut(ns) {
+            *state = None;
+        }
         if let Some(m) = self.meshes.get_mut(ns) {
             m.cached_key = (0, 0, 0);
         }
@@ -306,9 +312,14 @@ impl D3d11Egui {
         ns: usize,
         cache: &EguiTextureCache,
     ) {
+        let cache_state = (cache.id(), cache.rev());
+        if self.synced_tex_state.get(ns).copied().flatten() == Some(cache_state) {
+            return;
+        }
         let Some(map) = self.textures.get_mut(ns) else {
             return;
         };
+        let mut sync_ok = true;
         map.retain(|id, _| cache.get(id).is_some());
         for (&id, c) in cache.iter() {
             if c.byte_len().is_none() {
@@ -367,7 +378,12 @@ impl D3d11Egui {
                         linear,
                     },
                 );
+            } else {
+                sync_ok = false;
             }
+        }
+        if let Some(state) = self.synced_tex_state.get_mut(ns) {
+            *state = sync_ok.then_some(cache_state);
         }
     }
 

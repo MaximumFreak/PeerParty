@@ -297,3 +297,56 @@ fn dir_tree_has_sdk_finds_sdk_past_64_sibling_files() {
     assert!(dir_tree_has_sdk(&base, DetectedSdk::Nakama));
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn join_hub_cleans_up_on_drop_and_wakes_all_waiters() {
+    static HUB: std::sync::OnceLock<JoinHub> = std::sync::OnceLock::new();
+    let hub = HUB.get_or_init(|| JoinHub::new("test.join_hub.basic"));
+
+    {
+        let _w = hub.register("drop-lobby");
+        assert!(hub.has_waiter("drop-lobby"));
+        assert_eq!(hub.len(), 1);
+    }
+    assert!(!hub.has_waiter("drop-lobby"));
+    assert!(hub.is_empty());
+
+    let w1 = hub.register("wake-lobby");
+    let w2 = hub.register("wake-lobby");
+    assert_eq!(hub.waiter_count("wake-lobby"), 2);
+    hub.complete("wake-lobby", JoinResult::Ok);
+    assert_eq!(
+        w1.recv_timeout(Duration::from_millis(50)),
+        Ok(JoinResult::Ok)
+    );
+    assert_eq!(
+        w2.recv_timeout(Duration::from_millis(50)),
+        Ok(JoinResult::Ok)
+    );
+    assert!(hub.is_empty());
+}
+
+#[test]
+fn join_hub_evicts_oldest_lobby_and_oldest_waiter_fifo() {
+    static HUB: std::sync::OnceLock<JoinHub> = std::sync::OnceLock::new();
+    let hub = HUB.get_or_init(|| JoinHub::with_limits("test.join_hub.evict", 3, 2));
+
+    let lobby_guards: Vec<_> = (0..=3)
+        .map(|i| hub.register(&format!("lobby-{i}")))
+        .collect();
+    assert_eq!(hub.len(), 3);
+    assert!(!hub.has_waiter("lobby-0"));
+    assert!(hub.has_waiter("lobby-1"));
+    assert!(hub.has_waiter("lobby-3"));
+    drop(lobby_guards);
+    assert!(hub.is_empty());
+
+    let g1 = hub.register("same");
+    let g2 = hub.register("same");
+    let g3 = hub.register("same");
+    let tokens = hub.waiter_tokens("same");
+    assert_eq!(tokens, vec![g2.token(), g3.token()]);
+    assert!(!tokens.contains(&g1.token()));
+    drop((g1, g2, g3));
+    assert!(hub.is_empty());
+}

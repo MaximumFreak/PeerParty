@@ -13,7 +13,7 @@
 //!   before dropping the lock).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use peerparty_base::seqlock::SeqLock;
 use peerparty_base::sync::{Condvar, traced::Mutex};
@@ -27,6 +27,7 @@ use super::abi::{
 
 pub(super) const PREV_VTABLES_FAST: usize = 8;
 pub(super) const MAX_PNP_KEYS: usize = 32;
+pub(super) const PNP_KEYS_FAST: usize = 4;
 
 /// Process-lifetime GameInput detour slots and discovered vtable metadata.
 pub(super) struct GameInputDetours {
@@ -425,6 +426,123 @@ impl OwnPrimaryCache {
     }
 }
 
+struct PnpKeySlot {
+    seq: AtomicU32,
+    id: AtomicUsize,
+    /// `0` = empty, `1` = cached `None`, `2` = cached `Some(key)`.
+    state: AtomicU8,
+    key: AtomicU64,
+}
+
+impl PnpKeySlot {
+    const fn new() -> Self {
+        Self {
+            seq: AtomicU32::new(0),
+            id: AtomicUsize::new(0),
+            state: AtomicU8::new(0),
+            key: AtomicU64::new(0),
+        }
+    }
+
+    fn read(&self, target_id: usize) -> Option<Option<u64>> {
+        let (slot_id, state, key) = SeqLock::new(&self.seq).read_once(false, |_| {
+            (
+                self.id.load(Ordering::Relaxed),
+                self.state.load(Ordering::Relaxed),
+                self.key.load(Ordering::Relaxed),
+            )
+        })?;
+        if state == 0 || slot_id != target_id {
+            return None;
+        }
+        Some((state == 2).then_some(key))
+    }
+
+    fn write(&self, id: usize, key: Option<u64>) {
+        SeqLock::new(&self.seq).write(|| {
+            self.id.store(id, Ordering::Relaxed);
+            match key {
+                Some(k) => {
+                    self.key.store(k, Ordering::Relaxed);
+                    self.state.store(2, Ordering::Relaxed);
+                }
+                None => {
+                    self.key.store(0, Ordering::Relaxed);
+                    self.state.store(1, Ordering::Relaxed);
+                }
+            }
+        });
+    }
+
+    fn clear(&self) {
+        SeqLock::new(&self.seq).write(|| {
+            self.state.store(0, Ordering::Relaxed);
+            self.id.store(0, Ordering::Relaxed);
+            self.key.store(0, Ordering::Relaxed);
+        });
+    }
+}
+
+/// Small lock-free seqlock slot cache in front of `STATE.pnp_keys`.
+/// All mutations (`store`, `invalidate`, `clear`) MUST happen while holding `STATE.pnp_keys`.
+pub(super) struct PnpKeyFastCache {
+    slots: [PnpKeySlot; PNP_KEYS_FAST],
+    next: AtomicUsize,
+}
+
+impl PnpKeyFastCache {
+    pub(super) const fn new() -> Self {
+        Self {
+            slots: [const { PnpKeySlot::new() }; PNP_KEYS_FAST],
+            next: AtomicUsize::new(0),
+        }
+    }
+
+    pub(super) fn get(&self, id: usize) -> Option<Option<u64>> {
+        for slot in &self.slots {
+            if let Some(hit) = slot.read(id) {
+                return Some(hit);
+            }
+        }
+        None
+    }
+
+    pub(super) fn store(&self, id: usize, key: Option<u64>) {
+        for slot in &self.slots {
+            if slot.state.load(Ordering::Relaxed) != 0 && slot.id.load(Ordering::Relaxed) == id {
+                slot.write(id, key);
+                return;
+            }
+        }
+        for slot in &self.slots {
+            if slot.state.load(Ordering::Relaxed) == 0 {
+                slot.write(id, key);
+                return;
+            }
+        }
+        let idx = self.next.fetch_add(1, Ordering::Relaxed) % PNP_KEYS_FAST;
+        if let Some(slot) = self.slots.get(idx) {
+            slot.write(id, key);
+        }
+    }
+
+    pub(super) fn invalidate(&self, id: usize) {
+        for slot in &self.slots {
+            if slot.state.load(Ordering::Relaxed) != 0 && slot.id.load(Ordering::Relaxed) == id {
+                slot.clear();
+            }
+        }
+    }
+
+    pub(super) fn clear(&self) {
+        for slot in &self.slots {
+            if slot.state.load(Ordering::Relaxed) != 0 {
+                slot.clear();
+            }
+        }
+    }
+}
+
 /// Consolidated runtime state for GameInput readings, callbacks, device learning, and probe.
 pub(super) struct GameInputState {
     /// Readings held while blocked: (kind, device, reading, AddRef'd).
@@ -439,6 +557,8 @@ pub(super) struct GameInputState {
     pub(super) own_primary: OwnPrimaryCache,
     /// Learned controller identities for the current seat (port 0 and extra ports 1..8).
     pub(super) own: Mutex<OwnDevices>,
+    /// Lock-free seqlock slot cache in front of `pnp_keys` (mutated only under `pnp_keys`).
+    pub(super) pnp_keys_fast: PnpKeyFastCache,
     /// Bounded cache of `(dev_identity, pnp_key)` for KBM devices so high-rate readings
     /// avoid redundant `QueryInterface`/`GetPnpPath` calls.
     pub(super) pnp_keys: Mutex<Vec<(usize, Option<u64>)>>,
@@ -457,10 +577,25 @@ impl GameInputState {
             seen_devices: Mutex::new("input.gameinput.seen_devices", Vec::new()),
             own_primary: OwnPrimaryCache::new(),
             own: Mutex::new("input.gameinput.own", OwnDevices::new()),
+            pnp_keys_fast: PnpKeyFastCache::new(),
             pnp_keys: Mutex::new("input.gameinput.pnp_keys", Vec::new()),
             probe: ProbeWake::new(),
             reached: GameInputReached::new(),
         }
+    }
+
+    pub(super) fn invalidate_pnp_key(&self, dev_id: usize) {
+        let mut cache = self.pnp_keys.lock();
+        if let Some(k) = cache.iter().position(|(d, _)| *d == dev_id) {
+            cache.swap_remove(k);
+        }
+        self.pnp_keys_fast.invalidate(dev_id);
+    }
+
+    pub(super) fn clear_pnp_keys(&self) {
+        let mut cache = self.pnp_keys.lock();
+        cache.clear();
+        self.pnp_keys_fast.clear();
     }
 
     /// Resets mutable runtime state for test isolation, releasing any AddRef'd COM objects
@@ -481,7 +616,7 @@ impl GameInputState {
             own.extra_stamp = 0;
             self.own_primary.clear();
         }
-        self.pnp_keys.lock().clear();
+        self.clear_pnp_keys();
         let seen: Vec<SeenDevice> = self.seen_devices.lock().drain(..).collect();
         for s in seen {
             if s.device != 0 {

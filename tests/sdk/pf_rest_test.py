@@ -17,6 +17,11 @@ DIR = os.environ["PPTEST_DIR"]
 ROLE = sys.argv[1]
 os.environ["PEERPARTY_PLAYFAB_DIR"] = os.path.join(DIR, f"playfab-{ROLE}")
 HOST = "lbt01.playfabapi.com"
+
+_H = Harness(DIR, ROLE)
+_H.install_excepthook()
+log, check, finish = _H.log, _H.check, _H.finish
+
 # The first lookup starts PeerParty's PlayFab service, which lists its certificate in the
 # ROOT store this process reads from then on; Python reads that store when the context
 # is made, so look the host up first (as a game's first PlayFab call does).
@@ -26,10 +31,6 @@ if os.environ.get("PPTEST_UNVERIFIED") == "1":
 else:
     CTX = ssl.create_default_context()
     CTX.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
-
-_H = Harness(DIR, ROLE)
-_H.install_excepthook()
-log, check, finish = _H.log, _H.check, _H.finish
 
 
 TOKEN = None
@@ -123,7 +124,9 @@ if ROLE == "A":
     )
     st2, stats = call("/Client/GetPlayerStatistics", {"StatisticNames": ["score"]})
     check(
-        "statistics kept", st == 200 and stats.get("Statistics", [{}])[0].get("Value") == 42, stats
+        "statistics kept",
+        st == 200 and (stats.get("Statistics") or [{}])[0].get("Value") == 42,
+        stats,
     )
     st, board = call(
         "/Client/GetLeaderboard",
@@ -131,7 +134,7 @@ if ROLE == "A":
     )
     check(
         "leaderboard has our score",
-        st == 200 and board.get("Leaderboard", [{}])[0].get("StatValue") == 42,
+        st == 200 and (board.get("Leaderboard") or [{}])[0].get("StatValue") == 42,
         board,
     )
     st, _ = call("/Client/UpdateUserData", {"Data": {"level": "3", "gold": "100"}})

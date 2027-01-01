@@ -495,8 +495,8 @@ mod tests {
 
     #[test]
     fn encrypted_messages_round_trip_and_reject_bad_states() {
-        let key = Aes::new(&[0x42; 32]);
-        let wrong_key = Aes::new(&[0x99; 32]);
+        let key = Aes::new(&[0x42; 32]).unwrap();
+        let wrong_key = Aes::new(&[0x99; 32]).unwrap();
         let req = Msg::Request(Request {
             code: 253,
             params: vec![(245, Value::Str("secret".into()))],

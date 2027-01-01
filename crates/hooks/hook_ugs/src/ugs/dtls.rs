@@ -57,6 +57,7 @@ const SCSV_RENEGOTIATION: u16 = 0x00FF;
 const ALERT_BAD_RECORD_MAC: u8 = 20;
 const ALERT_HANDSHAKE_FAILURE: u8 = 40;
 const ALERT_DECRYPT_ERROR: u8 = 51;
+const ALERT_INTERNAL_ERROR: u8 = 80;
 const ALERT_UNKNOWN_PSK_IDENTITY: u8 = 115;
 
 /// A datagram that starts like a DTLS record (not a Relay message, whose first byte is 0xDA).
@@ -203,30 +204,24 @@ pub fn ciphers(
     master: &[u8],
     client_random: &[u8; 32],
     server_random: &[u8; 32],
-) -> (Cipher, Cipher) {
+) -> Option<(Cipher, Cipher)> {
     let mut seed = [0u8; 64];
     seed[..32].copy_from_slice(server_random);
     seed[32..].copy_from_slice(client_random);
     let kb = prf(master, "key expansion", &seed, 40);
-    let c_key = kb.get(..16).unwrap_or_default();
-    let s_key = kb.get(16..32).unwrap_or_default();
-    let c_salt: [u8; 4] = kb
-        .get(32..36)
-        .and_then(|s| s.try_into().ok())
-        .unwrap_or_default();
-    let s_salt: [u8; 4] = kb
-        .get(36..40)
-        .and_then(|s| s.try_into().ok())
-        .unwrap_or_default();
+    let c_key = kb.get(..16)?;
+    let s_key = kb.get(16..32)?;
+    let c_salt: [u8; 4] = kb.get(32..36)?.try_into().ok()?;
+    let s_salt: [u8; 4] = kb.get(36..40)?.try_into().ok()?;
     let c = Cipher {
-        aes: Aes::new(c_key),
+        aes: Aes::new(c_key)?,
         salt: c_salt,
     };
     let s = Cipher {
-        aes: Aes::new(s_key),
+        aes: Aes::new(s_key)?,
         salt: s_salt,
     };
-    (c, s)
+    Some((c, s))
 }
 
 /// A DTLS handshake message as one fragment (the form the transcript hashes).
@@ -636,7 +631,10 @@ impl Session {
                     seed[32..].copy_from_slice(&self.server_random);
                     prf(&pms, "master secret", &seed, 48)
                 };
-                let (c, s) = ciphers(&self.master, &self.client_random, &self.server_random);
+                let Some((c, s)) = ciphers(&self.master, &self.client_random, &self.server_random)
+                else {
+                    return self.fail(r, ALERT_INTERNAL_ERROR, "cipher setup failed".into());
+                };
                 self.client = Some(c);
                 self.server = Some(s);
                 self.state = State::Finished;

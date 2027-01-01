@@ -77,7 +77,12 @@ class Wire:
         )
         head = b""
         while b"\r\n\r\n" not in head:
-            head += self.s.recv(1)
+            chunk = self.s.recv(1)
+            if not chunk:
+                raise ConnectionError("EOF during WS handshake")
+            head += chunk
+            if len(head) > 65536:
+                raise ConnectionError("WS handshake headers too large")
         self.status = head.split(b"\r\n")[0].decode()
         self.buf = b""
         self.pushes = []

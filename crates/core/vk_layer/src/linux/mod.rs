@@ -141,6 +141,20 @@ fn fast_queue_slot(queue: usize) -> Option<&'static FastQueueSlot> {
     FAST_QUEUE_TABLE.fast_slot(queue)
 }
 
+#[inline]
+fn queue_family_cached(queue: vk::VkQueue) -> Option<u32> {
+    fast_queue_slot(queue as usize).and_then(FastQueueSlot::queue_family)
+}
+
+#[inline]
+fn queue_family_from_inner(inner: &DeviceInner, queue: vk::VkQueue) -> u32 {
+    inner
+        .queue_families
+        .get(&(queue as usize))
+        .copied()
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 fn is_in_fast_queue_table(queue: usize) -> bool {
     FAST_QUEUE_TABLE.is_in_fast_table(queue)

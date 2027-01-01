@@ -462,9 +462,10 @@ impl FrameTap {
                 events: libc::POLLIN,
                 revents: 0,
             };
+            const DMABUF_SYNC_TIMEOUT_MS: libc::c_int = 8;
             let rc = loop {
                 // SAFETY: `pfd` points to a single valid `pollfd` struct.
-                let rc = unsafe { libc::poll(&mut pfd, 1, 1) };
+                let rc = unsafe { libc::poll(&mut pfd, 1, DMABUF_SYNC_TIMEOUT_MS) };
                 if rc < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
                     continue;
                 }

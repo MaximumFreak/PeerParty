@@ -66,11 +66,15 @@ macro_rules! impl_client_cb_setters {
     };
 }
 
+mod dispatch;
 mod lifecycle;
 mod lobbies;
 mod messaging;
 mod social;
 mod voice;
+
+pub(super) use dispatch::client_state;
+use dispatch::{ScopedHandle, ScopedResult, dispatch_cb};
 
 pub use lifecycle::{
     Discord_Client_AbortAuthorize, Discord_Client_AbortGetTokenFromDevice,
@@ -168,15 +172,6 @@ pub use voice::{
 };
 
 // ---- Helpers ----
-
-pub(super) fn client_state(client: *mut Discord_Client) -> Option<Arc<Mutex<SocialState>>> {
-    if client.is_null() {
-        return None;
-    }
-    // SAFETY: Caller passed a valid `Discord_Client` pointer whose `opaque` holds a `ClientHandle`.
-    let h = unsafe { ref_opaque::<ClientHandle>((*client).opaque) }?;
-    Some(Arc::clone(&h.0))
-}
 
 pub(super) fn call_result_cb(cb: CallbackBox<ResultCb>, res: ClientResultData) {
     if let Some(f) = cb.func {

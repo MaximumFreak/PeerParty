@@ -121,6 +121,13 @@ impl Copy {
     fn label(&self) -> &str {
         self.what.get().map_or("curl", |(_, l)| l.as_str())
     }
+
+    fn can_reclaim(&self) -> bool {
+        self.what.get().is_none()
+            && !self.cleanup.is_armed()
+            && !self.reset.is_armed()
+            && !self.setopt.is_armed()
+    }
 }
 
 /// The copies a process may have hooked at once; a game has one or two.
@@ -374,22 +381,33 @@ fn install(
         release_hooked();
         return 0;
     };
-    // Probe `setopt` before populating write-once `OnceLock` slots on `cleanup`/`reset`
-    // so a prologue-incompatible `curl_easy_setopt` doesn't permanently poison this slot.
-    let setopt_probe = {
+    // Probe `setopt` and `cleanup` before populating write-once `OnceLock` slots
+    // (`what`, `cleanup`, `reset`, `setopt`) so prologue-incompatible targets don't
+    // permanently poison or mislabel this slot.
+    let probe_err = {
         let _g = crate::sys::hook::hook_lock();
         // SAFETY: `setopt` is a resolved `curl_easy_setopt` address matching `SetOpt`.
-        let target: SetOpt = unsafe { std::mem::transmute(setopt) };
-        // SAFETY: `hook_lock()` is held and `target`/`setopt_d` share the `SetOpt` signature.
-        unsafe { crate::sys::detour::create(target, setopt_d) }
+        let setopt_target: SetOpt = unsafe { std::mem::transmute(setopt) };
+        // SAFETY: `hook_lock()` is held and `setopt_target`/`setopt_d` share the `SetOpt` signature.
+        let setopt_probe = unsafe { crate::sys::detour::create(setopt_target, setopt_d) };
+        if let Err(e) = setopt_probe {
+            Some(("curl_easy_setopt", e))
+        } else {
+            drop(setopt_probe);
+            // SAFETY: `cleanup` is a resolved `curl_easy_cleanup` address matching `Cleanup`.
+            let cleanup_target: Cleanup = unsafe { std::mem::transmute(cleanup) };
+            // SAFETY: `hook_lock()` is held and `cleanup_target`/`cleanup_d` share the `Cleanup` signature.
+            unsafe { crate::sys::detour::create(cleanup_target, cleanup_d) }
+                .err()
+                .map(|e| ("curl_easy_cleanup", e))
+        }
     };
-    if let Err(e) = setopt_probe {
+    if let Some((label, e)) = probe_err {
         release_hooked();
         copy.occupied.store(false, Ordering::Release);
-        log!("curl {module}: curl_easy_setopt couldn't be hooked ({e}); slot reclaimed");
+        log!("curl {module}: {label} couldn't be hooked ({e}); slot reclaimed");
         return 0;
     }
-    drop(setopt_probe);
     let _ = copy.what.set((kind, module.to_string()));
     let arm = |slot: &DetourSlot<Cleanup>, at: usize, detour: Cleanup, label: &str| {
         // SAFETY: Caller supplies a resolved libcurl function address matching `Cleanup`.
@@ -398,7 +416,7 @@ fn install(
     // Cleanup and reset first: by the time setopt notes a handle, its end is seen too.
     if !arm(&copy.cleanup, cleanup, cleanup_d, "curl_easy_cleanup") {
         release_hooked();
-        if !copy.cleanup.is_armed() {
+        if copy.can_reclaim() {
             copy.occupied.store(false, Ordering::Release);
         }
         log!("curl {module}: curl_easy_cleanup couldn't be hooked; curl_easy_setopt left alone");
@@ -423,8 +441,8 @@ fn install(
             }
         }
         release_hooked();
-        // Only reclaim when no write-once `OnceLock` detour slot on this `Copy` was populated.
-        if !copy.cleanup.is_armed() && !copy.reset.is_armed() && !copy.setopt.is_armed() {
+        // Only reclaim when no write-once `OnceLock` field on this `Copy` was populated.
+        if copy.can_reclaim() {
             copy.occupied.store(false, Ordering::Release);
         }
         log!("curl {module}: curl_easy_setopt couldn't be hooked; rolled back cleanup/reset hooks");

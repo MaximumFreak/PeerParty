@@ -85,7 +85,7 @@ fn survives_with(name: &str, extra: &[Vec<u8>], mut f: impl FnMut(&[u8])) {
 
 #[test]
 fn photon_parsers_reject_hostile_bytes() {
-    let key = Aes::new(&[7u8; 32]);
+    let key = Aes::new(&[7u8; 32]).unwrap();
     survives("enet::parse", |b| {
         let _ = enet::parse(b);
     });

@@ -872,6 +872,7 @@ crate::sys::ffi::ffi_fn! {
         if hr >= 0
             && !n.is_null()
             && !bypassed()
+            && STATE.filtered_count.load(Ordering::Acquire) > 0
             && let Some(k) = lock_state(&STATE.filtered, "input.audio.filtered").iter().find(|(c, _, _)| *c == coll).map(|(_, k, _)| k.len())
         {
             // SAFETY: Checked `n` is non-null; writes the filtered endpoint count.
@@ -884,8 +885,8 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn item(coll: usize, i: u32, out: *mut usize) -> i32 {
         let Some(real) = DETOURS.item.get() else { return E_NOTFOUND };
-        if bypassed() {
-            // SAFETY: Forwards `Item` unfiltered when bypassed.
+        if bypassed() || STATE.filtered_count.load(Ordering::Acquire) == 0 {
+            // SAFETY: Forwards `Item` unfiltered when bypassed or no collections are filtered.
             return unsafe { real.call(coll, i, out) };
         }
         let mapped = lock_state(&STATE.filtered, "input.audio.filtered").iter().find(|(c, _, _)| *c == coll).map(|(_, k, _)| k.get(i as usize).copied());

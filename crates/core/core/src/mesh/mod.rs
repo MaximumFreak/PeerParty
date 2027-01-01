@@ -57,7 +57,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use board::Board;
-use datagram::{UdpRecvBuf, handle_datagram_into, parse_datagram, pump_udp_once};
+use datagram::{UdpRecvBuf, pump_udp_once};
 use transport::{Transport, handshake};
 
 use crate::id::PeerId;
@@ -278,50 +278,13 @@ impl Mesh {
 
     /// Delivers an authenticated datagram received over a direct in-process tunnel.
     pub fn deliver_dgram(&self, mesh_addr: SocketAddr, d: &[u8]) {
-        self.deliver_dgrams(&[(mesh_addr, d)]);
+        datagram::deliver_direct_dgrams(&[(mesh_addr, d)], &self.data, &self.sink);
     }
 
     /// Delivers a batch of authenticated datagrams received over direct in-process tunnels,
     /// coalescing `Msg::ChanData` frames into a single [`Sink::chan_data_batch`] call.
     pub fn deliver_dgrams(&self, dgrams: &[(SocketAddr, &[u8])]) {
-        if dgrams.is_empty() {
-            return;
-        }
-        let mut out = Vec::with_capacity(dgrams.len());
-        let mut last_conn: Option<(PeerId, Arc<Conn>)> = None;
-        for &(mesh_addr, d) in dgrams {
-            let Some((kind, peer, body)) = parse_datagram(d) else {
-                continue;
-            };
-            if !matches!(&last_conn, Some((p, _)) if *p == peer) {
-                let Some(c) = self.sink.conn(peer) else {
-                    continue;
-                };
-                last_conn = Some((peer, c));
-            }
-            let Some((_, conn)) = &last_conn else {
-                continue;
-            };
-            if conn.addr != mesh_addr {
-                continue;
-            }
-            handle_datagram_into(
-                datagram::IncomingDgram {
-                    kind,
-                    peer,
-                    body,
-                    from: None,
-                    elsewhere: false,
-                },
-                conn,
-                &self.data,
-                &self.sink,
-                &mut out,
-            );
-        }
-        if !out.is_empty() {
-            self.sink.chan_data_batch(&out);
-        }
+        datagram::deliver_direct_dgrams(dgrams, &self.data, &self.sink);
     }
 
     /// Turns LAN beacons and the same-PC board on or off while running.

@@ -24,6 +24,7 @@ fuzz_target!(|data: &[u8]| {
         iv.copy_from_slice(iv_slice);
         let _ = crypto::cbc_decrypt(&key, &iv, tail);
         let _ = crypto::hmac_sha1(&key, tail);
+        // Kept as split_at_checked to satisfy -D clippy::indexing_slicing (LLVM elides the check).
         if let Some((derive_a, derive_b)) = data.split_at_checked(24) {
             let _ = crypto::derive(derive_a, derive_b);
         }

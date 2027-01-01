@@ -861,7 +861,7 @@ impl SessionHost {
         {
             self.maybe_show_overlay_hint_toast();
         }
-        session_overlay::toasts::frame_toasts(self);
+        session_overlay::toasts::frame_toasts(self, front);
         platform::frame_perf_hud(self);
         self.perf.tick_handheld_auto_pacer(
             &self.instances,

@@ -24,11 +24,23 @@ fn sha256_matches_fips_180_vectors() {
 }
 
 #[test]
+fn aes_rejects_invalid_key_lengths() {
+    for len in [0usize, 1, 15, 17, 23, 25, 31, 33, 64] {
+        let key = vec![0u8; len];
+        assert!(Aes::new(&key).is_none(), "expected None for len={len}");
+    }
+    for len in [16usize, 24, 32] {
+        let key = vec![0u8; len];
+        assert!(Aes::new(&key).is_some(), "expected Some for len={len}");
+    }
+}
+
+#[test]
 fn aes256_matches_fips_197_vector() {
     let key: [u8; 32] = unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
         .try_into()
         .unwrap();
-    let aes = Aes::new(&key);
+    let aes = Aes::new(&key).unwrap();
     let mut b: [u8; 16] = unhex("00112233445566778899aabbccddeeff")
         .try_into()
         .unwrap();
@@ -40,7 +52,7 @@ fn aes256_matches_fips_197_vector() {
 
 #[test]
 fn aes128_matches_fips_197_vector() {
-    let aes = Aes::new(&unhex("000102030405060708090a0b0c0d0e0f"));
+    let aes = Aes::new(&unhex("000102030405060708090a0b0c0d0e0f")).unwrap();
     let mut b: [u8; 16] = unhex("00112233445566778899aabbccddeeff")
         .try_into()
         .unwrap();
@@ -52,14 +64,16 @@ fn aes128_matches_fips_197_vector() {
     let mut b: [u8; 16] = unhex("00112233445566778899aabbccddeeff")
         .try_into()
         .unwrap();
-    Aes::new(&unhex("000102030405060708090a0b0c0d0e0f1011121314151617")).encrypt_block(&mut b);
+    Aes::new(&unhex("000102030405060708090a0b0c0d0e0f1011121314151617"))
+        .unwrap()
+        .encrypt_block(&mut b);
     assert_eq!(hex(&b), "dda97ca4864cdfe06eaf70a0ec0d7191");
 }
 
 #[test]
 fn gcm_matches_the_gcm_specs_test_cases() {
     // McGrew & Viega, "The Galois/Counter Mode of Operation", test cases 1, 2 and 4.
-    let zero = Aes::new(&[0u8; 16]);
+    let zero = Aes::new(&[0u8; 16]).unwrap();
     assert_eq!(
         hex(&zero.gcm_seal(&[0; 12], &[], &[])),
         "58e2fccefa7e3061367f1d57a4e7455a"
@@ -68,7 +82,7 @@ fn gcm_matches_the_gcm_specs_test_cases() {
         hex(&zero.gcm_seal(&[0; 12], &[], &[0; 16])),
         "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf"
     );
-    let aes = Aes::new(&unhex("feffe9928665731c6d6a8f9467308308"));
+    let aes = Aes::new(&unhex("feffe9928665731c6d6a8f9467308308")).unwrap();
     let iv: [u8; 12] = unhex("cafebabefacedbaddecaf888").try_into().unwrap();
     let pt = unhex(
         "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39",
@@ -118,15 +132,15 @@ fn aes256_cbc_matches_sp800_38a_vector() {
     for i in 0..16 {
         pt[i] ^= iv[i];
     }
-    let ct = Aes::new(&key).encrypt_cbc(&pt);
+    let ct = Aes::new(&key).unwrap().encrypt_cbc(&pt);
     assert_eq!(hex(&ct[..16]), "f58c4c04d6e5f1ba779eabfb5f7bfbd6");
-    assert_eq!(Aes::new(&key).decrypt_cbc(&ct).unwrap(), pt);
+    assert_eq!(Aes::new(&key).unwrap().decrypt_cbc(&ct).unwrap(), pt);
 }
 
 #[test]
 fn cbc_round_trips_every_length_and_rejects_bad_padding() {
     let key = [7u8; 32];
-    let aes = Aes::new(&key);
+    let aes = Aes::new(&key).unwrap();
     for n in 0..70 {
         let data: Vec<u8> = (0..n as u8).collect();
         let ct = aes.encrypt_cbc(&data);
@@ -136,6 +150,7 @@ fn cbc_round_trips_every_length_and_rejects_bad_padding() {
     assert!(aes.decrypt_cbc(&[0u8; 15]).is_none());
     assert!(
         Aes::new(&[8u8; 32])
+            .unwrap()
             .decrypt_cbc(&aes.encrypt_cbc(b"hello"))
             .is_none_or(|v| v != b"hello")
     );
@@ -150,7 +165,7 @@ fn aes256_cbc_iv_matches_sp800_38a_and_round_trips() {
         .try_into()
         .unwrap();
     let pt = unhex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51");
-    let aes = Aes::new(&key);
+    let aes = Aes::new(&key).unwrap();
     let ct = aes.encrypt_cbc_iv(&iv, &pt);
     assert_eq!(
         hex(&ct[..32]),
@@ -275,7 +290,7 @@ fn aes_round_trips_all_key_sizes_and_lengths() {
     let keys: [&[u8]; 3] = [&[0x11u8; 16], &[0x22u8; 24], &[0x33u8; 32]];
     let iv = [0x44u8; 16];
     for key in keys {
-        let aes = Aes::new(key);
+        let aes = Aes::new(key).unwrap();
         let mut blk = [0xA5u8; 16];
         let orig = blk;
         aes.encrypt_block(&mut blk);
@@ -325,7 +340,7 @@ fn gf128_shoup_matches_bit_by_bit_reference() {
 
 #[test]
 fn gcm_multi_kb_and_non_aligned_round_trip() {
-    let aes = Aes::new(&[0x5Au8; 32]);
+    let aes = Aes::new(&[0x5Au8; 32]).unwrap();
     let iv = [0x01u8; 12];
     for (aad_len, pt_len) in [(0usize, 0usize), (13, 17), (16, 4096), (37, 8193)] {
         let aad: Vec<u8> = (0..aad_len).map(|i| (i * 11) as u8).collect();
@@ -369,7 +384,7 @@ fn sign_hs256_jwt_produces_verifiable_header_payload_and_sig() {
 
 #[test]
 fn gcm_seal_empty_and_256b_round_trip() {
-    let aes = Aes::new(&[0x3Cu8; 32]);
+    let aes = Aes::new(&[0x3Cu8; 32]).unwrap();
     let iv = [0x11u8; 12];
     let aad = b"hdr";
     for pt in [Vec::new(), (0u8..=255).collect::<Vec<u8>>()] {

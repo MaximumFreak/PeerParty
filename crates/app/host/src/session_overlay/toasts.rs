@@ -67,8 +67,7 @@ impl OverlayController {
 }
 
 /// Each copy's corner notifications, inside its own pane, while its overlay is closed.
-pub(in super::super) fn frame_toasts(host: &mut SessionHost) {
-    let front = host.in_front();
+pub(in super::super) fn frame_toasts(host: &mut SessionHost, front: bool) {
     let shell_open = host.shell_active();
     let time = host.lifecycle.started.elapsed().as_secs_f64();
     let scale = host.prefs.overlay_scale;

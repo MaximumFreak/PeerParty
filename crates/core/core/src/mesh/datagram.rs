@@ -94,6 +94,7 @@ pub(super) fn handle_datagram(
     }
 }
 
+#[cfg(test)]
 pub(super) fn handle_datagram_into<'a>(
     dgram: IncomingDgram<'a>,
     conn: &Arc<Conn>,
@@ -118,7 +119,7 @@ pub(super) fn handle_datagram_into<'a>(
     );
 }
 
-fn handle_datagram_with<'a>(
+pub(super) fn handle_datagram_with<'a>(
     dgram: IncomingDgram<'a>,
     conn: &Arc<Conn>,
     data: &UdpSocket,
@@ -282,9 +283,20 @@ fn dispatch_pending(
     if n == 0 {
         return;
     }
-    let mut it = pending
+    let it = pending
         .drain(..)
         .filter_map(|p| resolve_pending(p, first, extra));
+    dispatch_chan_data_batch(sink, n, it);
+}
+
+pub(super) fn dispatch_chan_data_batch<'a>(
+    sink: &Arc<dyn Sink>,
+    n: usize,
+    mut it: impl Iterator<Item = ChanDataItem<'a>>,
+) {
+    if n == 0 {
+        return;
+    }
     macro_rules! dispatch_exact {
         ($v:ident) => {
             if let Some($v) = it.next() {
@@ -327,6 +339,98 @@ fn dispatch_pending(
                 sink.chan_data_batch(&out);
             }
         }
+    }
+}
+
+fn for_each_direct_dgram<'a>(
+    dgrams: &'a [(SocketAddr, &'a [u8])],
+    data: &UdpSocket,
+    sink: &Arc<dyn Sink>,
+    mut on_chan: impl FnMut(ChanDataItem<'a>),
+) {
+    let mut last_conn: Option<(PeerId, Arc<Conn>)> = None;
+    for &(mesh_addr, d) in dgrams {
+        let Some((kind, peer, body)) = parse_datagram(d) else {
+            continue;
+        };
+        if !matches!(&last_conn, Some((p, _)) if *p == peer) {
+            let Some(c) = sink.conn(peer) else {
+                continue;
+            };
+            last_conn = Some((peer, c));
+        }
+        let Some((_, conn)) = &last_conn else {
+            continue;
+        };
+        if conn.addr != mesh_addr {
+            continue;
+        }
+        handle_datagram_with(
+            IncomingDgram {
+                kind,
+                peer,
+                body,
+                from: None,
+                elsewhere: false,
+            },
+            conn,
+            data,
+            sink,
+            |conn, socket, channel, reliable, payload| {
+                on_chan(ChanDataItem {
+                    conn,
+                    socket,
+                    channel,
+                    reliable,
+                    data: payload,
+                });
+            },
+        );
+    }
+}
+
+pub(super) fn deliver_direct_dgrams(
+    dgrams: &[(SocketAddr, &[u8])],
+    data: &UdpSocket,
+    sink: &Arc<dyn Sink>,
+) {
+    if dgrams.is_empty() {
+        return;
+    }
+    if dgrams.len() == 1 {
+        for_each_direct_dgram(dgrams, data, sink, |item| sink.chan_data_batch(&[item]));
+        return;
+    }
+    if dgrams.len() <= UDP_RECV_BATCH {
+        let mut stack: [Option<ChanDataItem<'_>>; UDP_RECV_BATCH] =
+            [const { None }; UDP_RECV_BATCH];
+        let mut count = 0usize;
+        let mut overflow: Vec<ChanDataItem<'_>> = Vec::new();
+        for_each_direct_dgram(dgrams, data, sink, |item| {
+            if let Some(slot) = stack.get_mut(count) {
+                *slot = Some(item);
+                count += 1;
+            } else {
+                overflow.push(item);
+            }
+        });
+        if overflow.is_empty() {
+            dispatch_chan_data_batch(sink, count, stack.into_iter().take(count).flatten());
+        } else {
+            let out: Vec<ChanDataItem<'_>> = stack
+                .into_iter()
+                .take(count)
+                .flatten()
+                .chain(overflow)
+                .collect();
+            sink.chan_data_batch(&out);
+        }
+        return;
+    }
+    let mut out = Vec::with_capacity(dgrams.len());
+    for_each_direct_dgram(dgrams, data, sink, |item| out.push(item));
+    if !out.is_empty() {
+        sink.chan_data_batch(&out);
     }
 }
 

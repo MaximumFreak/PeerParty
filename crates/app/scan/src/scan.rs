@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -303,13 +303,27 @@ pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
 }
 
 /// Steam's cached library art for an app: (portrait capsule, landscape header).
-fn steam_art(steam: &Path, id: &str) -> (Option<PathBuf>, Option<PathBuf>) {
+fn steam_art(
+    cache: &Path,
+    cache_entries: &HashSet<OsString>,
+    id: &str,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    if cache_entries.is_empty() {
+        return (None, None);
+    }
     const COVER_NAME: &str = "library_600x900.jpg";
     const HEADER_NAME: &str = "header.jpg";
-    let cache = steam.join("appcache").join("librarycache");
-    let mut cover = Some(cache.join(format!("{id}_{COVER_NAME}"))).filter(|p| p.is_file());
-    let mut header = Some(cache.join(format!("{id}_{HEADER_NAME}"))).filter(|p| p.is_file());
-    if cover.is_some() && header.is_some() {
+    let flat_cover = format!("{id}_{COVER_NAME}");
+    let mut cover = cache_entries
+        .contains(OsStr::new(&flat_cover))
+        .then(|| cache.join(&flat_cover))
+        .filter(|p| p.is_file());
+    let flat_header = format!("{id}_{HEADER_NAME}");
+    let mut header = cache_entries
+        .contains(OsStr::new(&flat_header))
+        .then(|| cache.join(&flat_header))
+        .filter(|p| p.is_file());
+    if (cover.is_some() && header.is_some()) || !cache_entries.contains(OsStr::new(id)) {
         return (cover, header);
     }
     let dir = cache.join(id);
@@ -372,7 +386,12 @@ pub(crate) fn is_appmanifest_acf(name: &OsStr) -> bool {
         .is_some_and(|tail| tail.eq_ignore_ascii_case(SUFFIX))
 }
 
-fn scan_steam_manifest(steam: &Path, lib: &Path, manifest: &Path) -> Option<Game> {
+fn scan_steam_manifest(
+    cache: &Path,
+    cache_entries: &HashSet<OsString>,
+    lib: &Path,
+    manifest: &Path,
+) -> Option<Game> {
     let text = crate::read_to_string_bounded(manifest, crate::MAX_SCAN_FILE_BYTES).ok()?;
     let fields = extract_acf_fields(&text);
     let (Some(id), Some(name), Some(installdir)) = (fields.appid, fields.name, fields.installdir)
@@ -395,7 +414,7 @@ fn scan_steam_manifest(steam: &Path, lib: &Path, manifest: &Path) -> Option<Game
     // (PEERPARTY_LIBRARY) lists a game installed in the real one that way.
     let dir = lib.join("common").join(installdir.as_ref());
     let exe = mainexe::find(&dir)?;
-    let (cover, art) = steam_art(steam, &id);
+    let (cover, art) = steam_art(cache, cache_entries, &id);
     Some(Game {
         name,
         exe,
@@ -419,8 +438,15 @@ pub fn steam_games(steam: &Path, libs: &[PathBuf], send: &dyn Fn(Game)) {
             }
         }
     }
+    let cache = steam.join("appcache").join("librarycache");
+    let cache_entries: HashSet<OsString> = fs::read_dir(&cache)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
     for game in par_filter_map(&manifests, |(lib, path)| {
-        scan_steam_manifest(steam, lib, path)
+        scan_steam_manifest(&cache, &cache_entries, lib, path)
     }) {
         send(game);
     }

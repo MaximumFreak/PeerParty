@@ -691,3 +691,31 @@ fn allows_instances_one_with_explicit_layout() {
     assert_eq!(split.layout, LayoutPreset::Grid2x2);
     assert!(USAGE.contains("--layout has no effect with --instances 1"));
 }
+
+#[test]
+fn trims_whitespace_in_numeric_range_flags() {
+    let Command::Launch { launch, .. } = parse(args(&[
+        "--split-screen",
+        "--instances",
+        " 3 ",
+        "--monitor",
+        " 2 ",
+        "--render-scale",
+        " 75% ",
+        "game.exe",
+    ]))
+    .unwrap() else {
+        panic!("expected Launch");
+    };
+    let split = launch.split.unwrap();
+    assert_eq!(split.instances, 3);
+    assert_eq!(split.monitor, Some(2));
+    assert_eq!(split.render_scale, 75);
+
+    let Command::Launch { launch: solo, .. } =
+        parse(args(&["--player", " 2 ", "game.exe"])).unwrap()
+    else {
+        panic!("expected Launch for --player");
+    };
+    assert_eq!(solo.player, Some(1));
+}

@@ -272,9 +272,12 @@ fn match_xinerama_monitor_exact_overlap_and_single_screen() {
 
 fn test_shared(bounds: MonitorBounds, supports_gpu_egui: bool) -> Shared {
     Shared {
+        want_rev: AtomicU64::new(0),
         want: Mutex::new((0, Vec::new())),
         live: Mutex::new(Vec::new()),
+        overlay_stage_rev: AtomicU64::new(0),
         overlay_stage: Mutex::new(super::OverlayStageState::default()),
+        toast_state_rev: AtomicU64::new(0),
         toast_state: Mutex::new(super::ToastState::default()),
         supports_gpu_egui: AtomicBool::new(supports_gpu_egui),
         host_dmabuf_caps: Mutex::new(None),

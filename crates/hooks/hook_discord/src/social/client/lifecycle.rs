@@ -240,18 +240,10 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        let run = move || {
-            if let Some(f) = boxed.func {
-                // SAFETY: `f` is the caller-supplied C callback invoked with its paired `user_data`.
-                unsafe { f(true, boxed.user_data()) };
-            }
-        };
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.installed").push_cb(run);
-        } else {
-            run();
-        }
+        dispatch_cb(client, "discord.social.installed", cb, free, ud, |f, ud| {
+            // SAFETY: `f` is the caller-supplied C callback invoked with its paired `user_data`.
+            unsafe { f(true, ud) };
+        });
     }
 }
 
@@ -301,28 +293,18 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        let run = move || {
-            if let Some(f) = boxed.func {
-                let mut res = Discord_ClientResult {
-                    opaque: box_opaque(ClientResultData::ok()),
-                };
-                // SAFETY: `f` is the caller-supplied C callback; borrowed strings live for the duration of the call.
-                unsafe {
-                    f(
-                        &mut res,
-                        borrowed_string("peerparty-auth-code"),
-                        borrowed_string("http://127.0.0.1/callback"),
-                        boxed.user_data(),
-                    );
-                }
+        dispatch_cb(client, "discord.social.auth", cb, free, ud, |f, ud| {
+            let mut res = ScopedResult::new(ClientResultData::ok());
+            // SAFETY: `f` is the caller-supplied C callback; borrowed strings live for the duration of the call.
+            unsafe {
+                f(
+                    &mut res.0,
+                    borrowed_string("peerparty-auth-code"),
+                    borrowed_string("http://127.0.0.1/callback"),
+                    ud,
+                );
             }
-        };
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.auth").push_cb(run);
-        } else {
-            run();
-        }
+        });
     }
 }
 
@@ -471,30 +453,20 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        let run = move || {
-            if let Some(f) = boxed.func {
-                let mut res = Discord_ClientResult {
-                    opaque: box_opaque(ClientResultData::ok()),
-                };
-                // SAFETY: `f` is the caller-supplied C callback; borrowed strings live for the duration of the call.
-                unsafe {
-                    f(
-                        &mut res,
-                        borrowed_string("peerparty-social-child-token"),
-                        AUTH_TOKEN_BEARER,
-                        86_400,
-                        borrowed_string("openid sdk.social_layer"),
-                        boxed.user_data(),
-                    );
-                }
+        dispatch_cb(client, "discord.social.token", cb, free, ud, |f, ud| {
+            let mut res = ScopedResult::new(ClientResultData::ok());
+            // SAFETY: `f` is the caller-supplied C callback; borrowed strings live for the duration of the call.
+            unsafe {
+                f(
+                    &mut res.0,
+                    borrowed_string("peerparty-social-child-token"),
+                    AUTH_TOKEN_BEARER,
+                    86_400,
+                    borrowed_string("openid sdk.social_layer"),
+                    ud,
+                );
             }
-        };
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.token").push_cb(run);
-        } else {
-            run();
-        }
+        });
     }
 }
 
@@ -546,27 +518,17 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
         let (uid, name) = if let Some(state) = client_state(client) {
             let u = lock_social(&state, "discord.social.user").current_user();
             (u.id, u.display_name)
         } else {
             (my_social_user_id(), crate::discord::state::my_username())
         };
-        let run = move || {
-            if let Some(f) = boxed.func {
-                let mut res = Discord_ClientResult {
-                    opaque: box_opaque(ClientResultData::ok()),
-                };
-                // SAFETY: `f` is the caller-supplied C callback; `borrowed_string(&name)` lives for the call.
-                unsafe { f(&mut res, uid, borrowed_string(&name), boxed.user_data()) };
-            }
-        };
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.user").push_cb(run);
-        } else {
-            run();
-        }
+        dispatch_cb(client, "discord.social.user", cb, free, ud, move |f, ud| {
+            let mut res = ScopedResult::new(ClientResultData::ok());
+            // SAFETY: `f` is the caller-supplied C callback; `borrowed_string(&name)` lives for the call.
+            unsafe { f(&mut res.0, uid, borrowed_string(&name), ud) };
+        });
     }
 }
 
@@ -608,29 +570,21 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
         let user = if let Some(state) = client_state(client) {
             lock_social(&state, "discord.social.user").current_user()
         } else {
             super::super::state::UserData::local(None, super::super::abi::STATUS_ONLINE, None)
         };
-        let run = move || {
-            if let Some(f) = boxed.func {
-                let mut res = Discord_ClientResult {
-                    opaque: box_opaque(ClientResultData::ok()),
-                };
-                let mut u = Discord_UserHandle {
-                    opaque: box_opaque(user),
-                };
-                // SAFETY: `f` is the caller-supplied C callback expecting valid result and user handle pointers.
-                unsafe { f(&mut res, &mut u, boxed.user_data()) };
-            }
-        };
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.user").push_cb(run);
-        } else {
-            run();
-        }
+        dispatch_cb(client, "discord.social.user", cb, free, ud, move |f, ud| {
+            let mut res = ScopedResult::new(ClientResultData::ok());
+            let mut u = ScopedHandle::new(
+                user,
+                |opaque| Discord_UserHandle { opaque },
+                |h| &mut h.opaque,
+            );
+            // SAFETY: `f` is the caller-supplied C callback expecting valid result and user handle pointers.
+            unsafe { f(&mut res.0, &mut u.handle, ud) };
+        });
     }
 }
 

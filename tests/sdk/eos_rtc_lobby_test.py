@@ -9,7 +9,10 @@ plat = start()
 me = login(plat)
 other = "B" if ROLE == "A" else "A"
 lobby = fn("EOS_Platform_GetLobbyInterface", C.c_void_p, C.c_void_p)(plat)
-rtc = fn("EOS_Platform_GetRTCInterface", C.c_void_p, C.c_void_p)(plat) or 1
+rtc = fn("EOS_Platform_GetRTCInterface", C.c_void_p, C.c_void_p)(plat)
+check("RTC interface", rtc)
+if not rtc:
+    finish()
 LOBBY = b"pptestvoicelobby"
 
 

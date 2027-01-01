@@ -8,7 +8,7 @@ fuzz_target!(|data: &[u8]| {
     let _ = protocol::decode_join_room(data);
     if let Some((room_id, frame)) = protocol::decode_lan_relay(data) {
         let re = protocol::encode_lan_relay(room_id, frame);
-        let _ = protocol::decode_lan_relay(&re);
+        assert_eq!(protocol::decode_lan_relay(&re), Some((room_id, frame)));
     }
 
     if let Ok(s) = std::str::from_utf8(data) {

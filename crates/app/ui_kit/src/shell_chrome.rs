@@ -165,7 +165,7 @@ pub fn tab_pill_in_strip(
     resp
 }
 
-const MAX_TAB_GALLEY_CACHE: usize = 64;
+const MAX_TAB_GALLEY_CACHE: usize = 128;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct TabGalleyKey {
@@ -337,9 +337,7 @@ impl PreparedPill {
 
 /// Shapes a [`status_pill`] label once and returns its measured width alongside the galley.
 pub fn prepare_status_pill(ui: &egui::Ui, text: &str, has_dot: bool) -> PreparedPill {
-    let gal = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), theme::strong(11.5), TEXT);
+    let gal = cached_tab_galley(ui, text, 11.5);
     let dot_w = if has_dot { 12.0 } else { 0.0 };
     let width = (gal.size().x + dot_w + 18.0).ceil();
     PreparedPill { width, gal, dot_w }
@@ -435,11 +433,9 @@ pub fn status_pill_width(ui: &egui::Ui, text: &str, has_dot: bool) -> f32 {
 }
 
 /// Shapes a [`gamepad_pill`] count once and returns its measured width alongside the galley.
-pub fn prepare_gamepad_pill(ui: &egui::Ui, count: usize, pad_active: bool) -> PreparedPill {
-    let fg = if pad_active { TEXT } else { TEXT2 };
-    let gal = ui
-        .painter()
-        .layout_no_wrap(count.to_string(), theme::strong(11.5), fg);
+pub fn prepare_gamepad_pill(ui: &egui::Ui, count: usize, _pad_active: bool) -> PreparedPill {
+    let count_str = count.to_string();
+    let gal = cached_tab_galley(ui, &count_str, 11.5);
     let width = (15.0 + gal.size().x + 18.0).ceil();
     PreparedPill {
         width,
@@ -804,9 +800,7 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
 
 /// Renders the primary luminous `▶ Resume` CTA button in the in-game top bar.
 pub fn resume_button(ui: &mut egui::Ui, label: &str) -> Response {
-    let gal = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), theme::strong(12.5), Color32::WHITE);
+    let gal = cached_tab_galley(ui, label, 12.5);
     let id = ui.make_persistent_id(("shell-resume", label));
     let (rect, _) = ui.allocate_exact_size(vec2(gal.size().x + 24.0, 32.0), Sense::hover());
     let resp = ui.interact(rect, id, Sense::click());
@@ -920,5 +914,60 @@ pub fn section_card(
         ui.push_id(("section-card", title), draw);
     } else {
         draw(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    #[test]
+    fn pill_and_resume_galleys_hit_shared_cache_and_invalidate_on_ppp() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut status_gal = None;
+        let mut pad_gal = None;
+        let mut resume_gal = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let s1 = prepare_status_pill(ui, "2P · 60 FPS", true);
+            let s2 = prepare_status_pill(ui, "2P · 60 FPS", true);
+            assert!(Arc::ptr_eq(&s1.gal, &s2.gal));
+            status_gal = Some(s1.gal);
+
+            let p1 = prepare_gamepad_pill(ui, 2, false);
+            let p2 = prepare_gamepad_pill(ui, 2, true);
+            assert!(Arc::ptr_eq(&p1.gal, &p2.gal));
+            pad_gal = Some(p1.gal);
+
+            let _ = resume_button(ui, "Resume");
+            let r1 = cached_tab_galley(ui, "Resume", 12.5);
+            let r2 = cached_tab_galley(ui, "Resume", 12.5);
+            assert!(Arc::ptr_eq(&r1, &r2));
+            resume_gal = Some(r1);
+        })
+        .textures_delta
+        .clear();
+
+        ctx.set_pixels_per_point(1.5);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let s_dpi = prepare_status_pill(ui, "2P · 60 FPS", true);
+            let p_dpi = prepare_gamepad_pill(ui, 2, false);
+            let r_dpi = cached_tab_galley(ui, "Resume", 12.5);
+            assert!(
+                status_gal
+                    .as_ref()
+                    .is_some_and(|g| !Arc::ptr_eq(g, &s_dpi.gal))
+            );
+            assert!(
+                pad_gal
+                    .as_ref()
+                    .is_some_and(|g| !Arc::ptr_eq(g, &p_dpi.gal))
+            );
+            assert!(resume_gal.as_ref().is_some_and(|g| !Arc::ptr_eq(g, &r_dpi)));
+        })
+        .textures_delta
+        .clear();
     }
 }

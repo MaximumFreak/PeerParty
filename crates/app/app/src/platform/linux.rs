@@ -222,12 +222,12 @@ pub fn ensure_desktop_entry() {
     let Some(exe) = desktop_exec_path() else {
         return;
     };
-    if install_desktop_entry_in(&data_home, &exe) {
-        let apps_dir = data_home.join("applications");
-        let hicolor_dir = data_home.join("icons/hicolor");
-        let _ = std::thread::Builder::new()
-            .name("peerparty-xdg-icon".into())
-            .spawn(move || {
+    let _ = std::thread::Builder::new()
+        .name("peerparty-xdg-icon".into())
+        .spawn(move || {
+            if install_desktop_entry_in(&data_home, &exe) {
+                let apps_dir = data_home.join("applications");
+                let hicolor_dir = data_home.join("icons/hicolor");
                 let _ = std::process::Command::new("update-desktop-database")
                     .arg(&apps_dir)
                     .stdin(std::process::Stdio::null())
@@ -241,8 +241,8 @@ pub fn ensure_desktop_entry() {
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .status();
-            });
-    }
+            }
+        });
 }
 
 /// Executable path for `Exec=`: prefers `$APPIMAGE` when running as an AppImage (where

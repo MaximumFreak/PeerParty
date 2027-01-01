@@ -331,8 +331,30 @@ pub fn encode_numbered_chan_data_unnumbered(
     w.0
 }
 
+/// Encodes `Msg::Numbered { n: 0, msg: Msg::Relay { stream, from, to, data } }` in one
+/// allocation without materializing a `Box<Msg>` or cloning `data`. Call
+/// `stamp_numbered_frame` once the session sequence number is assigned.
+pub fn encode_numbered_relay_unnumbered(
+    stream: u64,
+    from: &PeerId,
+    to: &PeerId,
+    data: &[u8],
+) -> Vec<u8> {
+    let total = 54usize.saturating_add(data.len());
+    let mut w = W(Vec::with_capacity(total));
+    w.u8(25);
+    w.u64(0);
+    w.u8(27);
+    w.u64(stream);
+    w.id(from);
+    w.id(to);
+    w.bytes(data);
+    w.0
+}
+
 /// Stamps the sequence number `n` into a frame produced by
-/// `encode_numbered_chan_data_unnumbered` or `encode_numbered_state_unnumbered`.
+/// `encode_numbered_chan_data_unnumbered`, `encode_numbered_relay_unnumbered`, or
+/// `encode_numbered_state_unnumbered`.
 pub fn stamp_numbered_frame(frame: &mut [u8], n: u64) {
     if let Some(dst) = frame.get_mut(1..9) {
         dst.copy_from_slice(&n.to_le_bytes());

@@ -29,6 +29,7 @@ use super::{
     drain_all_device_messages, drain_device_messages, lock_inner_with_client,
     merge_present_fence_result, pace_if_present, with_optional_queue_lock,
 };
+use crate::linux::{queue_family_cached, queue_family_from_inner};
 
 const MAX_TRANSIENT_CAPTURE_FAILURES: u8 = 3;
 static LOGGED_DROPPED_PNEXT: AtomicBool = AtomicBool::new(false);
@@ -536,19 +537,16 @@ unsafe fn queue_present_single(
             },
         }
 
+        let cached_qf = queue_family_cached(queue);
         let outcome = {
             let mut inner = state.inner.lock();
-            if matches!(inner.swapchains.get(&sc), Some(SwapchainEntry::Real(_)))
-                && !inner.client_attempted
+            if !inner.client_attempted
+                && matches!(inner.swapchains.get(&sc), Some(SwapchainEntry::Real(_)))
             {
                 drop(inner);
                 inner = lock_inner_with_client(state, false, false);
             }
-            let queue_family = inner
-                .queue_families
-                .get(&(queue as usize))
-                .copied()
-                .unwrap_or(0);
+            let queue_family = cached_qf.unwrap_or_else(|| queue_family_from_inner(&inner, queue));
             match inner.swapchains.get_mut(&sc) {
                 Some(SwapchainEntry::Virtual(vsc)) => {
                     let (prep, retired_pools) =
@@ -854,21 +852,14 @@ unsafe fn queue_present_batch(
                 }
             }
         }
-        let mut qf = inner
-            .queue_families
-            .get(&(queue as usize))
-            .copied()
-            .unwrap_or(0);
+        let cached_qf = queue_family_cached(queue);
+        let mut qf = cached_qf.unwrap_or_else(|| queue_family_from_inner(&inner, queue));
         let checkout = if virtual_items.is_empty() {
             if let Some(target) = first_real {
                 if !inner.client_attempted {
                     drop(inner);
                     inner = lock_inner_with_client(state, false, false);
-                    qf = inner
-                        .queue_families
-                        .get(&(queue as usize))
-                        .copied()
-                        .unwrap_or(0);
+                    qf = cached_qf.unwrap_or_else(|| queue_family_from_inner(&inner, queue));
                 }
                 if matches!(
                     inner.swapchains.get(&target.0),
@@ -952,10 +943,15 @@ ffi_fn! {
     ) -> vk::VkResult {
         // SAFETY: Caller supplies valid Vulkan queue and present info pointers.
         unsafe {
-            if let Some(res) = crate::linux::fast_device::try_fast_queue_present(queue, p_present_info) {
+            let key = dispatch_key(queue);
+            if let Some(res) = crate::linux::fast_device::try_fast_queue_present_with_key(
+                key,
+                queue,
+                p_present_info,
+            ) {
                 return res;
             }
-            let Some(state) = devices().read().get(&dispatch_key(queue)).cloned() else {
+            let Some(state) = devices().read().get(&key).cloned() else {
                 return vk::VK_ERROR_INITIALIZATION_FAILED;
             };
             let Some(next_present) = state.queue_present else {

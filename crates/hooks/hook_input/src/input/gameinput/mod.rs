@@ -53,7 +53,7 @@ pub(super) fn devices_changed() {
         own.clear();
         STATE.own_primary.clear();
     }
-    STATE.pnp_keys.lock().clear();
+    STATE.clear_pnp_keys();
     if !STATE.device_relays.lock().is_empty() && !STATE.seen_devices.lock().is_empty() {
         callbacks::wake_probe();
     }

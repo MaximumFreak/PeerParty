@@ -9,7 +9,7 @@
 //! - Uses a rolling intra-refresh wave (1 tile row per few frames) to keep bandwidth smooth
 //!   while guaranteeing visual self-healing without full-frame keyframe spikes.
 
-use super::jpeg_bits::BitWriter;
+use super::jpeg_bits::{BitWriter, tile_output_reserve};
 
 /// Tile edge length in pixels (aligned to 16×16 4:2:0 JPEG MCUs).
 pub const TILE_SIZE: usize = 64;
@@ -45,6 +45,7 @@ pub struct DirtyTileEncoder {
     qt_c_u8: [u8; 64],
     tile_buf: Vec<u8>,
     dirty_tiles: Vec<(usize, usize)>,
+    last_tile_bytes: usize,
 }
 
 impl Default for DirtyTileEncoder {
@@ -90,6 +91,7 @@ impl DirtyTileEncoder {
             qt_c_u8: [16; 64],
             tile_buf: Vec::with_capacity(8192),
             dirty_tiles: Vec::new(),
+            last_tile_bytes: 0,
         };
         enc.set_quality(quality);
         enc
@@ -266,7 +268,11 @@ impl DirtyTileEncoder {
 
         // Payload layout: [tile_count:u16] followed by repeated [x:u16][y:u16][w:u16][h:u16][len:u32][jpeg...]
         let dirty_len = self.dirty_tiles.len();
-        out.reserve(dirty_len * 1400 + 8);
+        out.reserve(tile_output_reserve(
+            dirty_len,
+            self.last_tile_bytes,
+            out.capacity(),
+        ));
         out.extend_from_slice(&u16::try_from(dirty_len).ok()?.to_le_bytes());
         for i in 0..dirty_len {
             let Some(&(tx, ty)) = self.dirty_tiles.get(i) else {
@@ -292,6 +298,7 @@ impl DirtyTileEncoder {
             out.extend_from_slice(&u32::try_from(self.tile_buf.len()).ok()?.to_le_bytes());
             out.extend_from_slice(&self.tile_buf);
         }
+        self.last_tile_bytes = out.len();
         Some((is_full_frame, dirty_len))
     }
 
