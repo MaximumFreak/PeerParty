@@ -179,6 +179,13 @@ pub enum RoomEvent {
     Speaking(PeerId, bool),
 }
 
+#[derive(Default)]
+pub(super) struct RoomEncoder {
+    opus: Opus,
+    /// Reusable scratch buffer for gain-scaled outgoing PCM frames.
+    scale_buf: Vec<i16>,
+}
+
 pub(super) struct Room {
     members: BTreeSet<PeerId>,
     events: VecDeque<RoomEvent>,
@@ -208,9 +215,10 @@ pub(super) struct Room {
     greeted: HashSet<PeerId>,
     /// Members the player blocked: no audio or data either way (EOS BlockParticipant).
     blocked: HashSet<PeerId>,
-    /// Reusable scratch buffer for gain-scaled outgoing PCM frames.
-    scale_buf: Vec<i16>,
-    opus: Opus,
+    /// Per-room encoder + scratch buffer guarded separately from `S` so Opus encoding
+    /// and gain scaling do not stall capture, controls, or other rooms.
+    /// Lock order: `S` -> `opus_enc` (never reverse).
+    opus_enc: std::sync::Arc<Mutex<RoomEncoder>>,
     /// Per-room decoder guarded separately from `S` so Opus decoding does not stall
     /// capture, controls, or other rooms. Lock order: `S` -> `opus_dec` (never reverse).
     opus_dec: std::sync::Arc<Mutex<Opus>>,
@@ -248,8 +256,7 @@ impl Room {
             last_sent: None,
             greeted: HashSet::new(),
             blocked: HashSet::new(),
-            scale_buf: Vec::new(),
-            opus: Opus::default(),
+            opus_enc: std::sync::Arc::new(Mutex::new("voice.opus_enc", RoomEncoder::default())),
             opus_dec: std::sync::Arc::new(Mutex::new("voice.opus_dec", Opus::default())),
         }
     }
@@ -294,7 +301,6 @@ impl Room {
     }
 
     fn peer_left(&mut self, peer: PeerId) -> bool {
-        self.opus.forget(&peer);
         crate::sys::lock(&self.opus_dec).forget(&peer);
         self.peer_volume.remove(&peer);
         self.peer_pan.remove(&peer);

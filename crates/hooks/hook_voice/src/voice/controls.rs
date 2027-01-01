@@ -189,7 +189,7 @@ impl AudioTargets {
 
 /// Sends a frame the game (or the microphone) produced to the room. False if not in it.
 pub fn send_audio(lan: &Lan, room: &str, frame: &Frame) -> bool {
-    let (members, msg) = {
+    let (members, gain, opus_enc) = {
         let mut s = crate::sys::lock(&S);
         let Some(r) = s.rooms.get_mut(room) else {
             return false;
@@ -225,25 +225,29 @@ pub fn send_audio(lan: &Lan, room: &str, frame: &Frame) -> bool {
         if members.is_empty() {
             return true;
         }
-        let gain = r.volume_in;
-        let msg = if (gain - 1.0).abs() < f32::EPSILON {
-            r.opus.encode(frame).unwrap_or_else(|| encode_audio(frame))
+        (members, r.volume_in, std::sync::Arc::clone(&r.opus_enc))
+    };
+    let msg = {
+        let mut enc = crate::sys::lock(&opus_enc);
+        if (gain - 1.0).abs() < f32::EPSILON {
+            enc.opus
+                .encode(frame)
+                .unwrap_or_else(|| encode_audio(frame))
         } else {
-            let mut buf = std::mem::take(&mut r.scale_buf);
+            let mut buf = std::mem::take(&mut enc.scale_buf);
             scale_into(&frame.samples, gain, &mut buf);
             let scaled_frame = Frame {
                 rate: frame.rate,
                 channels: frame.channels,
                 samples: buf,
             };
-            let encoded = r
+            let encoded = enc
                 .opus
                 .encode(&scaled_frame)
                 .unwrap_or_else(|| encode_audio(&scaled_frame));
-            r.scale_buf = scaled_frame.samples;
+            enc.scale_buf = scaled_frame.samples;
             encoded
-        };
-        (members, msg)
+        }
     };
     for &p in members.as_slice() {
         send(lan, p, room, CH_AUDIO, &msg, false);

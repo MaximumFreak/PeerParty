@@ -28,7 +28,11 @@ fn aec_wanted() -> bool {
 
 /// The microphone through the Voice Capture DSP, while a room wants it and the
 /// devices stay `target`. False if the DSP couldn't start (waveIn takes over).
-fn capture_with_aec(gate: &mut Gate, target: &[Option<Endpoint>; 2]) -> bool {
+fn capture_with_aec(
+    gate: &mut Gate,
+    target: &[Option<Endpoint>; 2],
+    mut routing_ver: (u64, u64),
+) -> bool {
     let Some(mic) = &target[0] else { return false };
     let Some(mut cap) = aec::Capture::open(&mic.id, target[1].as_ref().map(|e| e.id.as_str()))
     else {
@@ -44,8 +48,12 @@ fn capture_with_aec(gate: &mut Gate, target: &[Option<Endpoint>; 2]) -> bool {
     while WANT_IN.load(Ordering::Relaxed) {
         if checked.elapsed() >= RECHECK {
             checked = Instant::now();
-            if targets() != *target {
-                break;
+            let cur = endpoints::routing_version();
+            if cur != routing_ver {
+                routing_ver = cur;
+                if targets() != *target {
+                    break;
+                }
             }
         }
         if !cap.read(&mut pending) {
@@ -67,7 +75,17 @@ fn capture_with_aec(gate: &mut Gate, target: &[Option<Endpoint>; 2]) -> bool {
             &CAPTURE_WAKE,
             Duration::from_millis(wait_ms),
             || !WANT_IN.load(Ordering::Relaxed),
-            || !WANT_IN.load(Ordering::Relaxed) || targets() != *target,
+            || {
+                if !WANT_IN.load(Ordering::Relaxed) {
+                    return true;
+                }
+                let cur = endpoints::routing_version();
+                if cur != routing_ver {
+                    routing_ver = cur;
+                    return targets() != *target;
+                }
+                false
+            },
         ) {
             break;
         }
@@ -97,6 +115,7 @@ pub(super) fn capture_loop() {
             park_while_unwanted(&WANT_IN, &CAPTURE_WAKE, || {});
             continue;
         }
+        let mut routing_ver = endpoints::routing_version();
         let target = targets();
         if target[0].is_none() && input_count() == 0 {
             log!("voice: Windows has no microphone; sending nothing until one appears");
@@ -105,7 +124,7 @@ pub(super) fn capture_loop() {
         }
         // Without an endpoint (Windows wouldn't list them) waveIn's default is tried.
         if aec && target[0].is_some() && aec_failed_for.as_ref() != Some(&target) {
-            if capture_with_aec(&mut gate, &target) {
+            if capture_with_aec(&mut gate, &target, routing_ver) {
                 aec_failed_for = None;
                 continue;
             }
@@ -175,9 +194,13 @@ pub(super) fn capture_loop() {
         while WANT_IN.load(Ordering::Relaxed) {
             if checked.elapsed() >= RECHECK {
                 checked = Instant::now();
-                let now = targets();
-                if should_reopen_wave_in(aec, aec_failed_for.as_ref(), &target, &now) {
-                    break;
+                let cur = endpoints::routing_version();
+                if cur != routing_ver {
+                    routing_ver = cur;
+                    let now = targets();
+                    if should_reopen_wave_in(aec, aec_failed_for.as_ref(), &target, &now) {
+                        break;
+                    }
                 }
             }
             for hdr in b.hdrs.iter_mut() {
@@ -248,6 +271,7 @@ pub(super) fn playback_loop() {
             continue;
         }
         cleared = false;
+        let mut routing_ver = endpoints::routing_version();
         let target = targets();
         let ev = EventHandle::new();
         let (cb, cb_flags) = ev.as_ref().map_or((0, 0), |e| (e.raw(), CALLBACK_EVENT));
@@ -306,8 +330,12 @@ pub(super) fn playback_loop() {
         while WANT_OUT.load(Ordering::Relaxed) {
             if checked.elapsed() >= RECHECK {
                 checked = Instant::now();
-                if targets()[1] != target[1] {
-                    break;
+                let cur = endpoints::routing_version();
+                if cur != routing_ver {
+                    routing_ver = cur;
+                    if targets().get(1) != target.get(1) {
+                        break;
+                    }
                 }
             }
             for hdr in b.hdrs.iter_mut() {
