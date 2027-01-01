@@ -43,7 +43,6 @@ pub struct DirtyTileEncoder {
     qt_c_recip: [u64; 64],
     qt_y_u8: [u8; 64],
     qt_c_u8: [u8; 64],
-    tile_buf: Vec<u8>,
     dirty_tiles: Vec<(usize, usize)>,
     last_tile_bytes: usize,
 }
@@ -89,7 +88,6 @@ impl DirtyTileEncoder {
             qt_c_recip: [quant_recip(16); 64],
             qt_y_u8: [16; 64],
             qt_c_u8: [16; 64],
-            tile_buf: Vec::with_capacity(8192),
             dirty_tiles: Vec::new(),
             last_tile_bytes: 0,
         };
@@ -246,7 +244,9 @@ impl DirtyTileEncoder {
         // Coalesce into a single full-frame JPEG when most tiles changed (avoids repeating
         // ~600 B of DQT/DHT headers and hundreds of `createImageBitmap` calls per frame).
         if is_full_frame && self.dirty_tiles.len() > 1 {
-            self.encode_tile_jpeg(TileRegion {
+            out.reserve(tile_output_reserve(1, self.last_tile_bytes, out.capacity()));
+            out.extend_from_slice(&1u16.to_le_bytes());
+            let tile = TileRegion {
                 pixels,
                 stride,
                 x0: 0,
@@ -254,15 +254,9 @@ impl DirtyTileEncoder {
                 tw: width,
                 th: height,
                 is_bgra,
-            })?;
-            out.reserve(self.tile_buf.len() + 16);
-            out.extend_from_slice(&1u16.to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(&u16::try_from(width).ok()?.to_le_bytes());
-            out.extend_from_slice(&u16::try_from(height).ok()?.to_le_bytes());
-            out.extend_from_slice(&u32::try_from(self.tile_buf.len()).ok()?.to_le_bytes());
-            out.extend_from_slice(&self.tile_buf);
+            };
+            self.write_tile_entry(tile, out)?;
+            self.last_tile_bytes = out.len();
             return Some((true, 1));
         }
 
@@ -280,48 +274,54 @@ impl DirtyTileEncoder {
             };
             let x0 = tx * TILE_SIZE;
             let y0 = ty * TILE_SIZE;
-            let tw = (width - x0).min(TILE_SIZE);
-            let th = (height - y0).min(TILE_SIZE);
-            self.encode_tile_jpeg(TileRegion {
+            let tile = TileRegion {
                 pixels,
                 stride,
                 x0,
                 y0,
-                tw,
-                th,
+                tw: (width - x0).min(TILE_SIZE),
+                th: (height - y0).min(TILE_SIZE),
                 is_bgra,
-            })?;
-            out.extend_from_slice(&u16::try_from(x0).ok()?.to_le_bytes());
-            out.extend_from_slice(&u16::try_from(y0).ok()?.to_le_bytes());
-            out.extend_from_slice(&u16::try_from(tw).ok()?.to_le_bytes());
-            out.extend_from_slice(&u16::try_from(th).ok()?.to_le_bytes());
-            out.extend_from_slice(&u32::try_from(self.tile_buf.len()).ok()?.to_le_bytes());
-            out.extend_from_slice(&self.tile_buf);
+            };
+            self.write_tile_entry(tile, out)?;
         }
         self.last_tile_bytes = out.len();
         Some((is_full_frame, dirty_len))
     }
 
+    fn write_tile_entry(&self, tile: TileRegion<'_>, out: &mut Vec<u8>) -> Option<()> {
+        out.extend_from_slice(&u16::try_from(tile.x0).ok()?.to_le_bytes());
+        out.extend_from_slice(&u16::try_from(tile.y0).ok()?.to_le_bytes());
+        out.extend_from_slice(&u16::try_from(tile.tw).ok()?.to_le_bytes());
+        out.extend_from_slice(&u16::try_from(tile.th).ok()?.to_le_bytes());
+        let len_pos = out.len();
+        out.extend_from_slice(&[0u8; 4]);
+        let jpeg_start = out.len();
+        self.encode_tile_jpeg(tile, out)?;
+        let jpeg_len = u32::try_from(out.len() - jpeg_start).ok()?.to_le_bytes();
+        out.get_mut(len_pos..jpeg_start)?.copy_from_slice(&jpeg_len);
+        Some(())
+    }
+
     /// Encodes a rectangular tile `(x0, y0, tw, th)` into a self-contained Baseline 4:2:0 JPEG.
-    fn encode_tile_jpeg(&mut self, tile: TileRegion<'_>) -> Option<()> {
+    fn encode_tile_jpeg(&self, tile: TileRegion<'_>, out: &mut Vec<u8>) -> Option<()> {
         let sof_w = u16::try_from(tile.tw).ok()?;
         let sof_h = u16::try_from(tile.th).ok()?;
-        self.tile_buf.clear();
         // SOI
-        self.tile_buf.extend_from_slice(&[0xFF, 0xD8]);
+        out.extend_from_slice(&[0xFF, 0xD8]);
         // DQT (luma id=0, chroma id=1)
-        write_dqt(&mut self.tile_buf, 0, &self.qt_y_u8);
-        write_dqt(&mut self.tile_buf, 1, &self.qt_c_u8);
+        write_dqt(out, 0, &self.qt_y_u8);
+        write_dqt(out, 1, &self.qt_c_u8);
         // SOF0 (Baseline DCT, 8-bit, 3 components: Y 2x2, Cb 1x1, Cr 1x1)
-        write_sof0(&mut self.tile_buf, sof_w, sof_h);
+        write_sof0(out, sof_w, sof_h);
         // Standard Annex K Huffman tables (DC/AC luma + DC/AC chroma)
-        self.tile_buf.extend_from_slice(&STANDARD_DHT_BLOCK);
+        out.extend_from_slice(&STANDARD_DHT_BLOCK);
         // SOS
-        self.tile_buf.extend_from_slice(&[
+        out.extend_from_slice(&[
             0xFF, 0xDA, 0x00, 0x0C, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3F, 0x00,
         ]);
 
-        let mut bw = BitWriter::new(&mut self.tile_buf);
+        let mut bw = BitWriter::new(out);
         let mut prev_dc = [0i32; 3];
         let mut y_mcu = [[0i32; 64]; 4];
         let mut cb_block = [0i32; 64];
@@ -366,7 +366,7 @@ impl DirtyTileEncoder {
         }
         bw.finish();
         // EOI
-        self.tile_buf.extend_from_slice(&[0xFF, 0xD9]);
+        out.extend_from_slice(&[0xFF, 0xD9]);
         Some(())
     }
 }

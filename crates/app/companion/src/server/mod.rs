@@ -46,15 +46,16 @@ impl SessionWake {
         self.cv.notify_all();
     }
 
-    pub(super) fn wait_since(&self, seen: u64, timeout: Duration) {
+    pub(super) fn wait_since(&self, seen: u64, timeout: Duration) -> bool {
         if timeout.is_zero() {
-            return;
+            return *self.seq.lock() != seen;
         }
         let g = self.seq.lock();
         if *g != seen {
-            return;
+            return true;
         }
-        let _ = self.cv.wait_timeout(g, timeout);
+        let (ng, res) = self.cv.wait_timeout(g, timeout);
+        *ng != seen || !res.timed_out()
     }
 }
 
@@ -654,7 +655,7 @@ mod tests {
         let seen = wake.snapshot();
         wake.notify();
         let t0 = Instant::now();
-        wake.wait_since(seen, Duration::from_secs(2));
+        assert!(wake.wait_since(seen, Duration::from_secs(2)));
         assert!(
             t0.elapsed() < Duration::from_millis(100),
             "expected immediate return after pre-wait notify"
@@ -668,13 +669,17 @@ mod tests {
             w.notify();
         });
         let t1 = Instant::now();
-        wake.wait_since(seen, Duration::from_secs(2));
+        assert!(wake.wait_since(seen, Duration::from_secs(2)));
         notifier.join().expect("join notifier");
         assert!(
             t1.elapsed() < Duration::from_millis(500),
             "expected prompt wakeup from notify, took {:?}",
             t1.elapsed()
         );
+
+        // Timeout with no notification must return false.
+        let seen = wake.snapshot();
+        assert!(!wake.wait_since(seen, Duration::from_millis(10)));
     }
 
     #[test]
