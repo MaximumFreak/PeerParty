@@ -209,8 +209,8 @@ impl NvmlHandle {
             // SAFETY: `self.dev` is valid and `m` is a writable `NvmlMemory` struct.
             let rc = unsafe { f(self.dev, &mut m) };
             if rc == 0 && m.total > 0 {
-                out.vram_used_mib = (m.used / (1024 * 1024)) as u32;
-                out.vram_budget_mib = (m.total / (1024 * 1024)) as u32;
+                out.vram_used_mib = u32::try_from(m.used / (1024 * 1024)).unwrap_or(u32::MAX);
+                out.vram_budget_mib = u32::try_from(m.total / (1024 * 1024)).unwrap_or(u32::MAX);
             }
         }
         if out.gpu_temp_c.is_none()

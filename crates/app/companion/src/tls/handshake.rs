@@ -361,6 +361,9 @@ pub(super) fn parse_client_hello(body: &[u8]) -> io::Result<ParsedClientHello> {
                         && glen == 32
                         && let Some(k_slice) = rest.get(kp..kp + 32)
                     {
+                        if x25519_key.is_some() {
+                            return Err(inv("duplicate X25519 key_share"));
+                        }
                         let mut k = [0u8; 32];
                         k.copy_from_slice(k_slice);
                         x25519_key = Some(k);
@@ -401,11 +404,18 @@ pub(super) fn wrap_handshake(hs_type: u8, body: &[u8]) -> Vec<u8> {
     out
 }
 
-pub(super) fn write_plaintext_record(rec_type: u8, body: &[u8], out: &mut Vec<u8>) {
+pub(super) fn write_plaintext_record(
+    rec_type: u8,
+    body: &[u8],
+    out: &mut Vec<u8>,
+) -> io::Result<()> {
+    let len = u16::try_from(body.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "TLS record too large"))?;
     out.push(rec_type);
     out.extend_from_slice(&[0x03, 0x03]);
-    out.extend_from_slice(&(body.len() as u16).to_be_bytes());
+    out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(body);
+    Ok(())
 }
 
 pub(super) fn build_server_hello(session_id: &[u8], x25519_pub: &[u8; 32]) -> Vec<u8> {

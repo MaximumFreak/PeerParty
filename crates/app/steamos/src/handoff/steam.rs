@@ -26,19 +26,17 @@ pub(super) fn proc_live_start_time(pid: u32) -> Option<u64> {
 #[cfg(target_os = "linux")]
 pub(super) fn fifo_has_reader(path: &Path) -> bool {
     use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
-    let Ok(meta) = fs::metadata(path) else {
+    // Opening a FIFO with O_WRONLY | O_NONBLOCK | O_NOFOLLOW avoids TOCTOU/symlink
+    // races, succeeds iff a live reader currently has it open, and fails immediately
+    // with ENXIO when the FIFO is stale on disk.
+    let Ok(file) = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+    else {
         return false;
     };
-    if !meta.file_type().is_fifo() {
-        return false;
-    }
-    // Opening a FIFO with O_WRONLY | O_NONBLOCK succeeds iff a live reader currently has
-    // it open, and fails immediately with ENXIO when the FIFO is stale on disk.
-    fs::OpenOptions::new()
-        .write(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .is_ok()
+    file.metadata().is_ok_and(|m| m.file_type().is_fifo())
 }
 
 #[cfg(target_os = "linux")]

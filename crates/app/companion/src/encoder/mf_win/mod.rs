@@ -341,7 +341,13 @@ impl MfHardwareEncoder {
     ) -> MfEncodeOutcome {
         let w = self.width as usize;
         let h = self.height as usize;
-        if stride < w * 4 || pixels.len() < stride * h {
+        let Some(min_stride) = w.checked_mul(4) else {
+            return MfEncodeOutcome::Fault;
+        };
+        let Some(min_len) = stride.checked_mul(h) else {
+            return MfEncodeOutcome::Fault;
+        };
+        if stride < min_stride || pixels.len() < min_len {
             return MfEncodeOutcome::Fault;
         }
         if force_idr {

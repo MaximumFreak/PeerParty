@@ -89,7 +89,7 @@ pub fn suspend_secs() -> u64 {
         // SAFETY: `boot` is a valid mutable `timespec` pointer.
         let ok_boot = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut boot) } == 0;
         if ok_mono && ok_boot {
-            return (boot.tv_sec - mono.tv_sec).max(0) as u64;
+            return boot.tv_sec.saturating_sub(mono.tv_sec).max(0) as u64;
         }
     }
     0

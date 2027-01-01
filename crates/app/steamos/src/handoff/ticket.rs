@@ -136,7 +136,7 @@ impl HandoffTicket {
             return false;
         }
         let ttl = self.ttl_secs.clamp(30, 600);
-        if now_unix + 60 < self.created_unix {
+        if now_unix.saturating_add(60) < self.created_unix {
             return false;
         }
         now_unix.saturating_sub(self.created_unix) <= ttl
@@ -164,7 +164,7 @@ impl HandoffExec {
             return false;
         }
         let ttl = self.ttl_secs.clamp(10, 120);
-        if now_unix + 30 < self.created_unix {
+        if now_unix.saturating_add(30) < self.created_unix {
             return false;
         }
         now_unix.saturating_sub(self.created_unix) <= ttl

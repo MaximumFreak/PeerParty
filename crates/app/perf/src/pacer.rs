@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::{CaptureKind, CopyPerf};
+use crate::CopyPerf;
 
 const AUTO_PACE_TIERS: [u16; 3] = [60, 45, 30];
 const AUTO_PACE_DOWN_HOLD: Duration = Duration::from_secs(5);
@@ -303,9 +303,7 @@ fn copy_stuttering(c: &CopyPerf, ref_fps: f32, ratio: f32) -> bool {
     if c.fps < 15.0 || c.fps_1pct_low < 1.0 || c.fps_1pct_low >= ref_fps * ratio {
         return false;
     }
-    let has_ring_jitter = c.pacing_jitter_ms > 0.0
-        || matches!(c.capture, CaptureKind::PixelCopy | CaptureKind::GpuShared);
-    if has_ring_jitter {
+    if c.has_ring_perf {
         let min_jitter = (c.frame_ms * 0.18).max(3.0);
         c.pacing_jitter_ms >= min_jitter
     } else {
