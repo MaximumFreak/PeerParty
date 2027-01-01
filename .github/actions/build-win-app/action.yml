@@ -34,7 +34,7 @@ runs:
 
         # CFG and static CRT are also configured in .cargo/config.toml for local builds;
         # repeat them here because setting CARGO_ENCODED_RUSTFLAGS overrides target.*.rustflags.
-        $hookFlags = @(
+        $commonFlags = @(
           "-Clink-arg=/PDBALTPATH:%_PDB%",
           "-Ctarget-feature=+crt-static",
           "-C",
@@ -42,7 +42,10 @@ runs:
         )
         # Keep /CETCOMPAT on the x64 app binary only; PEERPARTY_HOOK_RUSTFLAGS is also
         # inherited by the i686 hook fallback build where CET shadow stack is x64-only.
-        $flags = $hookFlags + @("-Clink-arg=/CETCOMPAT")
+        # Keep frame pointers on hook fallback builds to match build-win-hook/action.yml
+        # and .cargo/config.toml (i686).
+        $flags = $commonFlags + @("-Clink-arg=/CETCOMPAT")
+        $hookFlags = $commonFlags + @("-Cforce-frame-pointers=yes")
         $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
         $env:PEERPARTY_HOOK_RUSTFLAGS = $hookFlags -join [char]0x1f
         Remove-Item Env:PEERPARTY_HOOKS -ErrorAction SilentlyContinue
