@@ -1,7 +1,19 @@
 //! Steam client liveness checks, silent startup, and `steam://rungameid` handoff launch.
 
 #[cfg(unix)]
-use super::*;
+use std::fs;
+#[cfg(unix)]
+use std::path::Path;
+#[cfg(all(unix, not(target_os = "linux")))]
+use std::path::PathBuf;
+
+#[cfg(unix)]
+use super::systemd::{find_executable, handoff_log};
+#[cfg(unix)]
+use super::ticket::{
+    HANDOFF_EXEC_FILENAME, HandoffExec, STEAM_SESSION_PID_FILENAME, now_unix_secs,
+    write_handoff_exec,
+};
 
 /// Reads `/proc/<pid>/stat` and returns the process `starttime` ticks when `pid` is live
 /// (rejecting zombie `Z` and dead `X` states so PID-polling cannot hang or match a reused PID).

@@ -70,7 +70,6 @@ pub(super) use layers::{obs_graphics_hook_loaded, obs_vulkan_hook_loaded, reshad
 /// - `install_state` (`[AtomicU8; 4]`, `Acquire`/`Release`) and `wanted` (`AtomicBool`)
 ///   are read lock-free before acquiring `install_locks[api]`.
 struct VideoState {
-    start: std::sync::LazyLock<Instant>,
     /// Which API drew a frame last ("" until one has).
     api: traced::Mutex<&'static str>,
     api_ptr: AtomicUsize,
@@ -91,7 +90,6 @@ struct VideoState {
 impl VideoState {
     const fn new() -> Self {
         Self {
-            start: std::sync::LazyLock::new(Instant::now),
             api: traced::Mutex::new("video.api", ""),
             api_ptr: AtomicUsize::new(0),
             last_viewport: traced::Mutex::new("video.last_viewport", (0, 0, 0, "")),
@@ -150,9 +148,7 @@ pub(crate) fn lower_layer_presents(hwnd: impl FnOnce() -> usize) -> bool {
     vulkan::presents_to(hwnd()) || vulkan::presented_recently()
 }
 
-fn video_now_ms() -> u64 {
-    VIDEO.start.elapsed().as_millis() as u64 + 1
-}
+use layers::video_now_ms;
 
 /// Records that a higher-level graphics API (`d3d11`, `d3d12`, `d3d9`) actively presented
 /// to `hwnd`, so an in-process OpenGL translation backend (such as WineD3D) presenting on

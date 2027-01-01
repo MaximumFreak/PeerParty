@@ -7,8 +7,15 @@ mod raw_enum;
 pub(super) use raw_enum::{combine_hid_name, is_virtual_ghost};
 #[cfg(windows)]
 pub(super) use raw_enum::{list_devices, list_devices_with_wake};
+#[cfg(all(windows, test))]
+pub(super) use raw_win::{
+    DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, DBT_DEVNODES_CHANGED, ThreadState, direct_mouse,
+    is_relevant_device_change, key_event, mouse_events,
+};
 #[cfg(windows)]
-pub(super) use raw_win::*;
+pub(super) use raw_win::{
+    DEVICE_CHANGED, ensure_global_monitor, set_routing, take_overlay_instance,
+};
 
 #[cfg(windows)]
 pub(crate) mod raw_win {

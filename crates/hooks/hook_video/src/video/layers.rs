@@ -2,9 +2,16 @@
 //! (ReShade and OBS Game Capture / Vulkan implicit layer).
 
 use peerparty_base::sync::traced;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::Instant;
 
-use super::video_now_ms;
+static VIDEO_START: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+/// Monotonic milliseconds elapsed since first video clock query (`>= 1`).
+pub(super) fn video_now_ms() -> u64 {
+    VIDEO_START.elapsed().as_millis() as u64 + 1
+}
 
 /// How long after a higher-level graphics API (DXGI/D3D11/D3D12/D3D9) presents to an
 /// `hwnd` that OpenGL swaps on the same `hwnd` are treated as an in-process translation

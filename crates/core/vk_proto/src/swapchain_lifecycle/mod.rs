@@ -543,7 +543,11 @@ impl<E> PresentSlotPlan<E> {
 }
 
 mod drivers;
-pub use drivers::*;
+pub use drivers::{
+    AcquireAttempt, AcquireDriver, PresentBarrierBackend, PresentBatchBackend, PresentBatchItem,
+    PresentVirtualOutcome, VirtualSwapchainCore, drive_acquire, drive_present_batch,
+    submit_present_release,
+};
 
 #[cfg(test)]
 mod present_tests;

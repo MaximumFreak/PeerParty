@@ -130,13 +130,6 @@
       "desktop::welcome"
     ]
   ],
-  "crates/app/steamos": [
-    [
-      "handoff",
-      "handoff::systemd",
-      "handoff::ticket"
-    ]
-  ],
   "crates/app/sys": [
     [
       "audio::unix_audio",
@@ -470,10 +463,6 @@
     ]
   ],
   "crates/hooks/hook_video": [
-    [
-      "video",
-      "video::layers"
-    ],
     [
       "video::com",
       "video::com::com_dxgi"
