@@ -307,7 +307,7 @@ pub fn on_lan_signal(peer: PeerId, bytes: &[u8]) {
     let Some(lan) = crate::net::lan_if_started() else {
         return;
     };
-    if !lan.peers().iter().any(|(p, _)| *p == peer) {
+    if !lan.peer_ids().contains(&peer) {
         return;
     }
     let Ok(text) = std::str::from_utf8(bytes) else {

@@ -6,7 +6,7 @@ use std::net::TcpStream;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use peerparty_core::{Event, Lan};
+use peerparty_core::{Event, Lan, Packet};
 
 use crate::https::Request;
 use crate::net::Front;
@@ -59,7 +59,9 @@ pub fn ensure_pump() {
 }
 
 fn pump_loop() {
+    const PUMP_BATCH: usize = 64;
     crate::net::subscribe(Front::Pragma);
+    let mut batch: Vec<Packet> = Vec::new();
     loop {
         let mut had_work = false;
         if let Some(lan) = crate::net::lan_if_started() {
@@ -67,10 +69,15 @@ fn pump_loop() {
                 had_work = true;
                 handle_lan_event(lan, ev);
             }
-            while let Some(pkt) = lan.receive_where(None, |s| s == INVITE_SOCK) {
+            while lan.receive_batch_where_channel(PUMP_BATCH, |_, s| s == INVITE_SOCK, &mut batch)
+                > 0
+            {
                 had_work = true;
-                if lan.peers().iter().any(|(p, _)| *p == pkt.peer) {
-                    multiplayer::on_lan_party_invite(pkt.peer, &pkt.data);
+                let peer_ids = lan.peer_ids();
+                for pkt in batch.drain(..) {
+                    if peer_ids.contains(&pkt.peer) {
+                        multiplayer::on_lan_party_invite(pkt.peer, &peer_ids, &pkt.data);
+                    }
                 }
             }
         }

@@ -496,11 +496,12 @@ fn broadcast_game_ready(rec: &GameInstanceRec) {
 }
 
 /// Called by the `Front::Pragma` pump when a party invite P2P packet arrives over `pragma:invite`.
-pub fn on_lan_party_invite(from: peerparty_core::PeerId, data: &[u8]) {
-    let Some(lan) = crate::net::lan_if_started() else {
-        return;
-    };
-    if !lan.peers().iter().any(|(p, _)| *p == from) {
+pub fn on_lan_party_invite(
+    from: peerparty_core::PeerId,
+    peer_ids: &[peerparty_core::PeerId],
+    data: &[u8],
+) {
+    if !peer_ids.contains(&from) {
         return;
     }
     let Ok(text) = std::str::from_utf8(data) else {

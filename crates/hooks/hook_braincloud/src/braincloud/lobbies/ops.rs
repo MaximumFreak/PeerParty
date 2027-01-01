@@ -424,7 +424,7 @@ pub(super) fn handle_send_signal(data: &Json) -> Json {
     ws::broadcast_rtt("lobby", "SIGNAL", payload);
     if let Some(lan) = crate::net::lan_if_started() {
         let self_id = lan.me();
-        for (peer_id, _) in lan.peers() {
+        for peer_id in lan.peer_ids() {
             if peer_id == self_id {
                 continue;
             }
