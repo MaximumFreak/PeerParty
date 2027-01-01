@@ -398,6 +398,8 @@ impl PerfState {
                 }
             }
             PerfPreset::Quiet => {
+                // Intentionally omits an explicit `SetFpsCap`: `SetSync(StudioSync::Half)`
+                // already sets the FPS cap to `FpsCap::Divisor(2)` (half display refresh).
                 effects
                     .follow_up
                     .push(ShellAction::SetSync(StudioSync::Half));

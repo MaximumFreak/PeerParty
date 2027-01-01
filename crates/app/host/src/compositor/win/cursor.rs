@@ -179,6 +179,12 @@ fn cursor_from_bitmap(slot: &peerparty_protocol::input_shm::CursorBitmapSlot) ->
         return 0;
     };
     let (w, h) = (meta.width as i32, meta.height as i32);
+    let expected = (meta.width as usize)
+        .checked_mul(meta.height as usize)
+        .and_then(|n| n.checked_mul(4));
+    if w <= 0 || h <= 0 || expected != Some(pixels.len()) {
+        return 0;
+    }
     // SAFETY: `BITMAPINFO` is plain-old-data where all zeroes is a valid initial value.
     let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
     bi.bmiHeader = BITMAPINFOHEADER {

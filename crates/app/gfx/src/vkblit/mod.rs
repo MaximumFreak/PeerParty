@@ -349,6 +349,9 @@ impl Blitter {
         let mut queue = 0usize;
         // SAFETY: `dev` and `family` are valid and queue index 0 was requested in `create_device_with_fallback`.
         unsafe { get_queue(dev, family, 0, &mut queue) };
+        if queue == 0 {
+            return None;
+        }
         let mut props = [0u8; 520];
         // SAFETY: `props` is 520 bytes matching `VkPhysicalDeviceMemoryProperties`.
         unsafe { mem_props(phys, props.as_mut_ptr()) };
@@ -454,9 +457,9 @@ impl Blitter {
     /// Releases cached `VkImageView`s / `VkFramebuffer`s for swapchain images before the
     /// swapchain is recreated or destroyed.
     pub fn clear_targets(&mut self) {
-        self.wait();
+        let idle = self.wait_all_idle();
         self.target_history.clear();
-        if let Some(g) = self.gfx.as_mut() {
+        if idle && let Some(g) = self.gfx.as_mut() {
             g.clear_targets(self.dev);
         }
     }
@@ -778,11 +781,9 @@ impl Blitter {
 
 impl Drop for Blitter {
     fn drop(&mut self) {
-        self.wait();
-        if !self.in_flight.iter().any(|&f| f) {
-            // SAFETY: No frames remain in flight; waiting for device idle before tearing down Vulkan handles.
-            unsafe { (self.fx.device_idle)(self.dev) };
-        }
+        self.wait_all_idle();
+        // SAFETY: `self.dev` is a valid Vulkan device handle; ensure all work is idle before tearing down Vulkan handles.
+        unsafe { (self.fx.device_idle)(self.dev) };
         for p in std::mem::take(&mut self.panes).into_iter().flatten() {
             self.drop_pane(p);
         }

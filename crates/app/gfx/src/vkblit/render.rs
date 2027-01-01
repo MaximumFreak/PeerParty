@@ -211,7 +211,9 @@ impl Blitter {
             .as_ref()
             .is_none_or(|o| o.width != ov.width || o.height != ov.height);
         if need_recreate {
-            self.wait();
+            if !self.wait_all_idle() {
+                return None;
+            }
             if let Some(g) = self.gfx.as_mut() {
                 g.drop_overlay(self.dev, &self.fx);
             }

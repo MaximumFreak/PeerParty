@@ -524,8 +524,12 @@ pub(super) fn paint_labels(h: HWND, wd: Option<&WindowData>) {
         // SAFETY: `face` is a NUL-terminated UTF-16 font family name.
         let font =
             unsafe { CreateFontW(-height, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr()) };
-        // SAFETY: `dc` is a valid paint DC and `font` is owned by this loop iteration.
-        let old = unsafe { SelectObject(dc, font) };
+        let old = if !font.is_null() {
+            // SAFETY: `dc` is a valid paint DC and `font` is a non-null handle owned by this loop iteration.
+            unsafe { SelectObject(dc, font) }
+        } else {
+            std::ptr::null_mut()
+        };
         let mut r = RECT {
             left: p.x,
             top: p.y,
@@ -533,8 +537,7 @@ pub(super) fn paint_labels(h: HWND, wd: Option<&WindowData>) {
             bottom: p.y + p.height as i32,
         };
         let mut w: Vec<u16> = text.encode_utf16().collect();
-        // SAFETY: `w` is a valid UTF-16 buffer of length `w.len()`, `&mut r` is valid, and
-        // `old` is restored before deleting `font`.
+        // SAFETY: `w` is a valid UTF-16 buffer of length `w.len()`, and `&mut r` is valid.
         unsafe {
             DrawTextW(
                 dc,
@@ -543,8 +546,13 @@ pub(super) fn paint_labels(h: HWND, wd: Option<&WindowData>) {
                 &mut r,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
-            SelectObject(dc, old);
-            DeleteObject(font);
+        }
+        if !font.is_null() {
+            // SAFETY: Restores `old` into `dc` before deleting the non-null `font` owned by this iteration.
+            unsafe {
+                SelectObject(dc, old);
+                DeleteObject(font);
+            }
         }
     }
     // SAFETY: Pairs with the successful `BeginPaint` call above.
