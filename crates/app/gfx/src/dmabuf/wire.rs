@@ -218,10 +218,12 @@ impl SendQueue {
         Ok(())
     }
 
-    pub(super) fn flush_if_pending(&mut self, peer_id: u64, fd: RawFd) {
+    pub(super) fn flush_if_pending(&mut self, peer_id: u64, fd: RawFd) -> bool {
         if self.active_peer_id == peer_id && self.pending_off < self.pending.len() {
             let _ = self.flush_pending(fd);
+            return self.active_peer_id == peer_id && self.pending_off < self.pending.len();
         }
+        false
     }
 
     pub(super) fn send_msg(

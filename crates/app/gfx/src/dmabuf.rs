@@ -507,7 +507,7 @@ mod imp {
         let mut next_peer_id: u64 = 0;
         let mut reader = MsgReader::new();
         while !inner.shutdown.load(Ordering::Acquire) {
-            let rc = poll_readable(listener.as_raw_fd(), 50);
+            let rc = poll_readable(listener.as_raw_fd(), 250);
             if rc <= 0 {
                 continue;
             }
@@ -540,20 +540,28 @@ mod imp {
             reader.reset();
             let mut current_surface_epoch: u64 = 0;
 
+            let mut has_pending = false;
             while !inner.shutdown.load(Ordering::Acquire) {
-                inner
-                    .send_buf
-                    .lock()
-                    .flush_if_pending(peer.id, peer.as_raw_fd());
                 if !reader.has_buffered() {
-                    let ready = poll_readable(peer.as_raw_fd(), 50);
+                    let timeout_ms = if has_pending { 50 } else { 250 };
+                    let ready = poll_readable(peer.as_raw_fd(), timeout_ms);
                     if ready == 0 {
+                        if has_pending {
+                            has_pending = inner
+                                .send_buf
+                                .lock()
+                                .flush_if_pending(peer.id, peer.as_raw_fd());
+                        }
                         continue;
                     }
                     if ready < 0 {
                         break;
                     }
                 }
+                has_pending = inner
+                    .send_buf
+                    .lock()
+                    .flush_if_pending(peer.id, peer.as_raw_fd());
                 match reader.recv_next(peer.as_raw_fd()) {
                     Ok(None) => break,
                     Ok(Some((msg, fds))) => match msg {

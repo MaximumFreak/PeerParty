@@ -77,6 +77,9 @@ fn xwayland_focus_belongs_to_session() -> bool {
     if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
         return false;
     }
+    if lock(&SESSION_PIDS).is_empty() && lock(&PEER_XIDS).is_empty() {
+        return false;
+    }
     let _guard = lock(&X11_HELPER_LOCK);
     let Some(x) = X::get() else { return false };
     let Some(get_focus) = x.get_input_focus else {
