@@ -1,6 +1,6 @@
 use peerparty_base::sync::{Condvar, Mutex};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -44,6 +44,7 @@ impl ScanWorker {
         hid: &Arc<Mutex<Vec<Hid>>>,
         #[cfg(windows)] x_ig: &Arc<Mutex<Vec<IgHid>>>,
         scanned: &Arc<AtomicBool>,
+        hid_gen: &Arc<AtomicU64>,
         threads: &Arc<Threads>,
     ) {
         if self.worker.is_none() {
@@ -57,6 +58,7 @@ impl ScanWorker {
             #[cfg(windows)]
             let x_ig = Arc::clone(x_ig);
             let scanned = Arc::clone(scanned);
+            let hid_gen = Arc::clone(hid_gen);
             let threads = Arc::clone(threads);
             match std::thread::Builder::new()
                 .name("peerparty-pad-scan".into())
@@ -78,6 +80,7 @@ impl ScanWorker {
                         hid::scan_hid(&hid, &x_ig, &threads);
                         #[cfg(not(windows))]
                         hid::scan_hid(&hid, &threads);
+                        hid_gen.fetch_add(1, Ordering::Release);
                         scanned.store(true, Ordering::Release);
                         {
                             let (lock, _) = &*state;
