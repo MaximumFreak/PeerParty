@@ -125,11 +125,16 @@ pub(crate) fn mono_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
 }
 
+static ACTIVITY_WATCH_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+
 pub(crate) fn note_activity(key: u64, label: &str) {
     if key == 0 {
         return;
     }
     let now = mono_ms();
+    if now > ACTIVITY_WATCH_UNTIL_MS.load(Ordering::Relaxed) {
+        return;
+    }
     // Throttle high-rate mouse motion ("Moving" at 1000-8000 Hz) and wheel scrolling
     // ("Scroll") to ~30 Hz per thread, reusing existing String allocations in-place.
     if label == "Moving" || label == "Scroll" {
@@ -169,6 +174,7 @@ pub(crate) fn note_activity(key: u64, label: &str) {
 #[cfg(unix)]
 pub(crate) fn activity_for(key: u64) -> (bool, String) {
     let now = mono_ms();
+    ACTIVITY_WATCH_UNTIL_MS.store(now.saturating_add(2_000), Ordering::Relaxed);
     let map = activity_store().lock();
     match map.entries.get(&key) {
         Some((t, lbl)) if now.saturating_sub(*t) < 700 => (true, lbl.clone()),
@@ -180,6 +186,7 @@ pub(crate) fn activity_for(key: u64) -> (bool, String) {
 #[cfg(windows)]
 pub(crate) fn populate_device_activities(devices: &mut [KbmDeviceInfo]) {
     let now = mono_ms();
+    ACTIVITY_WATCH_UNTIL_MS.store(now.saturating_add(2_000), Ordering::Relaxed);
     let act = activity_store().lock();
     for d in devices {
         if let Some((t, lbl)) = act.entries.get(&d.key)
@@ -190,6 +197,41 @@ pub(crate) fn populate_device_activities(devices: &mut [KbmDeviceInfo]) {
         }
     }
 }
+
+const VK_HEX_LABELS: [&str; 256] = [
+    "Key 0x00", "Key 0x01", "Key 0x02", "Key 0x03", "Key 0x04", "Key 0x05", "Key 0x06", "Key 0x07",
+    "Key 0x08", "Key 0x09", "Key 0x0A", "Key 0x0B", "Key 0x0C", "Key 0x0D", "Key 0x0E", "Key 0x0F",
+    "Key 0x10", "Key 0x11", "Key 0x12", "Key 0x13", "Key 0x14", "Key 0x15", "Key 0x16", "Key 0x17",
+    "Key 0x18", "Key 0x19", "Key 0x1A", "Key 0x1B", "Key 0x1C", "Key 0x1D", "Key 0x1E", "Key 0x1F",
+    "Key 0x20", "Key 0x21", "Key 0x22", "Key 0x23", "Key 0x24", "Key 0x25", "Key 0x26", "Key 0x27",
+    "Key 0x28", "Key 0x29", "Key 0x2A", "Key 0x2B", "Key 0x2C", "Key 0x2D", "Key 0x2E", "Key 0x2F",
+    "Key 0x30", "Key 0x31", "Key 0x32", "Key 0x33", "Key 0x34", "Key 0x35", "Key 0x36", "Key 0x37",
+    "Key 0x38", "Key 0x39", "Key 0x3A", "Key 0x3B", "Key 0x3C", "Key 0x3D", "Key 0x3E", "Key 0x3F",
+    "Key 0x40", "Key 0x41", "Key 0x42", "Key 0x43", "Key 0x44", "Key 0x45", "Key 0x46", "Key 0x47",
+    "Key 0x48", "Key 0x49", "Key 0x4A", "Key 0x4B", "Key 0x4C", "Key 0x4D", "Key 0x4E", "Key 0x4F",
+    "Key 0x50", "Key 0x51", "Key 0x52", "Key 0x53", "Key 0x54", "Key 0x55", "Key 0x56", "Key 0x57",
+    "Key 0x58", "Key 0x59", "Key 0x5A", "Key 0x5B", "Key 0x5C", "Key 0x5D", "Key 0x5E", "Key 0x5F",
+    "Key 0x60", "Key 0x61", "Key 0x62", "Key 0x63", "Key 0x64", "Key 0x65", "Key 0x66", "Key 0x67",
+    "Key 0x68", "Key 0x69", "Key 0x6A", "Key 0x6B", "Key 0x6C", "Key 0x6D", "Key 0x6E", "Key 0x6F",
+    "Key 0x70", "Key 0x71", "Key 0x72", "Key 0x73", "Key 0x74", "Key 0x75", "Key 0x76", "Key 0x77",
+    "Key 0x78", "Key 0x79", "Key 0x7A", "Key 0x7B", "Key 0x7C", "Key 0x7D", "Key 0x7E", "Key 0x7F",
+    "Key 0x80", "Key 0x81", "Key 0x82", "Key 0x83", "Key 0x84", "Key 0x85", "Key 0x86", "Key 0x87",
+    "Key 0x88", "Key 0x89", "Key 0x8A", "Key 0x8B", "Key 0x8C", "Key 0x8D", "Key 0x8E", "Key 0x8F",
+    "Key 0x90", "Key 0x91", "Key 0x92", "Key 0x93", "Key 0x94", "Key 0x95", "Key 0x96", "Key 0x97",
+    "Key 0x98", "Key 0x99", "Key 0x9A", "Key 0x9B", "Key 0x9C", "Key 0x9D", "Key 0x9E", "Key 0x9F",
+    "Key 0xA0", "Key 0xA1", "Key 0xA2", "Key 0xA3", "Key 0xA4", "Key 0xA5", "Key 0xA6", "Key 0xA7",
+    "Key 0xA8", "Key 0xA9", "Key 0xAA", "Key 0xAB", "Key 0xAC", "Key 0xAD", "Key 0xAE", "Key 0xAF",
+    "Key 0xB0", "Key 0xB1", "Key 0xB2", "Key 0xB3", "Key 0xB4", "Key 0xB5", "Key 0xB6", "Key 0xB7",
+    "Key 0xB8", "Key 0xB9", "Key 0xBA", "Key 0xBB", "Key 0xBC", "Key 0xBD", "Key 0xBE", "Key 0xBF",
+    "Key 0xC0", "Key 0xC1", "Key 0xC2", "Key 0xC3", "Key 0xC4", "Key 0xC5", "Key 0xC6", "Key 0xC7",
+    "Key 0xC8", "Key 0xC9", "Key 0xCA", "Key 0xCB", "Key 0xCC", "Key 0xCD", "Key 0xCE", "Key 0xCF",
+    "Key 0xD0", "Key 0xD1", "Key 0xD2", "Key 0xD3", "Key 0xD4", "Key 0xD5", "Key 0xD6", "Key 0xD7",
+    "Key 0xD8", "Key 0xD9", "Key 0xDA", "Key 0xDB", "Key 0xDC", "Key 0xDD", "Key 0xDE", "Key 0xDF",
+    "Key 0xE0", "Key 0xE1", "Key 0xE2", "Key 0xE3", "Key 0xE4", "Key 0xE5", "Key 0xE6", "Key 0xE7",
+    "Key 0xE8", "Key 0xE9", "Key 0xEA", "Key 0xEB", "Key 0xEC", "Key 0xED", "Key 0xEE", "Key 0xEF",
+    "Key 0xF0", "Key 0xF1", "Key 0xF2", "Key 0xF3", "Key 0xF4", "Key 0xF5", "Key 0xF6", "Key 0xF7",
+    "Key 0xF8", "Key 0xF9", "Key 0xFA", "Key 0xFB", "Key 0xFC", "Key 0xFD", "Key 0xFE", "Key 0xFF",
+];
 
 /// Short human-readable label for Touch-to-Identify activity readouts.
 pub(crate) fn vk_short_label(vk: u8) -> std::borrow::Cow<'static, str> {
@@ -229,7 +271,7 @@ pub(crate) fn vk_short_label(vk: u8) -> std::borrow::Cow<'static, str> {
             0x7A => "F11",
             _ => "F12",
         }),
-        _ => Cow::Owned(format!("Key {vk:#04X}")),
+        _ => Cow::Borrowed(VK_HEX_LABELS.get(usize::from(vk)).copied().unwrap_or("Key")),
     }
 }
 

@@ -19,7 +19,7 @@ use super::EVIOCGBIT_FF;
 use super::FfHandle;
 use super::{
     EVIOCGBIT_EV, EVIOCGBIT_KEY, EVIOCGID, EVIOCGKEY, EVIOCGNAME, EVIOCGPHYS, EVIOCGUNIQ,
-    NON_GAMEPADS, POLL_MS, classify_kind, eviocgabs, read_ioctl_str,
+    NON_GAMEPADS, NON_KBM, POLL_MS, classify_kind, eviocgabs, read_ioctl_str,
 };
 #[cfg(target_os = "linux")]
 use crate::pad_common::RumbleSink;
@@ -29,6 +29,7 @@ use crate::pad_common::{Hid, Threads, style_of};
 #[cfg(target_os = "linux")]
 pub(crate) fn clear_non_gamepads() {
     NON_GAMEPADS.lock().clear();
+    NON_KBM.lock().clear();
 }
 
 /// Watches `/dev/input` with Linux `inotify` (`IN_CREATE | IN_ATTRIB | IN_MOVED_TO`)
@@ -130,6 +131,7 @@ pub(crate) fn watch_hotplug(
             }
             if saw_event_node {
                 NON_GAMEPADS.lock().clear();
+                NON_KBM.lock().clear();
                 // Brief settle so udev/logind finishes applying session ACLs on fast USB
                 // devices, plus a single non-blocking 180 ms follow-up retry for slower
                 // Bluetooth reconnects whose ACLs arrive after IN_CREATE.

@@ -25,6 +25,10 @@ pub(super) const POLL_MS: i32 = 500;
 /// Cleared whenever `inotify` reports a `/dev/input` change.
 pub(super) static NON_GAMEPADS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Non-KBM `/dev/input/event*` paths already probed and rejected by `enumerate_kbm_devices`.
+/// Cleared alongside `NON_GAMEPADS` whenever `inotify` reports a `/dev/input` change.
+pub(super) static NON_KBM: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 /// `_IOC(_IOC_READ, 'E', nr, size)`.
 const fn ior(nr: u32, size: u32) -> libc::c_ulong {
     ((2u32 << 30) | (size << 16) | (0x45 << 8) | nr) as libc::c_ulong
@@ -222,7 +226,7 @@ pub(crate) struct KbmProbe {
     pub(crate) vendor: u16,
     pub(crate) product: u16,
     pub(crate) label: String,
-    pub(crate) phys: String,
+    pub(crate) is_usb: bool,
     pub(crate) key_seed: String,
 }
 
@@ -266,11 +270,12 @@ pub(crate) fn probe_kbm_fd(fd: libc::c_int, path: &str) -> Option<KbmProbe> {
     };
     let label = read_ioctl_str(fd, EVIOCGNAME);
     let phys = read_ioctl_str(fd, EVIOCGPHYS);
+    let is_usb = phys.contains("usb");
     let uniq = read_ioctl_str(fd, EVIOCGUNIQ);
     let key_seed = if !uniq.is_empty() {
         uniq
     } else if !phys.is_empty() {
-        phys.clone()
+        phys
     } else {
         path.to_string()
     };
@@ -281,7 +286,7 @@ pub(crate) fn probe_kbm_fd(fd: libc::c_int, path: &str) -> Option<KbmProbe> {
         vendor,
         product,
         label,
-        phys,
+        is_usb,
         key_seed,
     })
 }
@@ -290,10 +295,17 @@ pub(crate) fn probe_kbm_fd(fd: libc::c_int, path: &str) -> Option<KbmProbe> {
 fn enumerate_kbm_devices() -> Vec<KbmDeviceInfo> {
     let mut out = Vec::new();
     for path in list_event_paths() {
+        if NON_KBM.lock().iter().any(|p| p == &path) {
+            continue;
+        }
         let Ok(file) = std::fs::File::open(&path) else {
             continue;
         };
         let Some(probe) = probe_kbm_fd(file.as_raw_fd(), &path) else {
+            let mut cache = NON_KBM.lock();
+            if cache.len() < 128 && !cache.iter().any(|p| p == &path) {
+                cache.push(path);
+            }
             continue;
         };
         if crate::input_hub::linux_raw::is_steam_virtual_kbm(
@@ -319,7 +331,7 @@ fn enumerate_kbm_devices() -> Vec<KbmDeviceInfo> {
                 } else {
                     probe.label.clone()
                 },
-                badge: if probe.phys.contains("usb") {
+                badge: if probe.is_usb {
                     "USB".into()
                 } else {
                     "evdev".into()
@@ -338,7 +350,7 @@ fn enumerate_kbm_devices() -> Vec<KbmDeviceInfo> {
                 } else {
                     probe.label
                 },
-                badge: if probe.phys.contains("usb") {
+                badge: if probe.is_usb {
                     "USB".into()
                 } else {
                     "evdev".into()
