@@ -115,6 +115,46 @@ pub struct BlitPane {
     pub dmabuf: Option<Arc<DmabufReceiver>>,
 }
 
+pub(super) const MAX_TARGET_HISTORY: usize = 8;
+pub(super) type TargetHistoryKey = (u64, u32, u32, u32);
+
+pub(super) fn find_target_history(
+    history: &[(TargetHistoryKey, render::TargetHistory)],
+    key: TargetHistoryKey,
+) -> Option<usize> {
+    history.iter().position(|(k, _)| *k == key)
+}
+
+pub(super) fn store_target_history(
+    history: &mut Vec<(TargetHistoryKey, render::TargetHistory)>,
+    hist_idx: Option<usize>,
+    key: TargetHistoryKey,
+    panes: &[render::PaneSnapshot],
+    has_overlay: bool,
+    final_layout: u32,
+) {
+    if let Some(idx) = hist_idx
+        && let Some((_, hist)) = history.get_mut(idx)
+    {
+        hist.panes.clear();
+        hist.panes.extend_from_slice(panes);
+        hist.had_overlay = has_overlay;
+        hist.final_layout = final_layout;
+        return;
+    }
+    if history.len() >= MAX_TARGET_HISTORY {
+        history.remove(0);
+    }
+    history.push((
+        key,
+        render::TargetHistory {
+            panes: panes.to_vec(),
+            had_overlay: has_overlay,
+            final_layout,
+        },
+    ));
+}
+
 /// Host-visible staging buffer used only by the legacy CPU fallback when GPU shaders aren't available.
 struct OverlayStage {
     size: (u32, u32),
@@ -179,7 +219,7 @@ pub struct Blitter {
     overlay_stage: [Option<OverlayStage>; FRAMES],
     /// Per-swapchain-image composite history keyed by `(target, width, height, format)`
     /// for dirty-pane partial compositing via `LOAD_OP_LOAD`.
-    target_history: HashMap<(u64, u32, u32, u32), render::TargetHistory>,
+    target_history: Vec<(TargetHistoryKey, render::TargetHistory)>,
     /// Reusable scratch vectors to avoid per-frame allocations on the render thread.
     barriers_scratch: Vec<ImageBarrier>,
     drawn_scratch: Vec<(usize, bool)>,
@@ -424,7 +464,7 @@ impl Blitter {
             gfx,
             egui,
             overlay_stage: [const { None }; FRAMES],
-            target_history: HashMap::new(),
+            target_history: Vec::with_capacity(4),
             barriers_scratch: Vec::with_capacity(8),
             drawn_scratch: Vec::with_capacity(8),
             drawn_indices_scratch: Vec::with_capacity(8),

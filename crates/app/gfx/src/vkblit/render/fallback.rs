@@ -105,7 +105,7 @@ impl Blitter {
             panes,
             valid_ov,
         } = args;
-        self.target_history.retain(|k, _| k.0 != target);
+        self.target_history.retain(|(k, _)| k.0 != target);
         self.drawn_indices_scratch.clear();
         for (i, pane) in panes.iter().enumerate() {
             if let (Some(f), Some(t)) = (&pane.frames, pane.take)

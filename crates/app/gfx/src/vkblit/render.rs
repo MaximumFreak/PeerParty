@@ -442,9 +442,13 @@ impl Blitter {
         self.prepare_gpu_panes(panes);
 
         let target_key = (target, size.0, size.1, target_format);
+        let hist_idx = find_target_history(&self.target_history, target_key);
+        let prev_hist = hist_idx
+            .and_then(|idx| self.target_history.get(idx))
+            .map(|(_, hist)| hist);
         let has_overlay = egui_ready || ov_staged.is_some();
         let partial_plan = plan_partial_composite(
-            self.target_history.get(&target_key),
+            prev_hist,
             &self.pane_snapshots_scratch,
             has_overlay,
             layout,
@@ -474,10 +478,14 @@ impl Blitter {
             let ov_draw = ov_staged.and_then(|(ov_set, _)| valid_ov.map(|ov| (ov_set, ov)));
             self.record_gpu_render_pass(&pass_target, panes, partial_plan, ov_draw, egui_ready);
         }
-        let hist = self.target_history.entry(target_key).or_default();
-        hist.panes.clone_from(&self.pane_snapshots_scratch);
-        hist.had_overlay = has_overlay;
-        hist.final_layout = final_layout;
+        store_target_history(
+            &mut self.target_history,
+            hist_idx,
+            target_key,
+            &self.pane_snapshots_scratch,
+            has_overlay,
+            final_layout,
+        );
         self.drawn_indices_scratch.clear();
         self.drawn_indices_scratch
             .extend(self.drawn_scratch.iter().map(|&(i, _)| i));
