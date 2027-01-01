@@ -232,8 +232,15 @@ impl SessionHost {
             input::watch_hotkeys(&[]);
             if !self.shell_active() {
                 let focus_idx = *self.focus;
+                let now = Instant::now();
+                let check_pads = session_ipc::should_log_pads(
+                    &self.input.pads_logged,
+                    self.input.pads_log_dirty,
+                    self.input.pads_log_at,
+                    now,
+                );
                 if let Some(cur) = self.instances.get(focus_idx) {
-                    session_ipc::why_not_open(session_ipc::WhyNotOpenCtx {
+                    let scanned = session_ipc::why_not_open(session_ipc::WhyNotOpenCtx {
                         overlay: &mut self.overlay,
                         front,
                         gamebar,
@@ -243,8 +250,13 @@ impl SessionHost {
                         pads: &self.input.pads,
                         input: &mut self.input.hub,
                         pads_logged: &mut self.input.pads_logged,
+                        check_pads,
                         cur,
                     });
+                    if scanned {
+                        self.input.pads_log_dirty = false;
+                        self.input.pads_log_at = Some(now);
+                    }
                 }
             }
             self.input.hub.pads().hold_home();

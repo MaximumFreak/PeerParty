@@ -85,6 +85,12 @@ pub(in super::super) fn note_fronts(
     if compositor.is_none() || instances.len() <= 1 {
         return;
     }
+    if instances
+        .iter()
+        .all(|inst| inst.is_gone() || inst.front == instance::Front::Since)
+    {
+        return;
+    }
     let fg = desktop::foreground().pid;
     for k in 0..instances.len() {
         let Some(inst) = instances.get_mut(k) else {
