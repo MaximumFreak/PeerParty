@@ -228,6 +228,40 @@ fn kbm_policy() -> KbmPolicy {
     KbmPolicy::PassThrough
 }
 
+pub(super) enum CursorPolicy {
+    PassThrough,
+    BlockAll,
+    Virtual(
+        peerparty_protocol::input_shm::VirtualMouse,
+        peerparty_protocol::input_shm::PaneProjection,
+    ),
+}
+
+/// Fast cursor policy for `GetCursorPos` / `on_forwarded_mouse_move`: avoids copying the
+/// full ~560-byte `InputSnapshot` + `MultiPadsBlock` + seat hashing on cursor queries.
+pub(super) fn cursor_policy() -> CursorPolicy {
+    #[cfg(test)]
+    if let Some(p) = *test_policy().lock() {
+        return match p {
+            Policy::PassThrough => CursorPolicy::PassThrough,
+            Policy::BlockAll => CursorPolicy::BlockAll,
+            Policy::Virtual(s) => CursorPolicy::Virtual(s.mouse, s.pane),
+        };
+    }
+    if pads_held_back() {
+        return CursorPolicy::BlockAll;
+    }
+    if let Some((mode, flags, mouse, pane)) = shm::read_cursor_fast() {
+        return match mode {
+            InputMode::PassThrough => CursorPolicy::PassThrough,
+            InputMode::BlockAll => CursorPolicy::BlockAll,
+            InputMode::Virtual if flags & INPUT_FLAG_PAD_HELD != 0 => CursorPolicy::BlockAll,
+            InputMode::Virtual => CursorPolicy::Virtual(mouse, pane),
+        };
+    }
+    CursorPolicy::PassThrough
+}
+
 fn virtual_kbm_key_state(
     vkey: i32,
     kb: &peerparty_protocol::input_shm::VirtualKeyboard,
@@ -467,16 +501,19 @@ crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn cursor_pos(pt: *mut POINT) -> i32 {
         // While a split-screen copy's overlay has its input, the real cursor (another
         // pane's, or over the overlay) isn't its: it stays where it last was.
-        let p = match policy() {
-            Policy::BlockAll if shm::attached() => Policy::Virtual(InputSnapshot { mode: InputMode::Virtual, ..Default::default() }),
+        let p = match cursor_policy() {
+            CursorPolicy::BlockAll if shm::attached() => CursorPolicy::Virtual(
+                peerparty_protocol::input_shm::VirtualMouse::default(),
+                peerparty_protocol::input_shm::PaneProjection::default(),
+            ),
             p => p,
         };
-        let block_all = matches!(p, Policy::BlockAll);
-        if let Policy::Virtual(snap) = p
+        let block_all = matches!(p, CursorPolicy::BlockAll);
+        if let CursorPolicy::Virtual(mouse, pane) = p
             && !pt.is_null()
         {
-            if snap.mouse.active {
-                let (x, y) = cursor::now(&snap);
+            if mouse.active {
+                let (x, y) = cursor::now(&mouse, &pane);
                 // SAFETY: `pt` is a non-null writable `POINT` pointer from `GetCursorPos`.
                 unsafe {
                     (*pt).x = x;

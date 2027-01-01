@@ -51,9 +51,11 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+use peerparty_protocol::input_shm::InputSnapshot;
 use peerparty_protocol::input_shm::{
     CURSOR_CLIPPED, CURSOR_HAS_CLIP_RECT, CURSOR_HAS_SHAPE, CURSOR_HIDDEN_SHAPE,
-    CURSOR_HIDDEN_SHOW, CURSOR_RECENTERING, CursorFeedback, InputSnapshot, PaneProjection,
+    CURSOR_HIDDEN_SHOW, CURSOR_RECENTERING, CursorFeedback, PaneProjection, VirtualMouse,
     WM_APP_CURSOR,
 };
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
@@ -307,19 +309,19 @@ fn clamp_clip((x, y): (i32, i32), clip: Option<RECT>) -> (i32, i32) {
     }
 }
 
-/// Pure helper: the copy's cursor from snapshot `snap` (the copy has the mouse:
-/// `snap.mouse.active`), an optional live-projected screen position `live`, and its own
+/// Pure helper: the copy's cursor from `mouse` (the copy has the mouse:
+/// `mouse.active`), an optional live-projected screen position `live`, and its own
 /// state at `now`. Moved by raw mouse deltas only while actively recentering; otherwise
-/// uses the live hardware pointer projection (or the snapshot's cursor fallback), inside
+/// uses the live hardware pointer projection (or the mouse's cursor fallback), inside
 /// any `ClipCursor` rect either way. Returns `(pos, recentering_expired)`.
-pub(super) fn position_with_live(
-    snap: &InputSnapshot,
+pub(super) fn position_with_mouse(
+    mouse: &VirtualMouse,
     live: Option<(i32, i32)>,
     own: &mut Own,
     now: Instant,
 ) -> ((i32, i32), bool) {
     let mut expired = false;
-    let totals = (snap.mouse.delta_x, snap.mouse.delta_y);
+    let totals = (mouse.delta_x, mouse.delta_y);
     let pos = if own.recentering {
         match own.anchor.as_mut() {
             Some(a) if now.saturating_duration_since(a.at) < HELD_FOR => {
@@ -333,13 +335,24 @@ pub(super) fn position_with_live(
                 own.recentering = false;
                 own.anchor = None;
                 expired = true;
-                live.unwrap_or((snap.mouse.cursor_x, snap.mouse.cursor_y))
+                live.unwrap_or((mouse.cursor_x, mouse.cursor_y))
             }
         }
     } else {
-        live.unwrap_or((snap.mouse.cursor_x, snap.mouse.cursor_y))
+        live.unwrap_or((mouse.cursor_x, mouse.cursor_y))
     };
     (clamp_clip(pos, own.clip), expired)
+}
+
+/// Test wrapper around [`position_with_mouse`] accepting an [`InputSnapshot`].
+#[cfg(test)]
+pub(super) fn position_with_live(
+    snap: &InputSnapshot,
+    live: Option<(i32, i32)>,
+    own: &mut Own,
+    now: Instant,
+) -> ((i32, i32), bool) {
+    position_with_mouse(&snap.mouse, live, own, now)
 }
 
 /// Projects the real OS hardware pointer directly into `hwnd`'s client pixels in-process.
@@ -445,26 +458,26 @@ pub(super) fn on_shm_attached() {
 }
 
 /// The copy's cursor now, for `GetCursorPos` (the copy has the mouse).
-pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
-    // In virtual-cursor mode (multi-mouse), `snap.mouse.(cursor_x, cursor_y)` holds
+pub(super) fn now(mouse: &VirtualMouse, pane: &PaneProjection) -> (i32, i32) {
+    // In virtual-cursor mode (multi-mouse), `mouse.(cursor_x, cursor_y)` holds
     // zero-age client coordinates written lock-free by the dedicated Raw Input thread.
     // Otherwise project the live OS hardware pointer directly in-process.
     let live = if !STATE.recentering.load(Ordering::Relaxed) {
-        if snap.mouse.virtual_cursor {
+        if mouse.virtual_cursor {
             let hwnd = crate::window::game_window() as HWND;
             if !hwnd.is_null() {
                 let mut pt = POINT {
-                    x: snap.mouse.cursor_x,
-                    y: snap.mouse.cursor_y,
+                    x: mouse.cursor_x,
+                    y: mouse.cursor_y,
                 };
                 // SAFETY: `hwnd` is non-null and `pt` is a valid writable `POINT`.
                 unsafe { ClientToScreen(hwnd, &mut pt) };
                 Some((pt.x, pt.y))
             } else {
-                Some((snap.mouse.cursor_x, snap.mouse.cursor_y))
+                Some((mouse.cursor_x, mouse.cursor_y))
             }
-        } else if snap.pane.live_os() {
-            live_screen_pos(&snap.pane)
+        } else if pane.live_os() {
+            live_screen_pos(pane)
         } else {
             None
         }
@@ -472,8 +485,8 @@ pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
         None
     };
     let mut guard = crate::sys::lock(&STATE.own);
-    let (mut pos, expired) = position_with_live(snap, live, &mut guard, Instant::now());
-    let use_virtual = snap.mouse.virtual_cursor && live.is_none() && !guard.recentering;
+    let (mut pos, expired) = position_with_mouse(mouse, live, &mut guard, Instant::now());
+    let use_virtual = mouse.virtual_cursor && live.is_none() && !guard.recentering;
     let clip = guard.clip;
     if expired {
         STATE.recentering.store(false, Ordering::Relaxed);
@@ -483,14 +496,14 @@ pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
         let hwnd = crate::window::game_window() as HWND;
         let raw = if !hwnd.is_null() {
             let mut pt = POINT {
-                x: snap.mouse.cursor_x,
-                y: snap.mouse.cursor_y,
+                x: mouse.cursor_x,
+                y: mouse.cursor_y,
             };
             // SAFETY: `hwnd` is non-null and `pt` is a valid writable `POINT`.
             unsafe { ClientToScreen(hwnd, &mut pt) };
             (pt.x, pt.y)
         } else {
-            (snap.mouse.cursor_x, snap.mouse.cursor_y)
+            (mouse.cursor_x, mouse.cursor_y)
         };
         pos = clamp_clip(raw, clip);
     }
@@ -534,20 +547,30 @@ pub(super) fn pack_mouse_lparam(x: i32, y: i32) -> isize {
 /// while `own.recentering` is active. Returns `(Some(screen_pos), false)` when recentering
 /// is active, `(None, true)` when recentering just expired (clearing `own.recentering`),
 /// or `(None, false)` when not recentering.
-pub(super) fn recentered_move_screen_pos(
-    snap: &InputSnapshot,
+pub(super) fn recentered_move_screen_pos_mouse(
+    mouse: &VirtualMouse,
     own: &mut Own,
     now: Instant,
 ) -> (Option<(i32, i32)>, bool) {
     if !own.recentering {
         return (None, false);
     }
-    let (pos, expired) = position_with_live(snap, None, own, now);
+    let (pos, expired) = position_with_mouse(mouse, None, own, now);
     if expired {
         (None, true)
     } else {
         (Some(pos), false)
     }
+}
+
+/// Test wrapper around [`recentered_move_screen_pos_mouse`] accepting an [`InputSnapshot`].
+#[cfg(test)]
+pub(super) fn recentered_move_screen_pos(
+    snap: &InputSnapshot,
+    own: &mut Own,
+    now: Instant,
+) -> (Option<(i32, i32)>, bool) {
+    recentered_move_screen_pos_mouse(&snap.mouse, own, now)
 }
 
 /// Called from `window.rs` `focus_proc` when a forwarded `WM_MOUSEMOVE` arrives:
@@ -560,11 +583,11 @@ pub fn on_forwarded_mouse_move(hwnd: isize, lparam: isize) -> isize {
     if !ours() {
         return lparam;
     }
-    let Policy::Virtual(snap) = policy() else {
+    let super::kbm::CursorPolicy::Virtual(mouse, pane) = super::kbm::cursor_policy() else {
         reset_anchor_base();
         return lparam;
     };
-    if !snap.mouse.active {
+    if !mouse.active {
         reset_anchor_base();
         return lparam;
     }
@@ -572,7 +595,8 @@ pub fn on_forwarded_mouse_move(hwnd: isize, lparam: isize) -> isize {
     if STATE.recentering.load(Ordering::Relaxed) {
         let (screen_pos, expired) = {
             let mut guard = crate::sys::lock(&STATE.own);
-            let (pos, expired) = recentered_move_screen_pos(&snap, &mut guard, Instant::now());
+            let (pos, expired) =
+                recentered_move_screen_pos_mouse(&mouse, &mut guard, Instant::now());
             if expired {
                 STATE.recentering.store(false, Ordering::Relaxed);
             }
@@ -593,15 +617,15 @@ pub fn on_forwarded_mouse_move(hwnd: isize, lparam: isize) -> isize {
             return lparam;
         }
     }
-    if snap.mouse.virtual_cursor {
-        let (gx, gy) = (snap.mouse.cursor_x, snap.mouse.cursor_y);
+    if mouse.virtual_cursor {
+        let (gx, gy) = (mouse.cursor_x, mouse.cursor_y);
         let mut pt = POINT { x: gx, y: gy };
         // SAFETY: `ClientToScreen` safely returns 0 if `h` is null or invalid; `pt` is writable.
         unsafe { ClientToScreen(h, &mut pt) };
         super::remember_cursor(pt.x, pt.y);
         return pack_mouse_lparam(gx, gy);
     }
-    if !snap.pane.live_os() {
+    if !pane.live_os() {
         let gx = (lparam & 0xffff) as i16 as i32;
         let gy = ((lparam >> 16) & 0xffff) as i16 as i32;
         let mut pt = POINT { x: gx, y: gy };
@@ -610,14 +634,14 @@ pub fn on_forwarded_mouse_move(hwnd: isize, lparam: isize) -> isize {
         super::remember_cursor(pt.x, pt.y);
         return lparam;
     }
-    let mut pos = live_client_pos(&snap.pane, h);
+    let mut pos = live_client_pos(&pane, h);
     // If another move arrived concurrently right after our ack, ack again and re-read
     // once so the final stop position can never be missed.
     if let (Some(c), Some(s)) = (ch, seq)
         && c.move_seq.load(Ordering::SeqCst) != s
     {
         c.ack_latest_move();
-        if let Some(newer) = live_client_pos(&snap.pane, h) {
+        if let Some(newer) = live_client_pos(&pane, h) {
             pos = Some(newer);
         }
     }
