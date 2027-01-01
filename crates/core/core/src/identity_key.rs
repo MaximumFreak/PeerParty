@@ -290,13 +290,14 @@ pub fn normalize_fingerprint(s: &str) -> Option<String> {
     if h.len() != 16 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
-    Some(format!(
-        "{}-{}-{}-{}",
-        &h[..4],
-        &h[4..8],
-        &h[8..12],
-        &h[12..16]
-    ))
+    let mut out = String::with_capacity(19);
+    for (i, chunk) in h.as_bytes().as_chunks::<4>().0.iter().take(4).enumerate() {
+        if i > 0 {
+            out.push('-');
+        }
+        out.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+    }
+    Some(out)
 }
 
 fn write_private_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
