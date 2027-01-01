@@ -199,32 +199,29 @@ fn read_initial_hello(
     leftover: &mut Vec<u8>,
 ) -> Option<ClientHello> {
     let _ = conn.get_ref().set_read_timeout(Some(HELLO_TIMEOUT));
-    let frame = if leftover.is_empty() {
-        ws::read_frame_with_deadline(
-            conn,
-            MAX_CLIENT_MSG_BYTES,
-            HELLO_TIMEOUT,
-            |c, rem| {
-                let _ = c.get_ref().set_read_timeout(Some(rem));
-            },
-            |_| {},
-        )
-    } else {
-        let mut cursor = io::Cursor::new(leftover.as_slice());
-        let mut chained = (&mut cursor).chain(&mut *conn);
-        let res = ws::read_frame_with_deadline(
-            &mut chained,
-            MAX_CLIENT_MSG_BYTES,
-            HELLO_TIMEOUT,
-            |c, rem| {
-                let _ = c.get_ref().1.get_ref().set_read_timeout(Some(rem));
-            },
-            |_| {},
-        );
-        let consumed = cursor.position() as usize;
-        leftover.drain(..consumed);
-        res
-    };
+    let mut br = io::BufReader::new(io::Cursor::new(std::mem::take(leftover)).chain(&mut *conn));
+    let frame = ws::read_frame_with_deadline(
+        &mut br,
+        MAX_CLIENT_MSG_BYTES,
+        HELLO_TIMEOUT,
+        |r, rem| {
+            let _ = r
+                .get_ref()
+                .get_ref()
+                .1
+                .get_ref()
+                .set_read_timeout(Some(rem));
+        },
+        |_| {},
+    );
+    let buffered = br.buffer().to_vec();
+    let (cursor, _) = br.into_inner().into_inner();
+    let pos = cursor.position() as usize;
+    let prev_leftover = cursor.into_inner();
+    leftover.extend_from_slice(&buffered);
+    if let Some(tail) = prev_leftover.get(pos..) {
+        leftover.extend_from_slice(tail);
+    }
     match frame {
         Ok(Some(frame)) if frame.opcode == ws::OP_BINARY => match decode_client_msg(&frame.payload)
         {
