@@ -315,7 +315,7 @@ pub fn tick() {
             let h = s
                 .conns
                 .iter()
-                .find(|(_, c)| c.peer == Some(p.peer) && &*c.socket == &*p.socket)
+                .find(|(_, c)| c.peer == Some(p.peer) && c.socket == p.socket)
                 .map(|(h, _)| *h);
             if let Some(h) = h
                 && let Some((hdr, rest)) = p.data.split_first_chunk::<4>()
