@@ -127,15 +127,13 @@ impl D3d11Readback {
         } else {
             [0, 1]
         };
-        let busy = order.map(|i| self.staging.get(i).is_some_and(|s| s.1 != 0));
-        for i in order
-            .into_iter()
-            .zip(busy)
-            .filter_map(|(i, b)| b.then_some(i))
-        {
+        for i in order {
             let Some(slot) = self.staging.get_mut(i) else {
                 break;
             };
+            if slot.1 == 0 {
+                continue;
+            }
             let m = match self.ctx.map(&slot.0, 0, 1, 0x10_0000) {
                 Ok(m) => m,
                 Err(hr) => {
@@ -250,12 +248,9 @@ impl D3d11Capture {
         }
         let Some(r) = self.ring.as_mut() else { return };
         let released = r.released();
-        let content = if is_fence_device_removed(released) {
-            u64::MAX
-        } else {
-            r.content_done()
-        };
-        if is_fence_device_removed(released) || is_fence_device_removed(content) {
+        let removed = is_fence_device_removed(released);
+        let content = if removed { u64::MAX } else { r.content_done() };
+        if removed || is_fence_device_removed(content) {
             log!(
                 "video: Direct3D 11 fence reported device removed (u64::MAX); tearing down capture ring"
             );
