@@ -95,12 +95,6 @@ pub(super) fn hook_kbm() -> usize {
     n + cursor::hook()
 }
 
-/// Pure helper: answers `GetAsyncKeyState(vkey)` from a `Virtual` snapshot.
-#[cfg(test)]
-pub(crate) fn virtual_async_key_state(vkey: i32, snap: &InputSnapshot) -> i16 {
-    virtual_kbm_key_state(vkey, &snap.keyboard, &snap.mouse)
-}
-
 /// Lock-free virtual keyboard/mouse key-transition and last-cursor state for a split-screen copy.
 pub(super) struct KbmState {
     /// Keys seen down at the last `GetAsyncKeyState` of a `Virtual` copy.
@@ -262,7 +256,7 @@ pub(super) fn cursor_policy() -> CursorPolicy {
     CursorPolicy::PassThrough
 }
 
-fn virtual_kbm_key_state(
+pub(super) fn virtual_kbm_key_state(
     vkey: i32,
     kb: &peerparty_protocol::input_shm::VirtualKeyboard,
     mouse: &peerparty_protocol::input_shm::VirtualMouse,
@@ -664,9 +658,6 @@ mod tests {
         snap.keyboard.set(0x5B, true);
         snap.keyboard.set(0x5C, true);
         snap.keyboard.set(0x57, true);
-        assert_eq!(virtual_async_key_state(0x5B, &snap), 0);
-        assert_eq!(virtual_async_key_state(0x5C, &snap), 0);
-        assert_eq!(virtual_async_key_state(0x57, &snap), i16::MIN);
         assert_eq!(virtual_kbm_key_state(0x5B, &snap.keyboard, &snap.mouse), 0);
         assert_eq!(virtual_kbm_key_state(0x5C, &snap.keyboard, &snap.mouse), 0);
         assert_eq!(

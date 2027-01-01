@@ -144,6 +144,41 @@ unsafe fn emit_message(out: *mut *mut Message, n: &mut i32, m: OutgoingMessage) 
     *n += 1;
 }
 
+/// # Safety
+/// Caller must ensure `out` is non-null with capacity for at least `max` pointers.
+unsafe fn drain_local_conn(
+    c: &mut super::state::Conn,
+    h: u32,
+    out: *mut *mut Message,
+    n: &mut i32,
+    max: i32,
+) {
+    while *n < max {
+        let Some((data, lane, flags)) = c.local.pop_front() else {
+            break;
+        };
+        c.received += 1;
+        let (num, user, from) = (c.received, c.user_data, remote_of(c));
+        // SAFETY: Caller guarantees non-null `out` has capacity for at least `max` pointers, and `*n < max`.
+        unsafe {
+            emit_message(
+                out,
+                n,
+                OutgoingMessage {
+                    data,
+                    conn: h,
+                    peer: from,
+                    channel: 0,
+                    number: num,
+                    user,
+                    lane,
+                    flags,
+                },
+            );
+        }
+    }
+}
+
 /// Single-connection fast path for `ReceiveMessagesOnConnection`: avoids `Vec`, `HashMap`,
 /// and scanning `s.conns`, and drains LAN packets in one lock via `receive_batch_where_channel`.
 pub(super) fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
@@ -156,30 +191,8 @@ pub(super) fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
         if out.is_null() || max <= 0 {
             return 0;
         }
-        while n < max {
-            let Some((data, lane, flags)) = c.local.pop_front() else {
-                break;
-            };
-            c.received += 1;
-            let (num, user, from) = (c.received, c.user_data, remote_of(c));
-            // SAFETY: Caller guarantees non-null `out` has capacity for at least `max` pointers, and `n < max`.
-            unsafe {
-                emit_message(
-                    out,
-                    &mut n,
-                    OutgoingMessage {
-                        data,
-                        conn: h,
-                        peer: from,
-                        channel: 0,
-                        number: num,
-                        user,
-                        lane,
-                        flags,
-                    },
-                );
-            }
-        }
+        // SAFETY: Checked non-null `out` and `max > 0`.
+        unsafe { drain_local_conn(c, h, out, &mut n, max) };
         if n >= max || c.peer.is_none() {
             return n;
         }
@@ -250,31 +263,14 @@ pub(super) fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u3
             .map(|(h, _)| *h)
             .collect();
         for h in handles {
-            while n < max {
-                let Some(c) = s.conns.get_mut(&h) else { break };
-                let Some((data, lane, flags)) = c.local.pop_front() else {
-                    break;
-                };
-                c.received += 1;
-                let (num, user, from) = (c.received, c.user_data, remote_of(c));
-                // SAFETY: Caller guarantees non-null `out` has capacity for at least `max` pointers, and `n < max`.
-                unsafe {
-                    emit_message(
-                        out,
-                        &mut n,
-                        OutgoingMessage {
-                            data,
-                            conn: h,
-                            peer: from,
-                            channel: 0,
-                            number: num,
-                            user,
-                            lane,
-                            flags,
-                        },
-                    );
-                }
+            if n >= max {
+                break;
             }
+            let Some(c) = s.conns.get_mut(&h) else {
+                continue;
+            };
+            // SAFETY: Checked non-null `out` and `max > 0`.
+            unsafe { drain_local_conn(c, h, out, &mut n, max) };
         }
     }
     if n >= max {
