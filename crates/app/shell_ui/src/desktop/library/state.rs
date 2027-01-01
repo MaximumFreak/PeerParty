@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
@@ -24,6 +25,9 @@ use peerparty_rt::store::{self, Settings};
 pub(crate) use cache::LibraryCache;
 use owner::resolve_recent_launches;
 pub(crate) use owner::{owner, rekey_moved};
+
+/// Minimum interval between incremental `rebuild()` calls during initial streaming scan.
+const SCAN_REBUILD_INTERVAL: Duration = Duration::from_millis(150);
 
 /// Scanned games, recent history, filter, search, and selection state.
 pub(crate) struct LibraryState {
@@ -77,6 +81,10 @@ pub(crate) struct LibraryState {
     /// lightweight structural signatures so direct mutations in tests also invalidate.
     pub(crate) entries_gen: u64,
     pub(crate) compat_gen: u64,
+    /// Last time `rebuild()` ran (throttles incremental rebuilds during initial streaming scan).
+    pub(crate) last_scan_rebuild: Option<Instant>,
+    /// True when new scan results arrived since the last `rebuild()`.
+    pub(crate) scan_dirty: bool,
     /// Cached normalized keys/names, hidden/added sets, category counts, and filtered
     /// visible indices so steady-state frames do no per-entry `store::key_of` or
     /// `to_lowercase` allocations.
@@ -139,6 +147,8 @@ impl LibraryState {
             compat_rx,
             entries_gen: 0,
             compat_gen: 0,
+            last_scan_rebuild: None,
+            scan_dirty: false,
             cache: Mutex::new(LibraryCache::default()),
         };
         lib.reload_recent();
@@ -200,6 +210,8 @@ impl LibraryState {
         self.recent = recent;
         self.entries = out;
         self.entries_gen = self.entries_gen.wrapping_add(1);
+        self.last_scan_rebuild = Some(Instant::now());
+        self.scan_dirty = false;
         if let Some(tx) = &self.compat_tx {
             for g in &self.entries {
                 let key = store::key_of(&g.exe);
@@ -313,7 +325,15 @@ impl LibraryState {
             }
         }
         if changed {
-            self.rebuild(settings);
+            self.scan_dirty = true;
+        }
+        if self.scan_dirty {
+            let interval_elapsed = self
+                .last_scan_rebuild
+                .is_none_or(|last| last.elapsed() >= SCAN_REBUILD_INTERVAL);
+            if done || self.entries.is_empty() || interval_elapsed {
+                self.rebuild(settings);
+            }
         }
         if done {
             let mut cache = self.cache.lock();

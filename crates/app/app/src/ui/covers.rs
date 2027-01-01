@@ -8,6 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use eframe::egui;
 use egui::ColorImage;
@@ -15,12 +16,16 @@ use egui::load::{ImageLoadResult, ImageLoader, ImagePoll, LoadError, SizeHint};
 
 /// The longest side a picture is kept at (a tall cover at twice the display scale).
 const MAX_SIDE: u32 = 1024;
-const WORKERS: usize = 2;
 
 enum Entry {
     Pending,
     Ready(Arc<ColorImage>),
     Failed(String),
+}
+
+struct CacheEntry {
+    entry: Entry,
+    last_used: u64,
 }
 
 #[derive(Default)]
@@ -31,7 +36,7 @@ struct Queue {
 
 #[derive(Default)]
 struct Shared {
-    cache: Mutex<HashMap<String, Entry>>,
+    cache: Mutex<HashMap<String, CacheEntry>>,
     queue: Mutex<Queue>,
     wake: Condvar,
 }
@@ -40,6 +45,7 @@ struct Shared {
 pub struct FileImages {
     shared: Arc<Shared>,
     started: std::sync::Once,
+    use_seq: AtomicU64,
 }
 
 impl Drop for FileImages {
@@ -169,9 +175,14 @@ fn decode(uri: &str) -> Result<ColorImage, DecodeError> {
 }
 
 impl FileImages {
+    fn next_seq(&self) -> u64 {
+        self.use_seq.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
     fn start(&self) {
         self.started.call_once(|| {
-            for _ in 0..WORKERS {
+            let workers = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4));
+            for _ in 0..workers {
                 let shared = self.shared.clone();
                 std::thread::spawn(move || {
                     loop {
@@ -194,7 +205,7 @@ impl FileImages {
                         let mut cache = shared.cache.lock();
                         // Forgotten while it loaded: not put back.
                         if let Some(slot) = cache.get_mut(&uri) {
-                            *slot = entry;
+                            slot.entry = entry;
                         }
                         drop(cache);
                         ctx.request_repaint();
@@ -215,17 +226,27 @@ impl ImageLoader for FileImages {
             return Err(LoadError::NotSupported);
         }
         let mut cache = self.shared.cache.lock();
-        match cache.get(uri) {
-            Some(Entry::Ready(img)) => return Ok(ImagePoll::Ready { image: img.clone() }),
-            Some(Entry::Failed(e)) => return Err(LoadError::Loading(e.clone())),
-            Some(Entry::Pending) => return Ok(ImagePoll::Pending { size: None }),
-            None => {}
+        if let Some(slot) = cache.get_mut(uri) {
+            return match &slot.entry {
+                Entry::Ready(img) => {
+                    let img = img.clone();
+                    slot.last_used = self.next_seq();
+                    Ok(ImagePoll::Ready { image: img })
+                }
+                Entry::Failed(e) => {
+                    let err = e.clone();
+                    slot.last_used = self.next_seq();
+                    Err(LoadError::Loading(err))
+                }
+                Entry::Pending => Ok(ImagePoll::Pending { size: None }),
+            };
         }
         const MAX_CACHE_ENTRIES: usize = 256;
         if cache.len() >= MAX_CACHE_ENTRIES {
             let evict_key = cache
                 .iter()
-                .find(|(_, v)| !matches!(v, Entry::Pending))
+                .filter(|(_, v)| !matches!(v.entry, Entry::Pending))
+                .min_by_key(|(_, v)| v.last_used)
                 .map(|(k, _)| k.clone());
             if let Some(k) = evict_key {
                 cache.remove(&k);
@@ -237,7 +258,13 @@ impl ImageLoader for FileImages {
         if q.jobs.len() >= MAX_PENDING_JOBS {
             return Ok(ImagePoll::Pending { size: None });
         }
-        cache.insert(uri.to_string(), Entry::Pending);
+        cache.insert(
+            uri.to_string(),
+            CacheEntry {
+                entry: Entry::Pending,
+                last_used: self.next_seq(),
+            },
+        );
         q.jobs.push_back((uri.to_string(), ctx.clone()));
         drop(q);
         drop(cache);
@@ -259,7 +286,7 @@ impl ImageLoader for FileImages {
         cache
             .values()
             .map(|e| {
-                if let Entry::Ready(img) = e {
+                if let Entry::Ready(img) = &e.entry {
                     img.pixels.len() * 4
                 } else {
                     0
@@ -273,7 +300,7 @@ impl ImageLoader for FileImages {
             .cache
             .lock()
             .values()
-            .any(|e| matches!(e, Entry::Pending))
+            .any(|e| matches!(e.entry, Entry::Pending))
     }
 }
 
