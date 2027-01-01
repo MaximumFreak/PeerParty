@@ -240,7 +240,7 @@ pub(super) fn tree_stats(p: &Path) -> (usize, u64, Option<SystemTime>) {
             return;
         };
         *seen += 1;
-        if *seen > 50_000 || meta.file_type().is_symlink() || is_junction(p) {
+        if *seen > 50_000 || meta.file_type().is_symlink() || is_junction_meta(&meta) {
             return;
         }
         if meta.is_dir() {
@@ -280,7 +280,7 @@ fn copy_tree_inner(
         return Ok(0);
     }
     let meta = std::fs::symlink_metadata(from).map_err(|e| io("reading", from, e))?;
-    if meta.file_type().is_symlink() || is_junction(from) {
+    if meta.file_type().is_symlink() || is_junction_meta(&meta) {
         return Ok(0);
     }
     if meta.is_dir() {
@@ -309,25 +309,28 @@ fn copy_tree_inner(
 }
 
 #[cfg(windows)]
-pub(super) fn is_junction(p: &Path) -> bool {
+pub(super) fn is_junction_meta(meta: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const DIR: u32 = 0x10;
     const REPARSE: u32 = 0x400;
-    std::fs::symlink_metadata(p)
-        .is_ok_and(|m| (m.file_attributes() & (DIR | REPARSE)) == (DIR | REPARSE))
+    (meta.file_attributes() & (DIR | REPARSE)) == (DIR | REPARSE)
 }
 
 #[cfg(not(windows))]
-pub(super) fn is_junction(_: &Path) -> bool {
+pub(super) fn is_junction_meta(_: &std::fs::Metadata) -> bool {
     false
+}
+
+pub(super) fn is_junction(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| is_junction_meta(&m))
 }
 
 pub(super) fn remove_any(p: &Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(p) {
-        Ok(m) if m.is_dir() && !m.file_type().is_symlink() && !is_junction(p) => {
+        Ok(m) if m.is_dir() && !m.file_type().is_symlink() && !is_junction_meta(&m) => {
             std::fs::remove_dir_all(p)
         }
-        Ok(m) if m.is_dir() || is_junction(p) => std::fs::remove_dir(p),
+        Ok(m) if m.is_dir() || is_junction_meta(&m) => std::fs::remove_dir(p),
         Ok(_) => std::fs::remove_file(p),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),

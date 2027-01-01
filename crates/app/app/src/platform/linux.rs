@@ -19,13 +19,12 @@ pub fn background(_on: bool) {}
 /// Uses the saved `dpi` (`native_pixels_per_point * 96`) when present, else the unclamped
 /// global desktop DPI (`Xft.dpi` / toolkit scale) so mixed-DPI setups where a smaller
 /// secondary screen has a clamped per-output `MonitorBounds.dpi` still restore accurately.
-pub fn on_screen(x: f32, y: f32, dpi: Option<u32>) -> bool {
-    let mons = peerparty_host::MonitorBounds::all();
+pub fn on_screen(x: f32, y: f32, dpi: Option<u32>, mons: &[peerparty_host::MonitorBounds]) -> bool {
     let scale = dpi
         .filter(|&d| (48..=576).contains(&d))
         .unwrap_or_else(crate::backend::linux::display::desktop_dpi) as f32
         / 96.0;
-    point_on_monitors(x, y, &mons, scale)
+    point_on_monitors(x, y, mons, scale)
 }
 
 fn point_on_monitors(x: f32, y: f32, mons: &[peerparty_host::MonitorBounds], scale: f32) -> bool {

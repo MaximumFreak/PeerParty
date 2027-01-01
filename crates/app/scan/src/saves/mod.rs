@@ -361,6 +361,8 @@ impl GameSaves {
         let discovered = self.discovered();
         let known = !discovered.is_empty();
         let best = Self::best_place(&discovered);
+        let store_candidates = self.store_candidates();
+        let marker = ["\u{1}".to_string()];
         let players = (0..layout::MAX_PLAYERS)
             .map(|slot| {
                 let mut p = PlayerSaves {
@@ -409,8 +411,26 @@ impl GameSaves {
                         .or_else(|| Some(fs).filter(|f| f.exists()));
                 }
                 let disc_slice: &[Discovered] = if slot == 0 { &discovered } else { &[] };
-                for (path, kind) in self.store_entries_with(slot, disc_slice) {
-                    add(&path, kind, &mut p);
+                let tokens: Vec<String> = self
+                    .tokens_with(slot, disc_slice)
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                let matches = |name: &str| {
+                    tokens.iter().any(|t| {
+                        layout::remap_name(name, std::slice::from_ref(t), &marker).is_some()
+                    })
+                };
+                for (path, name, kind, children) in &store_candidates {
+                    if matches(name) {
+                        add(path, *kind, &mut p);
+                        continue;
+                    }
+                    for (child_path, child_name) in children {
+                        if matches(child_name) {
+                            add(child_path, *kind, &mut p);
+                        }
+                    }
                 }
                 p
             })
@@ -504,6 +524,39 @@ impl GameSaves {
             Vec::new()
         };
         self.store_entries_with(slot, &discovered)
+    }
+
+    /// Enumerates candidate entries across `STORES` (at most two folders deep) once
+    /// so `inspect_with_known` avoids repeating `read_dir` walks for each player slot.
+    #[expect(
+        clippy::type_complexity,
+        reason = "internal candidate tuple scoped to saves/mod.rs"
+    )]
+    fn store_candidates(&self) -> Vec<(PathBuf, String, SourceKind, Vec<(PathBuf, String)>)> {
+        let Some(game) = self
+            .exe
+            .as_deref()
+            .and_then(|e| e.file_stem())
+            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (sdk, kind) in STORES {
+            let base = self.data.join(sdk).join(&game);
+            for e in std::fs::read_dir(&base).into_iter().flatten().flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let mut children = Vec::new();
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    for child in std::fs::read_dir(e.path()).into_iter().flatten().flatten() {
+                        let child_name = child.file_name().to_string_lossy().into_owned();
+                        children.push((child.path(), child_name));
+                    }
+                }
+                out.push((e.path(), name, *kind, children));
+            }
+        }
+        out
     }
 
     fn store_entries_with(
