@@ -200,11 +200,8 @@ pub(super) fn format_of(d: &Dev, size: u32) -> Option<Arc<Format>> {
         .or_else(|| standard_joystick(size))
 }
 
-pub(super) fn ranges_for(d: &Dev, f: &Format) -> Arc<[Option<(i32, i32)>]> {
-    if let Some(r) = d.ranges.as_ref().filter(|r| r.len() == f.objs.len()) {
-        return r.clone();
-    }
-    let r: Arc<[Option<(i32, i32)>]> = ranges_of(d.this, f).into();
-    update_dev(d.this, |k| k.ranges = Some(r.clone()));
+pub(super) fn fetch_ranges(this: usize, f: &Format) -> Arc<[Option<(i32, i32)>]> {
+    let r: Arc<[Option<(i32, i32)>]> = ranges_of(this, f).into();
+    update_dev(this, |k| k.ranges = Some(r.clone()));
     r
 }

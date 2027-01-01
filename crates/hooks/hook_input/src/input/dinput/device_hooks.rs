@@ -7,9 +7,9 @@ use super::abi::{
     DIERR_UNSUPPORTED, DIGDD_PEEK, DIPROP_RANGE, DISCL_BACKGROUND, DISCL_EXCLUSIVE,
     DISCL_FOREGROUND, DISCL_NONEXCLUSIVE, DISCL_NOWINKEY, DataFormat, E_FAIL, EVENT_MIN,
 };
-use super::binding::{Joy, is_own, joystick};
+use super::binding::{Joy, is_own, joystick_fields};
 use super::format::{
-    format_of, is_keyboard_format, is_mouse_format, parse_format, ranges_for, standard_joystick,
+    fetch_ranges, format_of, is_keyboard_format, is_mouse_format, parse_format, standard_joystick,
 };
 use super::pack::{
     EventBuffer, apply_keyboard_state, buttons_down, emit_joystick_events_cached,
@@ -17,11 +17,22 @@ use super::pack::{
     pack_mouse_state,
 };
 use super::state::{
-    COUNTERS, DETOURS, Dev, DevSummary, Kind, MouseLast, STATE, dev, dev_summary, remove_dev,
+    COUNTERS, DETOURS, DevSummary, Kind, MouseLast, STATE, dev, dev_summary, remove_dev,
     unbind_dev, update_dev, with_dev,
 };
 use crate::input::{GLOBALS, Policy, device, first_use, policy, shm, topology};
 use crate::log;
+
+/// Lightweight joystick snapshot extracted under `STATE.devs` to avoid constructing a
+/// temporary `Dev` or double-cloning `Arc<Format>` / `ObjectRanges` on hot polls.
+struct JoyPoll {
+    this: usize,
+    hid: Option<device::Hid>,
+    xinput_side: bool,
+    format: Option<Arc<super::state::Format>>,
+    ranges: Option<super::state::ObjectRanges>,
+    last: Option<Arc<[u8]>>,
+}
 
 pub(super) fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
     let Some(h) = DETOURS.dev_state.hooks.get(i).and_then(|s| s.get()) else {
@@ -48,7 +59,7 @@ pub(super) fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
     if p == Policy::PassThrough {
         return rc;
     }
-    let (kind, last_mouse, joy_dev) = with_dev(this, |d| {
+    let (kind, last_mouse, joy_poll) = with_dev(this, |d| {
         let kind = match d.kind {
             Kind::Other if size == 256 => Kind::Keyboard,
             Kind::Other if matches!(size, 16 | 20) => Kind::Mouse,
@@ -56,23 +67,20 @@ pub(super) fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
             k => k,
         };
         let joy = (kind == Kind::Joystick).then(|| {
-            let f = format_of(d, size);
-            let r = f.as_ref().and_then(|fmt| {
+            let format = format_of(d, size);
+            let ranges = format.as_ref().and_then(|fmt| {
                 d.ranges
                     .as_ref()
                     .filter(|r| r.len() == fmt.objs.len())
                     .cloned()
             });
-            Dev {
+            JoyPoll {
                 this: d.this,
-                kind: d.kind,
-                dev_type: d.dev_type,
                 hid: d.hid,
                 xinput_side: d.xinput_side,
-                format: f,
-                ranges: r,
+                format,
+                ranges,
                 last: None,
-                last_mouse: None,
             }
         });
         (kind, d.last_mouse, joy)
@@ -155,17 +163,17 @@ pub(super) fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
             }
         }
         (Kind::Joystick, p) => {
-            let Some(d) = joy_dev else { return rc };
-            let Some(f) = format_of(&d, size) else {
+            let Some(joy) = joy_poll else { return rc };
+            let Some(f) = joy.format else {
                 // A format the hook can't place (set before it, not a standard one): a
                 // controller that isn't the copy's reads nothing at all.
-                if !matches!(p, Policy::Virtual(snap) if d.hid.is_some_and(|h| device::is_own(&h, &snap)))
+                if !matches!(p, Policy::Virtual(snap) if joy.hid.is_some_and(|h| device::is_own(&h, &snap)))
                 {
                     buf.fill(0);
                 }
                 return rc;
             };
-            let r = ranges_for(&d, &f);
+            let r = joy.ranges.unwrap_or_else(|| fetch_ranges(joy.this, &f));
             match p {
                 Policy::Virtual(snap) => {
                     COUNTERS.reads.fetch_add(1, Ordering::Relaxed);
@@ -173,7 +181,13 @@ pub(super) fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
                         &GLOBALS.api_usage.dinput,
                         "DirectInput joysticks (its own reads as it is; one carries its controller, the others rest)",
                     );
-                    match joystick(&d, &snap, buttons_down(&f, buf)) {
+                    match joystick_fields(
+                        joy.this,
+                        joy.hid,
+                        joy.xinput_side,
+                        &snap,
+                        buttons_down(&f, buf),
+                    ) {
                         Joy::Own => {}
                         Joy::Pad(pad) => pack(&f, &r, buf, Some(&pad)),
                         Joy::Rest => pack(&f, &r, buf, None),
@@ -378,7 +392,7 @@ unsafe fn dev_data_mouse(
 /// and `count` must be non-null and writable.
 unsafe fn dev_data_joystick(
     this: usize,
-    d: &Dev,
+    joy: &JoyPoll,
     p: &Policy,
     buf: EventBuffer,
     count: *mut u32,
@@ -386,10 +400,17 @@ unsafe fn dev_data_joystick(
 ) {
     let emit = |f: &super::state::Format,
                 pad: Option<&peerparty_protocol::input_shm::VirtualPad>| {
-        let r = ranges_for(d, f);
+        let fallback_ranges;
+        let r: &[Option<(i32, i32)>] = match joy.ranges.as_deref() {
+            Some(r) if r.len() == f.objs.len() => r,
+            _ => {
+                fallback_ranges = fetch_ranges(joy.this, f);
+                &fallback_ranges
+            }
+        };
         // SAFETY: Caller guarantees `buf.data` has space for `buf.room` records of `buf.sz` bytes.
         let (w, next_last) = unsafe {
-            emit_joystick_events_cached(buf, f, &r, pad, d.last.as_deref(), || {
+            emit_joystick_events_cached(buf, f, r, pad, joy.last.as_deref(), || {
                 COUNTERS.next_sequence()
             })
         };
@@ -401,28 +422,40 @@ unsafe fn dev_data_joystick(
             update_dev(this, |k| k.last = Some(given));
         }
     };
+    let resolve_format = |fallback: &mut Option<Arc<super::state::Format>>| {
+        if let Some(f) = joy.format.as_deref() {
+            return Some(f);
+        }
+        *fallback = standard_joystick(80);
+        fallback.as_deref()
+    };
     if let Policy::Virtual(snap) = p {
         // Its own events are the device's own; any other joystick's are dropped,
         // and the one carrying the virtual pad gets its changes as events.
-        let Some(f) = d.format.clone().or_else(|| standard_joystick(80)) else {
+        let mut fallback = None;
+        let Some(f) = resolve_format(&mut fallback) else {
             return;
         };
-        match joystick(d, snap, 0) {
+        match joystick_fields(joy.this, joy.hid, joy.xinput_side, snap, 0) {
             Joy::Own => {}
             Joy::Rest => {
-                if d.last.is_some() {
-                    emit(&f, None);
+                if joy.last.is_some() {
+                    emit(f, None);
                 } else {
                     // SAFETY: Caller guarantees `count` is non-null and writable.
                     unsafe { *count = 0 };
                 }
             }
-            Joy::Pad(pad) => emit(&f, Some(&pad)),
+            Joy::Pad(pad) => emit(f, Some(&pad)),
         }
-    } else if d.last.is_some()
-        && let Some(f) = d.format.clone().or_else(|| standard_joystick(80))
-    {
-        emit(&f, None);
+    } else if joy.last.is_some() {
+        let mut fallback = None;
+        if let Some(f) = resolve_format(&mut fallback) {
+            emit(f, None);
+        } else {
+            // SAFETY: Caller guarantees `count` is non-null and writable.
+            unsafe { *count = 0 };
+        }
     } else {
         // SAFETY: Caller guarantees `count` is non-null and writable.
         unsafe { *count = 0 };
@@ -465,8 +498,24 @@ pub(super) fn dev_data(
     {
         return rc;
     }
-    let (kind, last_mouse, joy_dev) = with_dev(this, |d| {
-        let joy = (d.kind == Kind::Joystick).then(|| d.clone());
+    let (kind, last_mouse, joy_poll) = with_dev(this, |d| {
+        let joy = (d.kind == Kind::Joystick).then(|| {
+            let format = d.format.clone();
+            let ranges = format.as_ref().and_then(|fmt| {
+                d.ranges
+                    .as_ref()
+                    .filter(|r| r.len() == fmt.objs.len())
+                    .cloned()
+            });
+            JoyPoll {
+                this: d.this,
+                hid: d.hid,
+                xinput_side: d.xinput_side,
+                format,
+                ranges,
+                last: d.last.clone(),
+            }
+        });
         (d.kind, d.last_mouse, joy)
     });
     // SAFETY: Checked `count` is non-null and the real `GetDeviceData` call succeeded.
@@ -498,9 +547,9 @@ pub(super) fn dev_data(
             );
         },
         Kind::Joystick => {
-            if let Some(full) = joy_dev {
+            if let Some(joy) = joy_poll {
                 // SAFETY: Checked `data` and `count` are non-null and `buf.sz >= EVENT_MIN`.
-                unsafe { dev_data_joystick(this, &full, &p, buf, count, flags) }
+                unsafe { dev_data_joystick(this, &joy, &p, buf, count, flags) }
             }
         }
         Kind::Other => {}
