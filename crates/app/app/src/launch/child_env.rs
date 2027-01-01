@@ -138,51 +138,54 @@ pub(super) fn settings_env(
     Ok(())
 }
 
-/// Parses a boolean `--set` value, emitting a `shell_note` on unrecognized values
-/// instead of silently treating them as `false`.
-fn parse_bool_flag(setting: &str, v: &str, allow_auto: bool) -> Option<bool> {
+/// Parses a boolean `--set` value, returning a descriptive error on unrecognized values
+/// instead of silently treating them as `false` or ignoring them.
+fn parse_bool_flag(setting: &str, v: &str, allow_auto: bool) -> Result<bool, String> {
     match v.trim().to_ascii_lowercase().as_str() {
-        "1" | "on" | "true" | "yes" => Some(true),
-        "auto" if allow_auto => Some(true),
-        "0" | "off" | "false" | "no" => Some(false),
+        "1" | "on" | "true" | "yes" => Ok(true),
+        "auto" if allow_auto => Ok(true),
+        "0" | "off" | "false" | "no" => Ok(false),
         _ => {
-            shell_note(&format!("--set {setting}={v} refused: use on or off"));
-            None
+            let expected = if allow_auto {
+                "on, off, or auto"
+            } else {
+                "on or off"
+            };
+            Err(format!(
+                "invalid value {v:?} for --set {setting} (expected {expected})"
+            ))
         }
     }
 }
 
 /// `--set screen.<id>=off|on` (`screen.all=...` for every one): split screen's way `id`
 /// of fitting the game to its pane, for this run.
-pub fn set_screen_method(game: &mut store::GameOptions, id: &str, v: &str) {
-    let Some(on) = parse_bool_flag(&format!("screen.{id}"), v, false) else {
-        return;
-    };
+pub fn set_screen_method(game: &mut store::GameOptions, id: &str, v: &str) -> Result<(), String> {
+    let on = parse_bool_flag(&format!("screen.{id}"), v, false)?;
+    if id != "all" && !peerparty_protocol::catalog::SCREEN_METHODS.contains(&id) {
+        return Err(format!(
+            "unknown setting screen.{id} (one of: all, {})",
+            peerparty_protocol::catalog::SCREEN_METHODS.join(", ")
+        ));
+    }
     let ids: Vec<&str> = if id == "all" {
         peerparty_protocol::catalog::SCREEN_METHODS.to_vec()
     } else {
         vec![id]
     };
     for id in ids {
-        if !peerparty_protocol::catalog::SCREEN_METHODS.contains(&id) {
-            shell_note(&format!(
-                "unknown setting screen.{id} (one of: all, {})",
-                peerparty_protocol::catalog::SCREEN_METHODS.join(", ")
-            ));
-            continue;
-        }
         game.screen_off.retain(|s| !s.eq_ignore_ascii_case(id));
         if !on {
             game.screen_off.push(id.to_string());
         }
     }
+    Ok(())
 }
 
 /// `--set solo_compositor=on|off`, for this run.
-pub(super) fn set_solo_compositor(game: &mut store::GameOptions, v: &str) {
-    if let Some(on) = parse_bool_flag("solo_compositor", v, false) {
-        game.solo_compositor = on;
-    }
+pub(super) fn set_solo_compositor(game: &mut store::GameOptions, v: &str) -> Result<(), String> {
+    game.solo_compositor = parse_bool_flag("solo_compositor", v, false)?;
+    Ok(())
 }
 
 /// The game's split-screen fitting methods turned off (`PEERPARTY_SCREEN_OFF`), added to
@@ -291,8 +294,8 @@ pub(super) fn sync_auto_accept_from_env(prefs: &mut Prefs, env: &ChildEnv) {
 
 /// `--set key=value`: one setting for this run (`auto_accept=on`, `overlay=off`,
 /// `voice=off`, `steam_saves=off`, `public_voice=off`, `internet=off`,
-/// `language=de`, `effects=off`, `mode.photon=official`, ...).
-pub fn apply_set(p: &mut Prefs, k: &str, v: &str) {
+/// `language=de`, `effects=off`, `draw=window|ingame`, `mode.photon=official`, ...).
+pub fn apply_set(p: &mut Prefs, k: &str, v: &str) -> Result<(), String> {
     match k {
         "name" => p.name = v.to_string(),
         "other_name" => p.other_name = v.to_string(),
@@ -305,67 +308,59 @@ pub fn apply_set(p: &mut Prefs, k: &str, v: &str) {
             {
                 p.set_local_name(n - 1, v.to_string());
             } else {
-                shell_note(&format!("unknown setting {k}"));
+                return Err(format!(
+                    "unknown setting {k} (expected player index 1..={})",
+                    peerparty_protocol::saves::MAX_PLAYERS
+                ));
             }
         }
-        "auto_accept" | "invites" => {
-            if let Some(on) = parse_bool_flag(k, v, true) {
-                p.auto_accept = on;
+        "auto_accept" | "invites" => p.auto_accept = parse_bool_flag(k, v, true)?,
+        "overlay" => p.overlay = parse_bool_flag(k, v, true)?,
+        "voice" => p.voice = parse_bool_flag(k, v, true)?,
+        "steam_saves" => p.steam_saves = parse_bool_flag(k, v, true)?,
+        "toasts" => p.ui.toasts = parse_bool_flag(k, v, true)?,
+        "draw" => {
+            let mode = v.trim().to_ascii_lowercase();
+            match mode.as_str() {
+                "window" | "ingame" => p.draw = mode,
+                _ => {
+                    return Err(format!(
+                        "invalid value {v:?} for --set draw (expected window or ingame)"
+                    ));
+                }
             }
         }
-        "overlay" => {
-            if let Some(on) = parse_bool_flag(k, v, true) {
-                p.overlay = on;
-            }
-        }
-        "voice" => {
-            if let Some(on) = parse_bool_flag(k, v, true) {
-                p.voice = on;
-            }
-        }
-        "steam_saves" => {
-            if let Some(on) = parse_bool_flag(k, v, true) {
-                p.steam_saves = on;
-            }
-        }
-        "toasts" => {
-            if let Some(on) = parse_bool_flag(k, v, true) {
-                p.ui.toasts = on;
-            }
-        }
-        "draw" => p.draw = v.to_string(),
         "room" => p.room = v.to_string(),
         "relay" => p.relay = v.to_string(),
-        "public" => {
-            if let Some(on) = parse_bool_flag(k, v, true) {
-                p.public = on;
-            }
-        }
+        "public" => p.public = parse_bool_flag(k, v, true)?,
         "public_name" => p.public_name = v.to_string(),
-        "public_voice" => {
-            if let Some(on) = parse_bool_flag(k, v, true) {
-                p.public_voice = on;
-            }
-        }
-        "internet" => {
-            if let Some(on) = parse_bool_flag(k, v, true) {
-                p.internet = on;
-            }
-        }
+        "public_voice" => p.public_voice = parse_bool_flag(k, v, true)?,
+        "internet" => p.internet = parse_bool_flag(k, v, true)?,
         "language" => p.language = v.to_string(),
-        "effects" => {
-            if let Some(on) = parse_bool_flag(k, v, true) {
-                p.ui.effects = on;
-            }
-        }
+        "effects" => p.ui.effects = parse_bool_flag(k, v, true)?,
         _ => {
             if let Some(sdk) = k.strip_prefix("mode.") {
-                p.modes.insert(sdk.to_string(), v.to_string());
+                let sdk_lc = sdk.trim().to_ascii_lowercase();
+                let known: Vec<&str> = store::sdk_modes().map(|(id, _, _)| id).collect();
+                if !known.iter().any(|&id| id == sdk_lc) {
+                    return Err(format!(
+                        "unknown SDK {sdk:?} for --set mode.{sdk} (one of: {})",
+                        known.join(", ")
+                    ));
+                }
+                let mode = v.trim().to_ascii_lowercase();
+                if !matches!(mode.as_str(), "lan" | "official" | "auto") {
+                    return Err(format!(
+                        "invalid mode {v:?} for --set mode.{sdk} (expected lan, official, or auto)"
+                    ));
+                }
+                p.modes.insert(sdk_lc, mode);
             } else {
-                shell_note(&format!("unknown setting {k}"));
+                return Err(format!("unknown setting {k}"));
             }
         }
     }
+    Ok(())
 }
 
 /// Variables stripped from a companion dedicated server's environment so it runs headless
@@ -623,5 +618,31 @@ mod tests {
             .as_deref(),
             Some("foo_client")
         );
+    }
+
+    #[test]
+    fn apply_set_rejects_invalid_keys_and_values() {
+        let mut p = Prefs::default();
+        // Invalid / unknown keys
+        assert!(apply_set(&mut p, "bogus_key", "1").is_err());
+        assert!(apply_set(&mut p, "player_name.0", "A").is_err());
+        assert!(apply_set(&mut p, "player_name.17", "A").is_err());
+        assert!(apply_set(&mut p, "name.abc", "A").is_err());
+        // Invalid booleans
+        assert!(apply_set(&mut p, "voice", "maybe").is_err());
+        assert!(apply_set(&mut p, "internet", "2").is_err());
+        // draw
+        assert!(apply_set(&mut p, "draw", "window").is_ok());
+        assert_eq!(p.draw, "window");
+        assert!(apply_set(&mut p, "draw", "INGAME").is_ok());
+        assert_eq!(p.draw, "ingame");
+        assert!(apply_set(&mut p, "draw", "fullscreen").is_err());
+        // mode.<sdk>
+        assert!(apply_set(&mut p, "mode.unknown_sdk", "lan").is_err());
+        assert!(apply_set(&mut p, "mode.photon", "invalid_mode").is_err());
+        assert!(apply_set(&mut p, "mode.photon", "official").is_ok());
+        assert_eq!(p.modes.get("photon").map(String::as_str), Some("official"));
+        assert!(apply_set(&mut p, "mode.photon", "lan").is_ok());
+        assert!(apply_set(&mut p, "mode.photon", "auto").is_ok());
     }
 }

@@ -178,9 +178,9 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
         if k.eq_ignore_ascii_case("network") {
             game.official_servers = penv::official_network(v);
         } else if let Some(id) = k.to_ascii_lowercase().strip_prefix("screen.") {
-            set_screen_method(&mut game, id, v);
+            set_screen_method(&mut game, id, v).map_err(LaunchError::Other)?;
         } else if k.eq_ignore_ascii_case("solo_compositor") {
-            set_solo_compositor(&mut game, v);
+            set_solo_compositor(&mut game, v).map_err(LaunchError::Other)?;
         }
     }
     // The game's folder: programs started from it get PeerParty too (the hook's
@@ -226,7 +226,7 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
                 .is_some_and(|p| p.eq_ignore_ascii_case(b"screen."))
             && !k.eq_ignore_ascii_case("solo_compositor")
     }) {
-        apply_set(&mut prefs, k, v);
+        apply_set(&mut prefs, k, v).map_err(LaunchError::Other)?;
     }
     if !l.hosted {
         settings_env(&mut env, &prefs, &game).map_err(|e| log_failure(&log_dir, &exe, e))?;

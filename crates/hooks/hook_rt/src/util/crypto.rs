@@ -116,9 +116,11 @@ fn lut(table: &[u8; 256], idx: u8) -> u8 {
 }
 
 impl Aes {
-    /// `key` is 16, 24 or 32 bytes.
-    pub fn new(key: &[u8]) -> Self {
-        assert!(matches!(key.len(), 16 | 24 | 32), "AES key length");
+    /// `key` is 16, 24 or 32 bytes. Returns `None` for any other length.
+    pub fn new(key: &[u8]) -> Option<Self> {
+        if !matches!(key.len(), 16 | 24 | 32) {
+            return None;
+        }
         let (s, _) = sbox();
         let nk = key.len() / 4;
         let rounds = nk + 6;
@@ -164,7 +166,7 @@ impl Aes {
                 }
             }
         }
-        Aes { rk }
+        Some(Aes { rk })
     }
 
     /// Encrypts a single 16-byte block in place.

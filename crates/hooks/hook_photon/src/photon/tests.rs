@@ -323,7 +323,7 @@ fn truncated_and_hostile_input_fails_cleanly() {
 
 #[test]
 fn messages_round_trip_plain_and_encrypted() {
-    let aes = Aes::new(&[3u8; 32]);
+    let aes = Aes::new(&[3u8; 32]).unwrap();
     let msgs = vec![
         Msg::Request(Request {
             code: 230,
@@ -492,7 +492,7 @@ pub(super) fn rounds() -> usize {
 
 #[test]
 fn fuzz_messages_and_hellos() {
-    let aes = Aes::new(&[7u8; 32]);
+    let aes = Aes::new(&[7u8; 32]).unwrap();
     let msgs = [
         Msg::Request(Request {
             code: 230,

@@ -288,10 +288,7 @@ impl Peer {
         hmac_key: [u8; 32],
         randomize_seq: bool,
     ) {
-        self.datagram_crypto = Some(DatagramCrypto {
-            aes: Aes::new(&enc_key),
-            hmac_key,
-        });
+        self.datagram_crypto = Aes::new(&enc_key).map(|aes| DatagramCrypto { aes, hmac_key });
         if randomize_seq {
             for ch_num in (0..self.channel_count).chain(std::iter::once(CONTROL)) {
                 let idx = if ch_num == CONTROL {

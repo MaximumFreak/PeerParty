@@ -50,8 +50,14 @@ impl W {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
     pub(super) fn bytes(&mut self, b: &[u8]) {
-        self.u32(b.len() as u32);
-        self.0.extend_from_slice(b);
+        if let Ok(len) = u32::try_from(b.len()) {
+            self.u32(len);
+            self.0.extend_from_slice(b);
+        } else {
+            self.u32(u32::MAX);
+            self.0
+                .extend_from_slice(b.get(..u32::MAX as usize).unwrap_or_default());
+        }
     }
     pub(super) fn str(&mut self, s: &str) {
         self.bytes(s.as_bytes());

@@ -88,7 +88,9 @@ pub fn derive(session_key: &[u8], transcript: &[u8]) -> Keys {
 
 /// AES-128-CBC, `data` a whole number of blocks.
 pub fn cbc_encrypt(key: &[u8; 16], iv: &[u8; 16], data: &[u8]) -> Vec<u8> {
-    let aes = Aes::new(key);
+    let Some(aes) = Aes::new(key) else {
+        return Vec::new();
+    };
     let mut prev = *iv;
     let mut out = Vec::with_capacity(data.len());
     for chunk in data.chunks(16) {
@@ -111,7 +113,7 @@ pub fn cbc_decrypt(key: &[u8; 16], iv: &[u8; 16], data: &[u8]) -> Option<Vec<u8>
     if !data.len().is_multiple_of(16) {
         return None;
     }
-    let aes = Aes::new(key);
+    let aes = Aes::new(key)?;
     let mut prev = *iv;
     let mut out = Vec::with_capacity(data.len());
     for chunk in data.chunks(16) {

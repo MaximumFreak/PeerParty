@@ -141,7 +141,9 @@ impl Client {
                                     seed.extend_from_slice(&sr);
                                     prf(&pms, "master secret", &seed, 48)
                                 };
-                                let (c, s) = ciphers(&self.master, &self.random, &sr);
+                                let Some((c, s)) = ciphers(&self.master, &self.random, &sr) else {
+                                    return (None, Vec::new());
+                                };
                                 let mut out = self.record(CT_HANDSHAKE, 0, &m);
                                 out.extend_from_slice(&self.record(CT_CCS, 0, &[1]));
                                 self.out = Some(c);

@@ -38,9 +38,9 @@ fn recent_launches_at_once_all_stay() {
 fn set_switches_internet_play() {
     let mut p = Prefs::default();
     assert!(p.internet);
-    apply_set(&mut p, "internet", "off");
+    apply_set(&mut p, "internet", "off").unwrap();
     assert!(!p.internet);
-    apply_set(&mut p, "internet", "on");
+    apply_set(&mut p, "internet", "on").unwrap();
     assert!(p.internet);
     // Saved settings without the field read as on.
     let old: Prefs = serde_json::from_str(r#"{"room": "x"}"#).unwrap();
@@ -185,14 +185,15 @@ fn the_childs_environment_is_its_own() {
 #[test]
 fn screen_methods_turned_off_reach_the_hook() {
     let mut game = store::GameOptions::default();
-    set_screen_method(&mut game, "guess", "off");
-    set_screen_method(&mut game, "frame_fit", "0");
-    set_screen_method(&mut game, "nonsense", "off");
+    set_screen_method(&mut game, "guess", "off").unwrap();
+    set_screen_method(&mut game, "frame_fit", "0").unwrap();
+    assert!(set_screen_method(&mut game, "nonsense", "off").is_err());
+    assert!(set_screen_method(&mut game, "guess", "maybe").is_err());
     assert_eq!(
         game.screen_off,
         vec!["guess".to_string(), "frame_fit".to_string()]
     );
-    set_screen_method(&mut game, "guess", "on");
+    set_screen_method(&mut game, "guess", "on").unwrap();
     assert_eq!(game.screen_off, vec!["frame_fit".to_string()]);
     let get = |e: &ChildEnv| {
         e.get(penv::SCREEN_OFF)
@@ -206,7 +207,7 @@ fn screen_methods_turned_off_reach_the_hook() {
     let mut e = ChildEnv::default();
     settings_env(&mut e, &Prefs::default(), &game).unwrap();
     assert_eq!(get(&e).as_deref(), Some("frame_fit"));
-    set_screen_method(&mut game, "all", "off");
+    set_screen_method(&mut game, "all", "off").unwrap();
     assert_eq!(
         game.screen_off.len(),
         peerparty_protocol::catalog::SCREEN_METHODS.len()
@@ -738,10 +739,14 @@ fn steam_game_id_mirrors_trimmed_app_id_over_empty_or_whitespace() {
 #[test]
 fn solo_compositor_set_takes_on_and_off_and_refuses_the_rest() {
     let mut g = store::GameOptions::default();
-    for (v, on) in [("on", true), ("maybe", true), ("0", false), ("", false)] {
-        set_solo_compositor(&mut g, v);
-        assert_eq!(g.solo_compositor, on, "{v:?}");
-    }
+    set_solo_compositor(&mut g, "on").unwrap();
+    assert!(g.solo_compositor);
+    assert!(set_solo_compositor(&mut g, "maybe").is_err());
+    assert!(g.solo_compositor);
+    set_solo_compositor(&mut g, "0").unwrap();
+    assert!(!g.solo_compositor);
+    assert!(set_solo_compositor(&mut g, "").is_err());
+    assert!(!g.solo_compositor);
 }
 
 #[cfg(windows)]
