@@ -256,6 +256,10 @@ pub(crate) struct InputController {
     pub(crate) pads: PadFrame,
     /// The controllers last named in the game's log (none named yet: `None`).
     pub(crate) pads_logged: Option<Vec<String>>,
+    /// Set when pad polling reports a device or seat change so `log_pads` re-checks promptly.
+    pub(crate) pads_log_dirty: bool,
+    /// Last time `log_pads` checked `input.pads().found()` after the initial scan.
+    pub(crate) pads_log_at: Option<Instant>,
     pub(crate) routing: InputRoutingState,
 }
 
@@ -272,6 +276,8 @@ impl InputController {
             hub: InputHub::new(),
             pads: PadFrame::default(),
             pads_logged: None,
+            pads_log_dirty: false,
+            pads_log_at: None,
             routing,
         }
     }

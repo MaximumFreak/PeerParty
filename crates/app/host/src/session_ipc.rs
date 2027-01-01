@@ -461,14 +461,30 @@ pub(super) struct WhyNotOpenCtx<'a> {
     pub pads: &'a PadFrame,
     pub input: &'a mut InputHub,
     pub pads_logged: &'a mut Option<Vec<String>>,
+    pub check_pads: bool,
     pub cur: &'a InstanceConn,
+}
+
+const PADS_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Returns whether unfocused ticks should run `log_pads()` now: before the first scan
+/// is recorded, after a device/seat change, or once per `PADS_LOG_INTERVAL` fallback.
+pub(super) fn should_log_pads(
+    pads_logged: &Option<Vec<String>>,
+    dirty: bool,
+    last_checked: Option<Instant>,
+    now: Instant,
+) -> bool {
+    pads_logged.is_none()
+        || dirty
+        || last_checked.is_none_or(|t| now.saturating_duration_since(t) >= PADS_LOG_INTERVAL)
 }
 
 /// An opening hotkey or Home / Guide pressed while the overlay can't open: the game's
 /// log says why (another window in front, a console window such as a mod loader's
 /// among them, or Game Bar over the game), so a player's "it didn't open" has an
-/// answer.
-pub(super) fn why_not_open(ctx: WhyNotOpenCtx<'_>) {
+/// answer. Returns `true` when `check_pads` ran and observed a completed pad scan.
+pub(super) fn why_not_open(ctx: WhyNotOpenCtx<'_>) -> bool {
     let WhyNotOpenCtx {
         overlay,
         front,
@@ -479,6 +495,7 @@ pub(super) fn why_not_open(ctx: WhyNotOpenCtx<'_>) {
         pads,
         input,
         pads_logged,
+        check_pads,
         cur,
     } = ctx;
     let shift = down(VK_SHIFT);
@@ -497,16 +514,18 @@ pub(super) fn why_not_open(ctx: WhyNotOpenCtx<'_>) {
             pressed = Some(name);
         }
     }
-    // Controllers are read every tick, so the log names them whether or not the
-    // game is ever in front. Home with Game Bar over the game is Game Bar's (it
-    // closes it).
+    // Controllers are logged on initial scan, device/seat change, or the periodic fallback,
+    // so unfocused ticks don't lock HID and allocate every frame. Home with Game Bar over
+    // the game is Game Bar's (it closes it).
     let home = pads.all & pad::HOME != 0;
-    log_pads(input, pads_logged, cur);
+    let scanned = check_pads && log_pads(input, pads_logged, cur);
     let home_rose = overlay.nav.diag_home.update(home);
     if home_rose && !front && guide_opens(prefs) {
         pressed = pressed.or(Some("Home / Guide"));
     }
-    let Some(key) = pressed else { return };
+    let Some(key) = pressed else {
+        return scanned;
+    };
     let why = if !prefs.overlay {
         "the overlay is turned off for this game".to_string()
     } else if gamebar {
@@ -528,11 +547,12 @@ pub(super) fn why_not_open(ctx: WhyNotOpenCtx<'_>) {
             cur.pid
         )
     } else {
-        return;
+        return scanned;
     };
     cur.send(&HostMsg::Note {
         text: format!("overlay: {key} pressed but the overlay can't open: {why}"),
     });
+    scanned
 }
 
 /// Into the game's log whenever the game stops being the window in front, with what
@@ -549,6 +569,9 @@ pub(super) fn track_focus(inst: &mut InstanceConn, front: bool) {
             });
         }
         inst.focus = FocusHistory::InFront;
+        return;
+    }
+    if matches!(inst.focus, FocusHistory::Never) {
         return;
     }
     let fg = desktop::foreground();
@@ -588,14 +611,14 @@ pub(super) fn track_focus(inst: &mut InstanceConn, front: bool) {
 /// The controllers the overlay reads, into the game's log whenever they change, so a
 /// button that doesn't open it shows whether its controller is read at all.
 /// "none" too, once the first scan is done: a log without the line can't tell no
-/// controller from controllers never read.
+/// controller from controllers never read. Returns `true` if a scan has completed.
 pub(super) fn log_pads(
     input: &mut InputHub,
     pads_logged: &mut Option<Vec<String>>,
     cur: &InstanceConn,
-) {
+) -> bool {
     if !input.pads().scanned() {
-        return;
+        return false;
     }
     let found = input.pads().found();
     if pads_logged.as_ref() != Some(&found) {
@@ -608,5 +631,34 @@ pub(super) fn log_pads(
             text: format!("overlay: controllers read: {list}"),
         });
         *pads_logged = Some(found);
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_log_pads_gates_on_initial_dirty_and_interval() {
+        let t0 = Instant::now();
+        let none: Option<Vec<String>> = None;
+        let logged = Some(Vec::new());
+
+        assert!(should_log_pads(&none, false, Some(t0), t0));
+        assert!(should_log_pads(&logged, true, Some(t0), t0));
+        assert!(should_log_pads(&logged, false, None, t0));
+        assert!(!should_log_pads(
+            &logged,
+            false,
+            Some(t0),
+            t0 + std::time::Duration::from_secs(1)
+        ));
+        assert!(should_log_pads(
+            &logged,
+            false,
+            Some(t0),
+            t0 + PADS_LOG_INTERVAL
+        ));
     }
 }

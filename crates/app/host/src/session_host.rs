@@ -398,6 +398,7 @@ impl SessionHost {
             &self.instances,
         );
         if outcome.view_changed {
+            self.input.pads_log_dirty = true;
             self.shell.bump_external_view();
         }
         for (inst_idx, name) in outcome.seat_toasts {
