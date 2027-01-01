@@ -385,6 +385,11 @@ pub struct D3d12Frames {
     cap: Option<D3d12Capture>,
     /// Device, queue, frames and session setup (`epoch`) the capture was made for.
     made_for: (usize, usize, Kind, u64),
+    /// Cached `swap` pointer when `QueryInterface(IDXGISwapChain3)` returned the exact
+    /// same interface pointer (`raw == swap`), avoiding per-frame QI/`AddRef`/`Release`
+    /// without pinning the swap chain's refcount or risking a tear-off UAF.
+    /// Cleared when `swap` changes or on `reset()` (including `ResizeBuffers`).
+    swap3_same_ptr: Option<usize>,
 }
 
 // SAFETY: `D3d12Frames` only holds `Send` D3D12 capture state synchronized behind a mutex.
@@ -398,6 +403,7 @@ impl D3d12Frames {
 
     fn reset(&mut self) {
         self.cap = None;
+        self.swap3_same_ptr = None;
         self.made_for = (
             0,
             0,
@@ -415,6 +421,10 @@ impl D3d12Frames {
     /// `queue` of `device`.
     pub fn capture(&mut self, device: usize, queue: usize, swap: usize, color_space: u32) {
         let cur_epoch = epoch();
+        let swap_matches = self.swap3_same_ptr == Some(swap);
+        if !swap_matches {
+            self.swap3_same_ptr = None;
+        }
         let prepared = if self.made_for.0 == device
             && self.made_for.1 == queue
             && self.made_for.2.color_space == color_space
@@ -434,21 +444,55 @@ impl D3d12Frames {
         } else {
             None
         };
-        // SAFETY: `swap` is a live COM interface pointer borrowed for this call.
-        let Some(swap_ref) = (unsafe { ComRef::<IUnknown>::from_raw(swap) }) else {
-            return;
+        let buffer = if swap_matches {
+            // SAFETY: `swap` is a live COM interface pointer for this call, and a prior
+            // `QueryInterface(IDXGISwapChain3)` returned this exact pointer (no tear-off).
+            let Some(swap3) = (unsafe { ComRef::<IDXGISwapChain3>::from_raw(swap) }) else {
+                self.swap3_same_ptr = None;
+                return;
+            };
+            let index = swap3.current_back_buffer_index();
+            let Some(buffer) = swap3.buffer::<ID3D12Resource>(index) else {
+                return;
+            };
+            buffer
+        } else {
+            // SAFETY: `swap` is a live COM interface pointer borrowed for this call.
+            let Some(swap_ref) = (unsafe { ComRef::<IUnknown>::from_raw(swap) }) else {
+                return;
+            };
+            let Some(swap3) = swap_ref.query::<IDXGISwapChain3>() else {
+                crate::log_throttled!(1, |_| log!(
+                    "video: this Direct3D 12 swap chain has no IDXGISwapChain3; its frames can't be copied"
+                ));
+                return;
+            };
+            if swap3.as_raw() == swap {
+                self.swap3_same_ptr = Some(swap);
+            }
+            // Keep owned `ComPtr<IDXGISwapChain3>` alive across both calls so tear-off
+            // wrappers cannot be freed before `buffer` is retrieved.
+            let index = swap3.current_back_buffer_index();
+            let Some(buffer) = swap3.buffer::<ID3D12Resource>(index) else {
+                return;
+            };
+            buffer
         };
-        let Some(swap3) = swap_ref.query::<IDXGISwapChain3>() else {
-            crate::log_throttled!(1, |_| log!(
-                "video: this Direct3D 12 swap chain has no IDXGISwapChain3; its frames can't be copied"
-            ));
+        // Steady-state fast path: `made_for` and `swap` match, and D3D12 back-buffer
+        // dimensions/format are immutable until `ResizeBuffers` (which resets `D3d12Frames`).
+        if swap_matches
+            && let Some((li, slot)) = prepared
+            && let Some(c) = self.cap.as_mut()
+        {
+            let _ = c.capture_prepared(buffer.as_raw(), li, slot);
+            if c.is_device_removed() {
+                log!(
+                    "video: Direct3D 12 fence reported device removed (u64::MAX); tearing down capture"
+                );
+                self.reset();
+            }
             return;
-        };
-        let index = swap3.current_back_buffer_index();
-        let Some(buffer) = swap3.buffer::<ID3D12Resource>(index) else {
-            return;
-        };
-        drop(swap3);
+        }
         let desc = buffer.desc();
         let (w, h, fmt) = (desc.width as u32, desc.height, typeless(desc.format));
         let kind = Kind {

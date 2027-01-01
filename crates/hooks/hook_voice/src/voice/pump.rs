@@ -238,6 +238,13 @@ pub fn pump(lan: &Lan) {
     let mut s = crate::sys::lock(&S);
     flush_deferred_audio(&mut s, &mut deferred_audio);
     for r in s.rooms.values_mut() {
+        if !r
+            .heard
+            .values()
+            .any(|t| now.duration_since(*t) > SPEAKING_HOLD)
+        {
+            continue;
+        }
         let quiet: Vec<PeerId> = r
             .heard
             .iter()
