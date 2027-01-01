@@ -130,9 +130,10 @@ pub(super) fn poll_session_focus_and_hotkeys(
     };
     // A focus asked for by Ctrl+Alt+1–9: said in that pane (outside a zoom nothing on
     // screen changes, so the keys seemed to do nothing).
-    let ours = compositor.hwnd() != 0 && desktop::in_front(std::process::id());
-    let held = ours || instances.iter().any(|i| i.in_front());
-    let chord = held && ctrl_alt(down);
+    let chord = session_chord_active(ctrl_alt(down), || {
+        (compositor.hwnd() != 0 && desktop::in_front(std::process::id()))
+            || instances.iter().any(|i| i.in_front())
+    });
     for (k, vk) in SESSION_KEYS.iter().enumerate() {
         if overlay.nav.session_keys.update(k, chord && down(*vk))
             && session_key_acts(k, shell.ui.single_copy())
@@ -277,4 +278,35 @@ pub(in super::super) fn forward_queued_input(
         None => None,
     };
     clicked_focus.filter(|&i| i != focus && instances.get(i).is_some_and(|inst| !inst.is_gone()))
+}
+
+fn session_chord_active(ctrl_alt_down: bool, is_front: impl FnOnce() -> bool) -> bool {
+    ctrl_alt_down && is_front()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_chord_active_short_circuits_foreground_probe() {
+        let mut probed = 0usize;
+        assert!(!session_chord_active(false, || {
+            probed += 1;
+            true
+        }));
+        assert_eq!(probed, 0);
+
+        assert!(session_chord_active(true, || {
+            probed += 1;
+            true
+        }));
+        assert_eq!(probed, 1);
+
+        assert!(!session_chord_active(true, || {
+            probed += 1;
+            false
+        }));
+        assert_eq!(probed, 2);
+    }
 }
