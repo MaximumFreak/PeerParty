@@ -24,6 +24,9 @@ pub(super) struct IpfwdState {
     /// on every outbound UDP packet. Only non-zero ports are cached, and entries are removed
     /// on `closesocket` (either via `detour_closesocket` here or `vlan::hooks::detour_closesocket`).
     local_ports: LazyLock<RwLock<HashMap<usize, u16>>>,
+    /// Cached `socket -> is_datagram` map so `is_datagram()` avoids repeated
+    /// `getsockopt(SO_TYPE)` syscalls on connect/send hot paths.
+    is_datagram: LazyLock<RwLock<HashMap<usize, bool>>>,
 }
 
 impl IpfwdState {
@@ -34,6 +37,7 @@ impl IpfwdState {
             ready_lock: Mutex::new("net.ipfwd.ready", ()),
             ready_cv: Condvar::new(),
             local_ports: LazyLock::new(RwLock::default),
+            is_datagram: LazyLock::new(RwLock::default),
         }
     }
 
@@ -111,16 +115,33 @@ impl IpfwdState {
 
     pub(super) fn forget_local_port(&self, s: usize) {
         self.local_ports.write().remove(&s);
+        self.is_datagram.write().remove(&s);
     }
 
     pub(super) fn cached_local_port(&self, s: usize) -> Option<u16> {
         self.local_ports.read().get(&s).copied()
     }
 
+    pub(super) fn note_is_datagram(&self, s: usize, udp: bool) {
+        let mut m = self.is_datagram.write();
+        if m.len() >= 4096
+            && !m.contains_key(&s)
+            && let Some(&victim) = m.keys().next()
+        {
+            m.remove(&victim);
+        }
+        m.insert(s, udp);
+    }
+
+    pub(super) fn cached_is_datagram(&self, s: usize) -> Option<bool> {
+        self.is_datagram.read().get(&s).copied()
+    }
+
     #[cfg(test)]
     pub(super) fn reset(&self) {
         self.set_starting(false);
         self.local_ports.write().clear();
+        self.is_datagram.write().clear();
     }
 }
 

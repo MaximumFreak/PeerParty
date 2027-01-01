@@ -438,14 +438,38 @@ impl PendingState {
             .iter()
             .copied()
             .chain(overflow);
+        let mut ready: Vec<(usize, bool)> = Vec::new();
         for ov in candidates {
             if crate::sys::read::readable(ov, size_of::<usize>()) {
                 // SAFETY: Verified `ov` is readable for `sizeof(usize)` bytes; volatile read observes completion status.
                 let st = unsafe { std::ptr::read_volatile(ov as *const usize) };
                 if st != STATUS_PENDING {
-                    self.completed(ov, nt_status_ok(st));
+                    ready.push((ov, nt_status_ok(st)));
                 }
             }
+        }
+        if ready.is_empty() {
+            return;
+        }
+        let mut taken: Vec<(Pending, bool)> = Vec::with_capacity(ready.len());
+        {
+            let mut t = lock_ordered(&self.table, LockLevel::Net, "net.ipfwd.pending");
+            let mut removed_events = false;
+            for (ov, ok) in ready {
+                if let Some(p) = t.remove(ov) {
+                    removed_events |= p.event != 0;
+                    taken.push((p, ok));
+                }
+            }
+            if removed_events || t.map.is_empty() {
+                self.publish_counts(&t);
+            }
+        }
+        for (p, ok) in taken {
+            // SAFETY: `finish_pending` checks `from` writability for `cap` bytes before calling `fix_from`.
+            finish_pending(p, ok, |s, from, fromlen| unsafe {
+                fix_from(s, from, fromlen);
+            });
         }
     }
 

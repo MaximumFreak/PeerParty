@@ -220,14 +220,19 @@ pub(super) unsafe fn local_port(s: usize, v6: bool) -> Option<u16> {
 /// # Safety
 /// `s` must be a valid Winsock socket handle.
 pub(in crate::net) unsafe fn is_datagram(s: usize) -> bool {
+    if let Some(udp) = STATE.cached_is_datagram(s) {
+        return udp;
+    }
     use windows_sys::Win32::Networking::WinSock::{SO_TYPE, SOCK_DGRAM, SOL_SOCKET, getsockopt};
     let mut t = 0i32;
     let mut n = size_of::<i32>() as i32;
     // SAFETY: `t` and `n` are valid stack locals sized for `SO_TYPE`.
-    unsafe {
+    let udp = unsafe {
         getsockopt(s, SOL_SOCKET, SO_TYPE, (&mut t as *mut i32).cast(), &mut n) == 0
             && t == SOCK_DGRAM
-    }
+    };
+    STATE.note_is_datagram(s, udp);
+    udp
 }
 
 /// Checks if an outbound UDP send is a game LAN broadcast/multicast to relay to remote peers.
@@ -306,14 +311,19 @@ pub(super) unsafe fn tcp_target(to: *const u8, len: i32) -> Option<[u8; 28]> {
     Some(unsafe { rewritten(to, len, via, v6) })
 }
 
-/// Where a `connect` to `to` really goes: a UDP socket to the forwarder's local socket
-/// for that peer and port, a TCP one to its stream listener (`None`: unchanged).
+/// Where a `connect` to `to` really goes when `is_udp` is already known: a UDP socket
+/// to the forwarder's local socket for that peer and port, a TCP one to its stream listener
+/// (`None`: unchanged).
 ///
 /// # Safety
 /// `s` must be a valid socket handle and `to` (when non-null with `len >= 16`) must be readable for `len.min(28)` bytes.
-pub(super) unsafe fn connect_target(s: usize, to: *const u8, len: i32) -> Option<[u8; 28]> {
-    // SAFETY: Caller guarantees `s` is a valid socket handle.
-    if unsafe { is_datagram(s) } {
+pub(super) unsafe fn connect_target_known(
+    s: usize,
+    to: *const u8,
+    len: i32,
+    is_udp: bool,
+) -> Option<[u8; 28]> {
+    if is_udp {
         // SAFETY: Caller guarantees `s` and `to`/`len` are valid.
         let via = unsafe { udp_target(s, to, len) };
         if via.is_some() {
@@ -325,6 +335,17 @@ pub(super) unsafe fn connect_target(s: usize, to: *const u8, len: i32) -> Option
     }
     // SAFETY: Caller guarantees `to`/`len` are valid.
     unsafe { tcp_target(to, len) }
+}
+
+/// Where a `connect` to `to` really goes: a UDP socket to the forwarder's local socket
+/// for that peer and port, a TCP one to its stream listener (`None`: unchanged).
+///
+/// # Safety
+/// `s` must be a valid socket handle and `to` (when non-null with `len >= 16`) must be readable for `len.min(28)` bytes.
+#[cfg(test)]
+pub(super) unsafe fn connect_target(s: usize, to: *const u8, len: i32) -> Option<[u8; 28]> {
+    // SAFETY: Caller guarantees `s` and `to`/`len` are valid.
+    unsafe { connect_target_known(s, to, len, is_datagram(s)) }
 }
 
 /// Shows a datagram from one of the forwarder's local sockets as from the peer, or

@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use peerparty_core::fwd;
 
 use super::addr::{
-    ADDR_MAX, broadcast_target, connect_target, fix_accepted_peer, fix_from, fix_peer_name,
+    ADDR_MAX, broadcast_target, connect_target_known, fix_accepted_peer, fix_from, fix_peer_name,
     is_datagram, parse, rewritten, udp_target,
 };
 use super::hooks::{HOOKS, INVALID_SOCKET, WSA_IO_PENDING};
@@ -431,14 +431,16 @@ pub(super) unsafe fn plan_connect_with(
     vlan_active: bool,
     peerparty_caller: bool,
     tcp_only: bool,
-    ipfwd_target: impl FnOnce() -> Option<[u8; 28]>,
+    ipfwd_target: impl FnOnce(Option<bool>) -> Option<[u8; 28]>,
 ) -> ConnectPlan {
+    let mut known_udp = None;
     if vlan_active {
         if peerparty_caller {
             crate::net::vlan::note_own_socket(s);
         } else {
             // SAFETY: Caller guarantees `s` is a valid Winsock socket handle.
             let is_udp = !tcp_only && unsafe { is_datagram(s) };
+            known_udp = Some(is_udp);
             // SAFETY: Caller guarantees `s`, `name`, and `len` are valid.
             match unsafe { crate::net::vlan::rewrite_connect(s, name, len, is_udp) } {
                 crate::net::vlan::ConnectAction::Pass => {}
@@ -447,10 +449,7 @@ pub(super) unsafe fn plan_connect_with(
             }
         }
     }
-    match ipfwd_target() {
-        Some(buf) => ConnectPlan::Rewrite(buf),
-        None => ConnectPlan::Pass,
-    }
+    ipfwd_target(known_udp).map_or(ConnectPlan::Pass, ConnectPlan::Rewrite)
 }
 
 /// Logs stand-in / Photon connect fallthroughs or unexpected failures while preserving
@@ -615,8 +614,7 @@ unsafe fn run_connect_detour(
         return call_real(name, len);
     }
     let vlan_active = crate::net::vlan::active();
-    let pp_caller = vlan_active && crate::net::vlan::caller_is_peerparty();
-    let own = pp_caller;
+    let own = vlan_active && crate::net::vlan::caller_is_peerparty();
     let wsa_err = |rc: i32| {
         if rc != 0 {
             // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
@@ -627,19 +625,15 @@ unsafe fn run_connect_detour(
     };
     // SAFETY: Forwarding the caller's socket and address buffer from `connect` / `WSAConnect`.
     let (plan_tag, rc, err) = match unsafe {
-        plan_connect_with(s, name, len, vlan_active, own, false, || {
-            connect_target(s, name, len)
+        plan_connect_with(s, name, len, vlan_active, own, false, |known| {
+            // SAFETY: Caller guarantees `s` is a valid Winsock socket handle.
+            connect_target_known(s, name, len, known.unwrap_or_else(|| is_datagram(s)))
         })
     } {
         ConnectPlan::Pass => {
-            let rc = if outer {
-                // SAFETY: `name` and `len` are the caller's connect arguments.
-                let bypass = pp_caller || unsafe { is_local_or_lan_dest(name, len) };
-                if bypass {
-                    call_real(name, len)
-                } else {
-                    crate::sys::detour::with_reentry_guard(&IN_CONNECT_OUTER, call_chained)
-                }
+            // SAFETY: `name`/`len` are valid for the Winsock connect detour call.
+            let rc = if outer && !(own || unsafe { is_local_or_lan_dest(name, len) }) {
+                crate::sys::detour::with_reentry_guard(&IN_CONNECT_OUTER, call_chained)
             } else {
                 call_real(name, len)
             };
@@ -983,13 +977,13 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = HOOKS.closesocket.get() else {
             return -1;
         };
-        // Forget pending receives *before* `real.call(s)` so Windows SOCKET handle reuse
-        // cannot drop a newly opened socket's pending overlapped receive entries.
+        // Forget pending receives and cached socket metadata *before* `real.call(s)` so Windows
+        // SOCKET handle reuse cannot drop a new socket's pending receives or serve stale state.
         PENDING.forget_socket(s);
+        STATE.forget_local_port(s);
         // SAFETY: Forwarding original `closesocket` argument to the hooked real function.
         let rc = unsafe { real.call(s) };
         let _err = LastErrorGuard::new();
-        STATE.forget_local_port(s);
         rc
     }
 }
