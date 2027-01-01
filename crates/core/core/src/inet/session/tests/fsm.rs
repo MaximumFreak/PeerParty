@@ -43,7 +43,6 @@ impl TestCtx {
             signer: None,
             relay: None,
             tx: Some(&mut self.tx),
-            relay_scratch: Vec::new(),
         }
     }
 }
@@ -482,4 +481,45 @@ fn fsm_verify_confirm_allows_cross_exe_in_room_but_rejects_in_public() {
     );
     assert!(matches!(res, ConfirmVerify::RejectAndBan { .. }));
     assert!(pub_sess.removed);
+}
+
+#[test]
+fn registry_snapshot_into_reuses_buffer_and_clears_stale_entries() {
+    let now = Instant::now();
+    let sh = test_shared(now);
+    let reg = SessionRegistry::new(&sh);
+    let addr_a = SocketAddr::from(([127, 0, 0, 1], 46060));
+    let addr_b = SocketAddr::from(([127, 0, 0, 1], 46061));
+    let slot_a = SessionSlot::new(Session::new(addr_a, 1, now, true, Mode::Room));
+    let slot_b = SessionSlot::new(Session::new(addr_b, 2, now, true, Mode::Room));
+
+    let mut out = Vec::with_capacity(8);
+    let initial_cap = out.capacity();
+    out.push((addr_a, slot_a.clone()));
+    reg.snapshot_into(&mut out);
+    assert!(out.is_empty(), "empty registry must clear stale entries");
+    assert_eq!(out.capacity(), initial_cap);
+
+    {
+        let mut ss = sh.sessions.write();
+        ss.insert(addr_a, slot_a.clone());
+        ss.insert(addr_b, slot_b.clone());
+    }
+    reg.snapshot_into(&mut out);
+    assert_eq!(out.len(), 2);
+    assert_eq!(out.capacity(), initial_cap);
+    assert!(
+        out.iter()
+            .any(|(a, s)| *a == addr_a && Arc::ptr_eq(s, &slot_a))
+    );
+    assert!(
+        out.iter()
+            .any(|(a, s)| *a == addr_b && Arc::ptr_eq(s, &slot_b))
+    );
+
+    sh.sessions.write().remove(&addr_a);
+    reg.snapshot_into(&mut out);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out.first().map(|(a, _)| *a), Some(addr_b));
+    assert_eq!(out.capacity(), initial_cap);
 }

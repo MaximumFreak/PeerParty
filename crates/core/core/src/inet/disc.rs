@@ -868,16 +868,28 @@ fn poll_relay(sh: &Arc<Shared>, d: &mut Disc, now: Instant) {
             r_addr,
         );
     }
-    let due_tokens: Vec<[u8; 16]> = d
-        .relay_peers
-        .iter()
-        .filter(|(_, first)| now.duration_since(**first) >= RELAY_GRACE)
-        .map(|(t, _)| *t)
-        .collect();
-    if due_tokens.is_empty() {
+    if d.relay_peers.is_empty() {
         return;
     }
-    let slots: Vec<Arc<SessionSlot>> = sh.sessions.read().values().cloned().collect();
+    let (pending, slots) = {
+        let ss = sh.sessions.read();
+        if ss.len() >= sh.max_sessions {
+            return;
+        }
+        let pending: Vec<(SocketAddr, [u8; 16])> = d
+            .relay_peers
+            .iter()
+            .filter(|(_, first)| now.duration_since(**first) >= RELAY_GRACE)
+            .filter_map(|(&t, _)| {
+                let synth = relay::synthetic_addr(&t);
+                (!ss.contains_key(&synth)).then_some((synth, t))
+            })
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        (pending, ss.values().cloned().collect::<Vec<_>>())
+    };
     let mut direct_tokens = HashSet::new();
     for slot in &slots {
         let s = slot.inner.lock();
@@ -893,11 +905,10 @@ fn poll_relay(sh: &Arc<Shared>, d: &mut Disc, now: Instant) {
     {
         let mut ss = sh.sessions.write();
         let mut cx = sh.cx_batched(&mut tx);
-        for token in due_tokens {
+        for (synth, token) in pending {
             if direct_tokens.contains(&token) {
                 continue;
             }
-            let synth = relay::synthetic_addr(&token);
             if ss.contains_key(&synth) || ss.len() >= sh.max_sessions {
                 continue;
             }

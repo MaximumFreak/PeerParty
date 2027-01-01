@@ -533,6 +533,7 @@ impl TickHooks for SharedTickHooks<'_> {
 pub(in crate::inet) fn tick_sessions_into(
     sh: &Arc<Shared>,
     now: Instant,
+    slots: &mut Vec<(SocketAddr, Arc<SessionSlot>)>,
     acts: &mut ActBuf,
     tx: &mut TxBatch,
 ) {
@@ -542,7 +543,8 @@ pub(in crate::inet) fn tick_sessions_into(
     let mut hooks = SharedTickHooks { sh, own6: None };
     let mut remove_slots: Vec<(SocketAddr, Arc<SessionSlot>)> = Vec::new();
     let mut remove_meta: Vec<(SocketAddr, Option<Bridge>, bool, String)> = Vec::new();
-    for (_, slot) in reg.snapshot() {
+    reg.snapshot_into(slots);
+    for (_, slot) in &*slots {
         let outcome = {
             let mut s = slot.inner.lock();
             s.tick(now, nat_stride, &mut cx, acts, &mut hooks)
@@ -567,11 +569,12 @@ pub(in crate::inet) fn tick_sessions_into(
                 reason,
             } => {
                 slot.notify_all();
-                remove_slots.push((addr, slot));
+                remove_slots.push((addr, slot.clone()));
                 remove_meta.push((addr, bridge, was_up, reason));
             }
         }
     }
+    slots.clear();
     if !remove_slots.is_empty() {
         reg.remove_batch(&remove_slots);
         for (addr, bridge, was_up, why) in remove_meta {
