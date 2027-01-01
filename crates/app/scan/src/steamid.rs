@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use crate::linux_scan::steam_libraries;
 #[cfg(not(unix))]
 use crate::scan::steam_libraries;
-use crate::scan::{acf_value, steam_dir};
+use crate::scan::{steam_dir, take_vdf_quoted};
 
 /// What a look through the game's folder found.
 #[derive(Clone)]
@@ -35,6 +35,52 @@ pub struct Game {
 /// huge folder answers quickly.
 const MAX_PROGRAM_DIRS: usize = 64;
 const MAX_ENTRIES: usize = 20_000;
+const SKIP_DIRS: &[&[u8]] = &[
+    b"_commonredist",
+    b"commonredist",
+    b"redist",
+    b"redistributable",
+    b"redistributables",
+    b"_redist",
+    b"directx",
+    b"vcredist",
+    b"vc_redist",
+    b"dotnet",
+    b"physx",
+    b"prerequisites",
+    b"prereq",
+    b"prereqs",
+    b"support",
+    b"__installer",
+    b"installer",
+    b"installers",
+    b"_installer",
+    b"__macosx",
+    b"gamingrepair",
+    b"shaders",
+    b"shadercache",
+    b"movies",
+    b"videos",
+    b"cutscenes",
+    b"audio",
+    b"sounds",
+    b"music",
+    b"soundtrack",
+    b"textures",
+    b"models",
+    b"maps",
+    b"levels",
+    b"localization",
+    b"locales",
+    b"artbook",
+    b"logs",
+    b"crashdumps",
+    b"saves",
+];
+
+fn should_skip_dir(name: &[u8]) -> bool {
+    name.starts_with(b".") || SKIP_DIRS.iter().any(|s| name.eq_ignore_ascii_case(s))
+}
 
 impl Game {
     /// Nothing looked through: for a game whose id is known already.
@@ -69,14 +115,14 @@ impl Game {
                     None => break 'walk,
                 };
                 let Ok(kind) = e.file_type() else { continue };
+                let name = e.file_name();
+                let n = name.as_encoded_bytes();
                 if kind.is_dir() {
-                    if depth < 7 {
+                    if depth < 7 && !should_skip_dir(n) {
                         queue.push_back((e.path(), depth + 1));
                     }
                     continue;
                 }
-                let name = e.file_name();
-                let n = name.as_encoded_bytes();
                 g.uses_steam |= is_steam_api_dll(n);
                 program |= ends_ci(n, b".exe");
             }
@@ -209,19 +255,24 @@ fn parse_manifest_pair(text: &str) -> (Option<String>, Option<String>) {
         if trimmed.starts_with("//") {
             continue;
         }
-        if installdir.is_none()
-            && let Some(val) = acf_value(trimmed, "installdir")
-        {
-            installdir = Some(val);
-            if appid.is_some() {
-                break;
-            }
+        let Some((key, rest)) = take_vdf_quoted(trimmed) else {
             continue;
-        }
-        if appid.is_none()
-            && let Some(val) = acf_value(trimmed, "appid")
+        };
+        if installdir.is_none() && key.eq_ignore_ascii_case("installdir") {
+            if let Some((val, _)) = take_vdf_quoted(rest)
+                && !val.is_empty()
+            {
+                installdir = Some(val.into_owned());
+                if appid.is_some() {
+                    break;
+                }
+            }
+        } else if appid.is_none()
+            && key.eq_ignore_ascii_case("appid")
+            && let Some((val, _)) = take_vdf_quoted(rest)
+            && !val.is_empty()
         {
-            appid = Some(val);
+            appid = Some(val.into_owned());
             if installdir.is_some() {
                 break;
             }
