@@ -176,6 +176,12 @@ pub fn send_audio(lan: &Lan, room: &str, frame: &Frame) -> bool {
             .collect();
         (to, r.volume_in)
     };
+    if members.is_empty() {
+        with_room(room, |r| {
+            r.last_sent = Some(Instant::now());
+        });
+        return true;
+    }
     let scaled_frame;
     let frame = if (gain - 1.0).abs() < f32::EPSILON {
         frame
@@ -189,12 +195,7 @@ pub fn send_audio(lan: &Lan, room: &str, frame: &Frame) -> bool {
     };
     let opus = with_room(room, |r| {
         r.last_sent = Some(Instant::now());
-        // Nobody to send it to: the encoder isn't run.
-        if members.is_empty() {
-            None
-        } else {
-            r.opus.encode(frame)
-        }
+        r.opus.encode(frame)
     })
     .flatten();
     let msg = opus.unwrap_or_else(|| encode_audio(frame));
@@ -216,6 +217,9 @@ pub fn send_data(lan: &Lan, room: &str, data: &[u8]) -> bool {
         }
         r.data_to()
     };
+    if members.is_empty() {
+        return true;
+    }
     let mut msg = Vec::with_capacity(data.len() + 1);
     msg.push(DATA);
     msg.extend_from_slice(data);
@@ -228,13 +232,18 @@ pub fn send_data(lan: &Lan, room: &str, data: &[u8]) -> bool {
 /// Room data to chosen players, members yet or not (their room may still be
 /// announcing itself). False if we're not in the room.
 pub fn send_data_to(lan: &Lan, room: &str, peers: &[PeerId], data: &[u8]) -> bool {
-    let Some((data_sending, blocked)) = with_room(room, |r| (r.data_sending, r.blocked.clone()))
-    else {
+    let Some(blocked) = with_room(room, |r| {
+        if !r.data_sending || peers.is_empty() {
+            None
+        } else {
+            Some(r.blocked.clone())
+        }
+    }) else {
         return false;
     };
-    if !data_sending {
+    let Some(blocked) = blocked else {
         return true;
-    }
+    };
     let mut msg = Vec::with_capacity(data.len() + 1);
     msg.push(DATA);
     msg.extend_from_slice(data);

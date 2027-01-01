@@ -8,14 +8,16 @@ use crate::log;
 
 use super::state::{STATE, lock_sdk};
 
-/// Where `token` sits in `name` as a whole token (nothing alphanumeric either side).
-fn find_token(name: &str, token: &str) -> Option<usize> {
-    let lower = name.to_ascii_lowercase();
+/// Where `token` sits in `lower` (already ASCII-lowercased) as a whole token (nothing
+/// alphanumeric either side).
+fn find_token(lower: &str, token: &str) -> Option<usize> {
     let mut from = 0;
-    while let Some(i) = lower[from..].find(token).map(|i| i + from) {
+    while let Some(i) = lower.get(from..)?.find(token).map(|i| i + from) {
         let end = i + token.len();
         let edge = |c: Option<char>| c.is_none_or(|c| !c.is_ascii_alphanumeric());
-        if edge(lower[..i].chars().next_back()) && edge(lower[end..].chars().next()) {
+        if edge(lower.get(..i).and_then(|s| s.chars().next_back()))
+            && edge(lower.get(end..).and_then(|s| s.chars().next()))
+        {
             return Some(i);
         }
         from = end;
@@ -60,23 +62,21 @@ pub(super) fn earlier_candidates(
     else {
         return Vec::new();
     };
+    let lower = name.to_ascii_lowercase();
     let forms = [(own.to_string(), true), ((own as u32).to_string(), false)];
     let Some((token, wide, at)) = forms
         .iter()
-        .find_map(|(t, wide)| find_token(name, t).map(|at| (t.as_str(), *wide, at)))
+        .find_map(|(t, wide)| find_token(&lower, t).map(|at| (t.as_str(), *wide, at)))
     else {
         return Vec::new();
     };
-    let (prefix, suffix) = (
-        name[..at].to_ascii_lowercase(),
-        name[at + token.len()..].to_ascii_lowercase(),
-    );
+    let (Some(prefix), Some(suffix)) = (lower.get(..at), lower.get(at + token.len()..)) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for e in std::fs::read_dir(parent).into_iter().flatten().flatten() {
         let n = e.file_name().to_string_lossy().to_ascii_lowercase();
-        if n.len() <= prefix.len() + suffix.len()
-            || !n.starts_with(&prefix)
-            || !n.ends_with(&suffix)
+        if n.len() <= prefix.len() + suffix.len() || !n.starts_with(prefix) || !n.ends_with(suffix)
         {
             continue;
         }
@@ -191,24 +191,22 @@ pub(super) fn gfwl_candidates(
     else {
         return Vec::new();
     };
+    let lower = name.to_ascii_lowercase();
     let forms = [format!("{own:016x}"), format!("{own:x}")];
     let Some((token, at)) = forms
         .iter()
-        .find_map(|t| find_token(name, t).map(|at| (t.as_str(), at)))
+        .find_map(|t| find_token(&lower, t).map(|at| (t.as_str(), at)))
     else {
         return Vec::new();
     };
-    let (prefix, suffix) = (
-        name[..at].to_ascii_lowercase(),
-        name[at + token.len()..].to_ascii_lowercase(),
-    );
+    let (Some(prefix), Some(suffix)) = (lower.get(..at), lower.get(at + token.len()..)) else {
+        return Vec::new();
+    };
     let expect_dir = want_dir.or_else(|| suffix.starts_with('.').then_some(false));
     let mut out = Vec::new();
     for e in std::fs::read_dir(parent).into_iter().flatten().flatten() {
         let n = e.file_name().to_string_lossy().to_ascii_lowercase();
-        if n.len() <= prefix.len() + suffix.len()
-            || !n.starts_with(&prefix)
-            || !n.ends_with(&suffix)
+        if n.len() <= prefix.len() + suffix.len() || !n.starts_with(prefix) || !n.ends_with(suffix)
         {
             continue;
         }
