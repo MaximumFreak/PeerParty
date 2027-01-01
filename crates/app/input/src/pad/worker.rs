@@ -71,6 +71,8 @@ impl ScanWorker {
                                 st = cv.wait(st);
                             }
                             if st.stop {
+                                st.running = false;
+                                cv.notify_all();
                                 break;
                             }
                             st.pending = false;
@@ -94,8 +96,11 @@ impl ScanWorker {
                     self.worker = Some(handle);
                 }
                 Err(_) => {
-                    let mut st = self.state.0.lock();
+                    let (lock, cv) = &*self.state;
+                    let mut st = lock.lock();
                     st.pending = false;
+                    st.running = false;
+                    cv.notify_all();
                 }
             }
             return;
@@ -139,7 +144,7 @@ impl ScanWorker {
             let (lock, cv) = &*old_state;
             let mut st = lock.lock();
             st.stop = true;
-            cv.notify_one();
+            cv.notify_all();
         }
         if let Some(t) = self.worker.take() {
             let until = Instant::now() + wait;

@@ -397,18 +397,27 @@ impl Drop for CompanionGuard {
             // SAFETY: `pid` was spawned with `process_group(0)`, so `-pid` targets only its group.
             unsafe { libc::kill(group, libc::SIGTERM) };
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            let mut backoff_ms: u64 = 5;
             loop {
                 if matches!(self.child.try_wait(), Ok(Some(_)) | Err(_)) {
                     break;
                 }
-                if std::time::Instant::now() >= deadline {
+                let now = std::time::Instant::now();
+                if now >= deadline {
                     signal_proc_descendants(pid, libc::SIGKILL);
                     // SAFETY: `pid` was spawned with `process_group(0)`.
                     unsafe { libc::kill(group, libc::SIGKILL) };
                     let _ = self.child.wait();
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                let sleep_for = std::time::Duration::from_millis(backoff_ms)
+                    .min(deadline.saturating_duration_since(now));
+                std::thread::sleep(sleep_for);
+                backoff_ms = match backoff_ms {
+                    ..=5 => 10,
+                    6..=10 => 25,
+                    _ => 50,
+                };
             }
         }
         #[cfg(not(any(windows, unix)))]
