@@ -596,223 +596,170 @@ fn overlay_cache_id() -> egui::Id {
     egui::Id::unique("overlay-row-galley-cache")
 }
 
-fn cached_header_galley(p: &egui::Painter, title: &str, max_w: f32) -> Arc<egui::Galley> {
+fn cached_sized_galley(
+    p: &egui::Painter,
+    text: &str,
+    max_w: f32,
+    pick: fn(
+        &mut OverlayGalleyCache,
+    ) -> &mut std::collections::HashMap<String, (u32, Arc<egui::Galley>)>,
+    build: impl FnOnce() -> Arc<egui::Galley>,
+) -> Arc<egui::Galley> {
     let ppp = p.ctx().pixels_per_point().to_bits();
     let lang = peerparty_rt::i18n::code();
     let font_gen = theme::font_gen();
     let w_bits = max_w.to_bits();
     let id = overlay_cache_id();
-    if let Some(hit) = p.ctx().data(|d| {
-        d.get_temp::<OverlayGalleyCache>(id)
-            .filter(|c| c.is_fresh(ppp, lang, font_gen))
-            .and_then(|c| {
-                c.headers
-                    .get(title)
-                    .filter(|(w, _)| *w == w_bits)
-                    .map(|(_, g)| Arc::clone(g))
-            })
+    if let Some(hit) = p.ctx().data_mut(|d| {
+        let c = d.get_temp_mut_or_insert_with(id, || OverlayGalleyCache::new(ppp, lang, font_gen));
+        c.reset_if_stale(ppp, lang, font_gen);
+        pick(c)
+            .get(text)
+            .filter(|(w, _)| *w == w_bits)
+            .map(|(_, g)| Arc::clone(g))
     }) {
         return hit;
     }
-    let upper = if title.chars().any(char::is_lowercase) {
-        title.to_uppercase()
-    } else {
-        title.to_owned()
-    };
-    let gal = p.layout(upper, theme::strong(11.5), Color32::PLACEHOLDER, max_w);
+    let gal = build();
     p.ctx().data_mut(|d| {
         let c = d.get_temp_mut_or_insert_with(id, || OverlayGalleyCache::new(ppp, lang, font_gen));
         c.reset_if_stale(ppp, lang, font_gen);
-        if c.headers.len() >= MAX_OVERLAY_GALLEY_CACHE {
-            c.headers.clear();
+        let map = pick(c);
+        if map.len() >= MAX_OVERLAY_GALLEY_CACHE {
+            map.clear();
         }
-        c.headers
-            .insert(title.to_owned(), (w_bits, Arc::clone(&gal)));
+        map.insert(text.to_owned(), (w_bits, Arc::clone(&gal)));
     });
     gal
+}
+
+fn cached_plain_galley(
+    p: &egui::Painter,
+    text: &str,
+    pick: fn(&mut OverlayGalleyCache) -> &mut std::collections::HashMap<String, Arc<egui::Galley>>,
+    build: impl FnOnce() -> Arc<egui::Galley>,
+) -> Arc<egui::Galley> {
+    let ppp = p.ctx().pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let font_gen = theme::font_gen();
+    let id = overlay_cache_id();
+    if let Some(hit) = p.ctx().data_mut(|d| {
+        let c = d.get_temp_mut_or_insert_with(id, || OverlayGalleyCache::new(ppp, lang, font_gen));
+        c.reset_if_stale(ppp, lang, font_gen);
+        pick(c).get(text).map(Arc::clone)
+    }) {
+        return hit;
+    }
+    let gal = build();
+    p.ctx().data_mut(|d| {
+        let c = d.get_temp_mut_or_insert_with(id, || OverlayGalleyCache::new(ppp, lang, font_gen));
+        c.reset_if_stale(ppp, lang, font_gen);
+        let map = pick(c);
+        if map.len() >= MAX_OVERLAY_GALLEY_CACHE {
+            map.clear();
+        }
+        map.insert(text.to_owned(), Arc::clone(&gal));
+    });
+    gal
+}
+
+fn cached_header_galley(p: &egui::Painter, title: &str, max_w: f32) -> Arc<egui::Galley> {
+    cached_sized_galley(
+        p,
+        title,
+        max_w,
+        |c| &mut c.headers,
+        || {
+            let upper = if title.chars().any(char::is_lowercase) {
+                title.to_uppercase()
+            } else {
+                title.to_owned()
+            };
+            p.layout(upper, theme::strong(11.5), Color32::PLACEHOLDER, max_w)
+        },
+    )
 }
 
 fn cached_note_galley(p: &egui::Painter, text: &str, max_w: f32) -> Arc<egui::Galley> {
-    let ppp = p.ctx().pixels_per_point().to_bits();
-    let lang = peerparty_rt::i18n::code();
-    let font_gen = theme::font_gen();
-    let w_bits = max_w.to_bits();
-    let id = overlay_cache_id();
-    if let Some(hit) = p.ctx().data(|d| {
-        d.get_temp::<OverlayGalleyCache>(id)
-            .filter(|c| c.is_fresh(ppp, lang, font_gen))
-            .and_then(|c| {
-                c.notes
-                    .get(text)
-                    .filter(|(w, _)| *w == w_bits)
-                    .map(|(_, g)| Arc::clone(g))
-            })
-    }) {
-        return hit;
-    }
-    let gal = p.layout(
-        text.to_owned(),
-        theme::font(12.0),
-        Color32::PLACEHOLDER,
+    cached_sized_galley(
+        p,
+        text,
         max_w,
-    );
-    p.ctx().data_mut(|d| {
-        let c = d.get_temp_mut_or_insert_with(id, || OverlayGalleyCache::new(ppp, lang, font_gen));
-        c.reset_if_stale(ppp, lang, font_gen);
-        if c.notes.len() >= MAX_OVERLAY_GALLEY_CACHE {
-            c.notes.clear();
-        }
-        c.notes.insert(text.to_owned(), (w_bits, Arc::clone(&gal)));
-    });
-    gal
+        |c| &mut c.notes,
+        || {
+            p.layout(
+                text.to_owned(),
+                theme::font(12.0),
+                Color32::PLACEHOLDER,
+                max_w,
+            )
+        },
+    )
 }
 
 fn cached_detail_galley(p: &egui::Painter, detail: &str, max_w: f32) -> Arc<egui::Galley> {
-    let ppp = p.ctx().pixels_per_point().to_bits();
-    let lang = peerparty_rt::i18n::code();
-    let font_gen = theme::font_gen();
-    let w_bits = max_w.to_bits();
-    let id = overlay_cache_id();
-    if let Some(hit) = p.ctx().data(|d| {
-        d.get_temp::<OverlayGalleyCache>(id)
-            .filter(|c| c.is_fresh(ppp, lang, font_gen))
-            .and_then(|c| {
-                c.details
-                    .get(detail)
-                    .filter(|(w, _)| *w == w_bits)
-                    .map(|(_, g)| Arc::clone(g))
-            })
-    }) {
-        return hit;
-    }
-    let mut job = egui::text::LayoutJob::simple(
-        detail.to_owned(),
-        theme::font(12.5),
-        Color32::PLACEHOLDER,
+    cached_sized_galley(
+        p,
+        detail,
         max_w,
-    );
-    job.wrap.max_rows = 5;
-    job.wrap.overflow_character = Some('…');
-    let gal = p.layout_job(job);
-    p.ctx().data_mut(|d| {
-        let c = d.get_temp_mut_or_insert_with(id, || OverlayGalleyCache::new(ppp, lang, font_gen));
-        c.reset_if_stale(ppp, lang, font_gen);
-        if c.details.len() >= MAX_OVERLAY_GALLEY_CACHE {
-            c.details.clear();
-        }
-        c.details
-            .insert(detail.to_owned(), (w_bits, Arc::clone(&gal)));
-    });
-    gal
+        |c| &mut c.details,
+        || {
+            let mut job = egui::text::LayoutJob::simple(
+                detail.to_owned(),
+                theme::font(12.5),
+                Color32::PLACEHOLDER,
+                max_w,
+            );
+            job.wrap.max_rows = 5;
+            job.wrap.overflow_character = Some('…');
+            p.layout_job(job)
+        },
+    )
 }
 
 fn cached_title_galley(p: &egui::Painter, title: &str, max_w: f32) -> Arc<egui::Galley> {
-    let ppp = p.ctx().pixels_per_point().to_bits();
-    let lang = peerparty_rt::i18n::code();
-    let font_gen = theme::font_gen();
-    let w_bits = max_w.to_bits();
-    let id = overlay_cache_id();
-    if let Some(hit) = p.ctx().data(|d| {
-        d.get_temp::<OverlayGalleyCache>(id)
-            .filter(|c| c.is_fresh(ppp, lang, font_gen))
-            .and_then(|c| {
-                c.titles
-                    .get(title)
-                    .filter(|(w, _)| *w == w_bits)
-                    .map(|(_, g)| Arc::clone(g))
-            })
-    }) {
-        return hit;
-    }
-    let mut tjob = egui::text::LayoutJob::simple_singleline(
-        title.to_owned(),
-        theme::strong(15.5),
-        Color32::PLACEHOLDER,
-    );
-    tjob.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
-    let gal = p.layout_job(tjob);
-    p.ctx().data_mut(|d| {
-        let c = d.get_temp_mut_or_insert_with(id, || OverlayGalleyCache::new(ppp, lang, font_gen));
-        c.reset_if_stale(ppp, lang, font_gen);
-        if c.titles.len() >= MAX_OVERLAY_GALLEY_CACHE {
-            c.titles.clear();
-        }
-        c.titles
-            .insert(title.to_owned(), (w_bits, Arc::clone(&gal)));
-    });
-    gal
+    cached_sized_galley(
+        p,
+        title,
+        max_w,
+        |c| &mut c.titles,
+        || {
+            let mut tjob = egui::text::LayoutJob::simple_singleline(
+                title.to_owned(),
+                theme::strong(15.5),
+                Color32::PLACEHOLDER,
+            );
+            tjob.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
+            p.layout_job(tjob)
+        },
+    )
 }
 
 fn cached_value_galley(p: &egui::Painter, value: &str) -> Arc<egui::Galley> {
-    let ppp = p.ctx().pixels_per_point().to_bits();
-    let lang = peerparty_rt::i18n::code();
-    let font_gen = theme::font_gen();
-    let id = overlay_cache_id();
-    if let Some(hit) = p.ctx().data(|d| {
-        d.get_temp::<OverlayGalleyCache>(id)
-            .filter(|c| c.is_fresh(ppp, lang, font_gen))
-            .and_then(|c| c.values.get(value).map(Arc::clone))
-    }) {
-        return hit;
-    }
-    let gal = p.layout_no_wrap(value.to_owned(), theme::strong(14.5), Color32::PLACEHOLDER);
-    p.ctx().data_mut(|d| {
-        let c = d.get_temp_mut_or_insert_with(id, || OverlayGalleyCache::new(ppp, lang, font_gen));
-        c.reset_if_stale(ppp, lang, font_gen);
-        if c.values.len() >= MAX_OVERLAY_GALLEY_CACHE {
-            c.values.clear();
-        }
-        c.values.insert(value.to_owned(), Arc::clone(&gal));
-    });
-    gal
+    cached_plain_galley(
+        p,
+        value,
+        |c| &mut c.values,
+        || p.layout_no_wrap(value.to_owned(), theme::strong(14.5), Color32::PLACEHOLDER),
+    )
 }
 
 fn cached_pill_galley(p: &egui::Painter, value: &str) -> Arc<egui::Galley> {
-    let ppp = p.ctx().pixels_per_point().to_bits();
-    let lang = peerparty_rt::i18n::code();
-    let font_gen = theme::font_gen();
-    let id = overlay_cache_id();
-    if let Some(hit) = p.ctx().data(|d| {
-        d.get_temp::<OverlayGalleyCache>(id)
-            .filter(|c| c.is_fresh(ppp, lang, font_gen))
-            .and_then(|c| c.pills.get(value).map(Arc::clone))
-    }) {
-        return hit;
-    }
-    let gal = p.layout_no_wrap(value.to_owned(), theme::strong(12.5), Color32::PLACEHOLDER);
-    p.ctx().data_mut(|d| {
-        let c = d.get_temp_mut_or_insert_with(id, || OverlayGalleyCache::new(ppp, lang, font_gen));
-        c.reset_if_stale(ppp, lang, font_gen);
-        if c.pills.len() >= MAX_OVERLAY_GALLEY_CACHE {
-            c.pills.clear();
-        }
-        c.pills.insert(value.to_owned(), Arc::clone(&gal));
-    });
-    gal
+    cached_plain_galley(
+        p,
+        value,
+        |c| &mut c.pills,
+        || p.layout_no_wrap(value.to_owned(), theme::strong(12.5), Color32::PLACEHOLDER),
+    )
 }
 
 fn cached_btn_galley(p: &egui::Painter, label: &str) -> Arc<egui::Galley> {
-    let ppp = p.ctx().pixels_per_point().to_bits();
-    let lang = peerparty_rt::i18n::code();
-    let font_gen = theme::font_gen();
-    let id = overlay_cache_id();
-    if let Some(hit) = p.ctx().data(|d| {
-        d.get_temp::<OverlayGalleyCache>(id)
-            .filter(|c| c.is_fresh(ppp, lang, font_gen))
-            .and_then(|c| c.btns.get(label).map(Arc::clone))
-    }) {
-        return hit;
-    }
-    let gal = p.layout_no_wrap(label.to_owned(), theme::strong(13.0), Color32::PLACEHOLDER);
-    p.ctx().data_mut(|d| {
-        let c = d.get_temp_mut_or_insert_with(id, || OverlayGalleyCache::new(ppp, lang, font_gen));
-        c.reset_if_stale(ppp, lang, font_gen);
-        if c.btns.len() >= MAX_OVERLAY_GALLEY_CACHE {
-            c.btns.clear();
-        }
-        c.btns.insert(label.to_owned(), Arc::clone(&gal));
-    });
-    gal
+    cached_plain_galley(
+        p,
+        label,
+        |c| &mut c.btns,
+        || p.layout_no_wrap(label.to_owned(), theme::strong(13.0), Color32::PLACEHOLDER),
+    )
 }
 
 #[cfg(test)]
