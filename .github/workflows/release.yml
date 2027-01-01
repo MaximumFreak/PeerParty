@@ -48,6 +48,7 @@ jobs:
       - name: Check out Cargo.toml
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && 0 || 1 }}
           persist-credentials: false
           sparse-checkout: Cargo.toml
           sparse-checkout-cone-mode: false
@@ -65,6 +66,13 @@ jobs:
           INPUT_TITLE: ${{ inputs.title }}
         run: |
           set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            git fetch --no-tags origin main
+            if ! git merge-base --is-ancestor HEAD FETCH_HEAD; then
+              echo "Refusing workflow_dispatch release: HEAD ($(git rev-parse --short HEAD)) is not an ancestor of origin/main." >&2
+              exit 1
+            fi
+          fi
           if [ "$EVENT_NAME" = "push" ]; then
             tag="$REF_NAME"
           else
@@ -140,6 +148,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Verify vendor/retour patches
+        shell: bash
+        run: python3 tools/check_vendor_retour.py
 
       - name: Install cargo-deny
         uses: ./.github/actions/install-cached-tool
@@ -612,6 +624,50 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
+      - name: Permanently archive SBOMs, notices, and Cosign bundles to release-attestations branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          REMOTE_URL="https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          git init "$tmp_dir"
+          git -C "$tmp_dir" remote add origin "$REMOTE_URL"
+          if [ -n "$(git -C "$tmp_dir" -c "http.${REMOTE_URL}.extraheader=${AUTH_HEADER}" ls-remote --heads origin release-attestations)" ]; then
+            git -C "$tmp_dir" -c "http.${REMOTE_URL}.extraheader=${AUTH_HEADER}" fetch --depth=1 origin release-attestations
+            git -C "$tmp_dir" checkout -B release-attestations FETCH_HEAD
+          else
+            git -C "$tmp_dir" checkout --orphan release-attestations
+            git -C "$tmp_dir" rm -rf --ignore-unmatch .
+          fi
+          dest="${tmp_dir}/releases/${TAG}"
+          rm -rf "$dest"
+          mkdir -p "$dest"
+          cp \
+            release-assets/peerparty.exe.bundle \
+            release-assets/PeerParty-Linux-SteamOS.AppImage.bundle \
+            release-assets/peerparty-windows-sbom.cdx.json \
+            release-assets/peerparty-windows-sbom.cdx.json.bundle \
+            release-assets/peerparty-linux-sbom.cdx.json \
+            release-assets/peerparty-linux-sbom.cdx.json.bundle \
+            release-assets/THIRD-PARTY-NOTICES.md \
+            release-assets/THIRD-PARTY-NOTICES.md.bundle \
+            release-assets/SHA256SUMS.bundle \
+            "$dest/"
+          git -C "$tmp_dir" config user.name "github-actions[bot]"
+          git -C "$tmp_dir" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$tmp_dir" add -- "releases/${TAG}"
+          if git -C "$tmp_dir" diff --cached --quiet; then
+            echo "No attestation archive changes for ${TAG}; skipping commit and push."
+          else
+            git -C "$tmp_dir" commit -m "chore(release): archive attestations for ${TAG}"
+            git -C "$tmp_dir" -c "http.${REMOTE_URL}.extraheader=${AUTH_HEADER}" push origin HEAD:refs/heads/release-attestations
+          fi
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -626,7 +682,7 @@ jobs:
           VERSION="${TAG#v}"
           TITLE="${CUSTOM_TITLE:-PeerParty $VERSION}"
           # shellcheck disable=SC2016
-          NOTES=$(printf 'SHA-256 checksums:\n- `peerparty.exe`: `%s`\n- `PeerParty-Linux-SteamOS.AppImage`: `%s`\n' "$WIN_SHA" "$LINUX_SHA")
+          NOTES=$(printf 'SHA-256 checksums:\n- `peerparty.exe`: `%s`\n- `PeerParty-Linux-SteamOS.AppImage`: `%s`\n\nCosign bundles, CycloneDX SBOMs, and third-party notices: https://github.com/%s/tree/release-attestations/releases/%s\n' "$WIN_SHA" "$LINUX_SHA" "$GITHUB_REPOSITORY" "$TAG")
           # GitHub caps release bodies at 125,000 chars; large releases with
           # --generate-notes fail with HTTP 422. Pre-generate via the API and
           # fall back to a concise compare link when it would exceed the cap.
