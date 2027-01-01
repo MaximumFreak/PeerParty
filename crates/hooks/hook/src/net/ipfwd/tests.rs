@@ -393,7 +393,7 @@ fn peerparty_connect_in_vlan_mode_still_reaches_ipfwd_target() {
     // ipfwd target resolver instead of returning early before connect_target/tcp_target.
     // SAFETY: `stand_in` is a valid 16-byte sockaddr_in buffer.
     let plan = unsafe {
-        plan_connect_with(fake_sock, stand_in.as_ptr(), 16, true, true, true, || {
+        plan_connect_with(fake_sock, stand_in.as_ptr(), 16, true, true, true, |_| {
             Some(expected)
         })
     };
@@ -408,7 +408,7 @@ fn peerparty_connect_in_vlan_mode_still_reaches_ipfwd_target() {
     lan[4..8].copy_from_slice(&[192, 168, 1, 50]);
     // SAFETY: `lan` is a valid 16-byte sockaddr_in buffer.
     let pass = unsafe {
-        plan_connect_with(fake_sock, lan.as_ptr(), 16, true, true, true, || {
+        plan_connect_with(fake_sock, lan.as_ptr(), 16, true, true, true, |_| {
             tcp_target(lan.as_ptr(), 16)
         })
     };
@@ -681,7 +681,7 @@ fn scoped_guard_resets_state_and_recovers_after_panic() {
         lan[4..8].copy_from_slice(&[192, 168, 1, 50]);
         // SAFETY: `lan` is a valid 16-byte sockaddr_in buffer.
         let _ =
-            unsafe { plan_connect_with(fake_sock, lan.as_ptr(), 16, true, true, true, || None) };
+            unsafe { plan_connect_with(fake_sock, lan.as_ptr(), 16, true, true, true, |_| None) };
         assert!(crate::net::vlan::is_own_socket(fake_sock));
         panic!("simulated test failure");
     });

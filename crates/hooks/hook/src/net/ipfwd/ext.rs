@@ -172,7 +172,7 @@ crate::sys::ffi::ffi_fn! {
         let own = vlan_active && crate::net::vlan::caller_is_peerparty();
         // SAFETY: Forwarding the caller's socket and address buffer from `ConnectEx`.
         match unsafe {
-            plan_connect_with(s, name, len, vlan_active, own, true, || tcp_target(name, len))
+            plan_connect_with(s, name, len, vlan_active, own, true, |_| tcp_target(name, len))
         } {
             // SAFETY: Forwarding original `ConnectEx` arguments to the real function.
             ConnectPlan::Pass => unsafe { real(s, name, len, send, send_len, sent, ov) },
