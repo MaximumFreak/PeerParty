@@ -219,6 +219,9 @@ fn ext_udp_aliases_scale_past_32_and_reuse_idle_entries() {
     for l in locals {
         global.remove(&l);
     }
+    RUNTIME
+        .ext_by_local_count
+        .store(global.len(), Ordering::Release);
 }
 
 #[test]
