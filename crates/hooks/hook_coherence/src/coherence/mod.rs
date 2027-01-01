@@ -190,7 +190,11 @@ pub fn handle(req: &Request) -> (u16, String) {
         );
     }
     let body = std::str::from_utf8(&req.body).unwrap_or("");
-    let method = req.method.to_ascii_uppercase();
+    let method = if req.method.bytes().any(|b| b.is_ascii_lowercase()) {
+        std::borrow::Cow::Owned(req.method.to_ascii_uppercase())
+    } else {
+        std::borrow::Cow::Borrowed(req.method.as_str())
+    };
     dispatch_play_request(&method, &req.path, body)
 }
 

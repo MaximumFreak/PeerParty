@@ -213,12 +213,15 @@ pub(super) fn presenting(
                 // SAFETY: `indices` is valid for `swap_count` elements per Vulkan contract.
                 let img_idx = unsafe { *i.indices.add(idx) } as usize;
                 if w.virtual_swaps.contains_key(&sc) {
+                    if virtual_items.is_empty() && idx > 0 {
+                        real_indices.extend(0..idx);
+                    }
                     virtual_items.push(PresentBatchItem {
                         batch_index: idx,
                         swapchain: sc,
                         image_index: img_idx,
                     });
-                } else {
+                } else if !virtual_items.is_empty() {
                     real_indices.push(idx);
                 }
             }
