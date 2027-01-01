@@ -331,6 +331,8 @@ pub(super) fn try_launch_via_steam_rungameid(
     // any Steam X11 splash/main window that tries to map behind the loading curtain.
     let mut wait_start = Instant::now();
     let mut last_minimize = wait_start;
+    #[cfg(target_os = "linux")]
+    let mut last_steam_check = wait_start;
     let timeout = Duration::from_secs(20);
     let mut launched_pid: Option<u32> = None;
     while wait_start.elapsed() < timeout {
@@ -339,23 +341,26 @@ pub(super) fn try_launch_via_steam_rungameid(
             break;
         }
         #[cfg(target_os = "linux")]
-        if !launched_steam && !detect_steam_state().0 {
-            // The Steam process we saw at t=0 was exiting and just vanished, so
-            // `-ifrunning` went nowhere. Cold-start Desktop Steam once and give it a
-            // fresh 20s boot window.
-            handoff_log(
-                "handoff: Steam exited while waiting on -ifrunning; recovering with cold start",
-            );
-            match spawn_cold_steam() {
-                Ok(()) => {
-                    launched_steam = true;
-                    wait_start = Instant::now();
-                }
-                Err(e) => {
-                    handoff_log(&format!(
-                        "handoff: failed recovering with steam -silent: {e}"
-                    ));
-                    break;
+        if !launched_steam && last_steam_check.elapsed() >= Duration::from_millis(500) {
+            last_steam_check = Instant::now();
+            if !detect_steam_state().0 {
+                // The Steam process we saw at t=0 was exiting and just vanished, so
+                // `-ifrunning` went nowhere. Cold-start Desktop Steam once and give it a
+                // fresh 20s boot window.
+                handoff_log(
+                    "handoff: Steam exited while waiting on -ifrunning; recovering with cold start",
+                );
+                match spawn_cold_steam() {
+                    Ok(()) => {
+                        launched_steam = true;
+                        wait_start = Instant::now();
+                    }
+                    Err(e) => {
+                        handoff_log(&format!(
+                            "handoff: failed recovering with steam -silent: {e}"
+                        ));
+                        break;
+                    }
                 }
             }
         }

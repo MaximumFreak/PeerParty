@@ -316,27 +316,42 @@ pub(super) fn reload_systemd_user(context: &str) {
 /// Logs `systemctl --user is-active` states for key Plasma/Steam units for field diagnostics.
 #[cfg(unix)]
 pub(super) fn log_systemd_unit_states(context: &str, units: &[&str]) {
+    if units.is_empty() {
+        return;
+    }
     let Some(systemctl) = find_executable("systemctl") else {
         return;
     };
-    let mut parts = Vec::with_capacity(units.len());
-    for &unit in units {
-        let state = std::process::Command::new(&systemctl)
-            .args(["--user", "is-active", unit])
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map(|o| {
-                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                if s.is_empty() {
-                    format!("exit({})", o.status)
-                } else {
-                    s
-                }
-            })
-            .unwrap_or_else(|_| "err".into());
-        parts.push(format!("{unit}={state}"));
-    }
-    handoff_log(&format!("handoff[{context}]: units: {}", parts.join(", ")));
+    let summary = match std::process::Command::new(&systemctl)
+        .args(["--user", "is-active"])
+        .args(units)
+        .stdin(std::process::Stdio::null())
+        .output()
+    {
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let mut lines = stdout.lines();
+            let fallback = format!("exit({})", out.status);
+            let mut parts = Vec::with_capacity(units.len());
+            for &unit in units {
+                let state = lines
+                    .next()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(fallback.as_str());
+                parts.push(format!("{unit}={state}"));
+            }
+            parts.join(", ")
+        }
+        Err(_) => {
+            let mut parts = Vec::with_capacity(units.len());
+            for &unit in units {
+                parts.push(format!("{unit}=err"));
+            }
+            parts.join(", ")
+        }
+    };
+    handoff_log(&format!("handoff[{context}]: units: {summary}"));
 }
 
 #[cfg(unix)]

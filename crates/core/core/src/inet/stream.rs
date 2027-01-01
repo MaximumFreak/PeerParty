@@ -87,6 +87,10 @@ pub struct Stream {
     srtt: Option<Duration>,
     rttvar: Duration,
     rto: Duration,
+    /// Earliest retransmit deadline across in-flight segments in `tx_ring`.
+    /// Always `Some(_)` when `tx_ring` is non-empty and never later than any segment's
+    /// true deadline so retransmits are never delayed.
+    next_rto: Option<Instant>,
     /// No more halving until this sequence is acknowledged (one cut per loss event).
     recovery: Option<u32>,
     expected: u32,
@@ -117,6 +121,7 @@ impl Default for Stream {
             srtt: None,
             rttvar: Duration::ZERO,
             rto: INITIAL_RTO,
+            next_rto: None,
             recovery: None,
             expected: 0,
             ahead: VecDeque::new(),
@@ -192,6 +197,14 @@ impl Stream {
         }
     }
 
+    fn segment_deadline(at: Instant, tries: u32, rto: Duration) -> Instant {
+        at + rto * (1u32 << tries.min(4))
+    }
+
+    fn note_rto(&mut self, deadline: Instant) {
+        self.next_rto = Some(self.next_rto.map_or(deadline, |cur| cur.min(deadline)));
+    }
+
     /// Populates `out` with what to send now (clearing `out` first): an acknowledgement
     /// if one is due, retransmissions whose timer ran out, and new segments while the
     /// window has room. Segment bytes stay in `tx_ring` and are borrowed via
@@ -203,25 +216,33 @@ impl Stream {
             out.push(self.ack_item());
         }
         let mut timed_out = false;
-        let base = self.tx_base;
-        for (off, slot) in self.tx_ring.iter_mut().enumerate() {
-            let Some(s) = slot.as_mut() else { continue };
-            let seq = base.wrapping_add(off as u32);
-            if s.fast {
-                // Lost by the selective acknowledgements: resend now, once.
-                s.fast = false;
-                self.fast_count -= 1;
-                s.at = now;
-                s.tries += 1;
-                self.resent += 1;
-                out.push(TxItem::Seg { seq });
-            } else if now.duration_since(s.at) >= self.rto * (1u32 << s.tries.min(4)) {
-                s.at = now;
-                s.tries += 1;
-                self.resent += 1;
-                timed_out = true;
-                out.push(TxItem::Seg { seq });
+        if self.fast_count > 0 || self.next_rto.is_some_and(|t| now >= t) {
+            let mut min_next: Option<Instant> = None;
+            let base = self.tx_base;
+            let rto = self.rto;
+            for (off, slot) in self.tx_ring.iter_mut().enumerate() {
+                let Some(s) = slot.as_mut() else { continue };
+                let seq = base.wrapping_add(off as u32);
+                let seg_rto = rto * (1u32 << s.tries.min(4));
+                if s.fast {
+                    // Lost by the selective acknowledgements: resend now, once.
+                    s.fast = false;
+                    self.fast_count -= 1;
+                    s.at = now;
+                    s.tries += 1;
+                    self.resent += 1;
+                    out.push(TxItem::Seg { seq });
+                } else if now.duration_since(s.at) >= seg_rto {
+                    s.at = now;
+                    s.tries += 1;
+                    self.resent += 1;
+                    timed_out = true;
+                    out.push(TxItem::Seg { seq });
+                }
+                let deadline = Self::segment_deadline(s.at, s.tries, rto);
+                min_next = Some(min_next.map_or(deadline, |cur| cur.min(deadline)));
             }
+            self.next_rto = min_next;
         }
         if timed_out {
             self.ssthresh = (self.cwnd / 2.0).max(4.0);
@@ -260,6 +281,7 @@ impl Stream {
                 fast: false,
             }));
             self.in_flight_count += 1;
+            self.note_rto(Self::segment_deadline(now, 0, self.rto));
             out.push(TxItem::Seg { seq });
         }
     }
@@ -433,6 +455,9 @@ impl Stream {
                 }
             }
             self.trim_tx_front();
+            if self.tx_ring.is_empty() {
+                self.next_rto = None;
+            }
         }
         if let Some(r) = sample {
             self.rtt_sample(r);
@@ -520,7 +545,17 @@ impl Stream {
                 next
             }
         };
+        let prev_rto = self.rto;
         self.rto = (s + (self.rttvar * 4).max(Duration::from_millis(10))).clamp(MIN_RTO, MAX_RTO);
+        if self.rto < prev_rto {
+            let rto = self.rto;
+            self.next_rto = self
+                .tx_ring
+                .iter()
+                .flatten()
+                .map(|seg| Self::segment_deadline(seg.at, seg.tries, rto))
+                .min();
+        }
     }
 }
 
