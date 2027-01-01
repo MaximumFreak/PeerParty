@@ -435,11 +435,21 @@ with open(err_path, "w", encoding="utf-8") as err_fh:
             r,
         )
         check(
+            f"player {s + 1} compositor acknowledged initial {init_sz[0]}x{init_sz[1]} frames",
+            r.get("init_compositor_ack") is True,
+            r,
+        )
+        check(
             f"player {s + 1} resized and rendered {FRAMES_PER_PHASE} OpenGL frames",
             r.get("resize_ok") is True
             and res_sz[0] > 0
             and res_sz[1] > 0
             and r.get("resized_swaps_ok") == FRAMES_PER_PHASE,
+            r,
+        )
+        check(
+            f"player {s + 1} compositor acknowledged resized {res_sz[0]}x{res_sz[1]} frames",
+            r.get("resized_compositor_ack") is True,
             r,
         )
         check(f"player {s + 1} destroyed window cleanly", r.get("destroyed") is True, r)

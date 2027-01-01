@@ -10,7 +10,8 @@ fuzz_target!(|data: &[u8]| {
         let _ = (fin, used);
         if opcode <= 0x0f {
             let re = ws::frame(opcode, &payload);
-            let _ = ws::parse_frame(&re);
+            let parsed = ws::parse_frame(&re);
+            assert_eq!(parsed, Some((true, opcode, payload, re.len())));
         }
     }
     let mut cursor = Cursor::new(data);
