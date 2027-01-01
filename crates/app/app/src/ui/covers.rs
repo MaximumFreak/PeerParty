@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use eframe::egui;
 use egui::ColorImage;
@@ -23,20 +23,55 @@ enum Entry {
     Failed(String),
 }
 
-struct CacheEntry {
-    entry: Entry,
-    last_used: u64,
+/// Maximum cached cover entries retained in memory.
+const MAX_CACHE_ENTRIES: usize = 256;
+
+#[derive(Default)]
+struct CacheState {
+    entries: HashMap<Arc<str>, Entry>,
+    order: VecDeque<Arc<str>>,
+}
+
+impl CacheState {
+    fn evict_one(&mut self, shared: &Shared) -> bool {
+        let limit = self.order.len();
+        for _ in 0..limit {
+            let Some(key) = self.order.pop_front() else {
+                return false;
+            };
+            match self.entries.get(&key) {
+                None => continue,
+                Some(Entry::Pending) => {
+                    self.order.push_back(key);
+                }
+                Some(_) => {
+                    if let Some(removed) = self.entries.remove(&key) {
+                        shared.account_removed(&removed);
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn compact_if_bloated(&mut self) {
+        if self.order.len() > MAX_CACHE_ENTRIES * 2 {
+            let entries = &self.entries;
+            self.order.retain(|k| entries.contains_key(k));
+        }
+    }
 }
 
 #[derive(Default)]
 struct Queue {
-    jobs: VecDeque<(String, egui::Context)>,
+    jobs: VecDeque<(Arc<str>, egui::Context)>,
     closed: bool,
 }
 
 #[derive(Default)]
 struct Shared {
-    cache: Mutex<HashMap<String, CacheEntry>>,
+    cache: Mutex<CacheState>,
     queue: Mutex<Queue>,
     wake: Condvar,
     ready_bytes: AtomicUsize,
@@ -76,7 +111,6 @@ impl Shared {
 pub struct FileImages {
     shared: Arc<Shared>,
     started: std::sync::Once,
-    use_seq: AtomicU64,
 }
 
 impl Drop for FileImages {
@@ -207,10 +241,6 @@ fn decode(uri: &str) -> Result<ColorImage, DecodeError> {
 }
 
 impl FileImages {
-    fn next_seq(&self) -> u64 {
-        self.use_seq.fetch_add(1, Ordering::Relaxed) + 1
-    }
-
     fn start(&self) {
         self.started.call_once(|| {
             let workers = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4));
@@ -237,10 +267,10 @@ impl FileImages {
                         };
                         let mut cache = shared.cache.lock();
                         // Forgotten while it loaded: not put back.
-                        if let Some(slot) = cache.get_mut(&uri) {
-                            let prev = std::mem::replace(&mut slot.entry, entry);
+                        if let Some(slot) = cache.entries.get_mut(&uri) {
+                            let prev = std::mem::replace(slot, entry);
                             shared.account_removed(&prev);
-                            shared.account_inserted(&slot.entry);
+                            shared.account_inserted(slot);
                         }
                         drop(cache);
                         ctx.request_repaint();
@@ -261,56 +291,33 @@ impl ImageLoader for FileImages {
             return Err(LoadError::NotSupported);
         }
         let mut cache = self.shared.cache.lock();
-        if let Some(slot) = cache.get_mut(uri) {
-            return match &slot.entry {
-                Entry::Ready(img) => {
-                    let img = img.clone();
-                    slot.last_used = self.next_seq();
-                    Ok(ImagePoll::Ready { image: img })
-                }
-                Entry::Failed(e) => {
-                    let err = e.clone();
-                    slot.last_used = self.next_seq();
-                    Err(LoadError::Loading(err))
-                }
+        if let Some(slot) = cache.entries.get(uri) {
+            return match slot {
+                Entry::Ready(img) => Ok(ImagePoll::Ready { image: img.clone() }),
+                Entry::Failed(e) => Err(LoadError::Loading(e.clone())),
                 Entry::Pending => Ok(ImagePoll::Pending { size: None }),
             };
         }
-        // Check queue saturation before O(N) LRU eviction so a full queue never
-        // evicts warm decoded covers. Lock order remains `cache` -> `queue`.
+        // Check queue saturation before eviction so a full queue never evicts warm
+        // decoded covers. Lock order remains `cache` -> `queue`.
         if self.shared.pending_jobs.load(Ordering::Relaxed) >= MAX_PENDING_JOBS {
             return Ok(ImagePoll::Pending { size: None });
         }
-        const MAX_CACHE_ENTRIES: usize = 256;
-        if cache.len() >= MAX_CACHE_ENTRIES {
-            let evict_key = cache
-                .iter()
-                .filter(|(_, v)| !matches!(v.entry, Entry::Pending))
-                .min_by_key(|(_, v)| v.last_used)
-                .map(|(k, _)| k.clone());
-            if let Some(k) = evict_key {
-                if let Some(removed) = cache.remove(&k) {
-                    self.shared.account_removed(&removed.entry);
-                }
-            } else {
-                return Ok(ImagePoll::Pending { size: None });
-            }
+        if cache.entries.len() >= MAX_CACHE_ENTRIES && !cache.evict_one(&self.shared) {
+            return Ok(ImagePoll::Pending { size: None });
         }
         let mut q = self.shared.queue.lock();
         if q.jobs.len() >= MAX_PENDING_JOBS {
             return Ok(ImagePoll::Pending { size: None });
         }
-        if let Some(prev) = cache.insert(
-            uri.to_string(),
-            CacheEntry {
-                entry: Entry::Pending,
-                last_used: self.next_seq(),
-            },
-        ) {
-            self.shared.account_removed(&prev.entry);
+        let key: Arc<str> = Arc::from(uri);
+        cache.compact_if_bloated();
+        if let Some(prev) = cache.entries.insert(Arc::clone(&key), Entry::Pending) {
+            self.shared.account_removed(&prev);
         }
+        cache.order.push_back(Arc::clone(&key));
         self.shared.pending_count.fetch_add(1, Ordering::Relaxed);
-        q.jobs.push_back((uri.to_string(), ctx.clone()));
+        q.jobs.push_back((key, ctx.clone()));
         self.shared
             .pending_jobs
             .store(q.jobs.len(), Ordering::Relaxed);
@@ -322,14 +329,15 @@ impl ImageLoader for FileImages {
     }
 
     fn forget(&self, uri: &str) {
-        if let Some(removed) = self.shared.cache.lock().remove(uri) {
-            self.shared.account_removed(&removed.entry);
+        if let Some(removed) = self.shared.cache.lock().entries.remove(uri) {
+            self.shared.account_removed(&removed);
         }
     }
 
     fn forget_all(&self) {
         let mut cache = self.shared.cache.lock();
-        cache.clear();
+        cache.entries.clear();
+        cache.order.clear();
         self.shared.ready_bytes.store(0, Ordering::Relaxed);
         self.shared.pending_count.store(0, Ordering::Relaxed);
     }
@@ -490,37 +498,29 @@ mod tests {
             let mut cache = loader.shared.cache.lock();
             let pending = Entry::Pending;
             loader.shared.account_inserted(&pending);
-            cache.insert(
-                "file:///a.png".to_string(),
-                CacheEntry {
-                    entry: pending,
-                    last_used: 1,
-                },
-            );
+            let a: Arc<str> = Arc::from("file:///a.png");
+            cache.entries.insert(Arc::clone(&a), pending);
+            cache.order.push_back(a);
             let pending2 = Entry::Pending;
             loader.shared.account_inserted(&pending2);
-            cache.insert(
-                "file:///b.png".to_string(),
-                CacheEntry {
-                    entry: pending2,
-                    last_used: 2,
-                },
-            );
+            let b: Arc<str> = Arc::from("file:///b.png");
+            cache.entries.insert(Arc::clone(&b), pending2);
+            cache.order.push_back(b);
         }
         assert!(loader.has_pending());
         assert_eq!(loader.byte_size(), 0);
 
         {
             let mut cache = loader.shared.cache.lock();
-            if let Some(slot) = cache.get_mut("file:///a.png") {
-                let prev = std::mem::replace(&mut slot.entry, Entry::Ready(Arc::clone(&img)));
+            if let Some(slot) = cache.entries.get_mut("file:///a.png") {
+                let prev = std::mem::replace(slot, Entry::Ready(Arc::clone(&img)));
                 loader.shared.account_removed(&prev);
-                loader.shared.account_inserted(&slot.entry);
+                loader.shared.account_inserted(slot);
             }
-            if let Some(slot) = cache.get_mut("file:///b.png") {
-                let prev = std::mem::replace(&mut slot.entry, Entry::Failed("boom".to_string()));
+            if let Some(slot) = cache.entries.get_mut("file:///b.png") {
+                let prev = std::mem::replace(slot, Entry::Failed("boom".to_string()));
                 loader.shared.account_removed(&prev);
-                loader.shared.account_inserted(&slot.entry);
+                loader.shared.account_inserted(slot);
             }
         }
         assert!(!loader.has_pending());
@@ -534,13 +534,9 @@ mod tests {
             let mut cache = loader.shared.cache.lock();
             let ready = Entry::Ready(img);
             loader.shared.account_inserted(&ready);
-            cache.insert(
-                "file:///c.png".to_string(),
-                CacheEntry {
-                    entry: ready,
-                    last_used: 3,
-                },
-            );
+            let c: Arc<str> = Arc::from("file:///c.png");
+            cache.entries.insert(Arc::clone(&c), ready);
+            cache.order.push_back(c);
         }
         assert_eq!(loader.byte_size(), img_bytes);
         loader.forget_all();
@@ -558,13 +554,9 @@ mod tests {
             for i in 0..256 {
                 let entry = Entry::Ready(Arc::clone(&img));
                 loader.shared.account_inserted(&entry);
-                cache.insert(
-                    format!("file:///warm-{i}.png"),
-                    CacheEntry {
-                        entry,
-                        last_used: i as u64 + 1,
-                    },
-                );
+                let key: Arc<str> = Arc::from(format!("file:///warm-{i}.png"));
+                cache.entries.insert(Arc::clone(&key), entry);
+                cache.order.push_back(key);
             }
         }
         loader
@@ -574,12 +566,13 @@ mod tests {
         let ctx = egui::Context::default();
         let res = loader.load(&ctx, "file:///new-cover.png", SizeHint::default());
         assert!(matches!(res, Ok(ImagePoll::Pending { size: None })));
-        assert_eq!(loader.shared.cache.lock().len(), 256);
+        assert_eq!(loader.shared.cache.lock().entries.len(), 256);
         assert!(
             loader
                 .shared
                 .cache
                 .lock()
+                .entries
                 .contains_key("file:///warm-0.png")
         );
         assert_eq!(loader.byte_size(), img_bytes * 256);

@@ -116,45 +116,8 @@ pub fn store_cache_titles_for(text: &str, needed: &HashSet<&str>) -> HashMap<Str
     store_cache_titles_inner(text, Some(needed))
 }
 
-fn store_cache_titles_inner(text: &str, needed: Option<&HashSet<&str>>) -> HashMap<String, String> {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
-        return HashMap::new();
-    };
-    let Some(list) = v
-        .get("games")
-        .and_then(serde_json::Value::as_array)
-        .or_else(|| v.get("library").and_then(serde_json::Value::as_array))
-        .or_else(|| v.as_array())
-    else {
-        return HashMap::new();
-    };
-    let mut out = HashMap::with_capacity(needed.map_or(list.len(), HashSet::len));
-    for g in list {
-        let Some(app_name) = g
-            .get("app_name")
-            .or_else(|| g.get("appName"))
-            .or_else(|| g.get("id"))
-            .and_then(|a| a.as_str())
-            .map(str::trim)
-            .filter(|a| !a.is_empty())
-        else {
-            continue;
-        };
-        if needed.is_some_and(|set| !set.contains(app_name)) {
-            continue;
-        }
-        let Some(title) = g
-            .get("title")
-            .and_then(|t| t.as_str())
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-        else {
-            continue;
-        };
-        out.insert(app_name.to_string(), title.to_string());
-    }
-    out
-}
+mod store_cache;
+use store_cache::store_cache_titles_inner;
 
 /// Reads the optional `targetExe` override for `app_name` from `GamesConfig/<appName>.json`.
 pub fn game_config_target_exe(text: &str, app_name: &str) -> Option<String> {
@@ -440,6 +403,43 @@ pub fn emit_installed(
     });
 }
 
+fn emit_batch(
+    games: Vec<Installed>,
+    source: Source,
+    heroic_dir: &Path,
+    home: Option<&Path>,
+    seen: &mut Seen,
+    send: &dyn Fn(Game),
+) {
+    let resolved = crate::scan::par_filter_map(&games, |g| {
+        let target_exe = g
+            .app_name
+            .as_deref()
+            .and_then(|app| resolve_target_exe(heroic_dir, app, &g.dir, home));
+        let exe = target_exe
+            .or_else(|| resolve_exe_path(&g.exe, &g.dir, home))
+            .or_else(|| mainexe::find(&g.dir))?;
+        Some((g, exe))
+    });
+    for (g, exe) in resolved {
+        if seen.has_exe(&exe) {
+            continue;
+        }
+        seen.record_exe(&exe);
+        seen.record_dir(&g.dir);
+        let icon = g.dir.join("icon.png");
+        let art = (source == Source::Folder && icon.is_file()).then_some(icon);
+        send(Game {
+            name: g.title.clone(),
+            exe,
+            dir: g.dir.clone(),
+            source,
+            cover: None,
+            art,
+        });
+    }
+}
+
 /// Scans one Heroic config directory (e.g., `%APPDATA%\heroic` on Windows or
 /// `$XDG_CONFIG_HOME/heroic`, `~/.config/heroic`, or Flatpak's `config/heroic` on Linux).
 pub fn scan_heroic_dir(
@@ -454,9 +454,14 @@ pub fn scan_heroic_dir(
     let read_capped =
         |p: &Path| crate::read_to_string_bounded(p, crate::MAX_SCAN_FILE_BYTES).unwrap_or_default();
     let epic_file = heroic_dir.join("legendaryConfig/legendary/installed.json");
-    for g in legendary_installed(&read_capped(&epic_file)) {
-        emit_installed(g, Source::Epic, Some(heroic_dir), home, seen, send);
-    }
+    emit_batch(
+        legendary_installed(&read_capped(&epic_file)),
+        Source::Epic,
+        heroic_dir,
+        home,
+        seen,
+        send,
+    );
 
     let gog_text = read_capped(&heroic_dir.join("gog_store/installed.json"));
     if !gog_text.is_empty() {
@@ -481,9 +486,7 @@ pub fn scan_heroic_dir(
                 }
             }
         }
-        for g in gog_games {
-            emit_installed(g, Source::Gog, Some(heroic_dir), home, seen, send);
-        }
+        emit_batch(gog_games, Source::Gog, heroic_dir, home, seen, send);
     }
 
     let nile_text = read_capped(&heroic_dir.join("nile_config/nile/installed.json"));
@@ -509,18 +512,21 @@ pub fn scan_heroic_dir(
                 }
             }
         }
-        for g in nile_games {
-            emit_installed(g, Source::Folder, Some(heroic_dir), home, seen, send);
-        }
+        emit_batch(nile_games, Source::Folder, heroic_dir, home, seen, send);
     }
 
     for file in [
         heroic_dir.join("sideload_apps/library.json"),
         heroic_dir.join("store/sideload_apps/library.json"),
     ] {
-        for g in heroic_sideload_installed(&read_capped(&file)) {
-            emit_installed(g, Source::Folder, Some(heroic_dir), home, seen, send);
-        }
+        emit_batch(
+            heroic_sideload_installed(&read_capped(&file)),
+            Source::Folder,
+            heroic_dir,
+            home,
+            seen,
+            send,
+        );
     }
 }
 
