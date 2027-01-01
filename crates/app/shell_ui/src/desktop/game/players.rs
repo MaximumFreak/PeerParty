@@ -454,7 +454,8 @@ fn split_layout_preview(
                         } else {
                             format!("M{}", phys_idx + 1)
                         };
-                        let g = p.layout_no_wrap(cap, theme::font(10.5), Color32::PLACEHOLDER);
+                        let g =
+                            p.layout_no_wrap(cap, theme::font(10.5), egui::Color32::PLACEHOLDER);
                         let saved = std::sync::Arc::clone(&g);
                         ui.ctx().data_mut(|d| {
                             let c = d.get_temp_mut_or_insert_with::<CapCache>(cache_id, || {
@@ -551,8 +552,11 @@ fn split_layout_preview(
                                 .get(idx)
                                 .map(|s| (*s).to_owned())
                                 .unwrap_or_else(|| format!("P{}", idx + 1));
-                            let g =
-                                p.layout_no_wrap(label, theme::strong(11.5), Color32::PLACEHOLDER);
+                            let g = p.layout_no_wrap(
+                                label,
+                                theme::strong(11.5),
+                                egui::Color32::PLACEHOLDER,
+                            );
                             let saved = std::sync::Arc::clone(&g);
                             ui.ctx().data_mut(|d| {
                                 let c = d.get_temp_mut_or_insert_with::<TagCache>(cache_id, || {
