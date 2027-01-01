@@ -563,9 +563,9 @@ fn inspect_with_known_reports_discovered_state_and_matches_inspect() {
     assert!(!empty_known);
     assert_eq!(empty_players.len(), g.inspect().len());
 
-    let p0 = g.player_dir(0);
-    let _ = std::fs::create_dir_all(&p0);
-    let _ = std::fs::write(p0.join(layout::DISCOVERED), "steam\t76561198000000001\r\n");
+    let real = b.join("real_save");
+    let _ = std::fs::create_dir_all(&real);
+    let _ = g.add_discovered_folder(&real);
     let (players, known) = g.inspect_with_known();
     assert!(known);
     assert_eq!(players.len(), g.inspect().len());
