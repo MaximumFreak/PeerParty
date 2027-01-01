@@ -978,8 +978,7 @@ impl Pads {
     }
 }
 
-/// A key two readings share names neither: the game's hook couldn't tell which device
-/// is whose, so both are left to the virtual pad.
+/// Shared keys cannot identify a device, so both fall back to the virtual pad.
 pub(super) fn unique_keys(mut readings: &mut [Option<Reading>]) {
     while let Some((first, rest)) = readings.split_first_mut() {
         if let Some(key) = first.as_ref().map(|r| r.hid_key).filter(|&k| k != 0) {
