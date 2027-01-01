@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+import shlex
 import tomllib
 
 _ACTION_SHA_PIN_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^\s@]+)?@[0-9a-fA-F]{40}$")
@@ -290,5 +291,112 @@ def check_fuzz_deny_parity(root: pathlib.Path) -> list[str]:
                 )
     elif root_lic != fuzz_lic:
         errors.append("fuzz/deny.toml [licenses] differs from deny.toml [licenses]")
+
+    return errors
+
+
+def _extract_c_flags(tokens: list[str]) -> set[str]:
+    """Normalize rustc `-C <opt>` and `-C<opt>` tokens to canonical `<opt>` strings."""
+    flags: set[str] = set()
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "-C" and idx + 1 < len(tokens):
+            flags.add(tokens[idx + 1])
+            idx += 2
+            continue
+        if tok.startswith("-C") and len(tok) > 2:
+            flags.add(tok[2:])
+        idx += 1
+    return flags
+
+
+def _parse_pwsh_string_array(text: str, var_name: str) -> list[str] | None:
+    """Extract double-quoted string elements from a PowerShell `$var = @(...)` expression."""
+    m = re.search(
+        rf"\${re.escape(var_name)}\s*=\s*(?:\$[A-Za-z_]\w*\s*\+\s*)?@\((.*?)\)", text, re.S
+    )
+    if not m:
+        return None
+    return re.findall(r'"([^"]+)"', m.group(1))
+
+
+def check_hardening_rustflags_parity(root: pathlib.Path) -> list[str]:
+    """Assert build-win-app and build-linux-app actions keep hardening RUSTFLAGS in sync with .cargo/config.toml."""
+    cargo_cfg_path = root / ".cargo" / "config.toml"
+    win_action_path = root / ".github" / "actions" / "build-win-app" / "action.yml"
+    linux_action_path = root / ".github" / "actions" / "build-linux-app" / "action.yml"
+    if (
+        not cargo_cfg_path.is_file()
+        or not win_action_path.is_file()
+        or not linux_action_path.is_file()
+    ):
+        return []
+    try:
+        cargo_cfg = tomllib.loads(cargo_cfg_path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        return [f".cargo/config.toml: failed to parse TOML ({exc})"]
+
+    targets = cargo_cfg.get("target", {})
+    if not isinstance(targets, dict):
+        return [".cargo/config.toml: [target] must be a table"]
+
+    def _target_c_flags(triple: str) -> set[str]:
+        tbl = targets.get(triple)
+        if not isinstance(tbl, dict):
+            return set()
+        raw = tbl.get("rustflags", [])
+        if isinstance(raw, list):
+            return _extract_c_flags([str(item) for item in raw])
+        return set()
+
+    errors: list[str] = []
+
+    win_text = win_action_path.read_text(encoding="utf-8")
+    common_tokens = _parse_pwsh_string_array(win_text, "commonFlags")
+    app_extra_tokens = _parse_pwsh_string_array(win_text, "flags")
+    hook_extra_tokens = _parse_pwsh_string_array(win_text, "hookFlags")
+    if common_tokens is None:
+        errors.append(
+            ".github/actions/build-win-app/action.yml: could not locate $commonFlags array"
+        )
+    else:
+        win_x64_flags = _extract_c_flags(common_tokens + (app_extra_tokens or []))
+        win_x86_flags = _extract_c_flags(common_tokens + (hook_extra_tokens or []))
+        expected_x64 = _target_c_flags("x86_64-pc-windows-msvc")
+        expected_x86 = _target_c_flags("i686-pc-windows-msvc")
+        for flag in sorted(expected_x64 - win_x64_flags):
+            errors.append(
+                f".github/actions/build-win-app/action.yml: missing x86_64-pc-windows-msvc "
+                f"hardening flag '-C {flag}' from .cargo/config.toml"
+            )
+        for flag in sorted(expected_x86 - win_x86_flags):
+            errors.append(
+                f".github/actions/build-win-app/action.yml: missing i686-pc-windows-msvc "
+                f"hook fallback hardening flag '-C {flag}' from .cargo/config.toml"
+            )
+
+    linux_text = linux_action_path.read_text(encoding="utf-8")
+    linux_flags_matches = [
+        m.group(1)
+        for line in linux_text.splitlines()
+        if not line.lstrip().startswith("#")
+        for m in [re.search(r'\bexport\s+RUSTFLAGS="([^"]*)"', line)]
+        if m
+    ]
+    if not linux_flags_matches:
+        errors.append(
+            '.github/actions/build-linux-app/action.yml: could not locate export RUSTFLAGS="..."'
+        )
+    else:
+        linux_flags = _extract_c_flags(shlex.split(linux_flags_matches[0]))
+        expected_linux = _target_c_flags("x86_64-unknown-linux-gnu") | _target_c_flags(
+            "i686-unknown-linux-gnu"
+        )
+        for flag in sorted(expected_linux - linux_flags):
+            errors.append(
+                f".github/actions/build-linux-app/action.yml: missing Linux "
+                f"hardening flag '-C {flag}' from .cargo/config.toml"
+            )
 
     return errors

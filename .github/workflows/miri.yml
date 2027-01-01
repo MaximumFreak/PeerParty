@@ -45,15 +45,16 @@ concurrency:
   group: miri-${{ github.ref }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
-  pull-requests: read
+permissions: {}
 
 jobs:
   plan:
     name: Plan Miri Shards
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       run_miri: ${{ steps.plan.outputs.run_miri }}
       shards: ${{ steps.plan.outputs.shards }}
@@ -94,6 +95,8 @@ jobs:
     if: needs.plan.outputs.run_miri == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-12-01
     strategy:

@@ -113,6 +113,7 @@ from .ci_checks import (
     NIGHTLY_PIN_WORKFLOWS,
     check_ci_image_tags,
     check_fuzz_deny_parity,
+    check_hardening_rustflags_parity,
     check_nightly_pins,
 )
 from .agents_checks import (
@@ -206,6 +207,7 @@ __all__ = [
     "check_fn_sizes",
     "check_fuzz_deny_parity",
     "check_glob_reexports",
+    "check_hardening_rustflags_parity",
     "check_indexing_slicing_policy",
     "check_ip_redaction",
     "check_last_error_guard",

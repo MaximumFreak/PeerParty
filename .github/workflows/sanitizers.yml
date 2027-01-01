@@ -46,9 +46,7 @@ concurrency:
   group: sanitizers-${{ github.ref }}-${{ github.event.action == 'labeled' && format('label-{0}', github.event.label.name) || 'code' }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
-  packages: read
+permissions: {}
 
 jobs:
   changes:
@@ -56,6 +54,9 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'coverage'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: read
     outputs:
       sanitizers: ${{ steps.filter.outputs.sanitizers }}
       sanitizer_core_pkgs: ${{ steps.filter.outputs.sanitizer_core_pkgs }}
@@ -112,6 +113,8 @@ jobs:
     if: needs.changes.outputs.sanitizers == 'true' && (github.event_name != 'pull_request' || github.event.action != 'labeled')
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,6 +164,8 @@ jobs:
     if: needs.changes.outputs.sanitizers == 'true' && (github.event_name != 'pull_request' || github.event.action != 'labeled')
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -210,6 +215,8 @@ jobs:
     if: needs.changes.outputs.sanitizers == 'true' && (github.event_name != 'pull_request' || github.event.action != 'labeled')
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -239,6 +246,8 @@ jobs:
     if: needs.changes.outputs.sanitizers == 'true' && (github.event_name != 'pull_request' || github.event.action != 'labeled')
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -267,6 +276,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.coverage == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     # Prebaked Ubuntu 22.04 image with GUI/X11/Wayland/Vulkan dev libs needed by Tier 2a crates.
     container:
       image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
@@ -375,43 +387,24 @@ jobs:
           MIN_TIER01_LINE_COVERAGE: "85.0"
         run: |
           python3 - << 'EOF'
-          import json, os, pathlib, re, sys
+          import json, os, pathlib, sys
 
           full_cov = os.environ.get("FULL_COVERAGE", "true").lower() == "true"
-          text = pathlib.Path("coverage/summary.txt").read_text(encoding="utf-8")
-          lines = text.splitlines()
-          header = next((line for line in lines if line.startswith("Filename")), None)
-          total = next((line for line in lines if line.startswith("TOTAL")), None)
-          if not header:
-              sys.exit("Could not find Filename header row in coverage/summary.txt")
-          if not total:
-              sys.exit("Could not find TOTAL row in coverage/summary.txt")
-          col_re = re.compile(
-              r"(Missed Regions|Missed Functions|Missed Lines|Missed Branches|"
-              r"Regions|Functions|Lines|Branches|Cover|Executed|Filename)"
-          )
-          header_cols = col_re.findall(header)
-          if "Lines" not in header_cols:
-              sys.exit(f"Could not find Lines column in header: {header}")
-          lines_idx = header_cols.index("Lines")
-          try:
-              cover_idx = header_cols.index("Cover", lines_idx + 1)
-          except ValueError:
-              sys.exit(f"Could not find Cover column after Lines in header: {header}")
-          total_cols = total.split()
-          if len(total_cols) != len(header_cols):
-              sys.exit(
-                  f"Header/TOTAL column mismatch ({len(header_cols)} vs {len(total_cols)}): {total}"
-              )
-          m = re.fullmatch(r"(\d+(?:\.\d+)?)%", total_cols[cover_idx])
-          if not m:
-              sys.exit(f"Could not parse line coverage percentage from column {cover_idx}: {total}")
-          line_cov = float(m.group(1))
+          cov_json = json.loads(pathlib.Path("coverage/coverage.json").read_text(encoding="utf-8"))
+          data = cov_json.get("data", [])
+          if not data:
+              sys.exit("Missing data array in coverage/coverage.json")
+          total_lines = data[0].get("totals", {}).get("lines", {})
+          if "percent" in total_lines:
+              line_cov = float(total_lines["percent"])
+          elif int(total_lines.get("count", 0)) > 0:
+              line_cov = (int(total_lines.get("covered", 0)) / int(total_lines["count"])) * 100.0
+          else:
+              sys.exit("Missing totals.lines.percent in coverage/coverage.json")
           floor = float(os.environ["MIN_LINE_COVERAGE"])
           print(f"Line coverage: {line_cov:.2f}% (floor: {floor:.2f}%, full_cov={full_cov})")
 
           # Compute Tier 0/1 (`peerparty_base`, `peerparty_protocol`, `peerparty_vk_proto`, `peerparty_core`) line coverage from JSON.
-          cov_json = json.loads(pathlib.Path("coverage/coverage.json").read_text(encoding="utf-8"))
           tier_crates = (
               ("peerparty_base", "crates/core/base/"),
               ("peerparty_protocol", "crates/core/protocol/"),

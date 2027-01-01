@@ -12,9 +12,7 @@ concurrency:
   group: bench-${{ github.ref }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
-  packages: read
+permissions: {}
 
 jobs:
   verify-ci-image:
@@ -47,6 +45,9 @@ jobs:
       (github.event.action == 'labeled' && github.event.label.name == 'bench') ||
       (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'bench'))
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     container:
       image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
       credentials:
@@ -130,6 +131,8 @@ jobs:
       (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'bench'))
     runs-on: windows-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
     defaults:
       run:
         shell: bash

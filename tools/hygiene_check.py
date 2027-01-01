@@ -99,6 +99,7 @@ from hygiene import (  # noqa: E402, F401
     check_fn_sizes,
     check_fuzz_deny_parity,
     check_glob_reexports,
+    check_hardening_rustflags_parity,
     check_indexing_slicing_policy,
     check_ip_redaction,
     check_last_error_guard,
@@ -395,6 +396,12 @@ def check_repo(
                 "fuzz/deny.toml policy drift relative to root deny.toml",
                 check_fuzz_deny_parity(root),
                 "Keep fuzz/deny.toml aligned with deny.toml (only NCSA allowed as extra license)",
+            )
+            record(
+                "hardening-rustflags-parity",
+                "Build action hardening RUSTFLAGS drift relative to .cargo/config.toml",
+                check_hardening_rustflags_parity(root),
+                "Keep build-win-app and build-linux-app RUSTFLAGS in sync with .cargo/config.toml",
             )
             record(
                 "nightly-pins",
