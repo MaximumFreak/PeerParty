@@ -4,9 +4,101 @@ use std::sync::atomic::Ordering;
 
 use super::super::com;
 use super::{
-    BGRA, Ctx, CtxTable, Gl, HOOKS, STATE, SwapOutcome, TEXTURE_2D, UNSIGNED_BYTE, gl, glcapture,
-    is_window, on_swap,
+    BGRA, Ctx, CtxTable, Gl, HOOKS, KEEPALIVE_SWAP_INTERVAL, STATE, SkipRealSwapParams,
+    SwapOutcome, TEXTURE_2D, UNSIGNED_BYTE, allow_gl_skip_swap, gl, gl_skip_swap_enabled,
+    glcapture, is_window, on_swap, should_check_obs, should_skip_real_swap,
 };
+use crate::log;
+
+#[derive(Clone, Copy)]
+pub(super) struct SkipEval {
+    env_skip_enabled: bool,
+    obs_loaded: bool,
+    reshade_loaded: bool,
+    pacing_wanted: bool,
+}
+
+pub(super) fn read_skip_eval(cap: bool, pacing_wanted: bool) -> SkipEval {
+    let env_skip_enabled = gl_skip_swap_enabled();
+    let (obs_loaded, reshade_loaded) = if cap && env_skip_enabled {
+        let tick = STATE.obs_check_counter.fetch_add(1, Ordering::Relaxed);
+        if should_check_obs(tick) {
+            let obs = super::super::obs_graphics_hook_loaded();
+            let reshade = super::super::reshade_loaded();
+            STATE.obs_loaded.store(obs, Ordering::Relaxed);
+            STATE.reshade_loaded.store(reshade, Ordering::Relaxed);
+            (obs, reshade)
+        } else {
+            (
+                STATE.obs_loaded.load(Ordering::Relaxed),
+                STATE.reshade_loaded.load(Ordering::Relaxed),
+            )
+        }
+    } else {
+        (false, false)
+    };
+    SkipEval {
+        env_skip_enabled,
+        obs_loaded,
+        reshade_loaded,
+        pacing_wanted,
+    }
+}
+
+pub(super) fn update_skip_real(
+    g: &Gl,
+    c: &mut Ctx,
+    size: Option<(u32, u32, usize)>,
+    captured_gpu: bool,
+    eval: SkipEval,
+) -> bool {
+    let dims = size.map(|(w, h, _)| (w, h));
+    let obs_active = captured_gpu && eval.obs_loaded;
+    if obs_active && !STATE.obs_skip_swap_logged.swap(true, Ordering::Relaxed) {
+        log!(
+            "video: OBS graphics hook detected; keeping real OpenGL SwapBuffers active for coexistence"
+        );
+    }
+    let reshade_active = captured_gpu && eval.reshade_loaded;
+    if reshade_active && !STATE.reshade_skip_swap_logged.swap(true, Ordering::Relaxed) {
+        log!("video: ReShade detected; keeping real OpenGL SwapBuffers active for coexistence");
+    }
+    let skip_enabled = allow_gl_skip_swap(eval.env_skip_enabled, obs_active || reshade_active);
+    let live = captured_gpu && super::super::capture::compositor_live();
+    let game_interval = if skip_enabled && captured_gpu && live && !eval.pacing_wanted {
+        current_swap_interval(g)
+    } else {
+        None
+    };
+    let skip = should_skip_real_swap(SkipRealSwapParams {
+        skip_enabled,
+        captured_gpu,
+        compositor_live: live,
+        pacing_wanted: eval.pacing_wanted,
+        game_swap_interval: game_interval,
+        size: dims,
+        last_real_swap_size: c.last_real_swap_size,
+        skipped_since_real: c.skipped_since_real,
+    });
+    if skip {
+        c.skipped_since_real = c.skipped_since_real.saturating_add(1);
+    } else {
+        if let Some((w, h)) = dims.filter(|&(w, h)| w > 0 && h > 0) {
+            c.last_real_swap_size = Some((w, h));
+        }
+        c.skipped_since_real = 0;
+    }
+    skip
+}
+
+pub(super) fn finish_skip_real(skip_real: bool) -> bool {
+    if skip_real && !STATE.skip_swap_logged.swap(true, Ordering::Relaxed) {
+        log!(
+            "video: skipping hidden-window OpenGL SwapBuffers while GPU compositor is live (periodic keepalive every {KEEPALIVE_SWAP_INTERVAL} frames; set PEERPARTY_GL_SKIP_SWAP=0 to disable)"
+        );
+    }
+    skip_real
+}
 
 /// Draws the overlay `f` over the back buffer (`w x h`), our context current.
 pub(super) fn draw(g: &Gl, c: &mut Ctx, f: &super::super::Frame, w: u32, h: u32) {

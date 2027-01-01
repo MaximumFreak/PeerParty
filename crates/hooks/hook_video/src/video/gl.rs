@@ -37,8 +37,9 @@ pub(crate) use gl_hooks::desired_swap_interval;
 #[cfg(test)]
 use gl_hooks::{IN_SWAP, detach_capture_for_context, rect_size, swapping, teardown_dc_candidate};
 use gl_hooks::{
-    SwapControl, client_size, current_swap_interval, delete_context_hook, draw, dwm_flush_hook,
-    gdi_swap_hook, swap_hook, swap_layer_hook, sync_swap_interval,
+    SwapControl, client_size, delete_context_hook, draw, dwm_flush_hook, finish_skip_real,
+    gdi_swap_hook, read_skip_eval, swap_hook, swap_layer_hook, sync_swap_interval,
+    update_skip_real,
 };
 
 type Swap = unsafe extern "system" fn(usize) -> i32;
@@ -562,8 +563,7 @@ fn own<'a>(
     to_retire: &mut Vec<Ctx>,
 ) -> Option<&'a mut Ctx> {
     let key = CtxKey::of(dc, hwnd);
-    if all.contains(key) {
-        let c = all.get_mut(key)?;
+    let existing = if let Some(c) = all.get_mut(key) {
         c.dc = dc;
         if need_private_ctx && c.ctx == 0 {
             // SAFETY: `dc` is the live swap DC passed by the game.
@@ -576,7 +576,12 @@ fn own<'a>(
             }
             c.ctx = ctx;
         }
-        return Some(c);
+        true
+    } else {
+        false
+    };
+    if existing {
+        return all.peek_mut(key);
     }
     let ctx = if need_private_ctx {
         // SAFETY: `dc` is the live swap DC passed by the game.
@@ -701,31 +706,74 @@ fn swap_turn(
         return false;
     }
     let Some(g) = gl() else { return false };
-    let env_skip_enabled = gl_skip_swap_enabled();
-    let (obs_loaded, reshade_loaded) = if cap && env_skip_enabled {
-        let tick = STATE.obs_check_counter.fetch_add(1, Ordering::Relaxed);
-        if should_check_obs(tick) {
-            let obs = super::obs_graphics_hook_loaded();
-            let reshade = super::reshade_loaded();
-            STATE.obs_loaded.store(obs, Ordering::Relaxed);
-            STATE.reshade_loaded.store(reshade, Ordering::Relaxed);
-            (obs, reshade)
-        } else {
-            (
-                STATE.obs_loaded.load(Ordering::Relaxed),
-                STATE.reshade_loaded.load(Ordering::Relaxed),
-            )
-        }
-    } else {
-        (false, false)
-    };
+    let skip_eval = read_skip_eval(cap, pacing_wanted);
     let key = CtxKey::of(dc, hwnd);
+    // SAFETY: `wglGetCurrentDC` / `wglGetCurrentContext` have no preconditions.
+    let (old_dc, old_ctx) = unsafe { ((g.get_dc)(), (g.get_context)()) };
+    let need_private_ctx = f.is_some() || old_ctx == 0;
     let mut evicted = Vec::new();
     let mut all = crate::sys::lock(&STATE.ctx);
-    let ctx_miss = !all.contains(key);
-    if !all.is_empty() {
+    let mut checked_evict = false;
+    // Steady-state pure-capture fast path: single lock + single `all.get_mut(key)` lookup.
+    if !need_private_ctx {
+        checked_evict = true;
         let tick = STATE.evict_counter.fetch_add(1, Ordering::Relaxed);
-        if should_evict_gone(ctx_miss, tick) {
+        if should_evict_gone(false, tick) && !all.is_empty() {
+            evicted = take_evicted_gone(&mut all);
+        }
+        if evicted.is_empty() {
+            let fast = all.get_mut(key).map(|c| {
+                c.dc = dc;
+                if drop_readback {
+                    sync_capture_ctx(c, old_ctx);
+                    c.readback = None;
+                }
+                if !cap {
+                    return Ok(false);
+                }
+                let ready = size.filter(|&(w, h, _)| w > 0 && h > 0);
+                if ready.is_none() || super::capture::pixels() || c.capture.is_some() {
+                    let captured_gpu = ready.is_some_and(|(w, h, _)| {
+                        sync_capture_ctx(c, old_ctx);
+                        copy(c, w, h)
+                    });
+                    Ok(update_skip_real(g, c, size, captured_gpu, skip_eval))
+                } else {
+                    Err(ready)
+                }
+            });
+            if let Some(res) = fast {
+                drop(all);
+                return match res {
+                    Ok(skip_real) => finish_skip_real(skip_real),
+                    Err(ready) => {
+                        let captured_gpu = ready.is_some_and(|(w, h, _)| {
+                            copy_for_key(key, old_ctx, w, h, drop_readback)
+                        });
+                        let mut all = crate::sys::lock(&STATE.ctx);
+                        let skip_real = all
+                            .peek_mut(key)
+                            .is_some_and(|c| update_skip_real(g, c, size, captured_gpu, skip_eval));
+                        drop(all);
+                        finish_skip_real(skip_real)
+                    }
+                };
+            }
+        }
+    }
+    let ctx_miss = if checked_evict {
+        evicted.is_empty()
+    } else {
+        !all.contains(key)
+    };
+    if !all.is_empty() && evicted.is_empty() {
+        let should_evict = if checked_evict {
+            ctx_miss
+        } else {
+            let tick = STATE.evict_counter.fetch_add(1, Ordering::Relaxed);
+            should_evict_gone(ctx_miss, tick)
+        };
+        if should_evict {
             evicted = take_evicted_gone(&mut all);
         }
     }
@@ -743,9 +791,6 @@ fn swap_turn(
         }
         all = crate::sys::lock(&STATE.ctx);
     }
-    // SAFETY: `wglGetCurrentDC` / `wglGetCurrentContext` have no preconditions.
-    let (old_dc, old_ctx) = unsafe { ((g.get_dc)(), (g.get_context)()) };
-    let need_private_ctx = f.is_some() || old_ctx == 0;
     let mut to_retire = Vec::new();
     let mut deferred_copy: Option<(usize, u32, u32)> = None;
     let mut deferred_readback: Option<Option<glcapture::GlReadback>> = None;
@@ -856,53 +901,11 @@ fn swap_turn(
     }
     drop(deferred_readback);
     let mut all = crate::sys::lock(&STATE.ctx);
-    let skip_real = if let Some(c) = all.peek_mut(key) {
-        let dims = size.map(|(w, h, _)| (w, h));
-        let obs_active = captured_gpu && obs_loaded;
-        if obs_active && !STATE.obs_skip_swap_logged.swap(true, Ordering::Relaxed) {
-            log!(
-                "video: OBS graphics hook detected; keeping real OpenGL SwapBuffers active for coexistence"
-            );
-        }
-        let reshade_active = captured_gpu && reshade_loaded;
-        if reshade_active && !STATE.reshade_skip_swap_logged.swap(true, Ordering::Relaxed) {
-            log!("video: ReShade detected; keeping real OpenGL SwapBuffers active for coexistence");
-        }
-        let skip_enabled = allow_gl_skip_swap(env_skip_enabled, obs_active || reshade_active);
-        let live = captured_gpu && super::capture::compositor_live();
-        let game_interval = if skip_enabled && captured_gpu && live && !pacing_wanted {
-            current_swap_interval(g)
-        } else {
-            None
-        };
-        let skip = should_skip_real_swap(SkipRealSwapParams {
-            skip_enabled,
-            captured_gpu,
-            compositor_live: live,
-            pacing_wanted,
-            game_swap_interval: game_interval,
-            size: dims,
-            last_real_swap_size: c.last_real_swap_size,
-            skipped_since_real: c.skipped_since_real,
-        });
-        if skip {
-            c.skipped_since_real = c.skipped_since_real.saturating_add(1);
-        } else {
-            if let Some((w, h)) = dims.filter(|&(w, h)| w > 0 && h > 0) {
-                c.last_real_swap_size = Some((w, h));
-            }
-            c.skipped_since_real = 0;
-        }
-        skip
-    } else {
-        false
-    };
-    if skip_real && !STATE.skip_swap_logged.swap(true, Ordering::Relaxed) {
-        log!(
-            "video: skipping hidden-window OpenGL SwapBuffers while GPU compositor is live (periodic keepalive every {KEEPALIVE_SWAP_INTERVAL} frames; set PEERPARTY_GL_SKIP_SWAP=0 to disable)"
-        );
-    }
-    skip_real
+    let skip_real = all
+        .peek_mut(key)
+        .is_some_and(|c| update_skip_real(g, c, size, captured_gpu, skip_eval));
+    drop(all);
+    finish_skip_real(skip_real)
 }
 
 /// Ensures `GlCapture` is initialized outside `STATE.ctx` (so `private_device` never runs

@@ -672,20 +672,19 @@ impl Renderer {
         self.draw_wrapped(idx, w, h, f, hdr10)
     }
 
-    /// Draws `f` into the buffer `swap` presents next (`hdr10`: in HDR10's colour space).
-    pub fn draw(&mut self, swap: usize, w: u32, h: u32, f: &Frame, hdr10: bool) -> bool {
-        // SAFETY: `swap` is a live DXGI swap-chain COM pointer.
-        let Some(swap_ref) = (unsafe { ComRef::<IUnknown>::from_raw(swap) }) else {
+    /// Draws `f` into back buffer `index` of `swap3` (`hdr10`: in HDR10's colour space).
+    pub fn draw(
+        &mut self,
+        swap3: &ComPtr<IDXGISwapChain3>,
+        index: u32,
+        w: u32,
+        h: u32,
+        f: &Frame,
+        hdr10: bool,
+    ) -> bool {
+        let Some(idx) = self.buffer(swap3, index as usize) else {
             return false;
         };
-        let Some(swap3) = swap_ref.query::<IDXGISwapChain3>() else {
-            return false;
-        };
-        let i = swap3.current_back_buffer_index() as usize;
-        let Some(idx) = self.buffer(&swap3, i) else {
-            return false;
-        };
-        drop(swap3);
         self.draw_wrapped(idx, w, h, f, hdr10)
     }
 
