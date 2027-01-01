@@ -94,7 +94,7 @@ impl Adapter {
                 self.drop_init_response = false;
                 return;
             }
-            self.put(&ws::frame(ws::OP_BINARY, msg));
+            self.put_owned(ws::frame(ws::OP_BINARY, msg));
             return;
         }
         let mut f = Vec::with_capacity(msg.len() + 7);
@@ -103,13 +103,18 @@ impl Adapter {
         f.push(channel);
         f.push(u8::from(reliable));
         f.extend_from_slice(msg);
-        self.put(&f);
+        self.put_owned(f);
     }
 
     /// Enqueues bytes for the per-client writer thread without blocking `run_server_loop`.
     /// If the client stalls and fills `MAX_SEND_QUEUE`, the socket is shut down immediately.
     pub(super) fn put(&mut self, bytes: &[u8]) {
-        if self.wtx.try_send(bytes.to_vec()).is_err() {
+        self.put_owned(bytes.to_vec());
+    }
+
+    /// Like [`Self::put`], taking ownership of `bytes` to avoid a second allocation and copy.
+    pub(super) fn put_owned(&mut self, bytes: Vec<u8>) {
+        if self.wtx.try_send(bytes).is_err() {
             let _ = self.stream.shutdown(std::net::Shutdown::Both);
         }
     }
