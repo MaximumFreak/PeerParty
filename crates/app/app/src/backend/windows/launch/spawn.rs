@@ -116,33 +116,39 @@ pub fn start_session(
         return Ok(Exited(Some(0)));
     }
     // Overlap independent pre-spawn init (hook DLL extraction, CPU set partitioning,
-    // and the initial controller scan) before launching copy 0 so every pre-created
-    // InputBlock carries its real pre-seated pad (with correlated `&IG_` hid_key)
-    // or cloaked standby anchor before instruction 0.
-    let (dll_res, (cpu_sets, cpu_cores), prewarmed) = std::thread::scope(|s| {
-        let dll_h =
-            s.spawn(|| crate::hooks::extract(x86).map_err(|e| LaunchError::Other(e.to_string())));
-        let cpu_h = s.spawn(|| compute_cpu_balance(split.no_cpu_balance, count));
-        let prewarmed = host::PrewarmedInput::prepare(&all_inputs);
-        let dll_res = match dll_h.join() {
-            Ok(res) => res,
-            Err(_) => Err(LaunchError::Other("hook extraction thread failed".into())),
-        };
-        let cpu_res = cpu_h.join().unwrap_or_default();
-        (dll_res, cpu_res, prewarmed)
-    });
+    // Unity/xlive probes, and the initial controller scan) before launching copy 0 so
+    // every pre-created InputBlock carries its real pre-seated pad (with correlated `&IG_`
+    // hid_key) or cloaked standby anchor before instruction 0.
+    let (dll_res, (cpu_sets, cpu_cores), is_unity_game, hide_xlive, prewarmed) =
+        std::thread::scope(|s| {
+            let dll_h = s.spawn(|| {
+                crate::hooks::extract(x86).map_err(|e| LaunchError::Other(e.to_string()))
+            });
+            let cpu_h = s.spawn(|| compute_cpu_balance(split.no_cpu_balance, count));
+            let unity_h = (count >= 2).then(|| {
+                s.spawn(|| {
+                    exe.file_stem().is_some_and(|stem| {
+                        exe.parent().is_some_and(|parent| {
+                            parent
+                                .join(format!("{}_Data", stem.to_string_lossy()))
+                                .is_dir()
+                        })
+                    })
+                })
+            });
+            let xlive_h = x86.then(|| s.spawn(|| should_hide_xlive(&exe, &cwd, &base_env)));
+            let prewarmed = host::PrewarmedInput::prepare(&all_inputs);
+            let dll_res = match dll_h.join() {
+                Ok(res) => res,
+                Err(_) => Err(LaunchError::Other("hook extraction thread failed".into())),
+            };
+            let cpu_res = cpu_h.join().unwrap_or_default();
+            let is_unity_game = unity_h.is_some_and(|h| h.join().unwrap_or(false));
+            let hide_xlive = xlive_h.is_some_and(|h| h.join().unwrap_or(false));
+            (dll_res, cpu_res, is_unity_game, hide_xlive, prewarmed)
+        });
     let dll = dll_res?;
     let mut prewarmed_input = Some(prewarmed);
-
-    let is_unity_game = count >= 2
-        && exe.file_stem().is_some_and(|stem| {
-            exe.parent().is_some_and(|parent| {
-                parent
-                    .join(format!("{}_Data", stem.to_string_lossy()))
-                    .is_dir()
-            })
-        });
-    let hide_xlive = x86 && should_hide_xlive(&exe, &cwd, &base_env);
 
     let ctx = SpawnCtx {
         exe: exe.clone(),
