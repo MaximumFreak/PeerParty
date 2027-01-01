@@ -5,8 +5,24 @@
 mod online;
 mod xlive;
 
-pub use online::*;
-pub use xlive::*;
+pub use online::{
+    xinvite_send, xlive_content_create_access_handle, xlive_content_get_display_name,
+    xlive_content_get_path, xmarketplace_get_download_status, xonline_startup,
+    xpresence_create_enum, xsession_get_details, xshow_guide_ui, xshow_keyboard_ui,
+    xshow_message_box_ui, xshow_signin_ui, xstorage_build_server_path,
+    xstorage_build_server_path_by_xuid, xstorage_enumerate, xstring_verify,
+    xuser_are_users_friends, xuser_check_privilege, xuser_get_context, xuser_get_name,
+    xuser_get_property, xuser_get_signin_info, xuser_get_signin_state, xuser_get_xuid,
+    xuser_mute_list_query, xuser_read_profile_settings, xuser_read_profile_settings_by_xuid,
+    xuser_read_stats, xuser_set_context_ex, xuser_set_property, xuser_set_property_ex,
+};
+#[cfg(test)]
+use xlive::{XhvEngine, XhvEngineVtbl};
+pub use xlive::{
+    xhv_create_engine, xlive_create_protected_data_ctx, xlive_initialize, xlive_initialize_ex,
+    xlive_input, xlive_pbuffer_set_dword, xlive_protect_data, xlive_render, xlive_signin,
+    xlive_unprotect_data, xnotify_get_next,
+};
 
 use peerparty_core::sync::traced::Mutex;
 use std::collections::HashSet;

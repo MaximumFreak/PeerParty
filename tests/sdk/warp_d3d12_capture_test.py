@@ -32,6 +32,7 @@ from _win32_capture import (  # noqa: E402
     WNDCLASSEXW,
     WNDPROC,
     bind_probe_window_api,
+    cleanup_sessions,
     com_method,
     com_release,
     copy_probe_scripts,
@@ -696,15 +697,7 @@ if not pp or not os.path.exists(pp):
 GAME = copy_probe_scripts(HERE, DIR, "warp_d3d12_capture_game.py")
 
 ACTIVE_SESSIONS = []
-
-
-def cleanup_sessions():
-    for proc in ACTIVE_SESSIONS:
-        if proc.poll() is None:
-            proc.kill()
-
-
-atexit.register(cleanup_sessions)
+atexit.register(cleanup_sessions, ACTIVE_SESSIONS)
 
 
 def check_d3d12_reports(label, reports, _virtual_swapchain):
@@ -773,4 +766,4 @@ def run_capture_phase(label, virtual_swapchain):
 
 run_capture_phase("virtual", virtual_swapchain=True)
 run_capture_phase("copy", virtual_swapchain=False)
-finish(before_exit=cleanup_sessions)
+finish(before_exit=lambda: cleanup_sessions(ACTIVE_SESSIONS))

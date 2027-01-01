@@ -48,8 +48,8 @@ pub use pace::pace;
 #[cfg(test)]
 use ring::send_surface;
 pub(super) use ring::{
-    SlotWaitInfo, announce_surface, clear_surface_for, is_slot_busy_for, report_replacing, retire,
-    slot_wait_info_for,
+    SlotWaitInfo, announce_surface, clear_surface_for, is_slot_busy_for, report_ring_handles,
+    retire, slot_wait_info_for,
 };
 pub use ring::{has_free_slot, pick, publish};
 #[cfg(test)]

@@ -1,5 +1,7 @@
 //! GameInput reading detours (`GetCurrentReading`, `GetNextReading`) and reading callback relays.
 
+use std::sync::atomic::Ordering;
+
 use peerparty_protocol::input_shm::InputSnapshot;
 
 use super::super::release;
@@ -16,6 +18,21 @@ const WALK: usize = 64;
 pub(super) fn has_previous(this: usize) -> bool {
     // SAFETY: `this` is a live `IGameInput` COM interface pointer whose first word is its vtable pointer.
     let vt = unsafe { *(this as *const usize) };
+    if vt == 0 {
+        return false;
+    }
+    for slot in &DETOURS.prev_vtables_fast {
+        let cached = slot.load(Ordering::Acquire);
+        if cached == vt {
+            return true;
+        }
+        if cached == 0 {
+            return false;
+        }
+    }
+    if !DETOURS.prev_vtables_overflow.load(Ordering::Acquire) {
+        return false;
+    }
     DETOURS.prev_vtables.lock().contains(&vt)
 }
 

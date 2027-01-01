@@ -11,7 +11,7 @@ use peerparty_protocol::frame_ring::SLOTS;
 use windows_sys::Win32::Foundation::HANDLE;
 
 use super::ring::{
-    has_free_slot, pick_ready, pick_ready_except, publish, report_replacing, retire,
+    has_free_slot, pick_ready, pick_ready_except, publish, report_ring_handles, retire,
 };
 use super::state::{GENERIC_ALL, Kind, is_fence_device_removed, next_generation};
 use crate::log;
@@ -43,19 +43,10 @@ pub(in crate::video) struct DeferredRingReport {
 
 impl DeferredRingReport {
     pub(in crate::video) fn report(&self, api: &str) {
-        let (Some(tex), Some(&content), Some(&release)) = (
-            self.handles.get(..SLOTS),
-            self.handles.get(SLOTS),
-            self.handles.get(SLOTS + 1),
-        ) else {
-            return;
-        };
-        report_replacing(
+        report_ring_handles(
             self.replacing,
             self.generation,
-            tex,
-            content,
-            release,
+            &self.handles,
             self.kind,
             api,
         );
@@ -214,20 +205,13 @@ impl D3d11Ring {
     }
 
     pub(in crate::video) fn report_replacing(&self, replacing: Option<u32>, api: &str) {
-        let (Some(tex), Some(&content), Some(&release)) = (
-            self.handles.get(..SLOTS),
-            self.handles.get(SLOTS),
-            self.handles.get(SLOTS + 1),
-        ) else {
-            return;
-        };
         let k = Kind {
             width: self.width,
             height: self.height,
             format: self.format,
             color_space: self.color_space,
         };
-        report_replacing(replacing, self.generation, tex, content, release, k, api);
+        report_ring_handles(replacing, self.generation, &self.handles, k, api);
     }
 
     /// Snapshots handles and metadata so callers can invoke `report_replacing` after

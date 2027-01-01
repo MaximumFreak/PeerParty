@@ -478,11 +478,6 @@ pub(crate) fn spoof_raw_foreground(report: &mut [u8], header: usize) -> bool {
 }
 
 pub(super) fn keep_raw(report: &mut [u8], header: usize) -> bool {
-    let pol = policy();
-    keep_raw_with(report, header, &pol)
-}
-
-pub(super) fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> bool {
     if report.len() < header {
         return true;
     }
@@ -490,6 +485,28 @@ pub(super) fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> b
         return true;
     };
     let kind = u32::from_le_bytes(kind_bytes);
+    match kind {
+        RIM_TYPEKEYBOARD | RIM_TYPEMOUSE => {
+            let pol = kbm::kbm_policy();
+            keep_raw_kbm(report, header, kind, &pol)
+        }
+        RIM_TYPEHID => {
+            let pol = policy();
+            keep_raw_with(report, header, &pol)
+        }
+        _ => true,
+    }
+}
+
+fn raw_dev_handle(report: &[u8]) -> isize {
+    let mut b = [0u8; size_of::<isize>()];
+    if let Some(src) = report.get(8..8 + size_of::<isize>()) {
+        b.copy_from_slice(src);
+    }
+    isize::from_le_bytes(b)
+}
+
+fn keep_raw_kbm(report: &mut [u8], header: usize, kind: u32, pol: &kbm::KbmPolicy) -> bool {
     if kind == RIM_TYPEKEYBOARD
         && let Some(flags_bytes) = report
             .get(header + 2..header + 4)
@@ -502,7 +519,7 @@ pub(super) fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> b
         let vk = u16::from_le_bytes(vk_bytes);
         // Drop Windows keys in contained virtual panes so frameworks never trigger
         // fullscreen minimize/deactivate paths on Raw Input keyboard reports.
-        if matches!(pol, Policy::Virtual(_)) && matches!(vk, 0x5B | 0x5C) {
+        if matches!(pol, kbm::KbmPolicy::Virtual(..)) && matches!(vk, 0x5B | 0x5C) {
             return false;
         }
         // Mask claimed `Shift+<vk>` overlay hotkeys from Raw Input keyboard reports in all
@@ -513,27 +530,99 @@ pub(super) fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> b
             return false;
         }
     }
-    // RAWINPUTHEADER: type, size, then the device's handle (its low bytes first in a
-    // 64-bit header too).
-    let dev = || {
-        let mut b = [0u8; size_of::<isize>()];
-        if let Some(src) = report.get(8..8 + size_of::<isize>()) {
-            b.copy_from_slice(src);
-        }
-        isize::from_le_bytes(b)
-    };
     let mut overlay_held = false;
     let mut other_kbm_dev = false;
     let block = match pol {
+        kbm::KbmPolicy::PassThrough => false,
+        kbm::KbmPolicy::BlockAll => {
+            overlay_held = !shm::attached() && overlay::visible();
+            shm::attached() || overlay_held
+        }
+        kbm::KbmPolicy::Virtual(kb, mouse) => match kind {
+            RIM_TYPEKEYBOARD => {
+                if !STATE.keyboard_read_told.swap(true, Ordering::Relaxed) {
+                    log!(
+                        "input: the game reads Raw Input keyboard (active={}, device_key={:#x})",
+                        kb.active,
+                        kb.device_key
+                    );
+                }
+                if kb.device_key != 0 {
+                    let match_dev = device::kbm_key_of_raw(raw_dev_handle(report)) == kb.device_key;
+                    if !match_dev {
+                        other_kbm_dev = true;
+                    }
+                    !kb.active || !match_dev
+                } else {
+                    !kb.active
+                }
+            }
+            RIM_TYPEMOUSE => {
+                if !STATE.mouse_read_told.swap(true, Ordering::Relaxed) {
+                    log!(
+                        "input: the game reads Raw Input mouse (active={}, device_key={:#x})",
+                        mouse.active,
+                        mouse.device_key
+                    );
+                }
+                if mouse.device_key != 0 {
+                    let match_dev =
+                        device::kbm_key_of_raw(raw_dev_handle(report)) == mouse.device_key;
+                    if !match_dev {
+                        other_kbm_dev = true;
+                    }
+                    !mouse.active || !match_dev
+                } else {
+                    !mouse.active
+                }
+            }
+            _ => false,
+        },
+    };
+    let held_input = overlay_held && kind == RIM_TYPEMOUSE && raw_mouse_input(report, header);
+    let kept = !block
+        || (!other_kbm_dev
+            && (shm::attached() || overlay_held)
+            && releases_only_at(kind, report, header));
+    if kept && matches!(pol, kbm::KbmPolicy::Virtual(..)) && spoof_raw_foreground(report, header) {
+        crate::log_throttled!(1, |_| {
+            log!("input: rewrote RAWINPUTHEADER.wParam from RIM_INPUTSINK to RIM_INPUT");
+        });
+    }
+    if overlay_held && kept {
+        note_raw_reached(kind, report, header);
+    }
+    if !kept || held_input {
+        let count = match (overlay_held, kind) {
+            (false, _) => &GLOBALS.overlay_hold.held_raw,
+            (true, RIM_TYPEKEYBOARD) => &GLOBALS.overlay_hold.held_raw_keys,
+            (true, _) => &GLOBALS.overlay_hold.held_raw_mouse,
+        };
+        count.fetch_add(1, Ordering::Relaxed);
+    }
+    kept
+}
+
+pub(super) fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> bool {
+    if report.len() < header {
+        return true;
+    }
+    let Some(kind_bytes) = report.first_chunk::<4>().copied() else {
+        return true;
+    };
+    let kind = u32::from_le_bytes(kind_bytes);
+    if matches!(kind, RIM_TYPEKEYBOARD | RIM_TYPEMOUSE) {
+        let kp = match pol {
+            Policy::PassThrough => kbm::KbmPolicy::PassThrough,
+            Policy::BlockAll => kbm::KbmPolicy::BlockAll,
+            Policy::Virtual(s) => kbm::KbmPolicy::Virtual(s.keyboard, s.mouse),
+        };
+        return keep_raw_kbm(report, header, kind, &kp);
+    }
+    let block = match pol {
         Policy::PassThrough => false,
         Policy::BlockAll => match kind {
-            RIM_TYPEHID => device::of_raw(dev()).is_none_or(|d| d.controller),
-            // Not `BlockAll` alone: a controller button held when the overlay closed keeps
-            // it on, and the keyboard and mouse are back at once.
-            RIM_TYPEKEYBOARD | RIM_TYPEMOUSE => {
-                overlay_held = !shm::attached() && overlay::visible();
-                shm::attached() || overlay_held
-            }
+            RIM_TYPEHID => device::of_raw(raw_dev_handle(report)).is_none_or(|d| d.controller),
             _ => false,
         },
         Policy::Virtual(snap) => match kind {
@@ -542,7 +631,7 @@ pub(super) fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> b
                     &GLOBALS.api_usage.raw_hid,
                     "Raw Input reports from HID controllers (only its own reach it)",
                 );
-                match device::of_raw(dev()) {
+                match device::of_raw(raw_dev_handle(report)) {
                     Some(d) if device::is_own(&d, snap) => {
                         note_own_hid_read(device::own_hid_key(&d, snap));
                         GLOBALS
@@ -582,73 +671,20 @@ pub(super) fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> b
                     }
                 }
             }
-            RIM_TYPEKEYBOARD => {
-                if !STATE.keyboard_read_told.swap(true, Ordering::Relaxed) {
-                    log!(
-                        "input: the game reads Raw Input keyboard (active={}, device_key={:#x})",
-                        snap.keyboard.active,
-                        snap.keyboard.device_key
-                    );
-                }
-                if snap.keyboard.device_key != 0 {
-                    let match_dev = device::kbm_key_of_raw(dev()) == snap.keyboard.device_key;
-                    if !match_dev {
-                        other_kbm_dev = true;
-                    }
-                    !snap.keyboard.active || !match_dev
-                } else {
-                    !snap.keyboard.active
-                }
-            }
-            RIM_TYPEMOUSE => {
-                if !STATE.mouse_read_told.swap(true, Ordering::Relaxed) {
-                    log!(
-                        "input: the game reads Raw Input mouse (active={}, device_key={:#x})",
-                        snap.mouse.active,
-                        snap.mouse.device_key
-                    );
-                }
-                if snap.mouse.device_key != 0 {
-                    let match_dev = device::kbm_key_of_raw(dev()) == snap.mouse.device_key;
-                    if !match_dev {
-                        other_kbm_dev = true;
-                    }
-                    !snap.mouse.active || !match_dev
-                } else {
-                    !snap.mouse.active
-                }
-            }
             _ => false,
         },
     };
-    // A key or button let go still reaches a copy that doesn't have the keyboard and
-    // mouse now (the focus moved to another pane, or its overlay opened while it was
-    // held): it was pressed while the copy had them, and would stay down there for good.
-    // Never rewrite releases from ANOTHER player's dedicated keyboard/mouse (`other_kbm_dev`).
-    // The motion counts before the rewrite takes it out.
-    let held_input = overlay_held && kind == RIM_TYPEMOUSE && raw_mouse_input(report, header);
-    let kept = !block
-        || (!other_kbm_dev
-            && (shm::attached() || overlay_held)
-            && matches!(kind, RIM_TYPEKEYBOARD | RIM_TYPEMOUSE)
-            && releases_only_at(kind, report, header));
+    let kept = !block;
     if kept && matches!(pol, Policy::Virtual(_)) && spoof_raw_foreground(report, header) {
         crate::log_throttled!(1, |_| {
             log!("input: rewrote RAWINPUTHEADER.wParam from RIM_INPUTSINK to RIM_INPUT");
         });
     }
-    if overlay_held && kept {
-        // What reaches the game now: releases only, so this stays 0.
-        note_raw_reached(kind, report, header);
-    }
-    // An absolute mouse report is held whole, whatever it carries.
-    if !kept || held_input {
-        let count = match (overlay_held, kind) {
-            (false, _) => &GLOBALS.overlay_hold.held_raw,
-            (true, RIM_TYPEKEYBOARD) => &GLOBALS.overlay_hold.held_raw_keys,
-            (true, _) => &GLOBALS.overlay_hold.held_raw_mouse,
-        };
-        count.fetch_add(1, Ordering::Relaxed);
+    if !kept {
+        GLOBALS
+            .overlay_hold
+            .held_raw
+            .fetch_add(1, Ordering::Relaxed);
     }
     kept
 }

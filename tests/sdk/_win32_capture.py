@@ -174,6 +174,13 @@ def wait_for(pred, until, interval=0.15):
     return pred()
 
 
+def cleanup_sessions(sessions):
+    """Kill any still-running session subprocesses recorded in `sessions`."""
+    for proc in sessions:
+        if proc.poll() is None:
+            proc.kill()
+
+
 def close_and_wait_session(k32, session, err_fh, *, wait_timeout=25, kill_timeout=5):
     ev = k32.OpenEventW(0x0002, False, f"Local\\peerparty-close-{session.pid}")
     asked = time.time()

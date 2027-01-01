@@ -207,13 +207,27 @@ def main(argv: list[str] | None = None) -> int:
         help="Verify crate-level DAG acyclicity and report intra-crate module import cycles",
     )
     p_cycles.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON")
+    p_cycles.add_argument(
+        "--include-parent-child",
+        action="store_true",
+        help="Include downward parent-to-child module imports in cycle detection",
+    )
+    p_cycles.add_argument(
+        "--fail-on-module-cycles",
+        action="store_true",
+        help="Exit with code 1 when intra-crate module import cycles are found",
+    )
 
     args = parser.parse_args(argv)
     graph = load_workspace(args.root)
 
     if args.cmd == "cycles":
         crate_cycles = find_crate_cycles(graph)
-        module_cycles = find_module_cycles(graph.root, graph.members)
+        module_cycles = find_module_cycles(
+            graph.root,
+            graph.members,
+            include_parent_child=args.include_parent_child,
+        )
         if args.as_json:
             print(
                 json.dumps(
@@ -241,7 +255,8 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"  - {crate}: {' <-> '.join(cyc)}")
             else:
                 print("Intra-crate module import cycles: none.")
-        return 1 if crate_cycles else 0
+        failed = bool(crate_cycles) or (args.fail_on_module_cycles and bool(module_cycles))
+        return 1 if failed else 0
 
     if args.cmd == "map":
         rendered = render_architecture_map(graph)

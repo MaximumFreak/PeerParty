@@ -48,7 +48,12 @@ pub fn hidden() {
 
 /// Controllers changed: the copy's own device is learnt again.
 pub(super) fn devices_changed() {
-    crate::input::lock_state(&STATE.own, "input.gameinput.own").clear();
+    {
+        let mut own = crate::input::lock_state(&STATE.own, "input.gameinput.own");
+        own.clear();
+        STATE.own_primary.clear();
+    }
+    STATE.pnp_keys.lock().clear();
     if !STATE.device_relays.lock().is_empty() && !STATE.seen_devices.lock().is_empty() {
         callbacks::wake_probe();
     }

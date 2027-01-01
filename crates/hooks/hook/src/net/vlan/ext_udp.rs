@@ -118,7 +118,13 @@ pub(super) fn get_or_alloc_ext_alias(
         let sock = entry.sock.clone();
         let local = entry.local;
         crate::sys::lock(by_local).insert(local, from);
-        crate::sys::lock(&RUNTIME.ext_by_local).insert(local, from);
+        {
+            let mut global = crate::sys::lock(&RUNTIME.ext_by_local);
+            global.insert(local, from);
+            RUNTIME
+                .ext_by_local_count
+                .store(global.len(), Ordering::Release);
+        }
         a.insert(from, entry);
         crate::log_throttled!(2, |n| {
             log!(
@@ -164,7 +170,13 @@ pub(super) fn get_or_alloc_ext_alias(
         },
     );
     crate::sys::lock(by_local).insert(alocal, from);
-    crate::sys::lock(&RUNTIME.ext_by_local).insert(alocal, from);
+    {
+        let mut global = crate::sys::lock(&RUNTIME.ext_by_local);
+        global.insert(alocal, from);
+        RUNTIME
+            .ext_by_local_count
+            .store(global.len(), Ordering::Release);
+    }
     Some((sock, alocal, false))
 }
 
@@ -299,6 +311,9 @@ pub(super) fn get_or_create_ext_udp(
             for l in locals {
                 global.remove(&l);
             }
+            RUNTIME
+                .ext_by_local_count
+                .store(global.len(), Ordering::Release);
             drop(global);
             crate::sys::lock(&aliases).clear();
         })
@@ -457,5 +472,8 @@ mod tests {
         for l in locals {
             global.remove(&l);
         }
+        super::RUNTIME
+            .ext_by_local_count
+            .store(global.len(), Ordering::Release);
     }
 }

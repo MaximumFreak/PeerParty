@@ -342,18 +342,33 @@ pub fn recv_batch_nonblocking(
     base_idx: usize,
     out: &mut Vec<(usize, usize, SocketAddr)>,
 ) {
+    recv_batch_nonblocking_with_headroom(sock, bufs, base_idx, 0, out);
+}
+
+/// Drains up to `bufs.len()` immediately-available datagrams from `sock` starting at
+/// byte offset `head_pad` inside each buffer so callers can prepend headers in place.
+pub fn recv_batch_nonblocking_with_headroom(
+    sock: &UdpSocket,
+    bufs: &mut [Vec<u8>],
+    base_idx: usize,
+    head_pad: usize,
+    out: &mut Vec<(usize, usize, SocketAddr)>,
+) {
     use windows_sys::Win32::Networking::WinSock::{FIONREAD, SOCKET, ioctlsocket};
     if bufs.is_empty() {
         return;
     }
     let fd = sock.as_raw_socket() as SOCKET;
     for (i, buf) in bufs.iter_mut().enumerate() {
+        let Some(slice) = buf.get_mut(head_pad..) else {
+            break;
+        };
         let mut avail = 0u32;
         // SAFETY: `fd` is a valid socket owned by `sock` and `avail` is writable.
         if unsafe { ioctlsocket(fd, FIONREAD, &mut avail) } != 0 || avail == 0 {
             break;
         }
-        match sock.recv_from(buf) {
+        match sock.recv_from(slice) {
             Ok((n, from)) => {
                 out.push((base_idx + i, n, from));
             }
