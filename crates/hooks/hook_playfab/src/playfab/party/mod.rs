@@ -820,7 +820,7 @@ impl State {
             assert!(
                 !std::mem::needs_drop::<MessageReceived>()
                     && std::mem::align_of::<MessageReceived>() <= 8
-            )
+            );
         };
         let word_count = (std::mem::size_of::<MessageReceived>() + UNION_ROOM).div_ceil(8);
         let mut data = vec![0u64; word_count + 1];
