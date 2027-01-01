@@ -426,7 +426,7 @@ fn split_layout_preview(
                     u32,
                     u64,
                     std::collections::HashMap<
-                        (usize, Option<(i32, i32)>),
+                        (usize, Option<(u32, u32)>),
                         std::sync::Arc<egui::Galley>,
                     >,
                 );

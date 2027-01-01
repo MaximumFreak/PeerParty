@@ -596,13 +596,14 @@ fn overlay_cache_id() -> egui::Id {
     egui::Id::unique("overlay-row-galley-cache")
 }
 
+type SizedGalleyMap = std::collections::HashMap<String, (u32, Arc<egui::Galley>)>;
+type SizedGalleyPicker = fn(&mut OverlayGalleyCache) -> &mut SizedGalleyMap;
+
 fn cached_sized_galley(
     p: &egui::Painter,
     text: &str,
     max_w: f32,
-    pick: fn(
-        &mut OverlayGalleyCache,
-    ) -> &mut std::collections::HashMap<String, (u32, Arc<egui::Galley>)>,
+    pick: SizedGalleyPicker,
     build: impl FnOnce() -> Arc<egui::Galley>,
 ) -> Arc<egui::Galley> {
     let ppp = p.ctx().pixels_per_point().to_bits();
