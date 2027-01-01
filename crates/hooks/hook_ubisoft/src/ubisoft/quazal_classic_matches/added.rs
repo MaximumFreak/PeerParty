@@ -67,33 +67,29 @@ pub(super) fn forget() {
 /// The next notification for the game, as a request of the server's.
 pub(in super::super) fn next_request(call_id: u32) -> Option<Vec<u8>> {
     let now = Instant::now();
-    let look = {
-        let mut t = TELLING.lock();
-        let t = t.get_or_insert_default();
+    let me = local_pid();
+    let (id, host) = {
+        let mut guard = TELLING.lock();
+        let t = guard.get_or_insert_default();
         let look = t
             .looked
             .is_none_or(|at| now.saturating_duration_since(at) >= LOOK_EVERY);
-        if look {
+        if !look {
+            t.due(now)?
+        } else {
             t.looked = Some(now);
-        }
-        look
-    };
-    let me = local_pid();
-    // Looked up without the lock: it asks the LAN.
-    let there: Option<BTreeMap<u32, u32>> = look.then(|| {
-        others()
-            .into_iter()
-            .filter(|m| m.players.contains(&me))
-            .map(|m| (m.id, m.host))
-            .collect()
-    });
-    let (id, host) = {
-        let mut t = TELLING.lock();
-        let t = t.get_or_insert_default();
-        if let Some(there) = there {
+            drop(guard);
+            // Looked up without the lock: it asks the LAN.
+            let there: BTreeMap<u32, u32> = others()
+                .into_iter()
+                .filter(|m| m.players.contains(&me))
+                .map(|m| (m.id, m.host))
+                .collect();
+            let mut guard = TELLING.lock();
+            let t = guard.get_or_insert_default();
             t.see(now, &there);
+            t.due(now)?
         }
-        t.due(now)?
     };
     crate::log!("ubisoft: the game is told this player is in match {id}");
     Some(event(call_id, host, me, id))

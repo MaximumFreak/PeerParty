@@ -320,7 +320,7 @@ crate::sys::ffi::ffi_fn! {
             s.chats_cleanup(lan);
             for n in s.networks.values() {
                 let _ = lan.leave(&n.guid);
-                lan.close_socket(&format!("{SOCKET_PREFIX}{}", n.guid));
+                lan.close_socket(&n.socket);
             }
             for guid in s.hosted.keys() {
                 let _ = lan.leave(guid);
@@ -369,15 +369,7 @@ crate::sys::ffi::ffi_fn! {
         let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
         pump(&mut s);
         let (n, p) = s.start_batch();
-        if n > 0
-            && s.in_flight.back().is_some_and(|b| {
-                b.changes.iter().any(|c| {
-                    // SAFETY: Every queued change starts with a `u32` type tag inside `_data`.
-                    let t = unsafe { *(c.ptr as *const u32) };
-                    t != ENDPOINT_MESSAGE_RECEIVED && t != DATA_BUFFERS_RETURNED
-                })
-            })
-        {
+        if n > 0 && s.in_flight.back().is_some_and(|b| b.has_non_message) {
             trace("state changes", || {
                 let kinds: Vec<u32> = s
                     .in_flight
@@ -422,11 +414,22 @@ crate::sys::ffi::ffi_fn! {
         if changes.is_null() || count as usize > s.held() {
             return E_BAD_ARG;
         }
-        let returned: Vec<usize> = (0..count as usize)
-            // SAFETY: Caller guarantees `changes` holds at least `count` readable entries.
-            .map(|i| unsafe { changes.add(i).read_unaligned() })
-            .collect();
-        s.finish_batch(&returned);
+        const STACK_CAP: usize = 32;
+        let n = count as usize;
+        if n <= STACK_CAP {
+            let mut stack = [0usize; STACK_CAP];
+            for (i, slot) in stack.iter_mut().take(n).enumerate() {
+                // SAFETY: Caller guarantees `changes` holds at least `n` readable entries.
+                *slot = unsafe { changes.add(i).read_unaligned() };
+            }
+            s.finish_batch(stack.get(..n).unwrap_or(&[]));
+        } else {
+            let returned: Vec<usize> = (0..n)
+                // SAFETY: Caller guarantees `changes` holds at least `n` readable entries.
+                .map(|i| unsafe { changes.add(i).read_unaligned() })
+                .collect();
+            s.finish_batch(&returned);
+        }
         OK
     }
 }
@@ -687,6 +690,7 @@ crate::sys::ffi::ffi_fn! {
         s.networks.insert(
             h,
             Network {
+                socket: format!("{SOCKET_PREFIX}{guid}").into_boxed_str(),
                 guid: guid.clone(),
                 descriptor,
                 config: Box::new(config),

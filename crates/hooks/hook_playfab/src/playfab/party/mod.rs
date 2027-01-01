@@ -432,6 +432,8 @@ struct Invitation {
 
 struct Network {
     guid: String,
+    /// Pre-formatted `party:<guid>` channel name so outbound sends don't allocate per packet.
+    socket: Box<str>,
     descriptor: Descriptor,
     config: Box<NetConfig>,
     connected: bool,
@@ -469,7 +471,9 @@ const UNION_ROOM: usize = 1024;
 
 /// One queued state change: the struct, plus memory it points into.
 struct Change {
-    _data: Box<[u64]>,
+    /// Kept as `Vec<u64>` (not `Box<[u64]>`) so moving `Change` does not retag raw
+    /// pointers derived from the heap buffer (such as `ptr` or inline `receivers`).
+    _data: Vec<u64>,
     ptr: usize,
     _bytes: Vec<u8>,
     _ptrs: Vec<usize>,
@@ -483,6 +487,7 @@ struct Batch {
     _ptrs: Vec<usize>,
     changes: Vec<Change>,
     forget: Vec<usize>,
+    has_non_message: bool,
 }
 
 #[derive(Default)]
@@ -500,6 +505,7 @@ struct State {
     hosted: HashMap<String, (NetConfig, String, Vec<String>, u32)>,
     hosted_order: VecDeque<String>,
     queue: Vec<Change>,
+    queue_has_non_message: bool,
     /// Batches handed out by PartyStartProcessingStateChanges that the game hasn't
     /// returned all of yet, oldest first. Games may hold several, and return their
     /// changes out of order or a few at a time.
@@ -806,10 +812,41 @@ impl State {
         self.queue_change(data, bytes, ptrs, texts);
     }
 
+    /// Queues a `MessageReceived` change keeping the original packet buffer (skipping
+    /// its leading flags byte) and storing the single local receiver inline in the
+    /// heap-allocated change buffer so neither allocates or copies per packet.
+    fn push_message_received(&mut self, mut c: MessageReceived, bytes: Vec<u8>, local: usize) {
+        const {
+            assert!(
+                !std::mem::needs_drop::<MessageReceived>()
+                    && std::mem::align_of::<MessageReceived>() <= 8
+            );
+        };
+        let word_count = (std::mem::size_of::<MessageReceived>() + UNION_ROOM).div_ceil(8);
+        let mut data = vec![0u64; word_count + 1];
+        let base = data.as_mut_ptr();
+        let receivers_ptr = base.wrapping_add(word_count);
+        // SAFETY: `data` holds `word_count + 1` initialized `u64` words; `receivers_ptr` is
+        // in-bounds and properly aligned for `usize` (`align_of::<usize>() <= 8`).
+        unsafe { (receivers_ptr as *mut usize).write(local) };
+        c.receivers = receivers_ptr as usize;
+        c.buffer = if c.size == 0 {
+            0
+        } else {
+            bytes.as_ptr().wrapping_add(1) as usize
+        };
+        let at = base as *mut MessageReceived;
+        // SAFETY: `data` is 8-byte-aligned zeroed storage sized for `MessageReceived`
+        // plus `UNION_ROOM` (plus 1 trailing word for `receivers`), and the const assert
+        // ensures `align_of::<MessageReceived>() <= 8`.
+        unsafe { at.write(c) };
+        self.queue_change(data, bytes, Vec::new(), Vec::new());
+    }
+
     #[inline(never)]
     fn queue_change(
         &mut self,
-        data: Box<[u64]>,
+        data: Vec<u64>,
         bytes: Vec<u8>,
         ptrs: Vec<usize>,
         texts: Vec<CString>,
@@ -819,6 +856,11 @@ impl State {
             return;
         }
         let ptr = data.as_ptr() as usize;
+        // SAFETY: Every queued change starts with a `u32` type tag inside `data`.
+        let ty = unsafe { *(ptr as *const u32) };
+        if ty != ENDPOINT_MESSAGE_RECEIVED && ty != DATA_BUFFERS_RETURNED {
+            self.queue_has_non_message = true;
+        }
         self.queue.push(Change {
             _data: data,
             ptr,
@@ -831,6 +873,6 @@ impl State {
 
 /// Zeroed words for a change of `size` bytes and the union room after it.
 #[inline(never)]
-fn change_room(size: usize) -> Box<[u64]> {
-    vec![0u64; (size + UNION_ROOM).div_ceil(8)].into_boxed_slice()
+fn change_room(size: usize) -> Vec<u64> {
+    vec![0u64; (size + UNION_ROOM).div_ceil(8)]
 }

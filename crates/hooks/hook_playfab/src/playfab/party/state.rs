@@ -30,6 +30,7 @@ impl State {
             return (0, 0);
         }
         let changes = std::mem::take(&mut self.queue);
+        let has_non_message = std::mem::take(&mut self.queue_has_non_message);
         // Handles destroyed by changes queued from here on (say, a leave the game asks for
         // while handling this batch) stay valid until the game has seen those changes.
         let forget = std::mem::take(&mut self.forget);
@@ -52,6 +53,7 @@ impl State {
             _ptrs: ptrs,
             changes,
             forget,
+            has_non_message,
         });
         (n, p)
     }
@@ -764,41 +766,34 @@ pub(super) fn receive(
         s.drop_message(&p, "it was empty");
         return;
     };
-    let bytes = payload.to_vec();
+    let payload_len = payload.len();
     s.traffic.received += 1;
-    s.traffic.received_bytes += bytes.len() as u64;
+    s.traffic.received_bytes += payload_len as u64;
     if waited {
         s.traffic.waited += 1;
     }
     trace("EndpointMessageReceived", || {
         format!(
-            "from={} bytes={} options={flags:#x} waited={waited}",
-            p.peer,
-            bytes.len()
+            "from={} bytes={payload_len} options={flags:#x} waited={waited}",
+            p.peer
         )
     });
-    {
-        let size = bytes.len() as u32;
-        s.push_with(
-            MessageReceived {
-                ty: ENDPOINT_MESSAGE_RECEIVED,
-                network: net,
-                sender,
-                receiver_count: 1,
-                receivers: 0,
-                options: received_options(p.ordered, flags),
-                size,
-                buffer: 0,
-            },
-            bytes,
-            vec![local],
-            None,
-            |c, b, p, _| {
-                c.buffer = if size == 0 { 0 } else { b };
-                c.receivers = p;
-            },
-        );
-    }
+    let size = payload_len as u32;
+    let ordered = p.ordered;
+    s.push_message_received(
+        MessageReceived {
+            ty: ENDPOINT_MESSAGE_RECEIVED,
+            network: net,
+            sender,
+            receiver_count: 1,
+            receivers: 0,
+            options: received_options(ordered, flags),
+            size,
+            buffer: 0,
+        },
+        p.data,
+        local,
+    );
 }
 
 /// The delivery options the game is told a message came with. Party reports how it was

@@ -87,6 +87,7 @@ fn with_network() -> State {
         NET,
         Network {
             guid: "g".into(),
+            socket: format!("{SOCKET_PREFIX}g").into_boxed_str(),
             descriptor: descriptor_for("g"),
             config: Box::default(),
             connected: true,
@@ -746,4 +747,162 @@ fn at_most_early_max_messages_wait() {
     );
     assert_eq!(s.early.len(), EARLY_MAX);
     assert_eq!(s.traffic.dropped, 1);
+}
+
+#[test]
+fn receive_reuses_packet_buffer_and_inline_receiver_across_batch_move() {
+    let mut s = with_network();
+    let sender = show(&mut s, A);
+    let mut reconcile = |_: &mut State, _: usize| {};
+    let mut reconciled = Vec::new();
+    let raw = vec![0x01u8, 0xAB, 0xCD];
+    let expected_payload_ptr = raw.as_ptr().wrapping_add(1) as usize;
+    let pkt = Packet {
+        peer: A,
+        socket: format!("{SOCKET_PREFIX}g").into(),
+        channel: 0,
+        data: raw,
+        ordered: true,
+    };
+    receive(
+        &mut s,
+        &mut reconcile,
+        pkt,
+        Instant::now(),
+        false,
+        &mut reconciled,
+    );
+    let (n, p) = s.start_batch();
+    assert_eq!(n, 1);
+    let Some(batch) = s.in_flight.back() else {
+        panic!("batch in flight");
+    };
+    assert!(!batch.has_non_message);
+    let change_ptr = {
+        // SAFETY: `p` points to `n` (1) readable `usize` change pointers in `batch._ptrs`.
+        unsafe { *(p as *const usize) }
+    };
+    // SAFETY: The single queued change is `MessageReceived`.
+    let msg = unsafe { &*(change_ptr as *const MessageReceived) };
+    assert_eq!(msg.sender, sender);
+    assert_eq!(msg.receiver_count, 1);
+    assert_eq!(msg.size, 2);
+    assert_eq!(msg.buffer, expected_payload_ptr);
+    // SAFETY: `msg.buffer` points to 2 bytes inside the owned `Change._bytes` buffer.
+    let got_payload = unsafe { std::slice::from_raw_parts(msg.buffer as *const u8, 2) };
+    assert_eq!(got_payload, [0xAB, 0xCD]);
+    // SAFETY: `msg.receivers` points to the inline `usize` stored in `Change._data`.
+    assert_eq!(unsafe { *(msg.receivers as *const usize) }, LOCAL);
+    assert_eq!(batch.changes.first().map(|c| c._ptrs.len()), Some(0));
+    s.finish_batch(&[change_ptr]);
+    assert!(s.in_flight.is_empty());
+}
+
+#[test]
+fn receive_empty_payload_sets_null_buffer_and_tracks_non_message_batches() {
+    let mut s = with_network();
+    show(&mut s, A);
+    let mut reconcile = |_: &mut State, _: usize| {};
+    let mut reconciled = Vec::new();
+    let pkt = Packet {
+        peer: A,
+        socket: format!("{SOCKET_PREFIX}g").into(),
+        channel: 0,
+        data: vec![0x00u8],
+        ordered: false,
+    };
+    receive(
+        &mut s,
+        &mut reconcile,
+        pkt,
+        Instant::now(),
+        false,
+        &mut reconciled,
+    );
+    s.buffers_returned(NET, LOCAL, &[], 9);
+    let (n, _) = s.start_batch();
+    assert_eq!(n, 2);
+    let Some(batch) = s.in_flight.back() else {
+        panic!("batch in flight");
+    };
+    assert!(!batch.has_non_message);
+    let first_ptr = batch.changes.first().map(|c| c.ptr).unwrap_or(0);
+    // SAFETY: First change is `MessageReceived`.
+    let msg = unsafe { &*(first_ptr as *const MessageReceived) };
+    assert_eq!(msg.size, 0);
+    assert_eq!(msg.buffer, 0);
+    // SAFETY: `msg.receivers` points to the inline `usize` stored in `Change._data`.
+    assert_eq!(unsafe { *(msg.receivers as *const usize) }, LOCAL);
+
+    s.push(ResultOnly {
+        ty: REGIONS_CHANGED,
+        result: SUCCEEDED,
+        detail: 0,
+    });
+    let (n2, _) = s.start_batch();
+    assert_eq!(n2, 1);
+    assert!(s.in_flight.back().is_some_and(|b| b.has_non_message));
+}
+
+#[test]
+fn finish_processing_handles_stack_and_heap_batch_sizes() {
+    let _guard = crate::playfab::common::ENTITY_KEY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut guard = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
+    let before = guard.held();
+    for _ in 0..40 {
+        guard.push(ResultOnly {
+            ty: REGIONS_CHANGED,
+            result: SUCCEEDED,
+            detail: 0,
+        });
+    }
+    let (n, p) = guard.start_batch();
+    assert_eq!(n, 40);
+    let ptrs: Vec<usize> = (0..n as usize)
+        // SAFETY: `p` holds `n` readable `usize` change pointers.
+        .map(|i| unsafe { (p as *const usize).add(i).read_unaligned() })
+        .collect();
+    drop(guard);
+
+    // First 32 take the stack-buffer path; remaining 8 also take the stack-buffer path.
+    let (first, rest) = ptrs.split_at(32);
+    // SAFETY: `first` holds 32 readable `usize` entries.
+    let rc_first = unsafe { party_finish_processing(0, 32, first.as_ptr()) };
+    assert_eq!(rc_first, OK);
+    assert_eq!(
+        crate::playfab::common::lock_sdk(&STATE, "playfab.party.state").held(),
+        before + 8
+    );
+    // SAFETY: `rest` holds 8 readable `usize` entries.
+    assert_eq!(unsafe { party_finish_processing(0, 8, rest.as_ptr()) }, OK);
+    assert_eq!(
+        crate::playfab::common::lock_sdk(&STATE, "playfab.party.state").held(),
+        before
+    );
+
+    // Also cover the >32 fallback path.
+    let mut guard = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
+    for _ in 0..33 {
+        guard.push(ResultOnly {
+            ty: REGIONS_CHANGED,
+            result: SUCCEEDED,
+            detail: 0,
+        });
+    }
+    let (n2, p2) = guard.start_batch();
+    assert_eq!(n2, 33);
+    let ptrs2: Vec<usize> = (0..n2 as usize)
+        // SAFETY: `p2` holds `n2` readable `usize` change pointers.
+        .map(|i| unsafe { (p2 as *const usize).add(i).read_unaligned() })
+        .collect();
+    drop(guard);
+    // SAFETY: `ptrs2` holds 33 readable `usize` entries.
+    let rc_heap = unsafe { party_finish_processing(0, 33, ptrs2.as_ptr()) };
+    assert_eq!(rc_heap, OK);
+    assert_eq!(
+        crate::playfab::common::lock_sdk(&STATE, "playfab.party.state").held(),
+        before
+    );
 }
