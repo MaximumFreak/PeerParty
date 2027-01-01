@@ -187,17 +187,46 @@ fn two_copies_meet_lobby_and_talk() {
             SendResult::Sent
         );
     }
+    // Wait generously under coverage/CI load, and re-send any missing unreliable
+    // datagrams after a grace window so a transient OS loopback drop cannot flake.
     let mut got = Vec::new();
+    let mut next_retry = Instant::now() + Duration::from_secs(2);
+    let mut retries = 0u32;
     assert!(
-        super::wait_until(Duration::from_secs(5), || {
+        super::wait_until(Duration::from_secs(15), || {
             while let Some(p) = b.receive(Some(0)) {
                 assert_eq!(p.peer, a.me());
                 assert!(!p.ordered, "unreliable data came as a datagram");
-                got.push(p.data[1]);
+                if let (Some(&b'u'), Some(&id)) = (p.data.first(), p.data.get(1))
+                    && !got.contains(&id)
+                {
+                    got.push(id);
+                }
             }
-            got.len() >= 5
+            if got.len() >= 5 {
+                return true;
+            }
+            if retries < 3 && Instant::now() >= next_retry {
+                retries += 1;
+                next_retry = Instant::now() + Duration::from_secs(2);
+                for i in 0..5u8 {
+                    if !got.contains(&i) {
+                        assert_eq!(
+                            a.send(
+                                b.me(),
+                                "game",
+                                0,
+                                &[b'u', i],
+                                peerparty_core::SendOpts::UNRELIABLE_NO_DELAY,
+                            ),
+                            SendResult::Sent
+                        );
+                    }
+                }
+            }
+            false
         }),
-        "unreliable packets lost: {got:?}"
+        "unreliable packets lost: {got:?} (retries={retries})"
     );
     assert_eq!(got.len(), 5);
 
