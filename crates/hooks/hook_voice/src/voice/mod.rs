@@ -208,6 +208,8 @@ pub(super) struct Room {
     greeted: HashSet<PeerId>,
     /// Members the player blocked: no audio or data either way (EOS BlockParticipant).
     blocked: HashSet<PeerId>,
+    /// Reusable scratch buffer for gain-scaled outgoing PCM frames.
+    scale_buf: Vec<i16>,
     opus: Opus,
 }
 
@@ -243,18 +245,23 @@ impl Room {
             last_sent: None,
             greeted: HashSet::new(),
             blocked: HashSet::new(),
+            scale_buf: Vec::new(),
             opus: Opus::default(),
         }
     }
 
+    /// Whether `p` passes `send_to` and `blocked` filters for outgoing audio.
+    fn allows_audio_to(&self, p: PeerId) -> bool {
+        self.send_to.as_ref().is_none_or(|t| t.contains(&p)) && !self.blocked.contains(&p)
+    }
+
     /// Who gets our audio.
+    #[cfg(test)]
     fn audio_to(&self) -> Vec<PeerId> {
         self.members
             .iter()
             .copied()
-            .filter(|p| {
-                self.send_to.as_ref().is_none_or(|t| t.contains(p)) && !self.blocked.contains(p)
-            })
+            .filter(|p| self.allows_audio_to(*p))
             .collect()
     }
 

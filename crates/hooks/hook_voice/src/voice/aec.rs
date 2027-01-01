@@ -16,6 +16,7 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use super::DEVICE_RATE;
 use crate::log;
@@ -276,6 +277,9 @@ struct OutputBuffer {
     length: i64,
 }
 
+/// How often to top up the 100 ms silence render buffer instead of issuing COM calls on every 10 ms poll.
+const SILENCE_TOP_UP_EVERY: Duration = Duration::from_millis(40);
+
 /// Silence played on the speakers the DSP listens to. Its echo reference is a loopback
 /// of that device, and a loopback hands out nothing while nothing plays: without this
 /// the DSP waits, and the microphone sends nothing, until some sound plays.
@@ -284,6 +288,7 @@ struct Silence {
     render: usize,
     frames: u32,
     started: bool,
+    last_top_up: Option<Instant>,
 }
 
 impl Silence {
@@ -343,6 +348,7 @@ impl Silence {
             render,
             frames,
             started: false,
+            last_top_up: None,
         };
         if !s.top_up() || vcall!(client, 10, fn() -> Hresult) < 0 {
             return None;
@@ -354,7 +360,13 @@ impl Silence {
     /// Fills what the device has played since with more silence.
     /// Returns `false` if the audio client was invalidated or the Windows Audio service
     /// stopped so the caller can tear down and reopen AEC + silence.
-    fn top_up(&self) -> bool {
+    fn top_up(&mut self) -> bool {
+        if self
+            .last_top_up
+            .is_some_and(|t| t.elapsed() < SILENCE_TOP_UP_EVERY)
+        {
+            return true;
+        }
         let mut padding = 0u32;
         let hr = vcall!(self.client, 6, fn(*mut u32) -> Hresult, &mut padding);
         if hr < 0 {
@@ -378,6 +390,7 @@ impl Silence {
                 return !is_fatal_audio_client_hr(hr);
             }
         }
+        self.last_top_up = Some(Instant::now());
         true
     }
 }
@@ -497,7 +510,7 @@ impl Capture {
     /// The samples the DSP has ready (cleaned microphone audio), appended to `out`.
     /// False when the DSP failed (the microphone went away).
     pub fn read(&mut self, out: &mut Vec<i16>) -> bool {
-        if let Some(s) = &self.silence
+        if let Some(s) = &mut self.silence
             && !s.top_up()
         {
             log!("voice: AEC silence render client invalidated; reopening Voice Capture DSP");

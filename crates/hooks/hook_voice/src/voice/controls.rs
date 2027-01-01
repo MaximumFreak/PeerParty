@@ -127,16 +127,22 @@ pub fn set_sending_volume(room: &str, volume: f32) -> bool {
     with_room(room, |r| r.volume_in = v).is_some()
 }
 
+/// Scales `samples` by `gain` into `out`, clamping to 16 bits.
+pub(super) fn scale_into(samples: &[i16], gain: f32, out: &mut Vec<i16>) {
+    out.clear();
+    out.extend(samples.iter().map(|&s| {
+        (s as f32 * gain)
+            .round()
+            .clamp(i16::MIN as f32, i16::MAX as f32) as i16
+    }));
+}
+
 /// Samples scaled by `gain`, held to 16 bits.
+#[cfg(test)]
 pub(super) fn scaled(samples: &[i16], gain: f32) -> Vec<i16> {
-    samples
-        .iter()
-        .map(|&s| {
-            (s as f32 * gain)
-                .round()
-                .clamp(i16::MIN as f32, i16::MAX as f32) as i16
-        })
-        .collect()
+    let mut out = Vec::with_capacity(samples.len());
+    scale_into(samples, gain, &mut out);
+    out
 }
 
 /// Where a participant's voice plays, from -1 (all left) through 0 (both sides alike)
@@ -158,48 +164,88 @@ pub fn choose_device(output: bool, c: Choice) {
     endpoints::choose(output, c);
 }
 
+const INLINE_PEERS: usize = 8;
+
+enum AudioTargets {
+    Inline([PeerId; INLINE_PEERS], usize),
+    Heap(Vec<PeerId>),
+}
+
+impl AudioTargets {
+    fn is_empty(&self) -> bool {
+        match self {
+            AudioTargets::Inline(_, n) => *n == 0,
+            AudioTargets::Heap(v) => v.is_empty(),
+        }
+    }
+
+    fn as_slice(&self) -> &[PeerId] {
+        match self {
+            AudioTargets::Inline(buf, n) => buf.get(..*n).unwrap_or_default(),
+            AudioTargets::Heap(v) => v.as_slice(),
+        }
+    }
+}
+
 /// Sends a frame the game (or the microphone) produced to the room. False if not in it.
 pub fn send_audio(lan: &Lan, room: &str, frame: &Frame) -> bool {
-    let (members, gain) = {
-        let s = crate::sys::lock(&S);
-        let Some(r) = s.rooms.get(room) else {
+    let (members, msg) = {
+        let mut s = crate::sys::lock(&S);
+        let Some(r) = s.rooms.get_mut(room) else {
             return false;
         };
         if !r.sending || !mic_on() || quiet_copy() {
             return true;
         }
         // The session's other copies are in the room with the player already.
-        let to: Vec<PeerId> = r
-            .audio_to()
-            .into_iter()
-            .filter(|p| !same_room_here(*p))
-            .collect();
-        (to, r.volume_in)
-    };
-    if members.is_empty() {
-        with_room(room, |r| {
-            r.last_sent = Some(Instant::now());
-        });
-        return true;
-    }
-    let scaled_frame;
-    let frame = if (gain - 1.0).abs() < f32::EPSILON {
-        frame
-    } else {
-        scaled_frame = Frame {
-            rate: frame.rate,
-            channels: frame.channels,
-            samples: scaled(&frame.samples, gain),
+        let mut inline = [PeerId([0; 16]); INLINE_PEERS];
+        let mut count = 0usize;
+        let mut heap: Option<Vec<PeerId>> = None;
+        for p in r.members.iter().copied() {
+            if !r.allows_audio_to(p) || same_room_here(p) {
+                continue;
+            }
+            if let Some(vec) = heap.as_mut() {
+                vec.push(p);
+            } else if let Some(slot) = inline.get_mut(count) {
+                *slot = p;
+                count += 1;
+            } else {
+                let mut vec = Vec::with_capacity(INLINE_PEERS * 2);
+                vec.extend_from_slice(&inline);
+                vec.push(p);
+                heap = Some(vec);
+            }
+        }
+        let members = match heap {
+            Some(vec) => AudioTargets::Heap(vec),
+            None => AudioTargets::Inline(inline, count),
         };
-        &scaled_frame
-    };
-    let opus = with_room(room, |r| {
         r.last_sent = Some(Instant::now());
-        r.opus.encode(frame)
-    })
-    .flatten();
-    let msg = opus.unwrap_or_else(|| encode_audio(frame));
-    for p in members {
+        if members.is_empty() {
+            return true;
+        }
+        let gain = r.volume_in;
+        let msg = if (gain - 1.0).abs() < f32::EPSILON {
+            r.opus.encode(frame).unwrap_or_else(|| encode_audio(frame))
+        } else {
+            let mut buf = std::mem::take(&mut r.scale_buf);
+            scale_into(&frame.samples, gain, &mut buf);
+            let scaled_frame = Frame {
+                rate: frame.rate,
+                channels: frame.channels,
+                samples: buf,
+            };
+            let encoded = r
+                .opus
+                .encode(&scaled_frame)
+                .unwrap_or_else(|| encode_audio(&scaled_frame));
+            r.scale_buf = scaled_frame.samples;
+            encoded
+        };
+        (members, msg)
+    };
+    for &p in members.as_slice() {
         send(lan, p, room, CH_AUDIO, &msg, false);
     }
     true
