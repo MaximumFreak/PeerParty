@@ -1,4 +1,6 @@
-use egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
+use std::sync::Arc;
+
+use egui::{self, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
 
 use super::FrameCtx;
 use crate::{Action, DIM, LIST_ROOM, Overlay, ROW, ROW_SEL, Row, TEXT, Tone, arrow};
@@ -12,6 +14,20 @@ struct RowBtnLayout {
     rx: f32,
     btn_cy: f32,
     selected: bool,
+}
+
+enum MeasuredValue {
+    None,
+    Switch,
+    Pill(Arc<egui::Galley>),
+    Text(Arc<egui::Galley>),
+}
+
+struct MeasuredBtn {
+    action: Action,
+    glyph: Glyph,
+    width: f32,
+    galley: Arc<egui::Galley>,
 }
 
 impl Overlay {
@@ -101,7 +117,8 @@ impl Overlay {
         let width = ui.available_width();
         let text_x = if row.icon.is_some() { 57.0 } else { 16.0 };
         let selected = row.selectable && i == self.sel;
-        let (right_w, btns) = measure_row_right_controls(ui, row, selected);
+        let (right_w, measured_val, btns) =
+            measure_row_right_controls(ui, row, selected, self.audio_muted);
         let stack_btns = !btns.is_empty() && (width - text_x - right_w - 8.0) < 130.0;
         let tw = if stack_btns {
             (width - text_x - 16.0).max(80.0)
@@ -210,7 +227,7 @@ impl Overlay {
         }
         let rx = rect.right() - 14.0;
         if !row.value.is_empty() {
-            self.paint_row_value(p, rect, rx, row, selected);
+            self.paint_row_value(p, rect, rx, row, selected, measured_val);
         } else if row.selectable {
             // Buttons on the right (or on a second row when narrow), A's leftmost:
             // clickable, with their controller glyph on the selected row only.
@@ -246,103 +263,114 @@ impl Overlay {
         mut rx: f32,
         row: &Row,
         selected: bool,
+        measured: MeasuredValue,
     ) {
         if row.change.is_some() {
             // Room for the right arrow.
             rx -= 10.0;
         }
+        match measured {
+            MeasuredValue::Pill(vg) => {
+                // Sleek accent / muted status pill for per-pane game audio.
+                let pill_col = if self.audio_muted { theme::WARN } else { GOOD };
+                let text_col = if selected {
+                    TEXT
+                } else {
+                    theme::mix(pill_col, TEXT, 0.45)
+                };
+                let (vw, vh) = (vg.size().x, vg.size().y);
+                let pw = vw + 28.0;
+                let pr = Rect::from_min_size(
+                    Pos2::new(rx - pw, rect.center().y - 12.0),
+                    Vec2::new(pw, 24.0),
+                );
+                p.rect_filled(
+                    pr,
+                    CornerRadius::same(12),
+                    pill_col.gamma_multiply(if selected { 0.28 } else { 0.16 }),
+                );
+                p.rect_stroke(
+                    pr,
+                    CornerRadius::same(12),
+                    Stroke::new(
+                        1.0,
+                        pill_col.gamma_multiply(if selected { 0.85 } else { 0.48 }),
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+                p.circle_filled(Pos2::new(pr.left() + 11.0, pr.center().y), 3.2, pill_col);
+                p.galley(
+                    Pos2::new(pr.left() + 19.0, pr.center().y - vh / 2.0),
+                    vg,
+                    text_col,
+                );
+            }
+            MeasuredValue::Switch => {
+                // A switch, drawn as one (shared with `crates/app/ui_kit/src/shared.rs`).
+                let on = row.is_on();
+                let sw = Rect::from_min_size(
+                    Pos2::new(rx - 40.0, rect.center().y - 11.0),
+                    Vec2::new(40.0, 22.0),
+                );
+                peerparty_ui_kit::shared::paint_switch(
+                    p,
+                    sw,
+                    if on { 1.0 } else { 0.0 },
+                    selected,
+                    true,
+                );
+            }
+            MeasuredValue::Text(vg) => {
+                let size = vg.size();
+                let pos = Pos2::new(rx - size.x, rect.center().y - size.y / 2.0);
+                let g = Rect::from_min_size(pos, size);
+                p.galley(pos, vg, TEXT);
+                if selected && row.change.is_some() {
+                    arrow(p, Pos2::new(g.left() - 10.0, rect.center().y), -1.0);
+                    arrow(p, Pos2::new(g.right() + 10.0, rect.center().y), 1.0);
+                }
+            }
+            MeasuredValue::None => {}
+        }
+    }
+}
+
+fn measure_row_right_controls(
+    ui: &egui::Ui,
+    row: &Row,
+    selected: bool,
+    audio_muted: bool,
+) -> (f32, MeasuredValue, Vec<MeasuredBtn>) {
+    let mut btns = Vec::new();
+    let mut measured = MeasuredValue::None;
+    let right_w = if !row.value.is_empty() {
         if row.main == Action::ToggleGameAudioMute {
-            // Sleek accent / muted status pill for per-pane game audio.
-            let pill_col = if self.audio_muted { theme::WARN } else { GOOD };
+            let pill_col = if audio_muted { theme::WARN } else { GOOD };
             let text_col = if selected {
                 TEXT
             } else {
                 theme::mix(pill_col, TEXT, 0.45)
             };
-            let vg = p.layout_no_wrap(row.value.clone(), theme::strong(12.5), text_col);
-            let (vw, vh) = (vg.size().x, vg.size().y);
-            let pw = vw + 28.0;
-            let pr = Rect::from_min_size(
-                Pos2::new(rx - pw, rect.center().y - 12.0),
-                Vec2::new(pw, 24.0),
-            );
-            p.rect_filled(
-                pr,
-                CornerRadius::same(12),
-                pill_col.gamma_multiply(if selected { 0.28 } else { 0.16 }),
-            );
-            p.rect_stroke(
-                pr,
-                CornerRadius::same(12),
-                Stroke::new(
-                    1.0,
-                    pill_col.gamma_multiply(if selected { 0.85 } else { 0.48 }),
-                ),
-                egui::StrokeKind::Inside,
-            );
-            p.circle_filled(Pos2::new(pr.left() + 11.0, pr.center().y), 3.2, pill_col);
-            p.galley(
-                Pos2::new(pr.left() + 19.0, pr.center().y - vh / 2.0),
-                vg,
-                text_col,
-            );
-        } else if row.change.is_none() && (row.is_on() || row.value == t!("common.off")) {
-            // A switch, drawn as one (shared with `crates/app/ui_kit/src/shared.rs`).
-            let on = row.is_on();
-            let sw = Rect::from_min_size(
-                Pos2::new(rx - 40.0, rect.center().y - 11.0),
-                Vec2::new(40.0, 22.0),
-            );
-            peerparty_ui_kit::shared::paint_switch(
-                p,
-                sw,
-                if on { 1.0 } else { 0.0 },
-                selected,
-                true,
-            );
-        } else {
-            let g = p.text(
-                Pos2::new(rx, rect.center().y),
-                Align2::RIGHT_CENTER,
-                &row.value,
-                theme::strong(14.5),
-                TEXT,
-            );
-            if selected && row.change.is_some() {
-                arrow(p, Pos2::new(g.left() - 10.0, rect.center().y), -1.0);
-                arrow(p, Pos2::new(g.right() + 10.0, rect.center().y), 1.0);
-            }
-        }
-    }
-}
-
-fn measure_row_right_controls<'a>(
-    ui: &egui::Ui,
-    row: &'a Row,
-    selected: bool,
-) -> (f32, Vec<(Action, &'a str, Glyph, f32)>) {
-    let mut btns: Vec<(Action, &'a str, Glyph, f32)> = Vec::new();
-    let right_w = if !row.value.is_empty() {
-        if row.main == Action::ToggleGameAudioMute {
-            let vw = ui
+            let vg = ui
                 .painter()
-                .layout_no_wrap(row.value.clone(), theme::strong(12.5), TEXT)
-                .size()
-                .x;
+                .layout_no_wrap(row.value.clone(), theme::strong(12.5), text_col);
+            let vw = vg.size().x;
+            measured = MeasuredValue::Pill(vg);
             vw + 42.0
         } else if row.change.is_none() && (row.is_on() || row.value == t!("common.off")) {
+            measured = MeasuredValue::Switch;
             58.0
         } else {
-            let vw = ui
+            let vg = ui
                 .painter()
-                .layout_no_wrap(row.value.clone(), theme::strong(14.5), TEXT)
-                .size()
-                .x;
+                .layout_no_wrap(row.value.clone(), theme::strong(14.5), TEXT);
+            let vw = vg.size().x;
+            measured = MeasuredValue::Text(vg);
             vw + 22.0 + if row.change.is_some() { 26.0 } else { 0.0 }
         }
     } else if row.selectable {
         let mut total = 0.0f32;
-        for (action, label, g) in [
+        for (action, label, glyph) in [
             (row.third, row.third_label, Glyph::North),
             (row.second, row.second_label, Glyph::West),
             (row.main, row.main_label, Glyph::South),
@@ -350,23 +378,27 @@ fn measure_row_right_controls<'a>(
             if action == Action::None || label.is_empty() {
                 continue;
             }
-            let text_w = ui
-                .painter()
-                .layout_no_wrap(label.to_string(), theme::strong(13.0), TEXT)
-                .size()
-                .x;
-            let w = text_w + if selected { 42.0 } else { 26.0 };
+            let text_color = if selected { TEXT } else { Color32::PLACEHOLDER };
+            let galley =
+                ui.painter()
+                    .layout_no_wrap(label.to_string(), theme::strong(13.0), text_color);
+            let width = galley.size().x + if selected { 42.0 } else { 26.0 };
             if total > 0.0 {
                 total += 8.0;
             }
-            total += w;
-            btns.push((action, label, g, w));
+            total += width;
+            btns.push(MeasuredBtn {
+                action,
+                glyph,
+                width,
+                galley,
+            });
         }
         if total > 0.0 { total + 18.0 } else { 0.0 }
     } else {
         0.0
     };
-    (right_w, btns)
+    (right_w, measured, btns)
 }
 
 fn paint_row_background(p: &egui::Painter, body: Rect, row: &Row, selected: bool, hovered: bool) {
@@ -447,12 +479,15 @@ fn draw_row_buttons(
     ui: &mut egui::Ui,
     ctx: &FrameCtx<'_>,
     layout: &RowBtnLayout,
-    btns: Vec<(Action, &str, Glyph, f32)>,
+    btns: Vec<MeasuredBtn>,
 ) -> Action {
     let mut rx = layout.rx;
     let mut clicked_action = Action::None;
-    for (btn_idx, (action, label, g, w)) in btns.into_iter().enumerate() {
-        let br = Rect::from_min_size(Pos2::new(rx - w, layout.btn_cy - 15.0), Vec2::new(w, 30.0));
+    for (btn_idx, btn) in btns.into_iter().enumerate() {
+        let br = Rect::from_min_size(
+            Pos2::new(rx - btn.width, layout.btn_cy - 15.0),
+            Vec2::new(btn.width, 30.0),
+        );
         let bresp = ui
             .interact(
                 br,
@@ -504,25 +539,28 @@ fn draw_row_buttons(
             egui::StrokeKind::Inside,
         );
         if layout.selected {
-            icons::glyph(p, Pos2::new(br.left() + 16.0, br.center().y), g, ctx.style);
-            p.text(
-                Pos2::new(br.left() + 30.0, br.center().y),
-                Align2::LEFT_CENTER,
-                label,
-                theme::strong(13.0),
+            icons::glyph(
+                p,
+                Pos2::new(br.left() + 16.0, br.center().y),
+                btn.glyph,
+                ctx.style,
+            );
+            let gh = btn.galley.size().y;
+            p.galley(
+                Pos2::new(br.left() + 30.0, br.center().y - gh / 2.0),
+                btn.galley,
                 TEXT,
             );
         } else {
-            p.text(
-                br.center(),
-                Align2::CENTER_CENTER,
-                label,
-                theme::strong(13.0),
+            let gsz = btn.galley.size();
+            p.galley(
+                br.center() - gsz / 2.0,
+                btn.galley,
                 if bresp.hovered() { TEXT } else { TEXT2 },
             );
         }
         if bresp.clicked() && !ctx.replay {
-            clicked_action = action;
+            clicked_action = btn.action;
         }
         rx = br.left() - 8.0;
     }

@@ -49,6 +49,14 @@ impl Overlay {
         rows
     }
 
+    /// Zero-allocation counterpart to [`Self::problems`].
+    pub(crate) fn has_problems(&self) -> bool {
+        self.firewall.is_some()
+            || self.state.lan_unreachable.is_some_and(|n| n > 0)
+            || self.state.other_version > 0
+            || !self.state.layers_off.is_empty()
+    }
+
     /// The tabs: Players and Network, with Split screen first in a split-screen session
     /// of two or more players.
     pub(super) fn tabs(&self) -> Vec<Page> {
