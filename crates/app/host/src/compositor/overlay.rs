@@ -123,16 +123,28 @@ impl CompositorWindow {
 
     /// Pushes `target_m`'s live panes/surfaces onto `host_mon`'s output window.
     fn apply_stage_output(&mut self, host_mon: usize, target_m: usize, instances: &[InstanceConn]) {
-        let shown = self.display_panes();
-        let pane_mons: Vec<usize> = (0..instances.len().max(shown.len()))
-            .map(|i| self.pane_monitor(i))
-            .collect();
+        let zoomed_shown = self.zoomed.then(|| self.display_panes());
+        let n = instances
+            .len()
+            .max(zoomed_shown.as_deref().unwrap_or(&self.panes).len());
+        let mut mons_buf = [0usize; 8];
+        let mut mons_vec = Vec::new();
+        let pane_mons: &mut [usize] = if n <= mons_buf.len() {
+            mons_buf.get_mut(..n).unwrap_or(&mut [])
+        } else {
+            mons_vec.resize(n, 0);
+            mons_vec.as_mut_slice()
+        };
+        for (i, slot) in pane_mons.iter_mut().enumerate() {
+            *slot = self.pane_monitor(i);
+        }
+        let shown = zoomed_shown.as_deref().unwrap_or(&self.panes);
         let preview = target_m != host_mon;
         let ctx = MonitorSyncContext {
             instances,
-            target_mons: &pane_mons,
+            target_mons: pane_mons,
             layout_sizes: &[],
-            shown: &shown,
+            shown,
             slots: &self.slots,
             cached_panes: &self.cached_panes,
         };
