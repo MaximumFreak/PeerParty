@@ -130,9 +130,7 @@ impl Pads {
         }
         if !self.scanned() {
             let remaining = timeout.saturating_sub(start.elapsed());
-            if !remaining.is_zero() {
-                self.scanner.wait_until_scanned(&self.scanned, remaining);
-            }
+            self.scanner.wait_scanned(&self.scanned, remaining);
         }
         self.poll();
         let x_count = self.connected.iter().filter(|&&c| c).count();

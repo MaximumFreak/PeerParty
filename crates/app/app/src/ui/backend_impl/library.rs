@@ -39,7 +39,11 @@ pub(super) fn scan_library(
     let (tx, rx) = channel();
     let folders = folders.to_vec();
     std::thread::spawn(move || {
+        const WAKE_INTERVAL_MS: u64 = 100;
+        let scan_start = std::time::Instant::now();
+        let last_wake_ms = std::sync::atomic::AtomicU64::new(u64::MAX);
         peerparty_scan::scan::scan_with(folders, |f| {
+            let is_done = matches!(f, peerparty_scan::scan::Found::Done);
             let ev = match f {
                 peerparty_scan::scan::Found::Game(g) => ScanEvent::Game(GameEntry {
                     name: g.name,
@@ -52,7 +56,25 @@ pub(super) fn scan_library(
                 peerparty_scan::scan::Found::Done => ScanEvent::Done,
             };
             if tx.send(ev).is_ok() {
-                wake();
+                if is_done {
+                    wake();
+                } else {
+                    let now_ms =
+                        u64::try_from(scan_start.elapsed().as_millis()).unwrap_or(u64::MAX - 1);
+                    let prev = last_wake_ms.load(std::sync::atomic::Ordering::Relaxed);
+                    if (prev == u64::MAX || now_ms.saturating_sub(prev) >= WAKE_INTERVAL_MS)
+                        && last_wake_ms
+                            .compare_exchange(
+                                prev,
+                                now_ms,
+                                std::sync::atomic::Ordering::Relaxed,
+                                std::sync::atomic::Ordering::Relaxed,
+                            )
+                            .is_ok()
+                    {
+                        wake();
+                    }
+                }
             }
         });
     });

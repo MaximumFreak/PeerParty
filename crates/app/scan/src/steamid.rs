@@ -127,10 +127,16 @@ fn library(exe: &Path) -> Option<String> {
                 .is_some_and(|n| n.eq_ignore_ascii_case("steamapps"))
     })?;
     let dir = install.file_name()?.to_string_lossy();
-    manifests(install.parent()?.parent()?)
-        .iter()
-        .find(|text| acf_value(text, "installdir").is_some_and(|d| d.eq_ignore_ascii_case(&dir)))
-        .and_then(|text| acf_value(text, "appid"))
+    let mut found = None;
+    stream_manifests(install.parent()?.parent()?, |installdir, appid| {
+        if installdir.eq_ignore_ascii_case(&dir) {
+            found = Some(appid);
+            true
+        } else {
+            false
+        }
+    });
+    found
 }
 
 /// A `steam_appid.txt` in `dir` that holds an id.
@@ -145,18 +151,40 @@ fn txt(dir: &Path) -> Option<String> {
 /// Whichever installed Steam game's install folder has the name of one of the exe's
 /// folders (nearest first), for a copy that lives outside the Steam library.
 fn any_library(exe: &Path) -> Option<String> {
+    let folders: Vec<std::borrow::Cow<'_, str>> = exe
+        .ancestors()
+        .skip(1)
+        .filter_map(Path::file_name)
+        .map(std::ffi::OsStr::to_string_lossy)
+        .collect();
+    if folders.is_empty() {
+        return None;
+    }
     let libs = steam_dir().map(|s| steam_libraries(&s)).unwrap_or_default();
-    let all: Vec<String> = libs.iter().flat_map(|l| manifests(l)).collect();
-    for folder in exe.ancestors().skip(1).filter_map(Path::file_name) {
-        let folder = folder.to_string_lossy();
-        if let Some(text) = all
-            .iter()
-            .find(|t| acf_value(t, "installdir").is_some_and(|d| d.eq_ignore_ascii_case(&folder)))
-        {
-            return acf_value(text, "appid");
+    any_library_in(&libs, &folders)
+}
+
+fn any_library_in(libs: &[PathBuf], folders: &[std::borrow::Cow<'_, str>]) -> Option<String> {
+    let mut best: Option<(usize, String)> = None;
+    for lib in libs {
+        let matched_nearest = stream_manifests(lib, |installdir, appid| {
+            if let Some(idx) = folders
+                .iter()
+                .position(|folder| installdir.eq_ignore_ascii_case(folder))
+            {
+                let is_better = best.as_ref().is_none_or(|(best_idx, _)| idx < *best_idx);
+                if is_better {
+                    best = Some((idx, appid));
+                }
+                return idx == 0;
+            }
+            false
+        });
+        if matched_nearest {
+            break;
         }
     }
-    None
+    best.map(|(_, appid)| appid)
 }
 
 /// Case-insensitive ASCII suffix match on raw encoded filename bytes.
@@ -171,15 +199,59 @@ fn is_steam_api_dll(name: &[u8]) -> bool {
     name.eq_ignore_ascii_case(b"steam_api.dll") || name.eq_ignore_ascii_case(b"steam_api64.dll")
 }
 
-/// The text of every `appmanifest_<id>.acf` in a library's `steamapps` folder.
-fn manifests(steamapps: &Path) -> Vec<String> {
+/// Parses `(installdir, appid)` from a single `appmanifest_<id>.acf` in one pass,
+/// stopping as soon as both fields are found.
+fn parse_manifest_pair(text: &str) -> (Option<String>, Option<String>) {
+    let mut installdir: Option<String> = None;
+    let mut appid: Option<String> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        if installdir.is_none()
+            && let Some(val) = acf_value(trimmed, "installdir")
+        {
+            installdir = Some(val);
+            if appid.is_some() {
+                break;
+            }
+            continue;
+        }
+        if appid.is_none()
+            && let Some(val) = acf_value(trimmed, "appid")
+        {
+            appid = Some(val);
+            if installdir.is_some() {
+                break;
+            }
+        }
+    }
+    (installdir, appid)
+}
+
+/// Streams `appmanifest_<id>.acf` files in a library's `steamapps` folder one at a time,
+/// stopping early when `visit` returns `true`.
+fn stream_manifests(steamapps: &Path, mut visit: impl FnMut(String, String) -> bool) -> bool {
     let Ok(dir) = fs::read_dir(steamapps) else {
-        return Vec::new();
+        return false;
     };
-    dir.flatten()
-        .filter(|e| crate::scan::is_appmanifest_acf(&e.file_name()))
-        .filter_map(|e| crate::read_to_string_bounded(&e.path(), crate::MAX_SCAN_FILE_BYTES).ok())
-        .collect()
+    for entry in dir.flatten() {
+        if !crate::scan::is_appmanifest_acf(&entry.file_name()) {
+            continue;
+        }
+        let Ok(text) = crate::read_to_string_bounded(&entry.path(), crate::MAX_SCAN_FILE_BYTES)
+        else {
+            continue;
+        };
+        let (Some(installdir), Some(appid)) = parse_manifest_pair(&text) else {
+            continue;
+        };
+        if visit(installdir, appid) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -296,5 +368,52 @@ mod tests {
         assert!(ends_ci(&[0xff, 0xfe, b'.', b'E', b'x', b'e'], b".exe"));
         assert!(!is_steam_api_dll("steam_api64.\u{00e9}ll".as_bytes()));
         assert!(!ends_ci(&[0xff, 0xfe], b".exe"));
+    }
+
+    #[test]
+    fn single_pass_parse_and_nearest_ancestor_precedence() -> std::io::Result<()> {
+        let pair = parse_manifest_pair(
+            "// \"appid\" \"999\"\n\"AppState\"\n{\n\t\"appid\"\t\t\"123\"\n\t\"installdir\"\t\t\"Target\"\n\t\"appid\"\t\t\"456\"\n}\n",
+        );
+        assert_eq!(pair, (Some("Target".to_string()), Some("123".to_string())));
+
+        let rev = parse_manifest_pair("\"installdir\" \"Other\"\n\"appid\" \"789\"\n");
+        assert_eq!(rev, (Some("Other".to_string()), Some("789".to_string())));
+
+        let base = std::env::temp_dir().join(format!("peerparty-acf-prec-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let lib1 = base.join("lib1").join("steamapps");
+        let lib2 = base.join("lib2").join("steamapps");
+        fs::create_dir_all(&lib1)?;
+        fs::create_dir_all(&lib2)?;
+        fs::write(
+            lib1.join("appmanifest_10.acf"),
+            "\"AppState\"\n{\n\t\"appid\"\t\t\"10\"\n\t\"installdir\"\t\t\"OuterDir\"\n}\n",
+        )?;
+        fs::write(
+            lib2.join("appmanifest_20.acf"),
+            "\"AppState\"\n{\n\t\"appid\"\t\t\"20\"\n\t\"installdir\"\t\t\"InnerDir\"\n}\n",
+        )?;
+
+        let folders = [
+            std::borrow::Cow::Borrowed("InnerDir"),
+            std::borrow::Cow::Borrowed("OuterDir"),
+        ];
+        assert_eq!(
+            any_library_in(&[lib1.clone(), lib2.clone()], &folders).as_deref(),
+            Some("20")
+        );
+
+        let outer_only = [
+            std::borrow::Cow::Borrowed("MissingDir"),
+            std::borrow::Cow::Borrowed("OuterDir"),
+        ];
+        assert_eq!(
+            any_library_in(&[lib1, lib2], &outer_only).as_deref(),
+            Some("10")
+        );
+
+        let _ = fs::remove_dir_all(&base);
+        Ok(())
     }
 }

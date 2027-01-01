@@ -53,10 +53,19 @@ impl Seen {
 
     /// Returns `true` if `dir` or any subdirectory beneath it was already recorded.
     pub fn has_dir_or_child(&self, dir: &Path) -> bool {
-        let real = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        self.dirs
-            .iter()
-            .any(|d| d == dir || d == &real || d.starts_with(&real))
+        if self.dirs.is_empty() {
+            return false;
+        }
+        if self.dirs.iter().any(|d| d == dir || d.starts_with(dir)) {
+            return true;
+        }
+        let Ok(real) = fs::canonicalize(dir) else {
+            return false;
+        };
+        if real == dir {
+            return false;
+        }
+        self.dirs.iter().any(|d| d == &real || d.starts_with(&real))
     }
 }
 

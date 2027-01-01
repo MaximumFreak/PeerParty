@@ -9,6 +9,7 @@ import json
 import pathlib
 import sys
 import unittest
+from unittest import mock
 
 _TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
@@ -726,6 +727,18 @@ class LinterDiagnosticsTests(unittest.TestCase):
         self.assertEqual(step["tail"], "")
         self.assertEqual(step["diagnostics"][0]["code"], "shader-drift")
         self.assertEqual(step["diagnostics"][0]["file"], "crates/app/gfx/src/vkblit_shaders.rs")
+
+    def test_format_unittest_rerun_suggestion_is_platform_aware(self) -> None:
+        with mock.patch.object(vd.os, "name", "nt"):
+            self.assertEqual(
+                vd._format_unittest_rerun_suggestion("test_foo (test_mod.Mod.test_foo)"),
+                'Re-run: python -m unittest discover -s tools -p "test_mod.py" -k test_foo',
+            )
+        with mock.patch.object(vd.os, "name", "posix"):
+            self.assertEqual(
+                vd._format_unittest_rerun_suggestion("test_foo (test_mod.Mod.test_foo)"),
+                'Re-run: python3 -m unittest discover -s tools -p "test_mod.py" -k test_foo',
+            )
 
 
 if __name__ == "__main__":

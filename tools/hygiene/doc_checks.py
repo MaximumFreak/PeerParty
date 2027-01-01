@@ -851,3 +851,90 @@ def check_stale_doc_launcher_paths(
                     f"{rel}:{ln}: stale retired launcher/ path reference ({line.strip()})"
                 )
     return errors
+
+
+_MODE_CONST_RE = re.compile(
+    r'(?m)^\s*pub\s+const\s+MODE_[A-Z0-9_]+\s*:\s*&str\s*=\s*"PEERPARTY_MODE_([A-Z0-9_]+)"\s*;'
+)
+_LAYERS_BLOCK_RE = re.compile(
+    r"pub\s+const\s+LAYERS\s*:\s*&\[LayerEntry\]\s*=\s*&\[(.*?)^\];", re.S | re.M
+)
+_LAYER_ID_RE = re.compile(r'(?:\b(?:service|general)\s*\(\s*|\bid\s*:\s*)"([a-z0-9_]+)"')
+_KNOWN_FLAGS_BLOCK_RE = re.compile(
+    r"pub\(crate\)\s+const\s+KNOWN_FLAGS\s*:\s*&\[\(&str,\s*bool\)\]\s*=\s*&\[(.*?)^\];",
+    re.S | re.M,
+)
+_KNOWN_FLAG_ENTRY_RE = re.compile(r'\(\s*"(-+[^"]+)"\s*,\s*(true|false)\s*\)')
+
+
+def _extract_bullet_section(doc_text: str, prefix: str) -> str:
+    """Return the full text of the Markdown bullet item starting with `prefix`."""
+    lines = doc_text.splitlines()
+    start: int | None = None
+    for idx, line in enumerate(lines):
+        if line.startswith(prefix):
+            start = idx
+            break
+    if start is None:
+        return ""
+    collected = [lines[start]]
+    for line in lines[start + 1 :]:
+        if line.startswith("- ") or line.startswith("#") or line.startswith("```"):
+            break
+        collected.append(line)
+    return "\n".join(collected)
+
+
+def check_cli_doc_parity(root: pathlib.Path) -> list[str]:
+    """Verify `docs/usage/cli.md` covers `env.rs` `PEERPARTY_MODE_*`, `catalog.rs::LAYERS`, and `cli.rs::KNOWN_FLAGS`."""
+    cli_doc = root / "docs" / "usage" / "cli.md"
+    if not cli_doc.is_file():
+        return []
+    doc_text = cli_doc.read_text(encoding="utf-8")
+    errors: list[str] = []
+
+    env_rs = root / "crates" / "core" / "protocol" / "src" / "env.rs"
+    if env_rs.is_file():
+        mode_services = _MODE_CONST_RE.findall(env_rs.read_text(encoding="utf-8"))
+        mode_section = _extract_bullet_section(doc_text, "- `PEERPARTY_MODE_<SERVICE>")
+        doc_modes = set(re.findall(r"`([A-Z0-9_]+)`", mode_section))
+        missing_modes = sorted(s for s in mode_services if s not in doc_modes)
+        if missing_modes:
+            errors.append(
+                "docs/usage/cli.md: missing PEERPARTY_MODE_<SERVICE> entries vs env.rs: "
+                + ", ".join(missing_modes)
+            )
+
+    catalog_rs = root / "crates" / "core" / "protocol" / "src" / "catalog.rs"
+    if catalog_rs.is_file():
+        lm = _LAYERS_BLOCK_RE.search(catalog_rs.read_text(encoding="utf-8"))
+        if lm:
+            layer_ids = _LAYER_ID_RE.findall(lm.group(1))
+            skip_section = _extract_bullet_section(doc_text, "- `PEERPARTY_SKIP=")
+            doc_layers = set(re.findall(r"`([a-z0-9_]+)`", skip_section))
+            missing_layers = sorted(lid for lid in layer_ids if lid not in doc_layers)
+            if missing_layers:
+                errors.append(
+                    "docs/usage/cli.md: missing PEERPARTY_SKIP layer IDs vs catalog.rs::LAYERS: "
+                    + ", ".join(missing_layers)
+                )
+
+    cli_rs = root / "crates" / "app" / "app" / "src" / "cli.rs"
+    if cli_rs.is_file():
+        km = _KNOWN_FLAGS_BLOCK_RE.search(cli_rs.read_text(encoding="utf-8"))
+        if km:
+            missing_flags = []
+            for flag, documented in _KNOWN_FLAG_ENTRY_RE.findall(km.group(1)):
+                if documented != "true":
+                    continue
+                if not re.search(
+                    rf"(?<![A-Za-z0-9_-]){re.escape(flag)}(?![A-Za-z0-9_-])", doc_text
+                ):
+                    missing_flags.append(flag)
+            if missing_flags:
+                errors.append(
+                    "docs/usage/cli.md: missing CLI flags vs cli.rs::KNOWN_FLAGS: "
+                    + ", ".join(sorted(missing_flags))
+                )
+
+    return errors

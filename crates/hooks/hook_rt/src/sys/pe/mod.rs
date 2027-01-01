@@ -408,8 +408,8 @@ pub unsafe fn file_version(base: *const u8) -> Option<String> {
 
 /// A named import entry discovered in a mapped PE image's IAT.
 pub struct Import {
-    /// Imported DLL name.
-    pub dll: String,
+    /// Imported DLL name, shared across imports from the same descriptor.
+    pub dll: std::sync::Arc<str>,
     /// Imported function name.
     pub name: String,
     /// The import address table entry the loader filled in.
@@ -498,6 +498,49 @@ pub unsafe fn ordinal_imports(base: *const u8, dll_name: &str) -> Vec<OrdinalImp
     out
 }
 
+/// Whether the mapped PE image at `base` imports a DLL whose name starts with `prefix`
+/// (ASCII case-insensitive), without allocating.
+///
+/// Uses the same native-bitness, non-.NET, and `SizeOfImage` bounds validation as
+/// [`imports`].
+///
+/// # Safety
+/// `base` must point to a mapped PE image in the current process for the duration of the call.
+pub unsafe fn has_import_dll_prefix(base: *const u8, prefix: &str) -> bool {
+    // SAFETY: Caller guarantees `base` points to a mapped PE image; every descriptor and
+    // name read is bounds-checked against `image_size` via `pe.inside_nz`.
+    unsafe {
+        let Ok(pe) = PeImage::parse(base) else {
+            return false;
+        };
+        let Some((mut desc_rva, entry)) = pe.import_dir() else {
+            return false;
+        };
+        for _ in 0..4096 {
+            if !pe.inside_nz(desc_rva, 20) {
+                break;
+            }
+            let desc = base.add(desc_rva);
+            let (oft, name_rva, ft) = (u32_at(desc, 0), u32_at(desc, 12), u32_at(desc, 16));
+            if name_rva == 0 {
+                break;
+            }
+            desc_rva += 20;
+            if oft == 0
+                || !pe.inside_nz(name_rva as usize, 1)
+                || !pe.inside_nz(oft as usize, entry)
+                || !pe.inside_nz(ft as usize, entry)
+            {
+                continue;
+            }
+            if name_starts_with_ignore_ascii_case(base, name_rva as usize, pe.image_size, prefix) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Named imports of a loaded image. Ordinal imports and images without an import name
 /// table are skipped, and so are .NET images (a COM descriptor directory): their native
 /// imports are only mscoree's entry point, and while .NET loads one (from the loader's
@@ -536,7 +579,8 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
             {
                 continue;
             }
-            let dll = read_name(base, name_rva as usize, pe.image_size);
+            let dll: std::sync::Arc<str> =
+                std::sync::Arc::from(read_name(base, name_rva as usize, pe.image_size));
             for i in 0..65536usize {
                 let Some(off) = i.checked_mul(entry) else {
                     break;
@@ -575,7 +619,7 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
                     continue;
                 }
                 out.push(Import {
-                    dll: dll.clone(),
+                    dll: std::sync::Arc::clone(&dll),
                     name: read_name(base, hint_name_rva, pe.image_size),
                     slot,
                     unbound: v as usize,
@@ -663,6 +707,31 @@ pub unsafe fn write_slot_status(slot: *mut usize, value: usize) -> WriteSlotStat
 pub unsafe fn write_slot(slot: *mut usize, value: usize) -> bool {
     // SAFETY: Forwarded directly to `write_slot_status` with the same contract.
     unsafe { write_slot_status(slot, value) }.written()
+}
+
+/// Compares the prefix of the NUL-terminated ASCII name at `rva` (bounded by `size`)
+/// against `prefix` without heap allocation.
+unsafe fn name_starts_with_ignore_ascii_case(
+    base: *const u8,
+    rva: usize,
+    size: usize,
+    prefix: &str,
+) -> bool {
+    let want = prefix.as_bytes();
+    let avail = size.saturating_sub(rva);
+    if avail < want.len() {
+        return false;
+    }
+    // SAFETY: Caller guarantees `base` spans `size` mapped bytes and `avail >= want.len()`.
+    unsafe {
+        for (i, &w) in want.iter().enumerate() {
+            let b = base.add(rva + i).read();
+            if b == 0 || !b.eq_ignore_ascii_case(&w) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Compares the NUL-terminated ASCII name at `rva` (bounded by `size` and 512 bytes)

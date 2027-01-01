@@ -41,10 +41,10 @@ pub(super) use super::state::{
     ActivityData, ActivityInviteData, AudioDeviceData, AuthCodeChallengeData, AuthCodeVerifierData,
     CallHandleData, CallInner, ChannelData, ClientHandle, ClientResultData, FREE_THREADED,
     GuildVoiceSnapshotData, KEY_SOCIAL_SECRET, MessageData, PUMP_WAKE, PendingLobbyOp,
-    SOCK_SOCIAL_DM, SOCK_SOCIAL_LOBBY_MSG, SocialLobbyData, SocialState, UserMessageSummaryData,
-    active_social, clear_active_social_if, decode_wire_message, dm_channel_id, encode_wire_message,
-    lock_social, my_social_user_id, notify_pump_wake, now_unix_ms, set_active_social,
-    social_lobby_id, social_user_id,
+    SOCK_SOCIAL_DM, SOCK_SOCIAL_LOBBY_MSG, SocialState, UserMessageSummaryData, active_social,
+    clear_active_social_if, decode_wire_message, dm_channel_id, encode_wire_message, lock_social,
+    my_social_user_id, notify_pump_wake, now_unix_ms, set_active_social, social_lobby_id,
+    social_user_id,
 };
 
 macro_rules! impl_client_cb_setters {
@@ -672,18 +672,10 @@ fn handle_join_done(
     };
     st.pending_lobby_joins_order.retain(|k| k != &lobby);
     let lan_ref = lan();
-    let app_id = st.application_id;
     match result {
         JoinResult::Ok => {
             if let Some(l) = lan_ref.and_then(|ln| ln.lobby(&lobby)) {
-                let local = SocialLobbyData::from_lan_lobby(&l, lan_ref, app_id);
-                let lid = local.id;
-                if let Some(ev) = st.insert_lobby_map(local.lan_id.clone(), lid) {
-                    pending_evicted_lan.push(ev);
-                }
-                if let Some(ev) = st.insert_lobby(lid, local) {
-                    pending_evicted_lan.push(ev);
-                }
+                let lid = st.upsert_lan_lobby(&l, lan_ref, pending_evicted_lan);
                 if let Some(cb) = st.on_lobby_created.clone()
                     && let Some(f) = cb.func
                 {
@@ -755,14 +747,7 @@ fn handle_lobby_updated(
     if l.namespace != NS {
         return;
     }
-    let local = SocialLobbyData::from_lan_lobby(&l, lan_ref, st.application_id);
-    let lid = local.id;
-    if let Some(ev) = st.insert_lobby_map(local.lan_id.clone(), lid) {
-        pending_evicted_lan.push(ev);
-    }
-    if let Some(ev) = st.insert_lobby(lid, local) {
-        pending_evicted_lan.push(ev);
-    }
+    let lid = st.upsert_lan_lobby(&l, lan_ref, pending_evicted_lan);
     if let Some(cb) = st.on_lobby_updated.clone()
         && let Some(f) = cb.func
     {
@@ -789,15 +774,7 @@ fn handle_member_status(
     let lid = if let Some(l) = lan_lobby.as_ref()
         && l.namespace == NS
     {
-        let local = SocialLobbyData::from_lan_lobby(l, lan_ref, st.application_id);
-        let id = local.id;
-        if let Some(ev) = st.insert_lobby_map(local.lan_id.clone(), id) {
-            pending_evicted_lan.push(ev);
-        }
-        if let Some(ev) = st.insert_lobby(id, local) {
-            pending_evicted_lan.push(ev);
-        }
-        id
+        st.upsert_lan_lobby(l, lan_ref, pending_evicted_lan)
     } else {
         st.lan_to_social_lobby
             .get(&lobby)
@@ -866,15 +843,7 @@ fn handle_member_updated(
     let lid = if let Some(l) = lan_lobby
         && l.namespace == NS
     {
-        let local = SocialLobbyData::from_lan_lobby(&l, lan_ref, st.application_id);
-        let id = local.id;
-        if let Some(ev) = st.insert_lobby_map(local.lan_id.clone(), id) {
-            pending_evicted_lan.push(ev);
-        }
-        if let Some(ev) = st.insert_lobby(id, local) {
-            pending_evicted_lan.push(ev);
-        }
-        id
+        st.upsert_lan_lobby(&l, lan_ref, pending_evicted_lan)
     } else {
         st.lan_to_social_lobby
             .get(&lobby)

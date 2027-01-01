@@ -78,14 +78,7 @@ impl Overlay {
     ) {
         if row.header {
             let hw = (ui.available_width() - 8.0).max(80.0);
-            let title = if row.title.chars().any(char::is_lowercase) {
-                row.title.to_uppercase()
-            } else {
-                row.title.clone()
-            };
-            let hg = ui
-                .painter()
-                .layout(title, theme::strong(11.5), theme::TEXT3, hw);
+            let hg = cached_header_galley(ui.painter(), &row.title, hw);
             let (rect, _) = ui.allocate_exact_size(
                 Vec2::new(ui.available_width(), (hg.size().y + 14.0).max(28.0)),
                 egui::Sense::hover(),
@@ -341,21 +334,13 @@ fn measure_row_right_controls(
     ui: &egui::Ui,
     row: &Row,
     selected: bool,
-    audio_muted: bool,
+    _audio_muted: bool,
 ) -> (f32, MeasuredValue, Vec<MeasuredBtn>) {
     let mut btns = Vec::new();
     let mut measured = MeasuredValue::None;
     let right_w = if !row.value.is_empty() {
         if row.main == Action::ToggleGameAudioMute {
-            let pill_col = if audio_muted { theme::WARN } else { GOOD };
-            let text_col = if selected {
-                TEXT
-            } else {
-                theme::mix(pill_col, TEXT, 0.45)
-            };
-            let vg = ui
-                .painter()
-                .layout_no_wrap(row.value.clone(), theme::strong(12.5), text_col);
+            let vg = cached_pill_galley(ui.painter(), &row.value);
             let vw = vg.size().x;
             measured = MeasuredValue::Pill(vg);
             vw + 42.0
@@ -380,10 +365,7 @@ fn measure_row_right_controls(
             if action == Action::None || label.is_empty() {
                 continue;
             }
-            let text_color = if selected { TEXT } else { Color32::PLACEHOLDER };
-            let galley =
-                ui.painter()
-                    .layout_no_wrap(label.to_string(), theme::strong(13.0), text_color);
+            let galley = cached_btn_galley(ui.painter(), label);
             let width = galley.size().x + if selected { 42.0 } else { 26.0 };
             if total > 0.0 {
                 total += 8.0;
@@ -567,4 +549,111 @@ fn draw_row_buttons(
         rx = br.left() - 8.0;
     }
     clicked_action
+}
+
+#[derive(Clone)]
+struct OverlayGalleyCache {
+    ppp: u32,
+    lang: &'static str,
+    headers: std::collections::HashMap<(u32, String), Arc<egui::Galley>>,
+    pills: std::collections::HashMap<String, Arc<egui::Galley>>,
+    btns: std::collections::HashMap<String, Arc<egui::Galley>>,
+}
+
+impl OverlayGalleyCache {
+    fn new(ppp: u32, lang: &'static str) -> Self {
+        Self {
+            ppp,
+            lang,
+            headers: std::collections::HashMap::new(),
+            pills: std::collections::HashMap::new(),
+            btns: std::collections::HashMap::new(),
+        }
+    }
+}
+
+fn cached_header_galley(p: &egui::Painter, title: &str, max_w: f32) -> Arc<egui::Galley> {
+    let ppp = p.ctx().pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let w_bits = max_w.to_bits();
+    let id = egui::Id::unique("overlay-row-galley-cache");
+    if let Some(hit) = p.ctx().data(|d| {
+        d.get_temp::<OverlayGalleyCache>(id)
+            .filter(|c| c.ppp == ppp && c.lang == lang)
+            .and_then(|c| c.headers.get(&(w_bits, title.to_owned())).cloned())
+    }) {
+        return hit;
+    }
+    let upper = if title.chars().any(char::is_lowercase) {
+        title.to_uppercase()
+    } else {
+        title.to_owned()
+    };
+    let gal = p.layout(upper, theme::strong(11.5), theme::TEXT3, max_w);
+    p.ctx().data_mut(|d| {
+        let mut cache = d
+            .get_temp::<OverlayGalleyCache>(id)
+            .filter(|c| c.ppp == ppp && c.lang == lang)
+            .unwrap_or_else(|| OverlayGalleyCache::new(ppp, lang));
+        if cache.headers.len() >= 128 {
+            cache.headers.clear();
+        }
+        cache
+            .headers
+            .insert((w_bits, title.to_owned()), Arc::clone(&gal));
+        d.insert_temp(id, cache);
+    });
+    gal
+}
+
+fn cached_pill_galley(p: &egui::Painter, value: &str) -> Arc<egui::Galley> {
+    let ppp = p.ctx().pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let id = egui::Id::unique("overlay-row-galley-cache");
+    if let Some(hit) = p.ctx().data(|d| {
+        d.get_temp::<OverlayGalleyCache>(id)
+            .filter(|c| c.ppp == ppp && c.lang == lang)
+            .and_then(|c| c.pills.get(value).cloned())
+    }) {
+        return hit;
+    }
+    let gal = p.layout_no_wrap(value.to_owned(), theme::strong(12.5), Color32::PLACEHOLDER);
+    p.ctx().data_mut(|d| {
+        let mut cache = d
+            .get_temp::<OverlayGalleyCache>(id)
+            .filter(|c| c.ppp == ppp && c.lang == lang)
+            .unwrap_or_else(|| OverlayGalleyCache::new(ppp, lang));
+        if cache.pills.len() >= 128 {
+            cache.pills.clear();
+        }
+        cache.pills.insert(value.to_owned(), Arc::clone(&gal));
+        d.insert_temp(id, cache);
+    });
+    gal
+}
+
+fn cached_btn_galley(p: &egui::Painter, label: &str) -> Arc<egui::Galley> {
+    let ppp = p.ctx().pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let id = egui::Id::unique("overlay-row-galley-cache");
+    if let Some(hit) = p.ctx().data(|d| {
+        d.get_temp::<OverlayGalleyCache>(id)
+            .filter(|c| c.ppp == ppp && c.lang == lang)
+            .and_then(|c| c.btns.get(label).cloned())
+    }) {
+        return hit;
+    }
+    let gal = p.layout_no_wrap(label.to_owned(), theme::strong(13.0), Color32::PLACEHOLDER);
+    p.ctx().data_mut(|d| {
+        let mut cache = d
+            .get_temp::<OverlayGalleyCache>(id)
+            .filter(|c| c.ppp == ppp && c.lang == lang)
+            .unwrap_or_else(|| OverlayGalleyCache::new(ppp, lang));
+        if cache.btns.len() >= 128 {
+            cache.btns.clear();
+        }
+        cache.btns.insert(label.to_owned(), Arc::clone(&gal));
+        d.insert_temp(id, cache);
+    });
+    gal
 }

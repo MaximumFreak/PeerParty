@@ -235,21 +235,33 @@ pub(super) fn tick_loop(sh: &Arc<Shared>) {
 }
 
 pub(super) fn run(sh: &Arc<Shared>, acts: &mut ActBuf) {
-    let mut dgrams: Vec<(SocketAddr, &[u8])> = Vec::with_capacity(acts.acts.len());
-    let flush_dgrams = |dgrams: &mut Vec<(SocketAddr, &[u8])>| {
-        if !dgrams.is_empty() {
-            sh.host.tunnel_dgrams(dgrams);
-            dgrams.clear();
+    const INLINE_DGRAMS: usize = 16;
+    let empty: &[u8] = &[];
+    let fallback_addr = SocketAddr::from(([0, 0, 0, 0], 0));
+    let mut dgrams = [(fallback_addr, empty); INLINE_DGRAMS];
+    let mut dgram_len = 0usize;
+    let flush_dgrams = |dgrams: &[(SocketAddr, &[u8]); INLINE_DGRAMS], len: &mut usize| {
+        if *len > 0 {
+            if let Some(batch) = dgrams.get(..*len) {
+                sh.host.tunnel_dgrams(batch);
+            }
+            *len = 0;
         }
     };
     for a in acts.acts.drain(..) {
         if let Act::Dgram(mesh, range) = a {
             if let Some(slice) = acts.dgram_bytes.get(range) {
-                dgrams.push((mesh, slice));
+                if let Some(slot) = dgrams.get_mut(dgram_len) {
+                    *slot = (mesh, slice);
+                    dgram_len += 1;
+                }
+                if dgram_len == INLINE_DGRAMS {
+                    flush_dgrams(&dgrams, &mut dgram_len);
+                }
             }
             continue;
         }
-        flush_dgrams(&mut dgrams);
+        flush_dgrams(&dgrams, &mut dgram_len);
         match a {
             Act::Bridge(addr, epoch, id) => start_bridge(sh, addr, epoch, id),
             Act::Dgram(..) => continue,
@@ -292,7 +304,6 @@ pub(super) fn run(sh: &Arc<Shared>, acts: &mut ActBuf) {
             }
         }
     }
-    flush_dgrams(&mut dgrams);
-    drop(dgrams);
+    flush_dgrams(&dgrams, &mut dgram_len);
     acts.clear_bytes();
 }

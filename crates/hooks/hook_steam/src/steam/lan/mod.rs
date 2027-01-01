@@ -79,6 +79,12 @@ pub(super) struct LanState {
     /// Deferred presence republish requested from `steam_id_cached` while the caller held
     /// a `LockLevel::SdkState` lock.
     pub(super) needs_publish: AtomicBool,
+    /// Fast-path guard: `true` when `book` has any clash, alias, or peer whose `shown`/`game`
+    /// differs from `net` (or is unaware). Cleared/updated inside `Book::refresh()`.
+    pub(super) needs_swap: AtomicBool,
+    /// Fast-path guard: `true` until `book` is refreshed after startup, `my_steam_id()` change,
+    /// or `ids_changed()`.
+    pub(super) book_dirty: AtomicBool,
 }
 
 impl LanState {
@@ -91,6 +97,8 @@ impl LanState {
             me: AtomicU64::new(0),
             own_checked: AtomicBool::new(false),
             needs_publish: AtomicBool::new(false),
+            needs_swap: AtomicBool::new(false),
+            book_dirty: AtomicBool::new(true),
         }
     }
 }

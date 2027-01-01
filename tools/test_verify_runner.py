@@ -643,6 +643,28 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertTrue(any("ls-files" in w for w in warnings), warnings)
         self.assertEqual(len(strict_errors), 2)
 
+    def test_detect_changed_files_surfaces_git_stderr_tail(self) -> None:
+        root = pathlib.Path(__file__).resolve().parent.parent
+        warnings: list[str] = []
+
+        def fake_run(cmd, **_kwargs):
+            if "diff" in cmd and "--cached" in cmd:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    128,
+                    stdout="",
+                    stderr="fatal: dubious ownership in repository\n",
+                )
+            return subprocess.CompletedProcess(cmd, 0, stdout="README.md\n", stderr="")
+
+        with mock.patch("verify.common.subprocess.run", side_effect=fake_run):
+            changed = verify.detect_changed_files(root, "origin/main", warnings=warnings)
+        self.assertEqual(changed, ["README.md"])
+        self.assertTrue(
+            any("diff --cached" in w and "dubious ownership" in w for w in warnings),
+            warnings,
+        )
+
     def test_stdout_only_diag_step_preserves_stderr_without_breaking_json(self) -> None:
         fake_json = json.dumps(
             {
@@ -735,6 +757,10 @@ class VerifyRunnerTests(unittest.TestCase):
         diag_msg = entry["diagnostics"][0]["message"]
         self.assertIn("timed out after 10s", diag_msg)
         self.assertNotIn("crate_beta", diag_msg)
+        self.assertEqual(
+            entry["diagnostics"][0]["suggestion"],
+            "Re-run with --step-timeout <seconds> if the step is legitimately slow.",
+        )
         # Partial stdout + stderr are preserved in tail.
         self.assertIn("timed out after 10s", entry["tail"])
         self.assertIn("Running crate_alpha", entry["tail"])

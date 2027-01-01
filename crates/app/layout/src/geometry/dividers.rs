@@ -78,13 +78,15 @@ fn collect_axis_dividers(
     }
 }
 
-/// Finds shared interior vertical & horizontal seams between panes on `monitor`.
-pub(crate) fn find_shared_dividers_on(
+/// Finds shared interior vertical & horizontal seams between panes on `monitor`,
+/// writing into `out` so callers can reuse allocation across frames.
+pub(crate) fn find_shared_dividers_on_into(
     slots: &[PaneSlot],
     monitor: usize,
     mon_count: usize,
-) -> Vec<SharedDivider> {
-    let mut out = Vec::new();
+    out: &mut Vec<SharedDivider>,
+) {
+    out.clear();
     let mut v_candidates: Vec<u16> = Vec::new();
     let mut h_candidates: Vec<u16> = Vec::new();
     let here = |s: &PaneSlot| slot_monitor(s, mon_count) == monitor;
@@ -104,8 +106,18 @@ pub(crate) fn find_shared_dividers_on(
             h_candidates.push(b);
         }
     }
-    collect_axis_dividers(&mut out, slots, here, v_candidates, Axis::Vertical);
-    collect_axis_dividers(&mut out, slots, here, h_candidates, Axis::Horizontal);
+    collect_axis_dividers(out, slots, here, v_candidates, Axis::Vertical);
+    collect_axis_dividers(out, slots, here, h_candidates, Axis::Horizontal);
+}
+
+/// Finds shared interior vertical & horizontal seams between panes on `monitor`.
+pub(crate) fn find_shared_dividers_on(
+    slots: &[PaneSlot],
+    monitor: usize,
+    mon_count: usize,
+) -> Vec<SharedDivider> {
+    let mut out = Vec::new();
+    find_shared_dividers_on_into(slots, monitor, mon_count, &mut out);
     out
 }
 

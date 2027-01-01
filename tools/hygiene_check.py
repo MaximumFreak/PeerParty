@@ -87,6 +87,7 @@ from hygiene import (  # noqa: E402, F401
     check_brittle_unwraps,
     check_catalog_sync,
     check_ci_image_tags,
+    check_cli_doc_parity,
     check_crate_cycles,
     check_cross_crate_reaches,
     check_doc_index_completeness,
@@ -424,6 +425,12 @@ def check_repo(
                 "Missing or stale PEERPARTY_* constants in docs/env-vars.md",
                 check_env_vars_doc(root),
                 "Sync docs/env-vars.md with crates/core/protocol/src/env.rs",
+            )
+            record(
+                "cli-doc-parity",
+                "CLI documentation drift in docs/usage/cli.md",
+                check_cli_doc_parity(root),
+                "Sync docs/usage/cli.md with env.rs PEERPARTY_MODE_*, catalog.rs::LAYERS, and cli.rs::KNOWN_FLAGS",
             )
             record(
                 "script-paths",

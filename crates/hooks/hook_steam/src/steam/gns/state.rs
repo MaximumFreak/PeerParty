@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Instant;
 
 use peerparty_core::sync::traced::Mutex;
@@ -69,7 +69,7 @@ pub(in crate::steam) const END_NO_CONNECTION: i32 = 5010;
 
 pub(super) struct Conn {
     pub(super) peer: Option<PeerId>,
-    pub(super) socket: String,
+    pub(super) socket: Arc<str>,
     pub(super) listen: u32,
     pub(super) state: i32,
     pub(super) end_reason: i32,
@@ -398,14 +398,14 @@ pub(super) fn flush_state(state: &Mutex<State>) {
 
 pub(super) fn new_conn(
     peer: Option<PeerId>,
-    socket: String,
+    socket: impl Into<Arc<str>>,
     listen: u32,
     status_cb: usize,
     addr: IpAddr,
 ) -> Conn {
     Conn {
         peer,
-        socket,
+        socket: socket.into(),
         listen,
         state: NONE,
         end_reason: 0,

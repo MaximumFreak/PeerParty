@@ -435,6 +435,25 @@ impl SocialState {
         evicted_lan
     }
 
+    /// Upserts a LAN lobby snapshot into both `lan_to_social_lobby` and `lobbies`,
+    /// recording any evicted LAN IDs in `pending_evicted_lan`.
+    pub(crate) fn upsert_lan_lobby(
+        &mut self,
+        lan_lobby: &Lobby,
+        lan_ref: Option<&peerparty_core::Lan>,
+        pending_evicted_lan: &mut Vec<String>,
+    ) -> u64 {
+        let local = SocialLobbyData::from_lan_lobby(lan_lobby, lan_ref, self.application_id);
+        let lid = local.id;
+        if let Some(ev) = self.insert_lobby_map(local.lan_id.clone(), lid) {
+            pending_evicted_lan.push(ev);
+        }
+        if let Some(ev) = self.insert_lobby(lid, local) {
+            pending_evicted_lan.push(ev);
+        }
+        lid
+    }
+
     pub(crate) fn insert_pending_search(&mut self, search_id: u64, op: PendingLobbyOp) {
         crate::util::baas::bounded_fifo_insert(
             &mut self.pending_lobby_searches,
@@ -632,6 +651,27 @@ pub(super) fn publish_local_lobby(
     Some(created.id)
 }
 
+/// Applies published LAN lobby IDs to `st`, skipping lobbies removed while `lock_social`
+/// was released and queuing their orphaned LAN IDs in `pending_evicted_lan` to leave.
+pub(super) fn apply_created_lobby_maps(
+    st: &mut SocialState,
+    created_maps: Vec<(u64, String)>,
+    pending_evicted_lan: &mut Vec<String>,
+) {
+    for (lid, created_id) in created_maps {
+        if let Some(lobby) = st.lobbies.get_mut(&lid) {
+            lobby.lan_id = created_id.clone();
+        } else {
+            pending_evicted_lan.push(created_id);
+            continue;
+        }
+        if let Some(ev) = st.insert_lobby_map(created_id, lid) {
+            pending_evicted_lan.push(ev);
+        }
+    }
+    pending_evicted_lan.retain(|id| !st.lan_to_social_lobby.contains_key(id));
+}
+
 /// Publishes queued local lobbies outside `lock_social`, then updates LAN id mappings.
 pub(super) fn drain_pending_lobby_creates(
     state: &Arc<Mutex<SocialState>>,
@@ -654,15 +694,7 @@ pub(super) fn drain_pending_lobby_creates(
         return;
     }
     let mut st = lock_social(state, "discord.social.lobby");
-    for (lid, created_id) in created_maps {
-        if let Some(lobby) = st.lobbies.get_mut(&lid) {
-            lobby.lan_id = created_id.clone();
-        }
-        if let Some(ev) = st.insert_lobby_map(created_id, lid) {
-            pending_evicted_lan.push(ev);
-        }
-    }
-    pending_evicted_lan.retain(|id| !st.lan_to_social_lobby.contains_key(id));
+    apply_created_lobby_maps(&mut st, created_maps, pending_evicted_lan);
 }
 
 /// Wire encoding for Social SDK lobby/DM messages over LAN sockets.
@@ -759,4 +791,52 @@ pub fn lock_social<'a>(
 ) -> crate::sys::lock_order::OrderedGuard<peerparty_core::sync::traced::MutexGuard<'a, SocialState>>
 {
     lock_sdk(state, name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_created_lobby_maps_skips_removed_lobby_and_queues_orphan_leave() {
+        let _g = crate::test_guard();
+        let mut st = SocialState::new();
+        let mut evicted = Vec::new();
+        // Create lobby 100 (kept) and lobby 200 (removed before create finishes).
+        st.create_local_lobby(
+            "s1".into(),
+            100,
+            BTreeMap::new(),
+            BTreeMap::new(),
+            &mut evicted,
+        );
+        st.create_local_lobby(
+            "s2".into(),
+            200,
+            BTreeMap::new(),
+            BTreeMap::new(),
+            &mut evicted,
+        );
+        st.lobbies.remove(&200);
+        st.order.lobbies.retain(|&id| id != 200);
+
+        apply_created_lobby_maps(
+            &mut st,
+            vec![
+                (100, "lan-live".to_string()),
+                (200, "lan-orphan".to_string()),
+            ],
+            &mut evicted,
+        );
+
+        // Live lobby mapping and lan_id are updated.
+        assert_eq!(
+            st.lobbies.get(&100).map(|l| l.lan_id.as_str()),
+            Some("lan-live")
+        );
+        assert_eq!(st.lan_to_social_lobby.get("lan-live").copied(), Some(100));
+        // Removed lobby must not gain a dangling map entry and must be queued to leave.
+        assert!(!st.lan_to_social_lobby.contains_key("lan-orphan"));
+        assert_eq!(evicted, vec!["lan-orphan".to_string()]);
+    }
 }

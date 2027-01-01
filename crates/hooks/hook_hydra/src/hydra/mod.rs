@@ -38,33 +38,22 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Wildcard SANs covering WB Games Hydra hosts plus any configured custom hosts.
 pub fn cert_names() -> Vec<&'static str> {
-    let mut names = vec![
-        "wbgames.com",
-        "*.wbgames.com",
-        "wbagora.com",
-        "*.wbagora.com",
-    ];
-    for host in config::custom_hosts() {
-        if !names.contains(&host.as_str()) {
-            names.push(host.as_str());
-        }
-    }
-    names
+    crate::util::baas::cert_names_with_custom(
+        &[
+            "wbgames.com",
+            "*.wbgames.com",
+            "wbagora.com",
+            "*.wbagora.com",
+        ],
+        config::custom_hosts(),
+    )
 }
 
 /// Whether the Hydra stand-in should activate early for this game.
 pub fn wanted() -> bool {
-    if !crate::net::enabled()
-        || crate::net::skip("hydra")
-        || crate::config::modes::official("hydra")
-    {
-        return false;
-    }
-    match HookConfig::global().sdk.hydra {
-        Some(false) => false,
-        Some(true) => true,
-        None => !config::custom_hosts().is_empty() || config::sdk_detected(),
-    }
+    crate::util::baas::sdk_wanted("hydra", HookConfig::global().sdk.hydra, || {
+        !config::custom_hosts().is_empty() || config::sdk_detected()
+    })
 }
 
 fn ensure_lobby_callbacks() {

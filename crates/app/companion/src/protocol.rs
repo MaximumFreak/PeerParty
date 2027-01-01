@@ -253,10 +253,8 @@ pub fn encode_rumble(low_freq: u16, high_freq: u16, duration_ms: u16) -> [u8; 7]
 
 /// Encodes a JSON server state message.
 pub fn encode_server_state(state: &ServerStateMsg) -> Vec<u8> {
-    let json = serde_json::to_vec(state).unwrap_or_default();
-    let mut out = Vec::with_capacity(1 + json.len());
-    out.push(MSG_SERVER_STATE);
-    out.extend_from_slice(&json);
+    let mut out = vec![MSG_SERVER_STATE];
+    let _ = serde_json::to_writer(&mut out, state);
     out
 }
 

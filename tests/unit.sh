@@ -20,6 +20,24 @@ export PEERPARTY_LOOPBACK=1
 export PEERPARTY_TEST_TURNS=10
 export PEERPARTY_NO_BUILD_SHA=1
 
+show_usage() {
+    cat <<'EOF'
+Usage: tests/unit.sh [OPTIONS] [-- CARGO_TEST_ARGS...]
+
+Run fast Unix unit and loopback tests without building/embedding hook DLLs.
+
+Options:
+  -h, --help                Show this help message and exit.
+  --no-nextest              Use `cargo test` instead of `cargo nextest`.
+  -p, --package PKG         Run tests for the specified package (repeatable).
+  --workspace               Run tests for all workspace packages.
+  --exclude PKG             Exclude a package (repeatable).
+  --manifest-path PATH      Path to Cargo.toml.
+  --test-threads N          Override test thread count (default cap of 6 for peerparty_core).
+  --                        Stop parsing wrapper options and forward the rest to cargo/test binary.
+EOF
+}
+
 no_nextest=0
 has_target=0
 has_workspace=0
@@ -38,6 +56,10 @@ i=0
 while [ "$i" -lt "$argc" ]; do
     a="${args[$i]}"
     case "$a" in
+        -h|--help)
+            show_usage
+            exit 0
+            ;;
         --)
             while [ "$i" -lt "$argc" ]; do
                 tok="${args[$i]}"

@@ -240,38 +240,51 @@ impl D3d11Ring {
         self.content.completed_value()
     }
 
+    /// Returns `true` once at least one copy has been submitted on this ring.
+    pub fn has_submitted(&self) -> bool {
+        self.value > 0
+    }
+
     /// Whether either shared fence reports device removal (`GetCompletedValue() == u64::MAX`).
     pub fn is_device_removed(&self) -> bool {
         is_fence_device_removed(self.released()) || is_fence_device_removed(self.content_done())
     }
 
+    /// Reads release and content fence progress, skipping `content_done()` before the first
+    /// submission or once `released()` reports device removal (`u64::MAX`).
+    fn fence_progress(&self) -> Option<(u64, u64)> {
+        let released = self.released();
+        if is_fence_device_removed(released) {
+            return None;
+        }
+        let content = if self.value > 0 {
+            self.content_done()
+        } else {
+            0
+        };
+        if is_fence_device_removed(content) {
+            return None;
+        }
+        Some((released, content))
+    }
+
     /// Read-only check whether a slot is free without claiming it.
     pub fn has_free_slot(&self) -> bool {
-        let released = self.released();
-        let content = self.content_done();
-        if is_fence_device_removed(released) || is_fence_device_removed(content) {
+        let Some((released, content)) = self.fence_progress() else {
             return false;
-        }
+        };
         has_free_slot(self.generation, released, content)
     }
 
     /// A slot to copy the next frame into, or None to skip this one.
     pub fn pick(&self) -> Option<usize> {
-        let released = self.released();
-        let content = self.content_done();
-        if is_fence_device_removed(released) || is_fence_device_removed(content) {
-            return None;
-        }
+        let (released, content) = self.fence_progress()?;
         pick_ready(self.generation, released, content)
     }
 
     /// `pick`, never a slot `taken` names.
     pub fn pick_except(&self, taken: impl Fn(usize) -> bool) -> Option<usize> {
-        let released = self.released();
-        let content = self.content_done();
-        if is_fence_device_removed(released) || is_fence_device_removed(content) {
-            return None;
-        }
+        let (released, content) = self.fence_progress()?;
         pick_ready_except(self.generation, released, content, taken)
     }
 

@@ -545,12 +545,12 @@ fn relay_frames_survive_mutation_and_noise() {
     let nonce = [4u8; 8];
     let cookie = [5u8; 16];
     let seeds = [
-        relay::encode_challenge_req(&nonce),
+        relay::encode_challenge_req(&nonce).to_vec(),
         relay::encode_challenge_ack(&nonce, &cookie),
-        relay::encode_register(&room, &src, &nonce, &cookie),
+        relay::encode_register(&room, &src, &nonce, &cookie).to_vec(),
         relay::encode_registered(&nonce),
         relay::encode_forward(&room, &src, &dst, b"encrypted-payload").unwrap(),
-        relay::encode_list(&room, &src),
+        relay::encode_list(&room, &src).to_vec(),
         relay::encode_peers(&[src, dst]),
     ];
     let mut srv = relay::RelayServer::bind("127.0.0.1:0".parse().unwrap()).unwrap();

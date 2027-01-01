@@ -63,26 +63,28 @@ impl Canvas {
         }
     }
 
-    /// The pixels of `r` (clipped to the canvas), to put back with `put`.
-    pub fn save(&self, r: [i32; 4]) -> ([usize; 4], Vec<u32>) {
+    /// Captures the pixels of `r` (clipped to the canvas) into `out`, reusing capacity.
+    pub fn save_into(&self, r: [i32; 4], out: &mut Vec<u32>) -> [usize; 4] {
         let c = clamp_rect(r, self.w, self.h);
-        let mut out = Vec::with_capacity((c[2] - c[0]) * (c[3] - c[1]));
-        for y in c[1]..c[3] {
-            if let Some(src) = self.px.get(y * self.w + c[0]..y * self.w + c[2]) {
+        let [x0, y0, x1, y1] = c;
+        out.clear();
+        out.reserve((x1 - x0) * (y1 - y0));
+        for y in y0..y1 {
+            if let Some(src) = self.px.get(y * self.w + x0..y * self.w + x1) {
                 out.extend_from_slice(src);
             }
         }
-        (c, out)
+        c
     }
 
-    /// Restores a pixel region previously captured with [`Self::save`].
-    pub fn put(&mut self, saved: &([usize; 4], Vec<u32>)) {
-        let ([x0, y0, x1, y1], px) = saved;
-        if *x1 > self.w || *y1 > self.h {
+    /// Restores a pixel region previously captured with [`Self::save_into`].
+    pub fn put_from(&mut self, rect: [usize; 4], px: &[u32]) {
+        let [x0, y0, x1, y1] = rect;
+        if x1 > self.w || y1 > self.h {
             return;
         }
         let n = x1 - x0;
-        for (i, y) in (*y0..*y1).enumerate() {
+        for (i, y) in (y0..y1).enumerate() {
             let dst = self.px.get_mut(y * self.w + x0..y * self.w + x1);
             let (Some(dst), Some(src)) = (dst, px.get(i * n..i * n + n)) else {
                 break;
@@ -207,15 +209,14 @@ pub fn flatten(shapes: Vec<egui::epaint::ClippedShape>) -> Vec<egui::epaint::Cli
     out
 }
 
-/// Where two frames' shapes differ, as a few pixel rectangles: the shapes before the
-/// first difference and after the last are the same, and in between, a shape that's in
-/// both frames (in the same order relative to the rest) is left out too. Pixels outside
-/// the rectangles come out the same from either frame.
-pub fn damage(
+/// Computes pixel rectangles where `old` and `new` differ into `rects` (reusing capacity).
+pub fn damage_into(
     old: &[egui::epaint::ClippedShape],
     new: &[egui::epaint::ClippedShape],
     ppp: f32,
-) -> Vec<[i32; 4]> {
+    rects: &mut Vec<[i32; 4]>,
+) {
+    rects.clear();
     let pre = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let max_suf = old.len().min(new.len()) - pre;
     let suf = old
@@ -229,17 +230,13 @@ pub fn damage(
         old.get(pre..old.len().saturating_sub(suf)),
         new.get(pre..new.len().saturating_sub(suf)),
     ) else {
-        return Vec::new();
+        return;
     };
-    // In between: walk both in order, pairing up equal shapes (a greedy match, which is
-    // all a moved highlight needs) and marking the rest.
-    let mut rects: Vec<[i32; 4]> = Vec::new();
     let mut add = |r: [i32; 4]| {
         if r[0] >= r[2] || r[1] >= r[3] {
             return;
         }
         let mut r = r;
-        // Merge with every rectangle it touches, until none does.
         while let Some(i) = rects
             .iter()
             .position(|q| overlaps(*q, [r[0] - 8, r[1] - 8, r[2] + 8, r[3] + 8]))
@@ -266,12 +263,11 @@ pub fn damage(
         .into_iter()
         .flatten()
         .for_each(|b| add(shape_px(b, ppp)));
-    // A few rectangles at most: past that, one around them all.
     if rects.len() > 6 {
         let all = rects.iter().fold([0; 4], |acc, r| union(acc, *r));
-        rects = vec![all];
+        rects.clear();
+        rects.push(all);
     }
-    rects
 }
 
 fn pack(r: u8, g: u8, b: u8, a: u8) -> u32 {

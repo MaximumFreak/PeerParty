@@ -148,6 +148,11 @@ pub(super) unsafe fn ensure_bound_vlan(
     let existing = RUNTIME.sockets.read().get(&s).copied();
     match existing {
         Some(SockKind::VlanBound { port, .. }) => return Some(port),
+        Some(SockKind::NativeLoopback { port, .. } | SockKind::LoopbackBound { port, .. })
+            if port != 0 =>
+        {
+            return Some(port);
+        }
         Some(SockKind::DeferredTcp { v6: dv6 }) => {
             // SAFETY: Caller guarantees `s` is a valid socket handle.
             if unsafe { real_bind_addr(s, SocketAddrV4::new(st.backing_ip, 0), dv6) } == 0 {
@@ -155,7 +160,7 @@ pub(super) unsafe fn ensure_bound_vlan(
                 let port = unsafe { real_sockname(s) }
                     .map(|(a, _)| a.port())
                     .unwrap_or(0);
-                RUNTIME.sockets.write().insert(
+                insert_socket(
                     s,
                     SockKind::VlanBound {
                         is_udp: false,
@@ -180,7 +185,7 @@ pub(super) unsafe fn ensure_bound_vlan(
         let port = unsafe { real_sockname(s) }
             .map(|(a, _)| a.port())
             .unwrap_or(0);
-        RUNTIME.sockets.write().insert(
+        insert_socket(
             s,
             SockKind::VlanBound {
                 is_udp,
@@ -563,14 +568,15 @@ unsafe fn fanout_udp_send(st: &State, s: usize, dest: SocketAddrV4, v6: bool) ->
     mark_lan_wanted();
     // SAFETY: Caller guarantees `s` is a valid socket handle.
     let local_port = unsafe { ensure_bound_vlan(s, st, true, v6) }.unwrap_or(0);
-    let mcast_loop = matches!(
-        RUNTIME.sockets.read().get(&s),
-        Some(SockKind::VlanBound {
-            mcast_loop: true,
-            ..
-        })
-    );
     let is_mcast = ip.is_multicast();
+    let mcast_loop = is_mcast
+        && matches!(
+            RUNTIME.sockets.read().get(&s),
+            Some(SockKind::VlanBound {
+                mcast_loop: true,
+                ..
+            })
+        );
     let targets = with_snapshot(st, false, |snap| {
         let mut targets = FanOutTargets::new();
         for entry in snap {

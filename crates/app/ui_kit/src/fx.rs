@@ -481,29 +481,49 @@ fn jag(a: Pos2, b: Pos2, rough: f32, levels: usize, next: &mut impl FnMut() -> f
 }
 
 /// Draws a bolt's path: a wide faint glow, a coloured body and a white-hot core.
+/// Skips any layer whose effective alpha is zero to avoid redundant `pts` clones.
 fn strike(p: &Painter, pts: Vec<Pos2>, color: Color32, strength: f32, width: f32) {
     let s = strength.clamp(0.0, 1.0);
-    p.add(Shape::line(
-        pts.clone(),
-        Stroke::new(width * 6.0, color.gamma_multiply(0.10 * s)),
-    ));
-    p.add(Shape::line(
-        pts.clone(),
-        Stroke::new(width * 2.6, color.gamma_multiply(0.35 * s)),
-    ));
-    p.add(Shape::line(
-        pts,
-        Stroke::new(
-            width,
-            theme::mix(color, Color32::WHITE, 0.75).gamma_multiply(0.95 * s),
-        ),
-    ));
+    if !s.is_finite() || s <= 0.0 || pts.len() < 2 {
+        return;
+    }
+    let (glow, body, core) = strike_layers(color, s);
+    if glow.a() > 0 && (body.a() > 0 || core.a() > 0) {
+        p.add(Shape::line(pts.clone(), Stroke::new(width * 6.0, glow)));
+    } else if glow.a() > 0 {
+        p.add(Shape::line(pts, Stroke::new(width * 6.0, glow)));
+        return;
+    }
+    if body.a() > 0 && core.a() > 0 {
+        p.add(Shape::line(pts.clone(), Stroke::new(width * 2.6, body)));
+        p.add(Shape::line(pts, Stroke::new(width, core)));
+    } else if body.a() > 0 {
+        p.add(Shape::line(pts, Stroke::new(width * 2.6, body)));
+    } else if core.a() > 0 {
+        p.add(Shape::line(pts, Stroke::new(width, core)));
+    }
+}
+
+fn strike_layers(color: Color32, strength: f32) -> (Color32, Color32, Color32) {
+    let s = strength.clamp(0.0, 1.0);
+    if !s.is_finite() || s <= 0.0 || color.a() == 0 {
+        return (
+            Color32::TRANSPARENT,
+            Color32::TRANSPARENT,
+            Color32::TRANSPARENT,
+        );
+    }
+    (
+        color.gamma_multiply(0.10 * s),
+        color.gamma_multiply(0.35 * s),
+        theme::mix(color, Color32::WHITE, 0.75).gamma_multiply(0.95 * s),
+    )
 }
 
 /// A lightning bolt from `a` to `b` with a fork or two. A new `seed` each few frames
 /// makes it crackle.
 pub fn bolt(p: &Painter, a: Pos2, b: Pos2, seed: u64, strength: f32, color: Color32) {
-    if !theme::effects() || strength <= 0.0 {
+    if !theme::effects() || color.a() == 0 || !strength.is_finite() || strength <= 0.0 {
         return;
     }
     let mut next = rng(seed);
@@ -533,13 +553,16 @@ pub fn bolt(p: &Painter, a: Pos2, b: Pos2, seed: u64, strength: f32, color: Colo
 /// Electricity running round a rounded rectangle's edge: `t` from 0 (it starts) to 1
 /// (it's gone), the arcs travelling and fading meanwhile.
 pub fn electric_edge(p: &Painter, rect: Rect, r: f32, t: f32, seed: u64, color: Color32) {
-    if !theme::effects() || !(0.0..1.0).contains(&t) {
+    if !theme::effects() || color.a() == 0 || !(0.0..1.0).contains(&t) {
+        return;
+    }
+    let strength = (1.0 - t).powf(1.4) * (t * 12.0).min(1.0);
+    if !strength.is_finite() || strength <= 0.0 {
         return;
     }
     let edge = outline(rect.expand(1.5), r + 1.5, 8, sides(rect, 10.0));
     let n = edge.len();
     let mut next = rng(seed);
-    let strength = (1.0 - t).powf(1.4) * (t * 12.0).min(1.0);
     for k in 0..3 {
         let start = ((k as f32 / 3.0 + t * 0.6 + next().abs() * 0.05) * n as f32) as usize;
         let span = (n as f32 * (0.16 + 0.06 * next().abs())) as usize;
@@ -566,10 +589,11 @@ pub fn electric_edge(p: &Painter, rect: Rect, r: f32, t: f32, seed: u64, color: 
 /// Paints a subtle 1 px specular hairline along the inside top edge of `rect`,
 /// inset horizontally by `inset_x` on both sides.
 pub fn paint_top_hairline(p: &Painter, rect: Rect, inset_x: f32, alpha: u8) {
-    let top_hi = Rect::from_min_size(
-        rect.min + vec2(inset_x, 1.0),
-        vec2((rect.width() - inset_x * 2.0).max(0.0), 1.0),
-    );
+    let width = rect.width() - inset_x * 2.0;
+    if alpha == 0 || width <= 0.0 {
+        return;
+    }
+    let top_hi = Rect::from_min_size(rect.min + vec2(inset_x, 1.0), vec2(width, 1.0));
     p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(alpha));
 }
 
@@ -600,5 +624,22 @@ mod tests {
             spotlight_shape(normal, 8.0, pos2(20.0, 20.0), f32::NAN, col),
             Shape::Noop
         ));
+    }
+
+    #[test]
+    fn strike_layers_skip_zero_and_faint_glow() {
+        let col = Color32::from_rgba_unmultiplied(100, 150, 255, 120);
+        let (g0, b0, c0) = strike_layers(col, 0.0);
+        assert_eq!((g0.a(), b0.a(), c0.a()), (0, 0, 0));
+
+        let (gn, bn, cn) = strike_layers(col, f32::NAN);
+        assert_eq!((gn.a(), bn.a(), cn.a()), (0, 0, 0));
+
+        let (ga, ba, ca) = strike_layers(Color32::TRANSPARENT, 1.0);
+        assert_eq!((ga.a(), ba.a(), ca.a()), (0, 0, 0));
+
+        let (gf, _bf, cf) = strike_layers(col, 0.02);
+        assert_eq!(gf.a(), 0);
+        assert!(cf.a() > 0);
     }
 }

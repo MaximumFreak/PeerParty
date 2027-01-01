@@ -7,12 +7,7 @@
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 
 use peerparty_base::own;
-
-/// Returns `true` if `ip` belongs to PeerParty's synthetic virtual LAN (`10.240.0.0/12`).
-pub fn is_peerparty_vlan(ip: Ipv4Addr) -> bool {
-    let o = ip.octets();
-    o[0] == 10 && (o[1] & 0xF0) == 0xF0
-}
+use peerparty_base::redact::is_vlan_ip;
 
 /// Returns `true` if `ip` is a usable LAN / USB-C address for companion devices.
 pub fn is_usable_lan_ipv4(ip: Ipv4Addr) -> bool {
@@ -21,7 +16,7 @@ pub fn is_usable_lan_ipv4(ip: Ipv4Addr) -> bool {
         && !ip.is_link_local()
         && !ip.is_multicast()
         && !ip.is_broadcast()
-        && !is_peerparty_vlan(ip)
+        && !is_vlan_ip(ip)
 }
 
 fn prefer_private_after_first(out: &mut [Ipv4Addr]) {
@@ -188,8 +183,8 @@ mod tests {
     fn filters_loopback_apipa_and_peerparty_vlan() {
         assert!(!is_usable_lan_ipv4(Ipv4Addr::LOCALHOST));
         assert!(!is_usable_lan_ipv4(Ipv4Addr::new(169, 254, 10, 5)));
-        assert!(is_peerparty_vlan(Ipv4Addr::new(10, 240, 0, 1)));
-        assert!(is_peerparty_vlan(Ipv4Addr::new(10, 255, 255, 254)));
+        assert!(is_vlan_ip(Ipv4Addr::new(10, 240, 0, 1)));
+        assert!(is_vlan_ip(Ipv4Addr::new(10, 255, 255, 254)));
         assert!(!is_usable_lan_ipv4(Ipv4Addr::new(10, 240, 12, 3)));
         assert!(is_usable_lan_ipv4(Ipv4Addr::new(192, 168, 1, 42)));
         assert!(is_usable_lan_ipv4(Ipv4Addr::new(10, 0, 0, 15)));

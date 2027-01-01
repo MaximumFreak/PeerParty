@@ -83,9 +83,11 @@ pub struct MfHardwareEncoder {
     codec_api: Option<RawCom>,
     event_gen: Option<RawCom>,
     output_sample: Option<(RawCom, RawCom, u32)>,
+    sync_input: Option<(RawCom, RawCom)>,
     mft: RawCom,
     _mf_guard: MfSessionGuard,
     is_async: bool,
+    input_does_not_addref: bool,
     pending_need_input: u32,
     pending_have_output: u32,
     pending_force_idr: bool,
@@ -94,7 +96,8 @@ pub struct MfHardwareEncoder {
     height: u32,
     fps: u32,
     frame_index: u64,
-    nv12_scratch: Vec<u8>,
+    nv12_len: usize,
+    output_stream_info: Option<OutputStreamInfo>,
     out_frames: Vec<(Vec<u8>, bool)>,
     spare_bufs: Vec<Vec<u8>>,
 }
@@ -233,20 +236,25 @@ impl MfHardwareEncoder {
 
         let _ = mft_process_message(mft, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
         let _ = mft_process_message(mft, MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+        let input_does_not_addref = !is_async && mft_input_does_not_addref(mft);
+        let output_stream_info = mft_get_output_stream_info(mft);
 
         let mft = mft_guard.into_inner()?;
         let nv12_len = (width as usize)
             .checked_mul(height as usize)
             .and_then(|n| n.checked_mul(3))
             .map(|n| n / 2)?;
+        let _ = u32::try_from(nv12_len).ok()?;
         Some(Self {
             procs,
             codec_api,
             event_gen,
             output_sample: None,
+            sync_input: None,
             mft,
             _mf_guard: mf_guard,
             is_async,
+            input_does_not_addref,
             pending_need_input: 0,
             pending_have_output: 0,
             pending_force_idr: false,
@@ -255,7 +263,8 @@ impl MfHardwareEncoder {
             height,
             fps,
             frame_index: 0,
-            nv12_scratch: vec![0u8; nv12_len],
+            nv12_len,
+            output_stream_info,
             out_frames: Vec::new(),
             spare_bufs: Vec::new(),
         })
@@ -445,18 +454,48 @@ impl MfHardwareEncoder {
             self.pending_force_idr = false;
             self.force_keyframe();
         }
-        rgba_to_nv12_bt709(pixels, stride, w, h, is_bgra, &mut self.nv12_scratch);
-
-        let Some(sample) = create_nv12_sample(&self.procs, &self.nv12_scratch) else {
+        let Ok(nv12_len_u32) = u32::try_from(self.nv12_len) else {
             self.out_frames = out_frames;
             return MfEncodeOutcome::Fault;
         };
+        let transient = if !self.is_async && self.input_does_not_addref {
+            if self.sync_input.is_none() {
+                let Some(pair) = alloc_sample_and_buffer(&self.procs, nv12_len_u32) else {
+                    self.out_frames = out_frames;
+                    return MfEncodeOutcome::Fault;
+                };
+                self.sync_input = Some(pair);
+            }
+            None
+        } else {
+            let Some(pair) = alloc_sample_and_buffer(&self.procs, nv12_len_u32) else {
+                self.out_frames = out_frames;
+                return MfEncodeOutcome::Fault;
+            };
+            Some(pair)
+        };
+        let pair_ref = if transient.is_some() {
+            transient.as_ref()
+        } else {
+            self.sync_input.as_ref()
+        };
+        let Some((sample, buf)) = pair_ref else {
+            self.out_frames = out_frames;
+            return MfEncodeOutcome::Fault;
+        };
+        let filled = fill_nv12_buffer(buf, self.nv12_len, |dst| {
+            rgba_to_nv12_bt709(pixels, stride, w, h, is_bgra, dst);
+        });
+        if !filled {
+            self.out_frames = out_frames;
+            return MfEncodeOutcome::Fault;
+        }
         let dur = 10_000_000i64 / i64::from(self.fps.max(1));
         let pts = (self.frame_index as i64).saturating_mul(dur);
         self.frame_index = self.frame_index.wrapping_add(1);
-        sample_set_time(&sample, pts, dur);
+        sample_set_time(sample, pts, dur);
 
-        if !mft_process_input(&self.mft, 0, &sample) {
+        if !mft_process_input(&self.mft, 0, sample) {
             self.out_frames = out_frames;
             return MfEncodeOutcome::Fault;
         }
@@ -489,15 +528,29 @@ impl MfHardwareEncoder {
         outcome
     }
 
+    fn ensure_output_stream_info(&mut self) -> Option<OutputStreamInfo> {
+        if let Some(info) = self.output_stream_info {
+            return Some(info);
+        }
+        let info = mft_get_output_stream_info(&self.mft)?;
+        self.output_stream_info = Some(info);
+        Some(info)
+    }
+
     fn drain_async_outputs(&mut self, out: &mut Vec<(Vec<u8>, bool)>) -> bool {
         let mut frame_buf = self.spare_bufs.pop().unwrap_or_default();
         while self.pending_have_output > 0 {
+            let Some(stream_info) = self.ensure_output_stream_info() else {
+                self.recycle_frame_buf(frame_buf);
+                return false;
+            };
             self.pending_have_output -= 1;
             frame_buf.clear();
             match mft_process_output(
                 &self.procs,
                 &self.mft,
                 self.codec,
+                stream_info,
                 &mut self.output_sample,
                 &mut frame_buf,
             ) {
@@ -528,11 +581,16 @@ impl MfHardwareEncoder {
     fn drain_sync_output(&mut self, out: &mut Vec<(Vec<u8>, bool)>) -> bool {
         let mut frame_buf = self.spare_bufs.pop().unwrap_or_default();
         for _ in 0..2 {
+            let Some(stream_info) = self.ensure_output_stream_info() else {
+                self.recycle_frame_buf(frame_buf);
+                return false;
+            };
             frame_buf.clear();
             match mft_process_output(
                 &self.procs,
                 &self.mft,
                 self.codec,
+                stream_info,
                 &mut self.output_sample,
                 &mut frame_buf,
             ) {
@@ -560,12 +618,16 @@ impl MfHardwareEncoder {
         true
     }
 
-    fn renegotiate_output_type(&self) -> bool {
+    fn renegotiate_output_type(&mut self) -> bool {
         let Some(new_mt) = mft_get_output_available_type(&self.mft, 0, 0) else {
             return false;
         };
         set_bt709_colorimetry(&new_mt);
-        mft_set_output_type(&self.mft, 0, &new_mt)
+        if !mft_set_output_type(&self.mft, 0, &new_mt) {
+            return false;
+        }
+        self.output_stream_info = mft_get_output_stream_info(&self.mft);
+        true
     }
 }
 

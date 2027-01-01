@@ -183,8 +183,10 @@ pub struct Blitter {
     /// Reusable scratch vectors to avoid per-frame allocations on the render thread.
     barriers_scratch: Vec<ImageBarrier>,
     drawn_scratch: Vec<(usize, bool)>,
+    drawn_indices_scratch: Vec<usize>,
     pane_snapshots_scratch: Vec<render::PaneSnapshot>,
     dirty_flags_scratch: Vec<bool>,
+    cpu_lut_scratch: Vec<usize>,
     destroy_instance: unsafe extern "system" fn(usize, usize),
 }
 
@@ -425,8 +427,10 @@ impl Blitter {
             target_history: HashMap::new(),
             barriers_scratch: Vec::with_capacity(8),
             drawn_scratch: Vec::with_capacity(8),
+            drawn_indices_scratch: Vec::with_capacity(8),
             pane_snapshots_scratch: Vec::with_capacity(8),
             dirty_flags_scratch: Vec::with_capacity(8),
+            cpu_lut_scratch: Vec::new(),
             destroy_instance,
         })
     }
@@ -446,6 +450,12 @@ impl Blitter {
     #[cfg(unix)]
     pub fn host_dmabuf_caps(&self) -> Option<peerparty_vk_proto::dmabuf::DmabufHostCaps> {
         self.host_dmabuf_caps.clone()
+    }
+
+    /// Borrowed view of [`Self::host_dmabuf_caps`] so callers can skip cloning when unchanged.
+    #[cfg(unix)]
+    pub fn host_dmabuf_caps_ref(&self) -> &Option<peerparty_vk_proto::dmabuf::DmabufHostCaps> {
+        &self.host_dmabuf_caps
     }
 
     /// Current frame-in-flight slot index (`0..FRAMES`), used by `x11.rs` to pair with

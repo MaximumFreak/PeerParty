@@ -1,6 +1,6 @@
 use peerparty_base::sync::{Condvar, Mutex};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -55,6 +55,7 @@ impl ScanWorker {
         hid: &Arc<Mutex<Vec<Hid>>>,
         #[cfg(windows)] x_ig: &Arc<Mutex<Vec<IgHid>>>,
         scanned: &Arc<AtomicBool>,
+        hid_gen: &Arc<AtomicU64>,
         threads: &Arc<Threads>,
     ) {
         if self.worker.is_none() {
@@ -68,6 +69,7 @@ impl ScanWorker {
             #[cfg(windows)]
             let x_ig = Arc::clone(x_ig);
             let scanned = Arc::clone(scanned);
+            let hid_gen = Arc::clone(hid_gen);
             let threads = Arc::clone(threads);
             match std::thread::Builder::new()
                 .name("peerparty-pad-scan".into())
@@ -91,6 +93,7 @@ impl ScanWorker {
                         hid::scan_hid(&hid, &x_ig, &threads);
                         #[cfg(not(windows))]
                         hid::scan_hid(&hid, &threads);
+                        hid_gen.fetch_add(1, Ordering::Release);
                         scanned.store(true, Ordering::Release);
                         {
                             let (lock, cv) = &*state;
@@ -117,6 +120,28 @@ impl ScanWorker {
         let mut st = lock.lock();
         st.pending = true;
         cv.notify_one();
+    }
+
+    pub(super) fn wait_scanned(&self, scanned: &AtomicBool, timeout: Duration) {
+        if scanned.load(Ordering::Acquire) || self.worker.is_none() {
+            return;
+        }
+        let deadline = Instant::now() + timeout;
+        let (lock, cv) = &*self.state;
+        let mut st = lock.lock();
+        while !scanned.load(Ordering::Acquire) && !st.stop {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if remaining.is_zero() {
+                break;
+            }
+            let (guard, res) = cv.wait_timeout(st, remaining);
+            st = guard;
+            if res.timed_out() {
+                break;
+            }
+        }
     }
 
     pub(super) fn stop(&mut self, wait: Duration) {

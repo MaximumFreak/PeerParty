@@ -52,6 +52,7 @@ pub fn on_event(ev: &Event) {
                 return;
             }
             crate::steam::lock_sdk(&STATE.used, "steam.p2p.used").remove(&(!client_side, remote));
+            super::bump_used_epoch();
             let recv_socket = if !client_side {
                 TO_SERVER
             } else if server_link {
@@ -76,6 +77,7 @@ pub fn on_event(ev: &Event) {
         }
         Event::PeerLeft(peer) => {
             crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").remove(peer);
+            super::bump_contacted_epoch();
             let mut ids = crate::steam::lan::known_steam_ids(*peer);
             ids.extend(crate::steam::gs::server_ids_of(*peer));
             {
@@ -85,6 +87,7 @@ pub fn on_event(ev: &Event) {
                     used.remove(&(true, *id));
                 }
             }
+            super::bump_used_epoch();
             {
                 let mut fail =
                     crate::steam::lock_sdk(&STATE.last_failure, "steam.p2p.last_failure");

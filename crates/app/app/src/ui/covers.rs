@@ -189,7 +189,7 @@ impl FileImages {
                         let (uri, ctx) = {
                             let mut q = shared.queue.lock();
                             loop {
-                                if let Some(job) = q.jobs.pop_front() {
+                                if let Some(job) = q.jobs.pop_back() {
                                     break job;
                                 }
                                 if q.closed {

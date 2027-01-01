@@ -225,7 +225,7 @@ def _execute_step(
                     "line": None,
                     "code": "timeout",
                     "message": err_msg,
-                    "suggestion": "",
+                    "suggestion": "Re-run with --step-timeout <seconds> if the step is legitimately slow.",
                     "severity": "error",
                 }
             ],
@@ -337,8 +337,9 @@ def run_steps(
                     names = ", ".join(s.name for s in batch)
                     print(f"\n==> [parallel] {names}", flush=True)
                 max_workers = min(len(batch), os.cpu_count() or 4)
+                batch_outcomes: list[tuple[dict[str, object], str] | None] = [None] * len(batch)
                 with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
-                    futures = [
+                    future_to_idx = {
                         pool.submit(
                             _execute_step,
                             s,
@@ -346,28 +347,35 @@ def run_steps(
                             as_json=as_json,
                             capture=True,
                             timeout_s=step_timeout,
-                        )
-                        for s in batch
-                    ]
-                    batch_outcomes = [f.result() for f in futures]
-                failed_in_batch = False
-                for s, (entry, captured_out) in zip(batch, batch_outcomes, strict=True):
-                    step_results.append(entry)
-                    ok = bool(entry["ok"])
-                    if not as_json:
-                        print(f"\n==> [{s.name}] {_format_cmd(s.cmd)}", flush=True)
-                        if captured_out:
+                        ): idx
+                        for idx, s in enumerate(batch)
+                    }
+                    for fut in concurrent.futures.as_completed(future_to_idx):
+                        idx = future_to_idx[fut]
+                        outcome = fut.result()
+                        batch_outcomes[idx] = outcome
+                        if not as_json:
+                            s = batch[idx]
+                            entry, captured_out = outcome
+                            ok = bool(entry["ok"])
+                            print(f"\n==> [{s.name}] {_format_cmd(s.cmd)}", flush=True)
+                            if captured_out:
+                                print(
+                                    captured_out,
+                                    end="" if captured_out.endswith("\n") else "\n",
+                                    flush=True,
+                                )
+                            status = "PASS" if ok else f"FAIL (rc={entry['rc']})"
                             print(
-                                captured_out,
-                                end="" if captured_out.endswith("\n") else "\n",
+                                f"<== [{s.name}] {status} in {float(str(entry['duration_s'])):.1f}s",
                                 flush=True,
                             )
-                        status = "PASS" if ok else f"FAIL (rc={entry['rc']})"
-                        print(
-                            f"<== [{s.name}] {status} in {float(str(entry['duration_s'])):.1f}s",
-                            flush=True,
-                        )
-                    if not ok:
+                failed_in_batch = False
+                for batch_outcome in batch_outcomes:
+                    assert batch_outcome is not None
+                    entry, _ = batch_outcome
+                    step_results.append(entry)
+                    if not bool(entry["ok"]):
                         failed_in_batch = True
                         if exit_code == 0:
                             exit_code = int(str(entry["rc"])) or 1

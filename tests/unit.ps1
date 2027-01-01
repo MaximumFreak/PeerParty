@@ -8,10 +8,34 @@
 #   tests\unit.ps1 -NoNextest -- --nocapture
 
 param(
+    [switch]$Help,
     [switch]$NoNextest,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$CargoArgs = @()
 )
+
+function Show-Usage {
+    @'
+Usage: tests\unit.ps1 [OPTIONS] [-- CARGO_TEST_ARGS...]
+
+Run fast workspace unit and loopback tests without building/embedding hook DLLs.
+
+Options:
+  -Help, -h, --help         Show this help message and exit.
+  -NoNextest                Use `cargo test` instead of `cargo nextest`.
+  -p, --package PKG         Run tests for the specified package (repeatable).
+  --workspace               Run tests for all workspace packages.
+  --exclude PKG             Exclude a package (repeatable).
+  --manifest-path PATH      Path to Cargo.toml.
+  --test-threads N          Override test thread count (default cap of 6 for peerparty_core).
+  --                        Stop parsing wrapper options and forward the rest to cargo/test binary.
+'@ | Write-Output
+}
+
+if ($Help) {
+    Show-Usage
+    exit 0
+}
 
 $ErrorActionPreference = 'Continue'
 $root = Split-Path $PSScriptRoot
@@ -39,6 +63,10 @@ for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
             $restArgs.Add($CargoArgs[$j])
         }
         break
+    }
+    elseif ($a -eq '-h' -or $a -eq '--help') {
+        Show-Usage
+        exit 0
     }
     elseif ($a -eq '-p' -or $a -eq '--package') {
         $hasTarget = $true

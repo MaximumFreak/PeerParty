@@ -506,25 +506,6 @@ jobs:
             --peerparty target/release/peerparty \
             --vk-layer linux-out/libpeerparty_vk_layer.so
 
-      - name: Compute Linux binary SHA-256
-        id: linux_sha
-        shell: bash
-        run: |
-          set -euo pipefail
-          HASH="$(sha256sum linux-out/peerparty | awk '{print $1}')"
-          echo "sha256=$HASH" >> "$GITHUB_OUTPUT"
-
-      - name: Generate Linux CycloneDX SBOM
-        uses: ./.github/actions/generate-sbom
-        with:
-          out-path: linux-out/peerparty-linux-sbom.cdx.json
-          version: ${{ needs.prepare.outputs.tag || '0.0.0' }}
-          target: x86_64-unknown-linux-gnu
-          profile: release
-          artifacts: peerparty=${{ steps.linux_sha.outputs.sha256 }}
-          extra-artifacts-dir: linux-out
-          require_extra_artifacts: "true"
-
       - name: Upload Linux release binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -573,11 +554,37 @@ jobs:
           entries: |
             PeerParty-Linux-SteamOS.AppImage|release-assets/PeerParty-Linux-SteamOS.AppImage|134217728
 
-      - name: Stage SBOMs, THIRD-PARTY-NOTICES.md, and SHA256SUMS for attestation and signing
+      - name: Compute raw Linux binary checksum
+        id: linux_bin_sha
         shell: bash
         run: |
           set -euo pipefail
-          cp linux-bin/peerparty-linux-sbom.cdx.json release-assets/peerparty-linux-sbom.cdx.json
+          HASH="$(sha256sum linux-bin/peerparty | awk '{print $1}')"
+          echo "sha256=$HASH" >> "$GITHUB_OUTPUT"
+
+      - name: Setup pinned Linux Rust toolchain
+        uses: ./.github/actions/setup-rust-linux
+        with:
+          set-minimal-profile: "true"
+
+      - name: Generate Linux CycloneDX SBOM
+        uses: ./.github/actions/generate-sbom
+        with:
+          out-path: release-assets/peerparty-linux-sbom.cdx.json
+          version: ${{ needs.prepare.outputs.tag || '0.0.0' }}
+          target: x86_64-unknown-linux-gnu
+          profile: release
+          artifacts: |
+            PeerParty-Linux-SteamOS.AppImage=${{ steps.package.outputs.sha256 }}
+            peerparty=${{ steps.linux_bin_sha.outputs.sha256 }}
+            peerparty.exe=${{ needs.build-windows.outputs.sha256 }}
+          extra-artifacts-dir: linux-bin
+          require_extra_artifacts: "true"
+
+      - name: Stage THIRD-PARTY-NOTICES.md and SHA256SUMS for attestation and signing
+        shell: bash
+        run: |
+          set -euo pipefail
           cp THIRD-PARTY-NOTICES.md release-assets/THIRD-PARTY-NOTICES.md
           cat \
             release-assets/peerparty.exe.sha256 \
@@ -645,7 +652,10 @@ jobs:
             git -C "$tmp_dir" rm -rf --ignore-unmatch .
           fi
           dest="${tmp_dir}/releases/${TAG}"
-          rm -rf "$dest"
+          if [ -d "$dest" ]; then
+            echo "ERROR: release-attestations archive already exists for ${TAG}; refusing to overwrite immutable release attestations." >&2
+            exit 1
+          fi
           mkdir -p "$dest"
           cp \
             release-assets/peerparty.exe.bundle \
@@ -656,6 +666,7 @@ jobs:
             release-assets/peerparty-linux-sbom.cdx.json.bundle \
             release-assets/THIRD-PARTY-NOTICES.md \
             release-assets/THIRD-PARTY-NOTICES.md.bundle \
+            release-assets/SHA256SUMS \
             release-assets/SHA256SUMS.bundle \
             "$dest/"
           git -C "$tmp_dir" config user.name "github-actions[bot]"

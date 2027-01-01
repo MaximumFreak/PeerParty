@@ -245,7 +245,7 @@ fn local_dns_ip_matches_empty_real_and_synthetic_hostnames() {
         synthetic_hostname: Some("player-000001".into()),
         real_ifaces: OnceLock::new(),
         board: None,
-        snap: traced::Mutex::new("vlan.test.dns_snap", (None, Vec::new())),
+        snap: traced::Mutex::new("vlan.test.dns_snap", SnapCache::new()),
     };
 
     assert_eq!(local_dns_ip_in(&st, ""), Some(vip.to_string()));
@@ -318,7 +318,7 @@ fn claim_slot_reserves_pid_atomically_and_skips_unregistered_in_snapshot() {
         synthetic_hostname: None,
         real_ifaces: OnceLock::new(),
         board: Some(board),
-        snap: traced::Mutex::new("vlan.test.claim_snap", (None, Vec::new())),
+        snap: traced::Mutex::new("vlan.test.claim_snap", SnapCache::new()),
     };
     // Slot 1 has a reserved PID but no backing_ip yet, so snapshots must omit it.
     let slots: Vec<usize> = with_snapshot(&st, true, |snap| snap.iter().map(|s| s.slot).collect());
@@ -362,7 +362,7 @@ fn with_snapshot_preserves_cached_entries_on_board_mutex_timeout() {
         synthetic_hostname: None,
         real_ifaces: OnceLock::new(),
         board: Some(board),
-        snap: traced::Mutex::new("vlan.test.timeout_snap", (None, Vec::new())),
+        snap: traced::Mutex::new("vlan.test.timeout_snap", SnapCache::new()),
     };
 
     let initial: Vec<usize> =
@@ -414,7 +414,7 @@ fn board_port_op_clears_mcast_entries_when_udp_port_closes() {
         synthetic_hostname: None,
         real_ifaces: OnceLock::new(),
         board: Some(board),
-        snap: traced::Mutex::new("vlan.test.mcast_snap", (None, Vec::new())),
+        snap: traced::Mutex::new("vlan.test.mcast_snap", SnapCache::new()),
     };
 
     let g1 = Ipv4Addr::new(239, 1, 2, 3);
@@ -574,10 +574,12 @@ fn ephemeral_localhost_binds_stay_native_while_fixed_and_bridge_loopback_isolate
 
 #[test]
 fn has_native_loopback_tracks_protocol_and_port() {
-    const SOCK: usize = 0xDEAD_BEEF;
+    const SOCK_A: usize = 0xDEAD_BEEF;
+    const SOCK_B: usize = 0xDEAD_BEF0;
     const PORT: u16 = 54321;
-    RUNTIME.sockets.write().insert(
-        SOCK,
+    assert!(!has_native_loopback(false, PORT));
+    insert_socket(
+        SOCK_A,
         SockKind::NativeLoopback {
             is_udp: false,
             port: PORT,
@@ -587,6 +589,30 @@ fn has_native_loopback_tracks_protocol_and_port() {
     assert!(!has_native_loopback(true, PORT));
     assert!(!has_native_loopback(false, PORT + 1));
     assert!(!has_native_loopback(false, 0));
-    RUNTIME.sockets.write().remove(&SOCK);
+
+    // Second socket sharing the same (is_udp, port) keeps the entry live until both close.
+    insert_socket(
+        SOCK_B,
+        SockKind::NativeLoopback {
+            is_udp: false,
+            port: PORT,
+        },
+    );
+    assert!(has_native_loopback(false, PORT));
+    remove_socket(SOCK_A);
+    assert!(has_native_loopback(false, PORT));
+
+    // Replacing a NativeLoopback socket with another SockKind decrements the live count.
+    insert_socket(
+        SOCK_B,
+        SockKind::VlanBound {
+            is_udp: false,
+            port: PORT,
+            v6: false,
+            mcast_loop: false,
+        },
+    );
+    assert!(!has_native_loopback(false, PORT));
+    remove_socket(SOCK_B);
     assert!(!has_native_loopback(false, PORT));
 }

@@ -112,13 +112,13 @@ pub(in crate::linux) enum RealCheckout {
         generation: u32,
         meta: SwapchainMeta,
         force_linear: bool,
-        host_caps: Option<DmabufHostCaps>,
+        host_caps: Option<Arc<DmabufHostCaps>>,
         swap_img: Option<vk::VkImage>,
     },
     Present {
         cap: SwapchainCapture,
         swap_img: vk::VkImage,
-        host_caps: Option<DmabufHostCaps>,
+        host_caps: Option<Arc<DmabufHostCaps>>,
     },
 }
 
@@ -194,7 +194,7 @@ pub(in crate::linux) fn checkout_real_swapchain_locked(
         let host_caps = if cap.negotiated_with_caps() {
             None
         } else {
-            client_ref.host_caps().cloned()
+            client_ref.host_caps_arc()
         };
         return RealCheckout::Present {
             cap,
@@ -213,7 +213,7 @@ pub(in crate::linux) fn checkout_real_swapchain_locked(
         generation,
         meta: entry.meta.clone(),
         force_linear: entry.force_linear,
-        host_caps: client_ref.host_caps().cloned(),
+        host_caps: client_ref.host_caps_arc(),
         swap_img: entry.meta.images.get(img_idx).copied(),
     }
 }
@@ -262,7 +262,7 @@ unsafe fn execute_real_checkout(
                         local_mods: state.local_mods.as_ref(),
                         force_linear,
                     },
-                    host_caps.as_ref(),
+                    host_caps.as_deref(),
                 )
             };
             match prepared {
@@ -289,7 +289,7 @@ unsafe fn execute_real_checkout(
                                 let caps = if prep.capture.negotiated_with_caps() {
                                     None
                                 } else {
-                                    client.host_caps().cloned()
+                                    client.host_caps_arc()
                                 };
                                 next_present = Some((prep.capture, img, caps));
                             } else {
@@ -364,7 +364,7 @@ unsafe fn execute_real_checkout(
                 present_info,
                 local_mods: state.local_mods.as_ref(),
             },
-            host_caps.as_ref(),
+            host_caps.as_deref(),
             |submit_info, fence| {
                 let _qguard = submit_qlock.map(QueueLock::lock);
                 (funcs.queue_submit)(queue, 1, submit_info, fence)
@@ -812,6 +812,9 @@ impl PresentBatchBackend for LinuxPresentBatchBackend<'_> {
     }
 }
 
+#[path = "batch_buf.rs"]
+mod batch_buf;
+
 unsafe fn queue_present_batch(
     state: &DeviceState,
     next_present: vk::PfnVkQueuePresentKHR,
@@ -825,8 +828,8 @@ unsafe fn queue_present_batch(
         .has_virtual_swapchain
         .load(Ordering::Acquire)
         .then(|| state.queue_lock(queue));
-    let mut virtual_items: Vec<PresentBatchItem> = Vec::with_capacity(count);
-    let mut real_indices: Vec<usize> = Vec::with_capacity(count);
+    let mut virtual_items = batch_buf::virtual_batch();
+    let mut real_indices = batch_buf::real_batch();
     let (queue_family, real_checkout) = {
         let mut inner = state.inner.lock();
         let mut first_real: Option<(vk::VkSwapchainKHR, usize)> = None;
@@ -840,20 +843,16 @@ unsafe fn queue_present_batch(
             };
             match inner.swapchains.get(&sc) {
                 Some(SwapchainEntry::Virtual(_)) => {
-                    virtual_items.push(PresentBatchItem {
-                        batch_index: i,
-                        swapchain: sc,
-                        image_index: img_idx,
-                    });
+                    virtual_items.push(batch_buf::item(i, sc, img_idx), count);
                 }
                 Some(SwapchainEntry::Real(_)) => {
                     if first_real.is_none() {
                         first_real = Some((sc, img_idx));
                     }
-                    real_indices.push(i);
+                    real_indices.push(i, count);
                 }
                 None => {
-                    real_indices.push(i);
+                    real_indices.push(i, count);
                 }
             }
         }
@@ -924,14 +923,14 @@ unsafe fn queue_present_batch(
         queue_family,
         qlock: &qlock,
         present_info,
-        real_indices: &real_indices,
+        real_indices: real_indices.as_slice(),
         pace_ring: None,
     };
     // SAFETY: `present_info` pointers were validated non-null and remain valid for `swapchain_count` entries.
     let overall_res = unsafe {
         drive_present_batch(
-            &virtual_items,
-            &real_indices,
+            virtual_items.as_slice(),
+            real_indices.as_slice(),
             present_info.p_swapchains,
             present_info.p_image_indices,
             present_info.p_results,

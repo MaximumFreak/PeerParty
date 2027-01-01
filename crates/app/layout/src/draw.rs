@@ -152,22 +152,27 @@ impl LayoutStudio {
         self.active_monitor = self.active_monitor.min(mon_count - 1);
         let active_mon = self.active_monitor;
         let snap_on = self.snap && !self.kbm.alt_down;
-        let dividers = find_shared_dividers_on(&self.slots, active_mon, mon_count);
+        let mut dividers = std::mem::take(&mut self.scratch_dividers);
+        find_shared_dividers_on_into(&self.slots, active_mon, mon_count, &mut dividers);
         // Where each pane's picture is when it leaves black bars: the box, the handles
         // and the grab are the picture's, and the bars are empty room.
         let picture = |i: usize| info.pictures.get(i).copied().flatten();
-        let pictures: Vec<Option<NormRect>> = self
-            .slots
-            .iter()
-            .enumerate()
-            .map(|(i, slot)| picture_rect(slot, picture(i), info.screen))
-            .collect();
-        let shown: Vec<NormRect> = self
-            .slots
-            .iter()
-            .enumerate()
-            .map(|(i, slot)| pictures.get(i).copied().flatten().unwrap_or(slot.rect))
-            .collect();
+        let mut pictures = std::mem::take(&mut self.scratch_pictures);
+        pictures.clear();
+        pictures.extend(
+            self.slots
+                .iter()
+                .enumerate()
+                .map(|(i, slot)| picture_rect(slot, picture(i), info.screen)),
+        );
+        let mut shown = std::mem::take(&mut self.scratch_shown);
+        shown.clear();
+        shown.extend(
+            self.slots
+                .iter()
+                .enumerate()
+                .map(|(i, slot)| pictures.get(i).copied().flatten().unwrap_or(slot.rect)),
+        );
         let fitted = fit_pictures_on(
             &self.slots,
             &info.pictures,
@@ -188,7 +193,8 @@ impl LayoutStudio {
         let toolbar_focus = self.focused_toolbar_item(info);
 
         // Track interactive button rects so direct pane drags don't steal button clicks.
-        let mut ui_blocked: Vec<Rect> = Vec::new();
+        let mut ui_blocked = std::mem::take(&mut self.scratch_ui_blocked);
+        ui_blocked.clear();
 
         // 1. Top floating toolbar (docked below the shell tab bar when embedded).
         let bar_rect = self.draw_top_toolbar(
@@ -287,6 +293,10 @@ impl LayoutStudio {
 
         // 5. Bottom prompt / hint bar & fixed-resolution notice.
         self.draw_bottom_hints_and_notice(ui, screen, mon_count, style, embedded, &fixed_res);
+        self.scratch_dividers = dividers;
+        self.scratch_pictures = pictures;
+        self.scratch_shown = shown;
+        self.scratch_ui_blocked = ui_blocked;
     }
 
     fn draw_top_toolbar(

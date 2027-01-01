@@ -74,3 +74,10 @@ pub fn known_folder_path(folder: KnownFolder) -> Option<PathBuf> {
     }
     path
 }
+
+/// Returns the bitmask of currently available logical drives (bit 0 = `A:`, bit 2 = `C:`).
+/// Returns `0` if the OS query fails.
+pub fn logical_drives() -> u32 {
+    // SAFETY: `GetLogicalDrives` takes no arguments and has no preconditions.
+    unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() }
+}

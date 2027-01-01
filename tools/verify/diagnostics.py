@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import re
 
@@ -170,9 +171,10 @@ def _format_unittest_rerun_suggestion(test_label: str) -> str:
     if not parts:
         return ""
     mod_name = parts[1] if parts[0] == "tools" and len(parts) > 1 else parts[0]
+    py = "python" if os.name == "nt" else "python3"
     if test_method:
-        return f'Re-run: python3 -m unittest discover -s tools -p "{mod_name}.py" -k {test_method}'
-    return f'Re-run: python3 -m unittest discover -s tools -p "{mod_name}.py"'
+        return f'Re-run: {py} -m unittest discover -s tools -p "{mod_name}.py" -k {test_method}'
+    return f'Re-run: {py} -m unittest discover -s tools -p "{mod_name}.py"'
 
 
 def parse_unittest_diagnostics(

@@ -113,20 +113,29 @@ pub(super) const MAX_CONNECTED_EXT_ALIASES_PER_SOCK: usize = 32;
 pub(super) const EXT_ALIAS_REUSE_IDLE: Duration = Duration::from_secs(1);
 pub(super) const EXT_UDP_RCVBUF_BYTES: i32 = 512 * 1024;
 pub(super) const SNAPSHOT_TTL: Duration = Duration::from_millis(50);
+pub(super) const SNAPSHOT_PRUNE_TTL: Duration = Duration::from_millis(2000);
 pub(super) const MAX_UDP_ROUTE_LOGS: usize = 64;
 
 // --- Shared-memory virtual LAN board (identical layout on x86 and x64) ----------------
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct McastEntry {
     pub(super) group: [u8; 4],
     pub(super) port: u16,
     pub(super) _pad: u16,
 }
 
+impl McastEntry {
+    pub(super) const EMPTY: Self = Self {
+        group: [0; 4],
+        port: 0,
+        _pad: 0,
+    };
+}
+
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct SlotEntry {
     pub(super) pids: [u32; MAX_SLOT_PIDS],
     pub(super) peer_id: [u8; 16],
@@ -137,6 +146,20 @@ pub(super) struct SlotEntry {
     pub(super) loopback_udp_ports: [u16; MAX_PORTS],
     pub(super) loopback_tcp_ports: [u16; MAX_PORTS],
     pub(super) mcast: [McastEntry; MAX_MCAST],
+}
+
+impl SlotEntry {
+    pub(super) const EMPTY: Self = Self {
+        pids: [0; MAX_SLOT_PIDS],
+        peer_id: [0; 16],
+        virtual_ip: [0; 4],
+        backing_ip: [0; 4],
+        udp_ports: [0; MAX_PORTS],
+        tcp_ports: [0; MAX_PORTS],
+        loopback_udp_ports: [0; MAX_PORTS],
+        loopback_tcp_ports: [0; MAX_PORTS],
+        mcast: [McastEntry::EMPTY; MAX_MCAST],
+    };
 }
 
 #[repr(C)]
@@ -191,6 +214,26 @@ pub(super) struct SlotSnap {
     pub(super) mcast: Vec<(Ipv4Addr, u16)>,
 }
 
+pub(super) struct SnapCache {
+    pub(super) updated_at: Option<Instant>,
+    pub(super) pruned_at: Option<Instant>,
+    pub(super) raw_slots: [SlotEntry; MAX_SLOTS],
+    pub(super) has_raw: bool,
+    pub(super) slots: Vec<SlotSnap>,
+}
+
+impl SnapCache {
+    pub(super) const fn new() -> Self {
+        Self {
+            updated_at: None,
+            pruned_at: None,
+            raw_slots: [SlotEntry::EMPTY; MAX_SLOTS],
+            has_raw: false,
+            slots: Vec::new(),
+        }
+    }
+}
+
 pub(super) struct State {
     pub(super) slot: u32,
     pub(super) peer_id: PeerId,
@@ -203,7 +246,7 @@ pub(super) struct State {
     pub(super) synthetic_hostname: Option<String>,
     pub(super) real_ifaces: OnceLock<(Vec<Ipv4Addr>, Vec<Ipv4Addr>)>,
     pub(super) board: Option<BoardMapping>,
-    pub(super) snap: traced::Mutex<(Option<Instant>, Vec<SlotSnap>)>,
+    pub(super) snap: traced::Mutex<SnapCache>,
 }
 
 // --- Per-socket tracking & companion external UDP state -------------------------------
@@ -335,6 +378,11 @@ pub(super) struct VlanRuntime {
     /// in this process so subsequent in-process binds reusing that ephemeral port stay native
     /// instead of splitting a loopback socketpair across `127.0.0.1` and the slot namespace.
     pub(super) native_loopback_ports: LazyLock<RwLock<NativeLoopbackPortCache>>,
+    /// Refcounted live `(is_udp, port)` pairs currently tracked as `SockKind::NativeLoopback`
+    /// in `sockets` so `has_native_loopback` is O(1) without scanning all open sockets.
+    pub(super) native_loopback_live: LazyLock<RwLock<HashMap<(bool, u16), usize>>>,
+    /// Lock-free count of `native_loopback_live` entries so hot-path checks skip locking when empty.
+    pub(super) native_loopback_live_count: AtomicUsize,
     /// Per-socket peer-address aliases kept separately from `sockets` so dialing a local slot
     /// via `127.0.0.1` or the PC's real LAN IP never overwrites a socket's `VlanBound` state.
     pub(super) aliased_peers: LazyLock<RwLock<HashMap<usize, HashMap<SocketAddrV4, Ipv4Addr>>>>,
@@ -368,6 +416,8 @@ impl VlanRuntime {
             last_fwd_sync_ms: AtomicU64::new(0),
             sockets: LazyLock::new(RwLock::default),
             native_loopback_ports: LazyLock::new(RwLock::default),
+            native_loopback_live: LazyLock::new(RwLock::default),
+            native_loopback_live_count: AtomicUsize::new(0),
             aliased_peers: LazyLock::new(RwLock::default),
             aliased_any: AtomicBool::new(false),
             own_sockets: LazyLock::new(RwLock::default),
@@ -636,14 +686,61 @@ pub(crate) fn should_isolate_loopback_bind(ip: Ipv4Addr, port: u16) -> bool {
     !(ip == Ipv4Addr::LOCALHOST && port == 0)
 }
 
+pub(super) fn update_native_loopback_live(prev: Option<SockKind>, next: Option<SockKind>) {
+    let dec = match prev {
+        Some(SockKind::NativeLoopback { is_udp, port }) if port != 0 => Some((is_udp, port)),
+        _ => None,
+    };
+    let inc = match next {
+        Some(SockKind::NativeLoopback { is_udp, port }) if port != 0 => Some((is_udp, port)),
+        _ => None,
+    };
+    if dec == inc {
+        return;
+    }
+    let mut live = RUNTIME.native_loopback_live.write();
+    if let Some(key) = dec
+        && let std::collections::hash_map::Entry::Occupied(mut e) = live.entry(key)
+    {
+        let v = *e.get();
+        if v <= 1 {
+            e.remove();
+        } else {
+            *e.get_mut() = v - 1;
+        }
+    }
+    if let Some(key) = inc {
+        *live.entry(key).or_insert(0) += 1;
+    }
+    RUNTIME
+        .native_loopback_live_count
+        .store(live.len(), Ordering::Release);
+}
+
+pub(super) fn insert_socket(s: usize, kind: SockKind) -> Option<SockKind> {
+    let mut m = RUNTIME.sockets.write();
+    let prev = m.insert(s, kind);
+    update_native_loopback_live(prev, Some(kind));
+    prev
+}
+
+#[cfg(test)]
+pub(super) fn remove_socket(s: usize) -> Option<SockKind> {
+    let mut m = RUNTIME.sockets.write();
+    let prev = m.remove(&s);
+    update_native_loopback_live(prev, None);
+    prev
+}
+
 /// Whether this process holds an open native ephemeral `127.0.0.1:0` bind on `(is_udp, port)`.
 pub(super) fn has_native_loopback(is_udp: bool, port: u16) -> bool {
-    if port == 0 {
+    if port == 0 || RUNTIME.native_loopback_live_count.load(Ordering::Acquire) == 0 {
         return false;
     }
-    RUNTIME.sockets.read().values().any(|v| {
-        matches!(v, SockKind::NativeLoopback { is_udp: u, port: p } if *u == is_udp && *p == port)
-    })
+    RUNTIME
+        .native_loopback_live
+        .read()
+        .contains_key(&(is_udp, port))
 }
 
 /// Records an OS-assigned `(is_udp, port)` from a native `bind(127.0.0.1:0)` call in this

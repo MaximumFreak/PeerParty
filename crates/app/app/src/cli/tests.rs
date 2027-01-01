@@ -391,3 +391,65 @@ fn process_exit_code_maps_unix_low_zero_byte_to_one() {
     #[cfg(not(unix))]
     assert_eq!(process_exit_code(256), 256);
 }
+
+#[test]
+fn rejects_unknown_flags_and_supports_end_of_options() {
+    let err = match parse(args(&["--bogus-flag", "game.exe"])) {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("expected unknown option error for --bogus-flag"),
+    };
+    assert!(
+        err.contains("unknown option") && err.contains("--bogus-flag"),
+        "unexpected error: {err}"
+    );
+
+    let err = match parse(args(&["-z", "game.exe"])) {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("expected unknown option error for -z"),
+    };
+    assert!(
+        err.contains("unknown option") && err.contains("-z"),
+        "unexpected error: {err}"
+    );
+
+    let Command::Launch { launch, .. } = parse(args(&["--", "--weird-game.exe", "-arg"])).unwrap()
+    else {
+        panic!("expected Launch after --");
+    };
+    assert_eq!(launch.first, PathBuf::from("--weird-game.exe"));
+    assert_eq!(launch.args, args(&["-arg"]));
+
+    let Command::Launch { launch, .. } =
+        parse(args(&["--split-screen", "--", "game.exe", "--flag"])).unwrap()
+    else {
+        panic!("expected Launch with split-screen after --");
+    };
+    assert!(launch.split.is_some());
+    assert_eq!(launch.first, PathBuf::from("game.exe"));
+    assert_eq!(launch.args, args(&["--flag"]));
+
+    assert!(parse(args(&["--"])).is_err());
+}
+
+#[test]
+fn validates_instances_bounds_and_wording() {
+    for bad in ["0", "17", "abc"] {
+        let err = match parse(args(&["--instances", bad, "game.exe"])) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("expected error for --instances {bad}"),
+        };
+        assert!(
+            err.contains("1..=16") && err.contains("solo/testing"),
+            "unexpected --instances error for {bad}: {err}"
+        );
+    }
+    for ok in [1u32, 2, 16] {
+        let Command::Launch { launch, .. } =
+            parse(args(&["--instances", &ok.to_string(), "game.exe"])).unwrap()
+        else {
+            panic!("expected Launch for --instances {ok}");
+        };
+        assert_eq!(launch.split.unwrap().instances, ok);
+    }
+    assert!(USAGE.contains("1..=16") && USAGE.contains("solo/testing"));
+}

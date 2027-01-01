@@ -367,7 +367,7 @@ fn peer_and_vlan_ip_helpers_resolve_self_and_board_slots() {
         synthetic_hostname: None,
         real_ifaces: OnceLock::new(),
         board: Some(b),
-        snap: traced::Mutex::new("vlan.test.snap", (None, Vec::new())),
+        snap: traced::Mutex::new("vlan.test.snap", SnapCache::new()),
     };
 
     // Self lookup works directly from State.
@@ -420,7 +420,7 @@ fn own_socket_skips_vlan_udp_rewrite_for_local_slot_vlan_ip() {
         synthetic_hostname: None,
         real_ifaces: OnceLock::new(),
         board: Some(b),
-        snap: traced::Mutex::new("vlan.test.snap", (None, Vec::new())),
+        snap: traced::Mutex::new("vlan.test.snap", SnapCache::new()),
     };
 
     let sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();

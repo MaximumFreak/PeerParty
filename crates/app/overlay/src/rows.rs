@@ -59,12 +59,10 @@ impl Overlay {
 
     /// The tabs: Players and Network, with Split screen first in a split-screen session
     /// of two or more players.
-    pub(super) fn tabs(&self) -> Vec<Page> {
-        let mut tabs = vec![Page::Players, Page::Network];
-        if self.split() {
-            tabs.insert(0, Page::SplitScreen);
-        }
-        tabs
+    pub(super) fn tabs(&self) -> &'static [Page] {
+        const SPLIT_TABS: &[Page] = &[Page::SplitScreen, Page::Players, Page::Network];
+        const BASE_TABS: &[Page] = &[Page::Players, Page::Network];
+        if self.split() { SPLIT_TABS } else { BASE_TABS }
     }
 
     /// A split-screen session of two or more players on this PC.

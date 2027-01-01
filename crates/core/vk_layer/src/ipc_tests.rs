@@ -608,3 +608,61 @@ fn try_recv_messages_fails_closed_on_excess_missing_fd_or_corrupt_payload() {
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     assert!(client.is_dead());
 }
+
+#[test]
+fn host_caps_arc_shares_allocation_and_drains_large_batch() {
+    let (client_stream, host_stream) = match UnixStream::pair() {
+        Ok(pair) => pair,
+        Err(err) => panic!("unix stream pair failed: {err}"),
+    };
+    if let Err(err) = client_stream.set_nonblocking(true) {
+        panic!("set_nonblocking failed: {err}");
+    }
+    let mut client = DmabufClient::from_stream(client_stream);
+
+    let caps = DmabufHostCaps {
+        device_uuid: [0x33; 16],
+        driver_uuid: [0x44; 16],
+        supports_modifiers: true,
+        formats: vec![peerparty_vk_proto::dmabuf::DmabufFormatModifiers {
+            vk_format: 44,
+            modifiers: vec![0x0100_0000_0000_0004, DRM_FORMAT_MOD_LINEAR],
+        }],
+    };
+    if let Err(err) = send_msg_with_fds(
+        host_stream.as_raw_fd(),
+        &DmabufMsg::HostCaps(caps.clone()).encode(),
+        &[],
+    ) {
+        panic!("send HostCaps failed: {err}");
+    }
+    // Send enough Release messages to exceed the former 512 B stack recv buffer.
+    let release_count = 64u32;
+    for i in 0..release_count {
+        let rel = DmabufRelease {
+            generation: i + 1,
+            slot: (i % 3) as u8,
+        };
+        if let Err(err) = send_msg_with_fds(
+            host_stream.as_raw_fd(),
+            &DmabufMsg::Release(rel).encode(),
+            &[],
+        ) {
+            panic!("send Release {i} failed: {err}");
+        }
+    }
+
+    let mut got_releases = 0u32;
+    if let Err(err) = client.try_recv_messages(|_| got_releases += 1, |_| {}) {
+        panic!("try_recv_messages failed: {err}");
+    }
+    assert_eq!(got_releases, release_count);
+    assert_eq!(client.host_caps(), Some(&caps));
+    let Some(first) = client.host_caps_arc() else {
+        panic!("expected host_caps_arc Some");
+    };
+    let Some(second) = client.host_caps_arc() else {
+        panic!("expected second host_caps_arc Some");
+    };
+    assert!(std::sync::Arc::ptr_eq(&first, &second));
+}

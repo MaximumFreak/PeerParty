@@ -62,6 +62,11 @@ impl Opus {
 
     /// A frame as an OPUS message, when Opus takes it.
     pub(super) fn encode(&mut self, f: &Frame) -> Option<Vec<u8>> {
+        self.encode_slice(f).map(<[u8]>::to_vec)
+    }
+
+    /// Encodes a frame as an OPUS message into `self.enc_buf`, returning a borrowed slice.
+    pub(super) fn encode_slice(&mut self, f: &Frame) -> Option<&[u8]> {
         let n = opus_takes(f)?;
         let shape = (f.rate, f.channels);
         if self.enc.as_ref().is_none_or(|(s, _)| *s != shape) {
@@ -99,7 +104,7 @@ impl Opus {
             self.enc = None;
             return None;
         };
-        self.enc_buf.get(..8 + len).map(<[u8]>::to_vec)
+        self.enc_buf.get(..8 + len)
     }
 
     /// A speaker's OPUS message as a frame. Anything off (a format or length Opus has

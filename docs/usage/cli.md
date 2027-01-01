@@ -67,8 +67,11 @@ both.
   default is `ask`: the game hears an invite arrived (where its SDK has
   that event), a notification appears, and the player accepts or declines in the
   overlay.
-- `PEERPARTY_MODE_<SERVICE>=lan|official|auto` (`PHOTON`, `UGS`, `EOS`, `PLAYFAB`,
-  `RALLYHERE`, `STEAM`, `GALAXY`; and `STEAMID`, default `auto`: `lan` shows the game a SteamID of its own for
+- `PEERPARTY_MODE_<SERVICE>=lan|official|auto` (`PHOTON`, `EOS`, `UGS`, `PLAYFAB`,
+  `RALLYHERE`, `NAKAMA`, `ACCELBYTE`, `PROS`, `COHERENCE`, `LOOTLOCKER`, `BEAMABLE`,
+  `NORMCORE`, `COLYSEUS`, `PRAGMA`, `BRAINCLOUD`, `HYDRA`, `BETHESDA`, `DEMONWARE`,
+  `SHIFT`, `BLAZE`, `UBISOFT`, `GAMESPY`, `STEAM`, `GALAXY`, `DISCORD`, `XBOXLIVE`; and
+  `STEAMID`, default `auto`: `lan` shows the game a SteamID of its own for
   this PC so players never share one, `official` keeps the one its steam_api gives, `auto` is
   `lan` unless the Steam client runs the game): PeerParty's own stand-in (your local network, room and public players), the service's official servers (the
   game meets real online players), or official when they answer and PeerParty's otherwise. Set by PeerParty from its settings,
@@ -228,20 +231,22 @@ both.
   `display_change` (`WM_DISPLAYCHANGE` when the pane is resized) and `dpi` (DPI
   awareness). All are on by default.
 - `PEERPARTY_SKIP=layer,...`: turns PeerParty layers off for a game that objects to
-  one: `swap`, `invite`, `eos`, `steam`, `party`, `pfmp`, `playfab`, `photon`, `ugs`, `rallyhere`, `galaxy`, `demonware`, `shift`, `dns`,
-  `padblock` (holding controllers back while the overlay shows), `present` (drawing the
-  overlay inside the game), `ipfwd` (typed-IP forwarding to internet players, and the
-  path to another PC's Photon servers; without it they're reached directly, which that
-  PC's firewall must allow), `vivox` (voice chat), `xboxlive` (the Xbox Live friends
-  list), `xgameui` (Xbox invite screens in Microsoft Store games), `curl` (the hooks on
-  the game's own libcurl, in [libcurl.md](libcurl.md)), and
-  `calls` (the call logging in SDK modules). PeerParty's
-  game panel lists all but `calls` and `curl` under Advanced, Parts of PeerParty, each
-  switched on unless turned off for that game. When a turned-off layer is one the game
-  needs (it loaded that service's SDK or looked up its servers; the general layers
-  always), the overlay's Network page says so (and Players, at its top), with what it
-  costs and where to turn it back on, and Invite names it instead of asking to host
-  first.
+  one: `steam`, `eos`, `party`, `pfmp`, `playfab`, `galaxy`, `discord`, `photon`, `ugs`,
+  `rallyhere`, `vivox`, `xboxlive` (the Xbox Live friends list), `xgameui` (Xbox invite
+  screens in Microsoft Store games), `invite`, `padblock` (holding controllers back while
+  the overlay shows), `present` (drawing the overlay inside the game), `ipfwd` (typed-IP
+  forwarding to internet players, and the path to another PC's Photon servers; without it
+  they're reached directly, which that PC's firewall must allow), `vlan`, `swap`, `dns`,
+  `demonware`, `shift`, `blaze`, `ubisoft`, `gamespy`, `nakama`, `accelbyte`, `pros`,
+  `coherence`, `lootlocker`, `beamable`, `normcore`, `colyseus`, `pragma`, `braincloud`,
+  `odin`, `agora`, `hydra`, `bethesda`, `gfwl`, `steamown`, `curl` (the hooks on the
+  game's own libcurl, in [libcurl.md](libcurl.md)), and `calls` (the call logging in SDK
+  modules). PeerParty's game panel lists the layers marked for the game page under Advanced,
+  Parts of PeerParty, each switched on unless turned off for that game. When a turned-off
+  layer is one the game needs (it loaded that service's SDK or looked up its servers; the
+  general layers always), the overlay's Network page says so (and Players, at its top),
+  with what it costs and where to turn it back on, and Invite names it instead of asking
+  to host first.
 - `PEERPARTY_GAME=name`: the game key players meet under, normally the exe's name
   less a dedicated server's "server" word, with any build tail kept
   (`mygame_server` meets `mygame`, `MyGameServer-Win64-Shipping` meets

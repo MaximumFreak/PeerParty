@@ -332,6 +332,24 @@ impl Blitter {
             &super::super::gpu_egui::EguiTextureCache,
         )>,
     ) -> Vec<usize> {
+        self.record_with_egui_fmt_scratch(target, panes, overlay, egui_layer);
+        self.drawn_indices_scratch.clone()
+    }
+
+    /// Same as [`Self::record_with_egui_fmt`], but reuses `self.drawn_indices_scratch`
+    /// instead of allocating a fresh `Vec<usize>` per presented frame. Read the drawn pane
+    /// indices via [`Self::last_drawn_indices`].
+    pub fn record_with_egui_fmt_scratch(
+        &mut self,
+        target: BlitTarget,
+        panes: &[BlitPane],
+        overlay: OverlayBlit<'_>,
+        egui_layer: Option<(
+            &super::super::gpu_egui::EguiLayer,
+            u64,
+            &super::super::gpu_egui::EguiTextureCache,
+        )>,
+    ) {
         let BlitTarget {
             target,
             size,
@@ -355,19 +373,21 @@ impl Blitter {
         let use_gpu = can_render_target && size.0 > 0 && size.1 > 0 && self.gfx.is_some();
 
         if use_gpu
-            && let Some(drawn) = self.record_gpu(RecordGpuArgs {
-                target,
-                size,
-                target_format,
-                layout,
-                final_layout,
-                panes,
-                valid_ov,
-                overlay_rev,
-                egui_layer,
-            })
+            && self
+                .record_gpu(RecordGpuArgs {
+                    target,
+                    size,
+                    target_format,
+                    layout,
+                    final_layout,
+                    panes,
+                    valid_ov,
+                    overlay_rev,
+                    egui_layer,
+                })
+                .is_some()
         {
-            return drawn;
+            return;
         }
         self.record_fallback(RecordFallbackArgs {
             target,
@@ -377,10 +397,15 @@ impl Blitter {
             final_layout,
             panes,
             valid_ov,
-        })
+        });
     }
 
-    fn record_gpu(&mut self, args: RecordGpuArgs<'_>) -> Option<Vec<usize>> {
+    /// Pane indices drawn by the most recent `record*` call without allocating.
+    pub fn last_drawn_indices(&self) -> &[usize] {
+        &self.drawn_indices_scratch
+    }
+
+    fn record_gpu(&mut self, args: RecordGpuArgs<'_>) -> Option<()> {
         let RecordGpuArgs {
             target,
             size,
@@ -453,7 +478,10 @@ impl Blitter {
         hist.panes.clone_from(&self.pane_snapshots_scratch);
         hist.had_overlay = has_overlay;
         hist.final_layout = final_layout;
-        Some(self.drawn_scratch.iter().map(|&(i, _)| i).collect())
+        self.drawn_indices_scratch.clear();
+        self.drawn_indices_scratch
+            .extend(self.drawn_scratch.iter().map(|&(i, _)| i));
+        Some(())
     }
 
     fn prepare_gpu_panes(&mut self, panes: &[BlitPane]) {

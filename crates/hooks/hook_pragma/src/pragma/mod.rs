@@ -48,35 +48,24 @@ pub fn active() -> bool {
 /// `*.pragmaengine.com`) plus any custom hosts configured via `PEERPARTY_PRAGMA_HOSTS`
 /// or `config.json`.
 pub fn cert_names() -> Vec<&'static str> {
-    let mut names = vec![
-        "pragma.gg",
-        "*.pragma.gg",
-        "pragmaplatform.com",
-        "*.pragmaplatform.com",
-        "pragmaengine.com",
-        "*.pragmaengine.com",
-    ];
-    for host in config::custom_hosts() {
-        if !names.contains(&host.as_str()) {
-            names.push(host.as_str());
-        }
-    }
-    names
+    crate::util::baas::cert_names_with_custom(
+        &[
+            "pragma.gg",
+            "*.pragma.gg",
+            "pragmaplatform.com",
+            "*.pragmaplatform.com",
+            "pragmaengine.com",
+            "*.pragmaengine.com",
+        ],
+        config::custom_hosts(),
+    )
 }
 
 /// Whether the Pragma stand-in should activate early for this game.
 pub fn wanted() -> bool {
-    if !crate::net::enabled()
-        || crate::net::skip("pragma")
-        || crate::config::modes::official("pragma")
-    {
-        return false;
-    }
-    match HookConfig::global().sdk.pragma {
-        Some(false) => false,
-        Some(true) => true,
-        None => !config::custom_hosts().is_empty() || config::sdk_detected(),
-    }
+    crate::util::baas::sdk_wanted("pragma", HookConfig::global().sdk.pragma, || {
+        !config::custom_hosts().is_empty() || config::sdk_detected()
+    })
 }
 
 /// Binds Pragma's default player (`10000`) and partner (`10100`) gateway ports on demand

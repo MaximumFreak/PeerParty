@@ -276,8 +276,7 @@ pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
         }
     }
     let mut c = Collect {
-        // SAFETY: GetCurrentProcessId takes no arguments and always succeeds.
-        pid: unsafe { GetCurrentProcessId() },
+        pid: current_pid(),
         hwnds: Vec::new(),
     };
     // SAFETY: each is an extern "system" callback matching WNDENUMPROC; c stays alive for the call.

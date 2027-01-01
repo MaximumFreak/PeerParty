@@ -78,7 +78,7 @@ impl Overlay {
         };
 
         self.paint_header(&ctx);
-        let tabs_y = self.draw_tabs(ui, &ctx, &tabs, tab_i);
+        let tabs_y = self.draw_tabs(ui, &ctx, tabs, tab_i);
         let top = self.draw_crumb_or_caption(ui, &ctx, tabs_y + 46.0);
         let pending_action = self.draw_rows_list(ui, &ctx, &rows, top);
         self.paint_footer(&ctx, &rows);
@@ -104,7 +104,7 @@ impl Overlay {
         prefs: &mut Prefs,
         out: &mut Vec<Cmd>,
         now: Instant,
-    ) -> (Vec<Row>, Vec<Page>, usize) {
+    ) -> (Vec<Row>, &'static [Page], usize) {
         // Split screen's tab goes with the session's second player.
         if self.page == Page::SplitScreen && !self.split() {
             self.open(Page::Players, self.invite_mode());

@@ -95,7 +95,7 @@ impl Blitter {
     }
 
     /// Fallback `vkCmdBlitImage` / CPU path if a driver cannot render into the target image.
-    pub(super) fn record_fallback(&mut self, args: super::RecordFallbackArgs<'_>) -> Vec<usize> {
+    pub(super) fn record_fallback(&mut self, args: super::RecordFallbackArgs<'_>) {
         let super::RecordFallbackArgs {
             target,
             size,
@@ -106,23 +106,27 @@ impl Blitter {
             valid_ov,
         } = args;
         self.target_history.retain(|k, _| k.0 != target);
-        let mut drawn = Vec::new();
+        self.drawn_indices_scratch.clear();
         for (i, pane) in panes.iter().enumerate() {
             if let (Some(f), Some(t)) = (&pane.frames, pane.take)
                 && pane.dest.width > 0
                 && pane.dest.height > 0
                 && self.stage(i, f, t, false)
             {
-                drawn.push(i);
+                self.drawn_indices_scratch.push(i);
             }
         }
-        crate::frame_plan::sort_pane_order(&mut drawn, |&i| (panes.get(i).map_or(0, |p| p.z), i));
+        crate::frame_plan::sort_pane_order(&mut self.drawn_indices_scratch, |&i| {
+            (panes.get(i).map_or(0, |p| p.z), i)
+        });
 
         let slot = self.slot;
         let Some(&cmd) = self.cmds.get(slot) else {
-            return Vec::new();
+            self.drawn_indices_scratch.clear();
+            return;
         };
-        let any_rotated = drawn
+        let any_rotated = self
+            .drawn_indices_scratch
             .iter()
             .any(|&i| panes.get(i).is_some_and(|p| (p.rotation & 3) != 0));
         let out_bytes = (size.0 as usize)
@@ -141,7 +145,8 @@ impl Blitter {
             for px in dst.as_chunks_mut::<4>().0 {
                 *px = [0, 0, 0, 255];
             }
-            for &i in &drawn {
+            let mut lut_scratch = std::mem::take(&mut self.cpu_lut_scratch);
+            for &i in &self.drawn_indices_scratch {
                 let (Some(p), Some(pane)) =
                     (self.panes.get(i).and_then(Option::as_ref), panes.get(i))
                 else {
@@ -157,7 +162,7 @@ impl Blitter {
                 };
                 // SAFETY: `p.buffers[p.staged_buf]` is persistently mapped for at least `src_len` bytes.
                 let src = unsafe { std::slice::from_raw_parts(buf.2, src_len) };
-                blit_bgra_cpu(
+                blit_bgra_cpu_with_scratch(
                     dst,
                     CpuBlitArgs {
                         src,
@@ -169,8 +174,10 @@ impl Blitter {
                         dh: size.1 as usize,
                         dest: pane.dest,
                     },
+                    &mut lut_scratch,
                 );
             }
+            self.cpu_lut_scratch = lut_scratch;
             if let Some(ov) = valid_ov {
                 blend_overlay_rgba_over_bgra(ov, dst, size.0 as usize, size.1 as usize);
             }
@@ -216,7 +223,7 @@ impl Blitter {
                     &image_barrier(target, TRANSFER_DST, final_layout, 0x1000, to),
                 );
             }
-            return drawn;
+            return;
         }
 
         let fx = &self.fx;
@@ -240,7 +247,10 @@ impl Blitter {
             );
             (fx.clear)(cmd, target, TRANSFER_DST, &[0.0, 0.0, 0.0, 1.0], 1, &range);
         }
-        for &i in &drawn {
+        for idx in 0..self.drawn_indices_scratch.len() {
+            let Some(&i) = self.drawn_indices_scratch.get(idx) else {
+                continue;
+            };
             let (Some(p), Some(pane)) =
                 (self.panes.get_mut(i).and_then(Option::as_mut), panes.get(i))
             else {
@@ -327,7 +337,6 @@ impl Blitter {
                 &image_barrier(target, TRANSFER_DST, final_layout, 0x1000, to),
             );
         }
-        drawn
     }
 
     pub(in crate::vkblit) fn destroy_overlay_stage(&self, stage: OverlayStage) {
