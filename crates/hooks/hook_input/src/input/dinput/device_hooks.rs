@@ -422,18 +422,21 @@ unsafe fn dev_data_joystick(
             update_dev(this, |k| k.last = Some(given));
         }
     };
-    let resolve_format = |fallback: &mut Option<Arc<super::state::Format>>| {
-        if let Some(f) = joy.format.as_deref() {
+    fn resolve_joy_format<'a>(
+        joy_fmt: &'a Option<Arc<super::state::Format>>,
+        fallback: &'a mut Option<Arc<super::state::Format>>,
+    ) -> Option<&'a super::state::Format> {
+        if let Some(f) = joy_fmt.as_deref() {
             return Some(f);
         }
         *fallback = standard_joystick(80);
         fallback.as_deref()
-    };
+    }
     if let Policy::Virtual(snap) = p {
         // Its own events are the device's own; any other joystick's are dropped,
         // and the one carrying the virtual pad gets its changes as events.
         let mut fallback = None;
-        let Some(f) = resolve_format(&mut fallback) else {
+        let Some(f) = resolve_joy_format(&joy.format, &mut fallback) else {
             return;
         };
         match joystick_fields(joy.this, joy.hid, joy.xinput_side, snap, 0) {
@@ -450,7 +453,7 @@ unsafe fn dev_data_joystick(
         }
     } else if joy.last.is_some() {
         let mut fallback = None;
-        if let Some(f) = resolve_format(&mut fallback) {
+        if let Some(f) = resolve_joy_format(&joy.format, &mut fallback) {
             emit(f, None);
         } else {
             // SAFETY: Caller guarantees `count` is non-null and writable.
