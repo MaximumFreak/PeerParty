@@ -53,8 +53,23 @@ class CompanionInput {
     this.touchLT = 0;
     this.touchRT = 0;
     this.touchAxes = [0, 0, 0, 0];
-    this.lastPadKey = '';
+    this.hasLastPad = false;
+    this.lastBits = 0;
+    this.lastLT = 0;
+    this.lastRT = 0;
+    this.lastLX = 0;
+    this.lastLY = 0;
+    this.lastRX = 0;
+    this.lastRY = 0;
     this.lastPadSent = 0;
+    this._padBuf = new Uint8Array(15);
+    this._padView = new DataView(this._padBuf.buffer);
+    this._padView.setUint8(0, 0x14);
+    this._mouseBuf = new Uint8Array(17);
+    this._mouseView = new DataView(this._mouseBuf.buffer);
+    this._mouseView.setUint8(0, 0x15);
+    this._keyBuf = new Uint8Array(4);
+    this._keyBuf[0] = 0x16;
     this.mouseButtons = 0;
     this.lastMousePos = [0, 0];
     this.pressedKeys = new Set();
@@ -126,8 +141,8 @@ class CompanionInput {
 
   bindKeyboardMouse() {
     const sendKey = (down, vk) => {
-      const b = new Uint8Array(4);
-      b[0] = 0x16; b[1] = down ? 1 : 0; b[2] = vk & 0xFF; b[3] = (vk >> 8) & 0xFF;
+      const b = this._keyBuf;
+      b[1] = down ? 1 : 0; b[2] = vk & 0xFF; b[3] = (vk >> 8) & 0xFF;
       this.sendBinary(b);
     };
     window.addEventListener('keydown', (e) => {
@@ -149,9 +164,7 @@ class CompanionInput {
       sendKey(false, vk);
     });
     const sendMouse = (isRel, x, y, dx, dy, wheel, btns) => {
-      const buf = new ArrayBuffer(17);
-      const dv = new DataView(buf);
-      dv.setUint8(0, 0x15);
+      const dv = this._mouseView;
       dv.setUint8(1, isRel ? 1 : 0);
       dv.setInt32(2, x | 0, true);
       dv.setInt32(6, y | 0, true);
@@ -159,7 +172,7 @@ class CompanionInput {
       dv.setInt16(12, Math.max(-32767, Math.min(32767, dy | 0)), true);
       dv.setInt16(14, Math.max(-32767, Math.min(32767, wheel | 0)), true);
       dv.setUint8(16, btns & 0x1F);
-      this.sendBinary(new Uint8Array(buf));
+      this.sendBinary(this._mouseBuf);
     };
     this._sendMouse = sendMouse;
     this.releaseAllInputs = () => {
@@ -176,15 +189,21 @@ class CompanionInput {
       const nubR = document.getElementById('nubR');
       if (nubL) nubL.style.transform = 'translate(0,0)';
       if (nubR) nubR.style.transform = 'translate(0,0)';
-      if (this.touchBits || this.touchLT || this.touchRT || this.touchAxes.some((v) => v !== 0) || this.lastPadKey) {
+      if (this.touchBits || this.touchLT || this.touchRT || this.touchAxes.some((v) => v !== 0) || this.hasLastPad) {
         this.touchBits = 0;
         this.touchLT = 0;
         this.touchRT = 0;
         this.touchAxes.fill(0);
-        this.lastPadKey = '';
-        const buf = new ArrayBuffer(15);
-        new DataView(buf).setUint8(0, 0x14);
-        this.sendBinary(new Uint8Array(buf));
+        this.hasLastPad = false;
+        this.lastBits = 0;
+        this.lastLT = 0;
+        this.lastRT = 0;
+        this.lastLX = 0;
+        this.lastLY = 0;
+        this.lastRX = 0;
+        this.lastRY = 0;
+        this._padBuf.fill(0, 1);
+        this.sendBinary(this._padBuf);
       }
     };
     window.addEventListener('blur', () => this.releaseAllInputs());
@@ -271,19 +290,44 @@ class CompanionInput {
         break;
       }
     }
-    if (!active && !this.lastPadKey) return;
-    const key = `${bits}|${lt}|${rt}|${lx}|${ly}|${rx}|${ry}`;
-    if (key === this.lastPadKey && nowMs - this.lastPadSent < 250) return;
-    this.lastPadKey = active ? key : '';
+    if (!active && !this.hasLastPad) return;
+    if (
+      this.hasLastPad &&
+      bits === this.lastBits &&
+      lt === this.lastLT &&
+      rt === this.lastRT &&
+      lx === this.lastLX &&
+      ly === this.lastLY &&
+      rx === this.lastRX &&
+      ry === this.lastRY &&
+      nowMs - this.lastPadSent < 250
+    ) return;
+    if (active) {
+      this.hasLastPad = true;
+      this.lastBits = bits;
+      this.lastLT = lt;
+      this.lastRT = rt;
+      this.lastLX = lx;
+      this.lastLY = ly;
+      this.lastRX = rx;
+      this.lastRY = ry;
+    } else {
+      this.hasLastPad = false;
+      this.lastBits = 0;
+      this.lastLT = 0;
+      this.lastRT = 0;
+      this.lastLX = 0;
+      this.lastLY = 0;
+      this.lastRX = 0;
+      this.lastRY = 0;
+    }
     this.lastPadSent = nowMs;
-    const buf = new ArrayBuffer(15);
-    const dv = new DataView(buf);
-    dv.setUint8(0, 0x14);
+    const dv = this._padView;
     dv.setUint32(1, bits >>> 0, true);
     dv.setUint8(5, lt); dv.setUint8(6, rt);
     dv.setInt16(7, lx, true); dv.setInt16(9, ly, true);
     dv.setInt16(11, rx, true); dv.setInt16(13, ry, true);
-    this.sendBinary(new Uint8Array(buf));
+    this.sendBinary(this._padBuf);
   }
 
   playRumble(low, high, durationMs) {

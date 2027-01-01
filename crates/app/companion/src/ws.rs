@@ -362,7 +362,7 @@ fn read_single_raw_frame_into<R: Read>(
     set_timeout: &mut impl FnMut(&R, Duration),
 ) -> io::Result<Option<(bool, u8)>> {
     let mut head = [0u8; 2];
-    match read_first_byte(r, &mut head[0], deadline, set_timeout)? {
+    match read_header_bytes(r, &mut head, deadline, set_timeout)? {
         FirstByte::WouldBlock => return Ok(None),
         FirstByte::Eof => {
             return Err(io::Error::new(
@@ -372,11 +372,12 @@ fn read_single_raw_frame_into<R: Read>(
         }
         FirstByte::Got => {}
     }
-    read_exact_with_deadline(r, &mut head[1..2], deadline, set_timeout)?;
-    let fin = (head[0] & 0x80) != 0;
-    let opcode = head[0] & 0x0F;
-    let masked = (head[1] & 0x80) != 0;
-    let len_code = head[1] & 0x7F;
+    let b0 = head.first().copied().unwrap_or(0);
+    let b1 = head.get(1).copied().unwrap_or(0);
+    let fin = (b0 & 0x80) != 0;
+    let opcode = b0 & 0x0F;
+    let masked = (b1 & 0x80) != 0;
+    let len_code = b1 & 0x7F;
     let payload_len: usize = match len_code {
         0..=125 => usize::from(len_code),
         126 => {
@@ -439,21 +440,23 @@ enum FirstByte {
     Eof,
 }
 
-fn read_first_byte<R: Read>(
+fn read_header_bytes<R: Read>(
     r: &mut R,
-    out: &mut u8,
+    head: &mut [u8; 2],
     deadline: Option<Instant>,
     set_timeout: &mut impl FnMut(&R, Duration),
 ) -> io::Result<FirstByte> {
-    let mut one = [0u8; 1];
     loop {
         apply_deadline(r, deadline, set_timeout)?;
-        match r.read(&mut one) {
+        match r.read(head) {
             Ok(0) => return Ok(FirstByte::Eof),
-            Ok(_) => {
-                *out = one[0];
+            Ok(1) => {
+                if let Some(rest) = head.get_mut(1..2) {
+                    read_exact_with_deadline(r, rest, deadline, set_timeout)?;
+                }
                 return Ok(FirstByte::Got);
             }
+            Ok(_) => return Ok(FirstByte::Got),
             Err(e)
                 if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut =>
             {
