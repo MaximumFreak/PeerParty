@@ -83,9 +83,10 @@ impl ScanWorker {
                         hid_gen.fetch_add(1, Ordering::Release);
                         scanned.store(true, Ordering::Release);
                         {
-                            let (lock, _) = &*state;
+                            let (lock, cv) = &*state;
                             let mut st = lock.lock();
                             st.running = false;
+                            cv.notify_all();
                         }
                     }
                 }) {
@@ -103,6 +104,28 @@ impl ScanWorker {
         let mut st = lock.lock();
         st.pending = true;
         cv.notify_one();
+    }
+
+    pub(super) fn wait_scanned(&self, scanned: &AtomicBool, timeout: Duration) {
+        if scanned.load(Ordering::Acquire) || self.worker.is_none() {
+            return;
+        }
+        let deadline = Instant::now() + timeout;
+        let (lock, cv) = &*self.state;
+        let mut st = lock.lock();
+        while !scanned.load(Ordering::Acquire) && !st.stop {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if remaining.is_zero() {
+                break;
+            }
+            let (guard, res) = cv.wait_timeout(st, remaining);
+            st = guard;
+            if res.timed_out() {
+                break;
+            }
+        }
     }
 
     pub(super) fn stop(&mut self, wait: Duration) {
