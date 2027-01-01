@@ -39,17 +39,6 @@ impl ScanWorker {
         !st.running && !st.pending
     }
 
-    pub(super) fn wait_until_scanned(&self, scanned: &AtomicBool, timeout: Duration) {
-        if scanned.load(Ordering::Acquire) {
-            return;
-        }
-        let (lock, cv) = &*self.state;
-        let st = lock.lock();
-        let _ = cv.wait_timeout_while(st, timeout, |s| {
-            !scanned.load(Ordering::Acquire) && (s.running || s.pending)
-        });
-    }
-
     pub(super) fn trigger(
         &mut self,
         hid: &Arc<Mutex<Vec<Hid>>>,
