@@ -15,7 +15,7 @@ use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::input_stage::{
     draw_drag_ghost_card, kbm_info_for, layout_pane_chips, owner_of_device,
 };
-use peerparty_ui_kit::theme::{self, GOOD, TEXT, TEXT2, WARN};
+use peerparty_ui_kit::theme::{self, GOOD, TEXT2, WARN};
 
 pub(super) struct StagePointer {
     pub(super) cursor: Pos2,
@@ -77,7 +77,7 @@ pub(super) fn compute_chip_layout(
                 let dot_w = if chip.active { icon_sz * 0.65 } else { 0.0 };
                 let x_w = if removable { icon_sz * 1.15 + 4.0 } else { 0.0 };
                 let extra_w = pad_x * 2.0 + icon_sz + 8.0 + dot_w + x_w;
-                let gal = super::cached_no_wrap_galley(
+                let gal = super::inputs_stage::cached_no_wrap_galley(
                     clip,
                     egui::Id::unique(("stage-chip-lbl", pane_idx, chip_idx)),
                     &chip.label,
