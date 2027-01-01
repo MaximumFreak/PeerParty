@@ -253,12 +253,14 @@ impl GlReadback {
     }
 
     /// Hands over the reads the GPU finished, oldest first (async PBO backend only).
-    fn collect(&mut self) {
+    /// Returns the previously bound `PIXEL_PACK_BUFFER` if it was queried so `capture`
+    /// can reuse it without an intermediate restore bind or second `glGetIntegerv`.
+    fn collect(&mut self) -> Option<i32> {
         let kind = self.kind();
         let (w, h) = self.size;
         let row = w as usize * 4;
         let ReadbackBackend::Async { pbo, buffers, .. } = &mut self.backend else {
-            return;
+            return None;
         };
         let core = &self.core;
         let order = if buffers[1].2 < buffers[0].2 {
@@ -266,6 +268,7 @@ impl GlReadback {
         } else {
             [0, 1]
         };
+        let mut known_pbo = None;
         for i in order {
             let Some(slot) = buffers.get_mut(i) else {
                 continue;
@@ -297,11 +300,14 @@ impl GlReadback {
             else {
                 continue;
             };
-            let mut prev_pbo = 0i32;
             // SAFETY: The OpenGL context is current; `name` is allocated with `bytes` bytes,
             // and `p` is checked non-null before passing to `deliver_flipped`.
             unsafe {
-                (core.get_integer)(PIXEL_PACK_BUFFER_BINDING, &mut prev_pbo);
+                if known_pbo.is_none() {
+                    let mut prev_pbo = 0i32;
+                    (core.get_integer)(PIXEL_PACK_BUFFER_BINDING, &mut prev_pbo);
+                    known_pbo = Some(prev_pbo);
+                }
                 (pbo.bind_buffer)(PIXEL_PACK_BUFFER, name);
                 let p = (pbo.map_range)(PIXEL_PACK_BUFFER, 0, bytes as isize, MAP_READ_BIT);
                 if !p.is_null() {
@@ -309,9 +315,9 @@ impl GlReadback {
                     self.frames.deliver_flipped(kind, p, row, &mut self.rows);
                     (pbo.unmap)(PIXEL_PACK_BUFFER);
                 }
-                (pbo.bind_buffer)(PIXEL_PACK_BUFFER, prev_pbo.max(0) as u32);
             }
         }
+        known_pbo
     }
 
     fn capture_sync(&mut self, w: u32, h: u32, bytes: usize) {
@@ -339,7 +345,7 @@ impl GlReadback {
         // SAFETY: The OpenGL context is current, `scratch` has `bytes` = `w * h * 4` bytes,
         // and `guard` restores all modified pack/read/FBO/PBO states on drop.
         unsafe {
-            guard.save_and_reset(true);
+            guard.save_and_reset(true, None);
             if *format == SyncFormat::Unprobed {
                 // Drain any pre-existing GL error once so the one-time GL_BGRA probe
                 // cannot be fooled by an unrelated error from earlier game rendering.
@@ -442,15 +448,23 @@ impl GlReadback {
             // SAFETY: Restores the previously bound pixel pack buffer.
             unsafe { (pbo.bind_buffer)(PIXEL_PACK_BUFFER, prev_pbo.max(0) as u32) };
         }
-        self.collect();
+        let known_pbo = self.collect();
         let kind = self.kind();
         let ReadbackBackend::Async { pbo, buffers, next } = &mut self.backend else {
             return;
         };
+        let restore_pbo = |pbo: &AsyncPboFns, known: Option<i32>| {
+            if let Some(prev) = known {
+                // SAFETY: The OpenGL context is current; restores the binding left open by `collect`.
+                unsafe { (pbo.bind_buffer)(PIXEL_PACK_BUFFER, prev.max(0) as u32) };
+            }
+        };
         let Some(slot) = buffers.iter_mut().find(|s| s.1 == 0) else {
+            restore_pbo(pbo, known_pbo);
             return;
         };
         if !self.frames.wants(kind) {
+            restore_pbo(pbo, known_pbo);
             return;
         }
         let core = &self.core;
@@ -459,7 +473,7 @@ impl GlReadback {
         // SAFETY: The OpenGL context is current, `slot.0` is allocated with `bytes`
         // bytes, and `guard` restores all touched pack/read/FBO/PBO states on drop.
         unsafe {
-            guard.save_and_reset(false);
+            guard.save_and_reset(false, known_pbo);
             (pbo.bind_buffer)(PIXEL_PACK_BUFFER, slot.0);
             (core.read_pixels)(0, 0, w as i32, h as i32, GL_BGRA, GL_UNSIGNED_BYTE, 0);
             drop(guard);
@@ -475,6 +489,7 @@ struct PackStateGuard<'a> {
     core: &'a CoreReadFns,
     bind_buffer: Option<unsafe extern "system" fn(u32, u32)>,
     bind_framebuffer: Option<unsafe extern "system" fn(u32, u32)>,
+    unbind_pbo: bool,
     prev_read_fbo: i32,
     prev_read_buf: i32,
     prev_pbo: i32,
@@ -495,6 +510,7 @@ impl<'a> PackStateGuard<'a> {
             core,
             bind_buffer,
             bind_framebuffer,
+            unbind_pbo: false,
             prev_read_fbo: 0,
             prev_read_buf: -1,
             prev_pbo: 0,
@@ -510,7 +526,8 @@ impl<'a> PackStateGuard<'a> {
     ///
     /// # Safety
     /// An OpenGL context must be current on this thread.
-    unsafe fn save_and_reset(&mut self, unbind_pbo: bool) {
+    unsafe fn save_and_reset(&mut self, unbind_pbo: bool, known_pbo: Option<i32>) {
+        self.unbind_pbo = unbind_pbo;
         let core = self.core;
         // SAFETY: Caller guarantees a current OpenGL context and valid out-pointers.
         unsafe {
@@ -518,7 +535,11 @@ impl<'a> PackStateGuard<'a> {
                 (core.get_integer)(READ_FRAMEBUFFER_BINDING, &mut self.prev_read_fbo);
             }
             if self.bind_buffer.is_some() {
-                (core.get_integer)(PIXEL_PACK_BUFFER_BINDING, &mut self.prev_pbo);
+                if let Some(prev) = known_pbo {
+                    self.prev_pbo = prev;
+                } else {
+                    (core.get_integer)(PIXEL_PACK_BUFFER_BINDING, &mut self.prev_pbo);
+                }
                 if unbind_pbo
                     && self.prev_pbo != 0
                     && let Some(bind_buffer) = self.bind_buffer
@@ -563,7 +584,9 @@ impl Drop for PackStateGuard<'_> {
     fn drop(&mut self) {
         // SAFETY: Restores the exact GL pack/read/FBO/PBO bindings saved on entry.
         unsafe {
-            if let Some(bind_buffer) = self.bind_buffer {
+            if (!self.unbind_pbo || self.prev_pbo != 0)
+                && let Some(bind_buffer) = self.bind_buffer
+            {
                 bind_buffer(PIXEL_PACK_BUFFER, self.prev_pbo.max(0) as u32);
             }
             if self.prev_pack_align != 4 {

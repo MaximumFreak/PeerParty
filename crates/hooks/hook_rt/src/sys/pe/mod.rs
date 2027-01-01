@@ -22,12 +22,6 @@ pub struct ExportTable {
 
 const SCN_MEM_EXECUTE: u32 = 0x2000_0000;
 
-struct Section {
-    va: u32,
-    size: u32,
-    exec: bool,
-}
-
 struct PeImage {
     base: *const u8,
     opt: usize,
@@ -215,18 +209,17 @@ pub unsafe fn exports(base: *const u8) -> Result<ExportTable, &'static str> {
                 (u32_at(base, dirs), u32_at(base, dirs + 4))
             };
         let sec_off = pe.section_table()?;
-        let mut sections = Vec::with_capacity(pe.sections_n);
+        let mut exec_sections: Vec<(u32, u32)> = Vec::with_capacity(pe.sections_n);
         for i in 0..pe.sections_n {
             let o = sec_off + i * 40;
+            if u32_at(base, o + 36) & SCN_MEM_EXECUTE == 0 {
+                continue;
+            }
             let va = u32_at(base, o + 12);
             let vsize = u32_at(base, o + 8);
             let raw = u32_at(base, o + 16);
-            let exec = u32_at(base, o + 36) & SCN_MEM_EXECUTE != 0;
-            sections.push(Section {
-                va,
-                size: vsize.max(raw).max(1),
-                exec,
-            });
+            let size = vsize.max(raw).max(1);
+            exec_sections.push((va, va.saturating_add(size)));
         }
         if export_rva == 0 {
             return Ok(ExportTable {
@@ -261,7 +254,7 @@ pub unsafe fn exports(base: *const u8) -> Result<ExportTable, &'static str> {
         let names = base.add(names_rva);
         let ords = base.add(ords_rva);
         let export_end = export_rva.saturating_add(export_size);
-        let mut code = Vec::new();
+        let mut code = Vec::with_capacity((n_names as usize).min(n_funcs as usize));
         let mut forwarders = 0usize;
         let mut skipped = 0usize;
         for i in 0..n_names as usize {
@@ -286,9 +279,9 @@ pub unsafe fn exports(base: *const u8) -> Result<ExportTable, &'static str> {
                 continue;
             }
             let exec = (func_rva as usize) < pe.image_size
-                && sections
+                && exec_sections
                     .iter()
-                    .any(|s| func_rva >= s.va && func_rva < s.va.saturating_add(s.size) && s.exec);
+                    .any(|&(va, end)| func_rva >= va && func_rva < end);
             if !exec {
                 skipped += 1;
                 continue;
@@ -461,8 +454,7 @@ pub unsafe fn ordinal_imports(base: *const u8, dll_name: &str) -> Vec<OrdinalImp
             if !pe.inside_nz(name_rva as usize, 1) || !pe.inside_nz(ft as usize, entry) {
                 continue;
             }
-            let dll = read_name(base, name_rva as usize, pe.image_size);
-            if !dll.eq_ignore_ascii_case(dll_name) {
+            if !name_eq_ignore_ascii_case(base, name_rva as usize, pe.image_size, dll_name) {
                 continue;
             }
             let lookup = if oft != 0 && pe.inside_nz(oft as usize, entry) {
@@ -671,6 +663,35 @@ pub unsafe fn write_slot_status(slot: *mut usize, value: usize) -> WriteSlotStat
 pub unsafe fn write_slot(slot: *mut usize, value: usize) -> bool {
     // SAFETY: Forwarded directly to `write_slot_status` with the same contract.
     unsafe { write_slot_status(slot, value) }.written()
+}
+
+/// Compares the NUL-terminated ASCII name at `rva` (bounded by `size` and 512 bytes)
+/// against `target` without heap allocation.
+unsafe fn name_eq_ignore_ascii_case(
+    base: *const u8,
+    rva: usize,
+    size: usize,
+    target: &str,
+) -> bool {
+    let want = target.as_bytes();
+    if want.len() > 512 {
+        return false;
+    }
+    // SAFETY: Caller guarantees `base` spans `size` mapped bytes; loop stops at `size` or 512 bytes.
+    unsafe {
+        let mut buf = [0u8; 512];
+        let mut len = 0;
+        for (i, dst) in buf.iter_mut().take(size.saturating_sub(rva)).enumerate() {
+            let b = base.add(rva + i).read();
+            if b == 0 {
+                break;
+            }
+            *dst = b;
+            len += 1;
+        }
+        buf.get(..len)
+            .is_some_and(|got| got.eq_ignore_ascii_case(want))
+    }
 }
 
 /// The name at `rva`, read no further than the image's `size` (a name left without

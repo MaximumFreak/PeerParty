@@ -411,7 +411,7 @@ fn calls_skipped(name: &str, prefixes: &str) -> bool {
 }
 
 fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usize>) -> Summary {
-    let mut groups: HashMap<usize, Vec<String>> = HashMap::new();
+    let mut groups: HashMap<usize, Vec<&str>> = HashMap::new();
     let mut order = Vec::new();
     let skip_names = std::env::var(peerparty_protocol::env::CALLS_SKIP).unwrap_or_default();
     let mut left = 0usize;
@@ -430,7 +430,7 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
         if !groups.contains_key(&addr) {
             order.push(addr);
         }
-        groups.entry(addr).or_default().push(export.name.clone());
+        groups.entry(addr).or_default().push(&export.name);
     }
 
     let mut summary = Summary {
@@ -443,7 +443,7 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
             continue;
         };
         let label = primary(names);
-        let name_ptr = alloc_cstr(&label);
+        let name_ptr = alloc_cstr(label);
         let Some((stub, stub_w, tramp_off, stub_len)) = place_stub(name_ptr) else {
             reclaim_cstr(name_ptr);
             note_fail(&mut summary, format!("{label}: stub alloc failed"));
@@ -453,17 +453,17 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
             // SAFETY: `stub_w + tramp_off` holds a pointer-sized slot reserved by `stub_bytes`.
             unsafe { stub_w.add(tramp_off).cast::<usize>().write_unaligned(addr) };
             #[cfg(windows)]
-            // SAFETY: `stub + tramp_off` is the RX alias of the patched pointer slot.
+            // SAFETY: `stub` points to `stub_len` committed RX bytes backed by the same section as `stub_w`.
             unsafe {
                 let _ = windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache(
                     windows_sys::Win32::System::Threading::GetCurrentProcess(),
-                    stub.add(tramp_off).cast(),
-                    size_of::<usize>(),
+                    stub.cast(),
+                    stub_len,
                 );
             }
             let mut map = lock_ordered(&STATE.swapped, LockLevel::SwappedTable, "hook.swapped");
-            for n in names {
-                map.insert((base, n.clone()), stub as usize);
+            for &n in names {
+                map.insert((base, n.to_string()), stub as usize);
             }
             summary.hooked += 1;
             continue;
@@ -497,12 +497,12 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
         // SAFETY: `stub_w + tramp_off` holds a pointer-sized slot reserved by `stub_bytes`.
         unsafe { stub_w.add(tramp_off).cast::<usize>().write_unaligned(tramp) };
         #[cfg(windows)]
-        // SAFETY: `stub + tramp_off` is the RX alias of the patched pointer slot.
+        // SAFETY: `stub` points to `stub_len` committed RX bytes backed by the same section as `stub_w`.
         unsafe {
             let _ = windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache(
                 windows_sys::Win32::System::Threading::GetCurrentProcess(),
-                stub.add(tramp_off).cast(),
-                size_of::<usize>(),
+                stub.cast(),
+                stub_len,
             );
         }
         // SAFETY: `detour` was built for `addr` and `hook_lock` is held.
@@ -536,20 +536,24 @@ fn note_fail(summary: &mut Summary, msg: String) {
     }
 }
 
-fn primary(names: &[String]) -> String {
+fn primary<'a>(names: &[&'a str]) -> &'a str {
     names
         .iter()
+        .copied()
         .find(|n| wants_detail(n))
-        .or_else(|| names.first())
-        .cloned()
+        .or_else(|| names.first().copied())
         .unwrap_or_default()
 }
 
 fn alloc_cstr(name: &str) -> *const u8 {
-    let mut bytes = name.as_bytes().to_vec();
-    bytes.retain(|&b| b != 0);
-    std::ffi::CString::new(bytes)
-        .map(|s| s.into_raw().cast::<u8>().cast_const())
+    let cstr = if !name.as_bytes().contains(&0) {
+        std::ffi::CString::new(name)
+    } else {
+        let mut bytes = name.as_bytes().to_vec();
+        bytes.retain(|&b| b != 0);
+        std::ffi::CString::new(bytes)
+    };
+    cstr.map(|s| s.into_raw().cast::<u8>().cast_const())
         .unwrap_or(c"".as_ptr().cast::<u8>())
 }
 
@@ -563,7 +567,8 @@ fn reclaim_cstr(ptr: *const u8) {
 /// A stub for export `name`: (where it runs, where it's written, the trampoline
 /// address's offset in it, aligned bytes reserved in the arena).
 fn place_stub(name: *const u8) -> Option<(*mut u8, *mut u8, usize, usize)> {
-    let (bytes, tramp_off) = stub_bytes(name as usize, on_enter as *const () as usize);
+    let stub = stub_bytes(name as usize, on_enter as *const () as usize);
+    let bytes = stub.buf.get(..stub.len)?;
     let mut arena = lock_ordered(&STATE.arena, LockLevel::HookArena, "hook.arena");
     let need = (bytes.len() + 15) & !15;
     let last_ok = arena
@@ -579,19 +584,8 @@ fn place_stub(name: *const u8) -> Option<(*mut u8, *mut u8, usize, usize)> {
     let (w, r) = ((*write + *used) as *mut u8, (*run + *used) as *mut u8);
     // SAFETY: `arena` reserved `need >= bytes.len()` writable bytes at `w`, non-overlapping with `bytes`.
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), w, bytes.len()) };
-    #[cfg(windows)]
-    // SAFETY: `r` points to `bytes.len()` committed executable bytes in the current process
-    // backed by the same section as `w`; flush the instruction cache so CPUs observe the
-    // freshly written stub bytes.
-    unsafe {
-        let _ = windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache(
-            windows_sys::Win32::System::Threading::GetCurrentProcess(),
-            r.cast(),
-            bytes.len(),
-        );
-    }
     *used += need;
-    Some((r, w, tramp_off, need))
+    Some((r, w, stub.tramp_off, need))
 }
 
 fn unplace_stub(stub_w: *mut u8, need: usize) {
@@ -623,11 +617,44 @@ fn unplace_stub(stub_w: *mut u8, need: usize) {
     }
 }
 
+struct StubBuf {
+    buf: [u8; 256],
+    len: usize,
+    tramp_off: usize,
+}
+
+impl StubBuf {
+    const fn new() -> Self {
+        Self {
+            buf: [0u8; 256],
+            len: 0,
+            tramp_off: 0,
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, b: u8) {
+        if let Some(dst) = self.buf.get_mut(self.len) {
+            *dst = b;
+            self.len += 1;
+        }
+    }
+
+    #[inline]
+    fn extend_from_slice(&mut self, bytes: &[u8]) {
+        let end = self.len.saturating_add(bytes.len());
+        if let Some(dst) = self.buf.get_mut(self.len..end) {
+            dst.copy_from_slice(bytes);
+            self.len = end;
+        }
+    }
+}
+
 /// Builds the stub. `tramp_off` is the offset of the pointer-sized absolute trampoline
 /// address, patched after `RawDetour::new` (the address doesn't exist before that).
 #[cfg(target_arch = "x86")]
-fn stub_bytes(name: usize, logger: usize) -> (Vec<u8>, usize) {
-    let mut c = Vec::with_capacity(64);
+fn stub_bytes(name: usize, logger: usize) -> StubBuf {
+    let mut c = StubBuf::new();
     // Every x86 convention the SDKs use (cdecl, stdcall) passes arguments on the
     // stack, so the logger reads copies and the original stack is left as it was.
     // After pushfd + pushad (36 bytes) the return address is at [esp+0x24] and
@@ -646,16 +673,16 @@ fn stub_bytes(name: usize, logger: usize) -> (Vec<u8>, usize) {
     c.extend_from_slice(&[0x61, 0x9D]); // popad ; popfd
     // There is no RIP-relative jmp on x86, so jump with push imm32 + ret.
     c.push(0x68);
-    let tramp_off = c.len();
+    c.tramp_off = c.len;
     c.extend_from_slice(&[0u8; 4]);
     c.push(0xC3);
-    (c, tramp_off)
+    c
 }
 
 #[cfg(target_arch = "x86_64")]
-fn stub_bytes(name: usize, logger: usize) -> (Vec<u8>, usize) {
+fn stub_bytes(name: usize, logger: usize) -> StubBuf {
     let (name, logger) = (name as u64, logger as u64);
-    let mut c = Vec::with_capacity(220);
+    let mut c = StubBuf::new();
     // Entry RSP ≡ 8 (mod 16): the game `call`ed the export, and retour jumps here
     // without touching RSP. Eight pushes keep that alignment. `sub rsp, 0xA8`
     // (8 mod 16) then leaves RSP ≡ 0, which the next `call` requires.
@@ -713,14 +740,14 @@ fn stub_bytes(name: usize, logger: usize) -> (Vec<u8>, usize) {
         0x58, // pop rax
         0xFF, 0x25, 0x00, 0x00, 0x00, 0x00, // jmp qword ptr [rip+0]
     ]);
-    let tramp_off = c.len();
+    c.tramp_off = c.len;
     c.extend_from_slice(&[0u8; 8]);
-    (c, tramp_off)
+    c
 }
 
 /// `store`: `movups [rsp+disp], xmm`. Otherwise `movups xmm, [rsp+disp]`.
 #[cfg(target_arch = "x86_64")]
-fn movups(c: &mut Vec<u8>, store: bool, xmm: u8, disp: u32) {
+fn movups(c: &mut StubBuf, store: bool, xmm: u8, disp: u32) {
     let modrm = 0x84 | (xmm << 3);
     c.push(0x0F);
     c.push(if store { 0x11 } else { 0x10 });
@@ -731,7 +758,7 @@ fn movups(c: &mut Vec<u8>, store: bool, xmm: u8, disp: u32) {
 
 /// `mov reg, [rsp+disp32]`. `reg` is 0..7 for rax..rdi, or 8/9 for r8/r9.
 #[cfg(target_arch = "x86_64")]
-fn mov_gpr(c: &mut Vec<u8>, opcode: u8, reg: u8, disp: u32) {
+fn mov_gpr(c: &mut StubBuf, opcode: u8, reg: u8, disp: u32) {
     let rex = if reg >= 8 { 0x4C } else { 0x48 };
     let modrm = 0x84 | ((reg & 7) << 3);
     c.extend_from_slice(&[rex, opcode, modrm, 0x24]);
