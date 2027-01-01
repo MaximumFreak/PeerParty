@@ -242,15 +242,43 @@ pub fn button(ui: &mut Ui, icon: Option<Icon>, label: &str, kind: Kind) -> Respo
     resp
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct WideLabelSizeCache {
+    room_bits: u32,
+    ppp_bits: u32,
+    lang: &'static str,
+    size: f32,
+}
+
 fn fit_wide_label(
     ui: &Ui,
     icon: Option<Icon>,
     label: &str,
     width: f32,
 ) -> std::sync::Arc<egui::Galley> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
     let room = width - if icon.is_some() { 24.0 } else { 0.0 } - 20.0;
+    let mut hasher = DefaultHasher::new();
+    label.hash(&mut hasher);
+    let label_hash = hasher.finish();
+    let cache_id = egui::Id::unique(("ui-kit-wide-label-size", label_hash, label.len()));
+    let room_bits = room.to_bits();
+    let ppp_bits = ui.ctx().pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    if let Some(cached) = ui
+        .ctx()
+        .data(|d| d.get_temp::<WideLabelSizeCache>(cache_id))
+        && cached.room_bits == room_bits
+        && cached.ppp_bits == ppp_bits
+        && cached.lang == lang
+    {
+        return ui
+            .painter()
+            .layout_no_wrap(label.to_string(), theme::strong(cached.size), TEXT);
+    }
+
     let mut size = 14.0;
-    loop {
+    let galley = loop {
         let galley = ui
             .painter()
             .layout_no_wrap(label.to_string(), theme::strong(size), TEXT);
@@ -258,7 +286,19 @@ fn fit_wide_label(
             break galley;
         }
         size -= 0.5;
-    }
+    };
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            cache_id,
+            WideLabelSizeCache {
+                room_bits,
+                ppp_bits,
+                lang,
+                size,
+            },
+        );
+    });
+    galley
 }
 
 /// A wide button that fills the width it's given. A label too long for it (a longer
