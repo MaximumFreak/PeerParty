@@ -415,7 +415,7 @@ impl Drop for CompanionGuard {
                 std::thread::sleep(sleep_for);
                 backoff_ms = match backoff_ms {
                     ..=5 => 10,
-                    ..=10 => 25,
+                    6..=10 => 25,
                     _ => 50,
                 };
             }
