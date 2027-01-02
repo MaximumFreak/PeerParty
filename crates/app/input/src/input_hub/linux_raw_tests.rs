@@ -337,6 +337,7 @@ fn direct_routing_and_x11_fallback_update_shm_and_release_cleanly() {
     set_routing(routing.clone());
 
     // Pinned keyboard + mouse write straight into lock-free SHM and record Touch-to-Identify.
+    let _ = activity_for(kb_dev);
     runtime::test_dispatch_for_tests(&[
         RawEvent::Key {
             device: kb_dev,
