@@ -85,8 +85,8 @@ pub(super) struct VulkanEgui {
     slot_batches: [Vec<EguiDrawBatch>; FRAMES],
     /// `(cache_id, layer_rev, width, height)` cached in each swapchain frame slot.
     slot_key: [(u64, u64, u32, u32); FRAMES],
-    /// `(cache_id, cache_rev)` from the last completed texture sync pass.
-    synced_tex_state: Option<(u64, u64)>,
+    /// Recent `(cache_id, cache_rev)` pairs from completed texture sync passes (MRU at index 0).
+    synced_tex_state: [Option<(u64, u64)>; 4],
     verts_scratch: Vec<EguiVertex>,
     idxs_scratch: Vec<u32>,
     dirty_ids_scratch: Vec<(egui::TextureId, u32, u32, usize)>,
@@ -110,7 +110,7 @@ impl VulkanEgui {
             ib: std::array::from_fn(|_| None),
             slot_batches: std::array::from_fn(|_| Vec::new()),
             slot_key: [(0, 0, 0, 0); FRAMES],
-            synced_tex_state: None,
+            synced_tex_state: [None; 4],
             verts_scratch: Vec::new(),
             idxs_scratch: Vec::new(),
             dirty_ids_scratch: Vec::new(),
@@ -365,7 +365,46 @@ impl VulkanEgui {
                 t.rev = 0;
             }
         }
-        self.synced_tex_state = None;
+        self.synced_tex_state = [None; 4];
+    }
+
+    fn is_tex_cache_synced(&mut self, cache_id: u64, cache_rev: u64) -> bool {
+        let Some(pos) = self
+            .synced_tex_state
+            .iter()
+            .position(|entry| *entry == Some((cache_id, cache_rev)))
+        else {
+            return false;
+        };
+        if let Some(prefix) = self.synced_tex_state.get_mut(..=pos) {
+            prefix.rotate_right(1);
+        }
+        true
+    }
+
+    fn record_tex_cache_sync(&mut self, cache_id: u64, cache_rev: u64, ok: bool) {
+        if !ok {
+            for entry in &mut self.synced_tex_state {
+                if entry.is_some_and(|(cid, _)| cid == cache_id) {
+                    *entry = None;
+                }
+            }
+            return;
+        }
+        if let Some(pos) = self
+            .synced_tex_state
+            .iter()
+            .position(|entry| entry.is_some_and(|(cid, _)| cid == cache_id))
+        {
+            if let Some(prefix) = self.synced_tex_state.get_mut(..=pos) {
+                prefix.rotate_right(1);
+            }
+        } else {
+            self.synced_tex_state.rotate_right(1);
+        }
+        if let Some(first) = self.synced_tex_state.first_mut() {
+            *first = Some((cache_id, cache_rev));
+        }
     }
 
     pub(super) fn finish_slot(&mut self, slot: usize, dev: usize, fx: &DeviceFns, g: &Gfx) {
@@ -511,7 +550,7 @@ impl Blitter {
         egui.pending_uploads.clear();
         let mut tex_sync_ok = true;
 
-        if egui.synced_tex_state != Some((cache_id, cache_rev)) {
+        if !egui.is_tex_cache_synced(cache_id, cache_rev) {
             // 1. Retire textures removed from this cache (leaving other caches warm in VRAM).
             egui.textures.retain(|&(cid, id), old| {
                 if cid == cache_id && cache.get(&id).is_none() {
@@ -666,7 +705,7 @@ impl Blitter {
             );
             if slot_batches.is_empty() {
                 *slot_key = key;
-                egui.synced_tex_state = tex_sync_ok.then_some((cache_id, cache_rev));
+                egui.record_tex_cache_sync(cache_id, cache_rev, tex_sync_ok);
                 return true;
             }
             let vb_bytes = egui.verts_scratch.len() * std::mem::size_of::<EguiVertex>();
@@ -700,7 +739,7 @@ impl Blitter {
             }
             *slot_key = key;
         }
-        egui.synced_tex_state = tex_sync_ok.then_some((cache_id, cache_rev));
+        egui.record_tex_cache_sync(cache_id, cache_rev, tex_sync_ok);
         true
     }
 

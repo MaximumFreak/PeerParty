@@ -145,11 +145,18 @@ pub(in crate::gpu) fn any_fresh_with_expected(
                     let (newest_completed, earliest_pending) =
                         ring.header().inspect_slots(generation, done);
                     let has_fresh_completed = newest_completed.is_some_and(|f| o.last != Some(f));
-                    let pub_ready = ring
-                        .header()
-                        .published()
-                        .filter(|pub_f| pub_f.generation == generation)
-                        .map(|pub_f| pub_f.ready);
+                    let pub_ready = if !p.draw.preview
+                        && done > 0
+                        && o.stall_cooldown == 0
+                        && !has_fresh_completed
+                    {
+                        ring.header()
+                            .published()
+                            .filter(|pub_f| pub_f.generation == generation)
+                            .map(|pub_f| pub_f.ready)
+                    } else {
+                        None
+                    };
                     let limit = pipelined_fence_limit(
                         !p.draw.preview,
                         done,
@@ -337,11 +344,15 @@ pub(in crate::gpu) fn take_frames_with_mask(
                     let (newest_completed, earliest_pending) =
                         ring.header().inspect_slots(generation, done);
                     let has_fresh_completed = newest_completed.is_some_and(|f| o.last != Some(f));
-                    let pub_ready = ring
-                        .header()
-                        .published()
-                        .filter(|pub_f| pub_f.generation == generation)
-                        .map(|pub_f| pub_f.ready);
+                    let pub_ready =
+                        if !preview && done > 0 && o.stall_cooldown == 0 && !has_fresh_completed {
+                            ring.header()
+                                .published()
+                                .filter(|pub_f| pub_f.generation == generation)
+                                .map(|pub_f| pub_f.ready)
+                        } else {
+                            None
+                        };
                     let limit = pipelined_fence_limit(
                         !preview,
                         done,
@@ -350,12 +361,22 @@ pub(in crate::gpu) fn take_frames_with_mask(
                         has_fresh_completed,
                         pub_ready,
                     );
-                    let frame = if preview {
-                        ring.header()
-                            .peek_ready(generation, |ready| ready == 0 || ready <= limit)
+                    let frame = if has_fresh_completed
+                        || needs_pipelined_rescan(
+                            done,
+                            limit,
+                            has_fresh_completed,
+                            earliest_pending,
+                        ) {
+                        if preview {
+                            ring.header()
+                                .peek_ready(generation, |ready| ready == 0 || ready <= limit)
+                        } else {
+                            ring.header()
+                                .take_ready(generation, |ready| ready == 0 || ready <= limit)
+                        }
                     } else {
-                        ring.header()
-                            .take_ready(generation, |ready| ready == 0 || ready <= limit)
+                        None
                     };
                     if let Some(f) = frame {
                         let wait_fence = if f.ready > done { f.ready } else { 0 };
