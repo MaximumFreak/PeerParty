@@ -765,11 +765,7 @@ fn log_started(opt: &Options, ports: &[[u16; 3]; 2], tcp_ports: &[u16; 3], ws_po
 
 fn random_u32() -> u32 {
     let mut buf = [0u8; 4];
-    let rand = crate::util::crypto::random_bytes(4);
-    let n = rand.len().min(buf.len());
-    if let (Some(dst), Some(src)) = (buf.get_mut(..n), rand.get(..n)) {
-        dst.copy_from_slice(src);
-    }
+    peerparty_core::crypto::random(&mut buf);
     u32::from_le_bytes(buf)
 }
 

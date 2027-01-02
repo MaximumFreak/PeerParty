@@ -622,10 +622,7 @@ impl Server {
 fn new_auth_encryption(sock: usize, params: &Params) -> Encryption {
     let random_key32 = || {
         let mut s = [0u8; 32];
-        let r = random_bytes(32);
-        for (dst, src) in s.iter_mut().zip(r.iter()) {
-            *dst = *src;
-        }
+        peerparty_core::crypto::random(&mut s);
         s
     };
     let expected = param(params, key::EXPECTED_PROTOCOL).and_then(Value::as_u8);
