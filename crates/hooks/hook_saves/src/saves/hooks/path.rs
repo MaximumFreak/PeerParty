@@ -128,6 +128,20 @@ pub(crate) fn encode_ansi(p: &str, reject_lossy: bool) -> Option<Vec<u8>> {
         CP_SYMBOL, CP_UTF7, CP_UTF8, GetACP, WideCharToMultiByte,
     };
     const CP_GB18030: u32 = 54936;
+    if p.is_empty() {
+        return Some(vec![0]);
+    }
+    static ACP: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    // SAFETY: `GetACP` takes no pointers and has no preconditions.
+    let acp = *ACP.get_or_init(|| unsafe { GetACP() });
+    // ASCII maps 1:1 (including NUL with explicit length) in every standard Windows code
+    // page except UTF-7 (shifted base64) and symbol.
+    if p.is_ascii() && !matches!(acp, CP_UTF7 | CP_SYMBOL) {
+        let mut out = Vec::with_capacity(p.len() + 1);
+        out.extend_from_slice(p.as_bytes());
+        out.push(0);
+        return Some(out);
+    }
     let mut stack = [0u16; 260];
     let mut heap = Vec::new();
     let w: &[u16] = if p.len() <= stack.len() {
@@ -142,16 +156,11 @@ pub(crate) fn encode_ansi(p: &str, reject_lossy: bool) -> Option<Vec<u8>> {
         heap.extend(p.encode_utf16());
         &heap
     };
-    if w.is_empty() {
-        return Some(vec![0]);
-    }
-    static ACP: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    // SAFETY: `GetACP` takes no pointers and has no preconditions.
-    let acp = *ACP.get_or_init(|| unsafe { GetACP() });
     let mut lossy = 0i32;
     // Windows rejects non-null `lpUsedDefaultChar` with ERROR_INVALID_PARAMETER for
     // UTF-7, UTF-8, symbol, and GB18030 code pages.
-    let lossy_ptr = if reject_lossy && !matches!(acp, CP_UTF7 | CP_UTF8 | CP_SYMBOL | CP_GB18030) {
+    let use_lossy = reject_lossy && !matches!(acp, CP_UTF7 | CP_UTF8 | CP_SYMBOL | CP_GB18030);
+    let lossy_ptr = if use_lossy {
         &mut lossy as *mut i32
     } else {
         std::ptr::null_mut()
@@ -205,7 +214,7 @@ pub(crate) fn encode_ansi(p: &str, reject_lossy: bool) -> Option<Vec<u8>> {
     }
     let mut out = vec![0u8; n as usize + 1];
     lossy = 0;
-    let lossy_ptr = if reject_lossy && !matches!(acp, CP_UTF7 | CP_UTF8 | CP_SYMBOL | CP_GB18030) {
+    let lossy_ptr = if use_lossy {
         &mut lossy as *mut i32
     } else {
         std::ptr::null_mut()
