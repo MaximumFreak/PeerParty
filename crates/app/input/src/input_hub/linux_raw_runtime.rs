@@ -564,7 +564,7 @@ fn scan_kbm_devices(devs: &mut Vec<OpenDev>) {
             }
             continue;
         }
-        let (kb_key, ms_key) = kbm_device_keys(&probe.key_seed, probe.is_kb, probe.is_mouse);
+        let (kb_key, ms_key) = kbm_device_keys(probe.key_seed(&path), probe.is_kb, probe.is_mouse);
         devs.push(OpenDev {
             path,
             file,

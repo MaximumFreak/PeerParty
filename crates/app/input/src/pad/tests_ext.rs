@@ -180,21 +180,39 @@ fn style_switches_on_stick_and_trigger_activity_and_rescan_clears_last_scan() {
     pads.poll();
 
     // Left stick deflection on PlayStation switches UI glyphs immediately.
-    ps.lock().ly = 0.85;
+    publish_hid_state(
+        &ps,
+        State {
+            ly: 0.85,
+            ..State::default()
+        },
+    );
     pads.poll();
     assert_eq!(pads.style, Style::PlayStation);
-    ps.lock().ly = 0.0;
+    publish_hid_state(&ps, State::default());
     pads.poll();
 
     // Right stick scroll on Nintendo switches UI glyphs immediately.
-    nin.lock().ry = -0.75;
+    publish_hid_state(
+        &nin,
+        State {
+            ry: -0.75,
+            ..State::default()
+        },
+    );
     pads.poll();
     assert_eq!(pads.style, Style::Nintendo);
-    nin.lock().ry = 0.0;
+    publish_hid_state(&nin, State::default());
     pads.poll();
 
     // Trigger press on Xbox switches UI glyphs back immediately.
-    xb.lock().rt = 0.80;
+    publish_hid_state(
+        &xb,
+        State {
+            rt: 0.80,
+            ..State::default()
+        },
+    );
     pads.poll();
     assert_eq!(pads.style, Style::Xbox);
 
@@ -231,8 +249,12 @@ fn steam_deck_builtin_gets_seat_zero_and_hands_off_to_steam_virtual_pad() {
 
     // DualSense + its Steam Input virtual pad pressing SOUTH together twins vpad_ps to
     // Seat 1 without stealing Seat 0 from the quiet Steam Deck.
-    ps.lock().buttons = SOUTH;
-    vpad_ps.lock().buttons = SOUTH;
+    let pressed = State {
+        buttons: SOUTH,
+        ..State::default()
+    };
+    publish_hid_state(&ps, pressed);
+    publish_hid_state(&vpad_ps, pressed);
     pads.poll();
     assert!(
         matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event9")
@@ -240,13 +262,13 @@ fn steam_deck_builtin_gets_seat_zero_and_hands_off_to_steam_virtual_pad() {
     assert!(
         matches!(pads.seats[1], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event5")
     );
-    ps.lock().buttons = 0;
-    vpad_ps.lock().buttons = 0;
+    publish_hid_state(&ps, State::default());
+    publish_hid_state(&vpad_ps, State::default());
     pads.poll();
 
     // Now the Steam Deck's virtual pad (28de:11ff) sends input while 28de:1205 stays quiet:
     // it seamlessly takes Seat 0 from 28de:1205 while DualSense keeps Seat 1.
-    vpad_deck.lock().buttons = SOUTH;
+    publish_hid_state(&vpad_deck, pressed);
     pads.poll();
     assert!(
         matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event12")
@@ -273,7 +295,13 @@ fn steam_deck_only_hands_off_seat_zero_before_taking_empty_seat_one() {
 
     // When Steam Input's virtual pad fires, it replaces the quiet Deck on Seat 0 rather
     // than claiming Seat 1.
-    vpad.lock().buttons = SOUTH;
+    publish_hid_state(
+        &vpad,
+        State {
+            buttons: SOUTH,
+            ..State::default()
+        },
+    );
     pads.poll();
     assert!(
         matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event12")
@@ -301,7 +329,13 @@ fn sync_device_list_skips_idle_and_detects_hotplug_and_activity() {
     assert!(!pads.sync_device_list(&mut sig, &mut cached));
 
     // Pressing a button flips `active` and is detected; holding steady does not re-trigger.
-    state.lock().buttons = SOUTH;
+    publish_hid_state(
+        &state,
+        State {
+            buttons: SOUTH,
+            ..State::default()
+        },
+    );
     pads.poll();
     assert!(pads.sync_device_list(&mut sig, &mut cached));
     assert!(cached[0].active);

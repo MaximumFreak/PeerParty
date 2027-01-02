@@ -223,12 +223,25 @@ pub(crate) struct KbmProbe {
     pub(crate) product: u16,
     pub(crate) label: String,
     pub(crate) phys: String,
-    pub(crate) key_seed: String,
+    key_seed: Option<String>,
+}
+
+impl KbmProbe {
+    /// Returns the stable key seed: `uniq` when present, otherwise `phys`, or `path`.
+    pub(crate) fn key_seed<'a>(&'a self, path: &'a str) -> &'a str {
+        if let Some(seed) = self.key_seed.as_deref() {
+            seed
+        } else if !self.phys.is_empty() {
+            &self.phys
+        } else {
+            path
+        }
+    }
 }
 
 /// Queries evdev capability/identity ioctls for `fd` and returns `Some` for keyboards/mice
 /// (skipping gamepads advertising `BTN_SOUTH`).
-pub(crate) fn probe_kbm_fd(fd: libc::c_int, path: &str) -> Option<KbmProbe> {
+pub(crate) fn probe_kbm_fd(fd: libc::c_int, _path: &str) -> Option<KbmProbe> {
     let mut ev_bits = [0u8; 4];
     let mut keys = [0u8; 96];
     // SAFETY: `fd` is an open evdev descriptor and `ev_bits` matches `EVIOCGBIT_EV` (4 bytes).
@@ -267,13 +280,7 @@ pub(crate) fn probe_kbm_fd(fd: libc::c_int, path: &str) -> Option<KbmProbe> {
     let label = read_ioctl_str(fd, EVIOCGNAME);
     let phys = read_ioctl_str(fd, EVIOCGPHYS);
     let uniq = read_ioctl_str(fd, EVIOCGUNIQ);
-    let key_seed = if !uniq.is_empty() {
-        uniq
-    } else if !phys.is_empty() {
-        phys.clone()
-    } else {
-        path.to_string()
-    };
+    let key_seed = (!uniq.is_empty()).then_some(uniq);
     Some(KbmProbe {
         is_kb,
         is_mouse,
@@ -305,7 +312,7 @@ fn enumerate_kbm_devices() -> Vec<KbmDeviceInfo> {
             continue;
         }
         let (kb_key, ms_key) = crate::input_hub::linux_raw::kbm_device_keys(
-            &probe.key_seed,
+            probe.key_seed(&path),
             probe.is_kb,
             probe.is_mouse,
         );

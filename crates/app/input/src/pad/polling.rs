@@ -14,6 +14,7 @@ impl Pads {
         self.homes.clear();
         self.newly_seated.clear();
         self.newly_confirmed.clear();
+        let now = Instant::now();
         let scan_idle = self.scanner.is_idle();
         #[cfg(windows)]
         {
@@ -33,9 +34,9 @@ impl Pads {
             && (hotplug
                 || self
                     .last_scan
-                    .is_none_or(|t| t.elapsed() > fallback_interval))
+                    .is_none_or(|t| now.saturating_duration_since(t) > fallback_interval))
         {
-            self.last_scan = Some(Instant::now());
+            self.last_scan = Some(now);
             self.trigger_scan();
         }
         let mut live = std::mem::take(&mut self.live_buf);
@@ -45,11 +46,10 @@ impl Pads {
             for pad in 0..4u32 {
                 let i = pad as usize;
                 let connected = self.connected.get(i).copied().unwrap_or(false);
-                let backed_off = self
-                    .tried
-                    .get(i)
-                    .and_then(Option::as_ref)
-                    .is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+                let backed_off =
+                    self.tried.get(i).and_then(Option::as_ref).is_some_and(|t| {
+                        now.saturating_duration_since(*t) < Duration::from_secs(2)
+                    });
                 if !connected && backed_off {
                     x_skipped = true;
                     continue;
@@ -111,48 +111,51 @@ impl Pads {
                 self.hid_meta_gen = gen_now;
                 self.hid_meta_sig = gen_now;
             }
-            self.hid_states.clear();
-            let mut hid_active_sig = 0u64;
-            for (h, (id, pin_key, _)) in hid.iter_mut().zip(self.hid_meta.iter()) {
-                let s = *h.state.lock();
-                self.hid_states.push(HidSnap {
-                    vid: h.vid,
-                    pid: h.pid,
-                    style: h.style,
-                    kind: h.kind,
-                    state: s,
-                });
-                if s.in_use() {
-                    hid_active_sig = hid_active_sig.wrapping_add(
-                        pin_key
-                            .wrapping_add(1)
-                            .rotate_left(13)
-                            .wrapping_mul(0x9E37_79B9_7F4A_7C15),
-                    );
-                }
-                #[cfg(target_os = "linux")]
-                if h.ff.is_some()
-                    && s.in_use()
-                    && self.hid_last_active.as_deref() != Some(h.path.as_str())
+            let seq_now = input_seq();
+            let skip_lock = seq_now == self.last_hid_input_seq
+                && gen_now == self.last_hid_meta_gen
+                && self.hid_states.len() == hid.len();
+            if skip_lock {
+                for ((h, snap), (id, pin_key, _)) in hid
+                    .iter_mut()
+                    .zip(self.hid_states.iter())
+                    .zip(self.hid_meta.iter())
                 {
-                    self.hid_last_active = Some(h.path.clone());
+                    push_hid_live(h, id, *pin_key, snap.state, &mut live);
                 }
-                let home = s.buttons & HOME != 0;
-                let pressed = home && !h.home;
-                h.home = home;
-                h.stick = s.stick(h.stick);
-                live.push(Live {
-                    id: id.clone(),
-                    pin: DevicePin::Hid(*pin_key),
-                    name: Arc::clone(&h.name),
-                    style: h.style,
-                    kind: h.kind,
-                    state: s,
-                    dir: h.stick,
-                    home: pressed,
-                });
+            } else {
+                self.hid_states.clear();
+                let mut hid_active_sig = 0u64;
+                for (h, (id, pin_key, _)) in hid.iter_mut().zip(self.hid_meta.iter()) {
+                    let s = *h.state.lock();
+                    self.hid_states.push(HidSnap {
+                        vid: h.vid,
+                        pid: h.pid,
+                        style: h.style,
+                        kind: h.kind,
+                        state: s,
+                    });
+                    if s.in_use() {
+                        hid_active_sig = hid_active_sig.wrapping_add(
+                            pin_key
+                                .wrapping_add(1)
+                                .rotate_left(13)
+                                .wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                        );
+                    }
+                    #[cfg(target_os = "linux")]
+                    if h.ff.is_some()
+                        && s.in_use()
+                        && self.hid_last_active.as_deref() != Some(h.path.as_str())
+                    {
+                        self.hid_last_active = Some(h.path.clone());
+                    }
+                    push_hid_live(h, id, *pin_key, s, &mut live);
+                }
+                self.hid_active_sig = hid_active_sig;
+                self.last_hid_input_seq = seq_now;
+                self.last_hid_meta_gen = gen_now;
             }
-            self.hid_active_sig = hid_active_sig;
         }
         self.poll_wgi_overflow(&mut live);
         self.place(&live);
