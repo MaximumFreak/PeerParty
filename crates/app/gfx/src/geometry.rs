@@ -310,8 +310,27 @@ pub fn panes_cover_viewport(rects: impl IntoIterator<Item = PaneRect>, size: (u3
         *slot = (x0, y0, x1, y1);
         n += 1;
     }
-    if n == 0 {
+    if n <= 1 {
         return false;
+    }
+    if n == 2
+        && let Some(&[a, b]) = clipped.get(..2)
+    {
+        let side_by_side = a.1 == 0
+            && a.3 == h
+            && b.1 == 0
+            && b.3 == h
+            && a.0.min(b.0) == 0
+            && a.2.max(b.2) == w
+            && a.2.min(b.2) >= a.0.max(b.0);
+        let top_bottom = a.0 == 0
+            && a.2 == w
+            && b.0 == 0
+            && b.2 == w
+            && a.1.min(b.1) == 0
+            && a.3.max(b.3) == h
+            && a.3.min(b.3) >= a.1.max(b.1);
+        return side_by_side || top_bottom;
     }
 
     let mut ys = [0i64; MAX_RECTS * 2 + 2];
