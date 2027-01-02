@@ -387,6 +387,7 @@ impl DmabufClient {
 
     /// Drains any pending host replies (`Release`, `HostCaps`, `SurfaceReject`) without
     /// blocking. Returns `Err` and marks the client dead on EOF or fatal socket errors.
+    #[cfg(test)]
     pub(crate) fn try_recv_messages(
         &mut self,
         mut on_release: impl FnMut(DmabufRelease),
