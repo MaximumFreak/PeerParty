@@ -847,6 +847,35 @@ class HygieneDocsTests(unittest.TestCase):
                 any("`draw`" in e and "stale" in e and "bogus" in e for e in errs), errs
             )
 
+    def test_check_agents_symbols_scans_ipc_and_design_docs(self) -> None:
+        from hygiene.doc_checks import check_agents_symbols
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "crates" / "hooks" / "hook_rt" / "src"
+            src.mkdir(parents=True)
+            (root / "crates" / "hooks" / "hook_rt" / "Cargo.toml").write_text(
+                '[package]\nname = "peerparty_hook_rt"\nversion = "0.1.0"\n', encoding="utf-8"
+            )
+            (src / "log.rs").write_text("pub fn write_entry_into() {}\n", encoding="utf-8")
+            (root / "docs" / "design").mkdir(parents=True)
+            (root / "docs" / "ipc-and-logging.md").write_text(
+                "Good `hook_rt::log::write_entry_into`.\nStale `hook_rt::log::format_entry`.\n",
+                encoding="utf-8",
+            )
+            (root / "docs" / "design" / "notes.md").write_text(
+                "Stale `hook_rt::log::missing_fn`.\n",
+                encoding="utf-8",
+            )
+            errs = check_agents_symbols(root, ["crates/hooks/hook_rt"])
+            self.assertEqual(
+                errs,
+                [
+                    "docs/ipc-and-logging.md:2: stale or unknown symbol `hook_rt::log::format_entry`",
+                    "docs/design/notes.md:1: stale or unknown symbol `hook_rt::log::missing_fn`",
+                ],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

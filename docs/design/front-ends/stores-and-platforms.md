@@ -157,14 +157,14 @@ Back to [PeerParty design](../../design.md#front-ends).
   SKUs or entitlements unlocked).
 - **Discord Social SDK** (`discord_partner_sdk.dll`): detected by `Discord_RunCallbacks`
   and `Discord_Client_Init` / `Discord_Client_Connect`, and wired through export-name
-  swap (`sys::swap`) while reusing the DLL's own `Discord_Alloc` / `Discord_Free` for
+  swap (`crates/hooks/hook/src/sys/swap.rs`) while reusing the DLL's own `Discord_Alloc` / `Discord_Free` for
   allocated strings and spans. Backs `Discord_Client` auth/provisional accounts, LAN
   friends/relationships, rich presence and activity invites, secret-based lobbies with
   metadata, lobby and direct messaging over LAN channels, and local voice call state.
 
 ### GOG Galaxy (`crates/hooks/hook_galaxy/`, `crates/hooks/hook/src/galaxy.rs`)
 
-- `galaxy::api::User()`, `Friends()`, `Matchmaking()`, `Networking()` and the listener
+- C++ SDK exports `User()`, `Friends()`, `Matchmaking()`, `Networking()` (in the galaxy::api namespace) and the listener
   registrar hand out stand-ins; `ProcessData()` runs PeerParty's listener calls after
   the real one. The DLL's file version picks the vtable layout (every SDK from 1.57 on),
   checked against the DLL's own vtables through MSVC RTTI. An older SDK's shape of a

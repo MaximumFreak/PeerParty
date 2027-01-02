@@ -635,7 +635,7 @@ def _crate_path_exists(
 
 
 def check_agents_symbols(root: pathlib.Path, members: list[str]) -> list[str]:
-    """Verify backticked qualified Rust symbol paths in `AGENTS.md` files exist."""
+    """Verify backticked qualified Rust symbol paths in `AGENTS.md` and key design docs exist."""
     agents_files: list[tuple[pathlib.Path, str | None]] = []
     root_agents = root / "AGENTS.md"
     if root_agents.is_file():
@@ -644,6 +644,14 @@ def check_agents_symbols(root: pathlib.Path, members: list[str]) -> list[str]:
         p = root / member / "AGENTS.md"
         if p.is_file():
             agents_files.append((p, member))
+    ipc_doc = root / "docs" / "ipc-and-logging.md"
+    if ipc_doc.is_file():
+        agents_files.append((ipc_doc, None))
+    design_dir = root / "docs" / "design"
+    if design_dir.is_dir():
+        for p in sorted(design_dir.rglob("*.md")):
+            if p.is_file():
+                agents_files.append((p, None))
     if not agents_files:
         return []
 

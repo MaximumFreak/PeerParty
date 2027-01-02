@@ -27,10 +27,16 @@ fn parses_launch_flags_and_split_screen() {
         "-windowed",
     ]))
     .unwrap();
-    let Command::Launch { launch, why_lines } = cmd else {
+    let Command::Launch {
+        launch,
+        why_lines,
+        warnings,
+    } = cmd
+    else {
         panic!("expected Launch")
     };
     assert!(why_lines);
+    assert!(warnings.is_empty());
     assert_eq!(launch.first, PathBuf::from("game.exe"));
     assert_eq!(launch.args, args(&["-windowed"]));
     assert_eq!(
@@ -721,14 +727,19 @@ fn monitor_error_and_usage_state_range() {
 
 #[test]
 fn allows_instances_one_with_explicit_layout() {
-    let Command::Launch { launch, .. } =
-        parse(args(&["--instances", "1", "--layout", "grid", "game.exe"])).unwrap()
+    let Command::Launch {
+        launch, warnings, ..
+    } = parse(args(&["--instances", "1", "--layout", "grid", "game.exe"])).unwrap()
     else {
         panic!("expected Launch");
     };
     let split = launch.split.unwrap();
     assert_eq!(split.instances, 1);
     assert_eq!(split.layout, LayoutPreset::Grid2x2);
+    assert_eq!(
+        warnings,
+        vec!["note: --layout grid has no effect with --instances 1".to_string()]
+    );
     assert!(USAGE.contains("--layout has no effect with --instances 1"));
 }
 
