@@ -113,11 +113,15 @@ impl Opus {
             dst.copy_from_slice(&(n as u16).to_le_bytes());
         }
         const INV_I16_SCALE: f32 = 1.0 / 32768.0;
-        self.enc_pcm.clear();
-        self.enc_pcm
-            .extend(samples.iter().map(|&s| f32::from(s) * INV_I16_SCALE));
+        if self.enc_pcm.len() < samples.len() {
+            self.enc_pcm.resize(samples.len(), 0.0);
+        }
+        let enc_pcm = self.enc_pcm.get_mut(..samples.len())?;
+        for (dst, &s) in enc_pcm.iter_mut().zip(samples) {
+            *dst = f32::from(s) * INV_I16_SCALE;
+        }
         let enc_dst = self.enc_buf.get_mut(8..)?;
-        let Ok(len) = e.encode(&self.enc_pcm, n, enc_dst) else {
+        let Ok(len) = e.encode(enc_pcm, n, enc_dst) else {
             self.enc = None;
             return None;
         };
@@ -163,16 +167,19 @@ impl Opus {
                 &mut e.insert((shape, Box::new(d))).1
             }
         };
-        self.dec_pcm.resize(n * channels as usize, 0.0);
+        let target = n * channels as usize;
+        if self.dec_pcm.len() < target {
+            self.dec_pcm.resize(target, 0.0);
+        }
+        let dec_pcm = self.dec_pcm.get_mut(..target)?;
         // A decoder is someone else's code reading a stranger's bytes: if it ever
         // panics on one (it is written not to), that stays with this packet.
         let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            d.decode(payload, n, &mut self.dec_pcm)
+            d.decode(payload, n, dec_pcm)
         }));
         match got {
             Ok(Ok(got)) if got == n => {
-                let samples = self
-                    .dec_pcm
+                let samples = dec_pcm
                     .iter()
                     .map(|s| (s * 32768.0).clamp(-32768.0, 32767.0) as i16)
                     .collect();
