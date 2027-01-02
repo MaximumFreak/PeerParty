@@ -34,22 +34,43 @@ pub(super) fn bump_poison_recovery_count() -> usize {
     POISON_RECOVERY_COUNT.fetch_add(1, Ordering::Relaxed) + 1
 }
 
+/// Returns `Some(count)` when a poison recovery should emit a diagnostic report
+/// (first recovery and subsequent powers of two: 1, 2, 4, 8, ...).
+#[inline]
+pub(super) fn record_poison_report_count() -> Option<usize> {
+    let count = bump_poison_recovery_count();
+    #[cfg(not(loom))]
+    {
+        count.is_power_of_two().then_some(count)
+    }
+    #[cfg(loom)]
+    {
+        let _ = count;
+        None
+    }
+}
+
+#[inline]
+pub(super) fn emit_poison_recovery(context: Option<&str>, count: usize) {
+    let msg = match context {
+        Some(name) => {
+            format!("lock: recovered from poisoned lock \"{name}\" (total recoveries: {count})")
+        }
+        None => format!("lock: recovered from poisoned lock (total recoveries: {count})"),
+    };
+    emit(&msg);
+}
+
 /// Records a poisoned-lock recovery and emits a rate-limited diagnostic report.
 ///
 /// Emits on the first recovery and on subsequent power-of-two counts (1, 2, 4, 8, ...)
 /// via the registered reporter (falling back to stderr when none is registered).
+/// Callers holding a lock guard should use [`record_poison_report_count`] and drop the
+/// guard before calling [`emit_poison_recovery`].
 #[inline]
 pub(super) fn record_poison_recovery(context: Option<&str>) {
-    let count = bump_poison_recovery_count();
-    #[cfg(not(loom))]
-    if count.is_power_of_two() {
-        let msg = match context {
-            Some(name) => {
-                format!("lock: recovered from poisoned lock \"{name}\" (total recoveries: {count})")
-            }
-            None => format!("lock: recovered from poisoned lock (total recoveries: {count})"),
-        };
-        emit(&msg);
+    if let Some(count) = record_poison_report_count() {
+        emit_poison_recovery(context, count);
     }
 }
 
@@ -77,14 +98,37 @@ impl<T> Mutex<T> {
 impl<T: ?Sized> Mutex<T> {
     /// Acquires the mutex, unwrapping any poisoned guard.
     pub fn lock(&self) -> MutexGuard<'_, T> {
-        self.0.lock().unwrap_or_else(recover_poison)
+        match self.0.lock() {
+            Ok(g) => g,
+            Err(e) => {
+                // Release the guard before invoking `emit` so a reporter that re-enters
+                // this mutex (e.g. synchronous logging) cannot self-deadlock.
+                if let Some(count) = record_poison_report_count() {
+                    drop(e);
+                    emit_poison_recovery(None, count);
+                    return self.0.lock().unwrap_or_else(PoisonError::into_inner);
+                }
+                e.into_inner()
+            }
+        }
     }
 
     /// Attempts to acquire the mutex without blocking, returning `None` if contended.
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
         match self.0.try_lock() {
             Ok(g) => Some(g),
-            Err(TryLockError::Poisoned(e)) => Some(recover_poison(e)),
+            Err(TryLockError::Poisoned(e)) => {
+                if let Some(count) = record_poison_report_count() {
+                    drop(e);
+                    emit_poison_recovery(None, count);
+                    return match self.0.try_lock() {
+                        Ok(g) => Some(g),
+                        Err(TryLockError::Poisoned(e2)) => Some(e2.into_inner()),
+                        Err(TryLockError::WouldBlock) => None,
+                    };
+                }
+                Some(e.into_inner())
+            }
             Err(TryLockError::WouldBlock) => None,
         }
     }
@@ -131,19 +175,50 @@ impl<T> RwLock<T> {
 impl<T: ?Sized> RwLock<T> {
     /// Acquires shared read access, unwrapping any poisoned guard.
     pub fn read(&self) -> RwLockReadGuard<'_, T> {
-        self.0.read().unwrap_or_else(recover_poison)
+        match self.0.read() {
+            Ok(g) => g,
+            Err(e) => {
+                if let Some(count) = record_poison_report_count() {
+                    drop(e);
+                    emit_poison_recovery(None, count);
+                    return self.0.read().unwrap_or_else(PoisonError::into_inner);
+                }
+                e.into_inner()
+            }
+        }
     }
 
     /// Acquires exclusive write access, unwrapping any poisoned guard.
     pub fn write(&self) -> RwLockWriteGuard<'_, T> {
-        self.0.write().unwrap_or_else(recover_poison)
+        match self.0.write() {
+            Ok(g) => g,
+            Err(e) => {
+                if let Some(count) = record_poison_report_count() {
+                    drop(e);
+                    emit_poison_recovery(None, count);
+                    return self.0.write().unwrap_or_else(PoisonError::into_inner);
+                }
+                e.into_inner()
+            }
+        }
     }
 
     /// Attempts to acquire shared read access without blocking.
     pub fn try_read(&self) -> Option<RwLockReadGuard<'_, T>> {
         match self.0.try_read() {
             Ok(g) => Some(g),
-            Err(TryLockError::Poisoned(e)) => Some(recover_poison(e)),
+            Err(TryLockError::Poisoned(e)) => {
+                if let Some(count) = record_poison_report_count() {
+                    drop(e);
+                    emit_poison_recovery(None, count);
+                    return match self.0.try_read() {
+                        Ok(g) => Some(g),
+                        Err(TryLockError::Poisoned(e2)) => Some(e2.into_inner()),
+                        Err(TryLockError::WouldBlock) => None,
+                    };
+                }
+                Some(e.into_inner())
+            }
             Err(TryLockError::WouldBlock) => None,
         }
     }
@@ -152,7 +227,18 @@ impl<T: ?Sized> RwLock<T> {
     pub fn try_write(&self) -> Option<RwLockWriteGuard<'_, T>> {
         match self.0.try_write() {
             Ok(g) => Some(g),
-            Err(TryLockError::Poisoned(e)) => Some(recover_poison(e)),
+            Err(TryLockError::Poisoned(e)) => {
+                if let Some(count) = record_poison_report_count() {
+                    drop(e);
+                    emit_poison_recovery(None, count);
+                    return match self.0.try_write() {
+                        Ok(g) => Some(g),
+                        Err(TryLockError::Poisoned(e2)) => Some(e2.into_inner()),
+                        Err(TryLockError::WouldBlock) => None,
+                    };
+                }
+                Some(e.into_inner())
+            }
             Err(TryLockError::WouldBlock) => None,
         }
     }
