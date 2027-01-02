@@ -53,12 +53,22 @@ pub(super) fn combined_keyboards_excluding(
     keyboards: &HashMap<u64, VirtualKeyboard>,
     exclude_kbs: &[u64],
 ) -> VirtualKeyboard {
+    if exclude_kbs.is_empty()
+        && keyboards.len() == 1
+        && let Some(k) = keyboards.values().next()
+    {
+        return VirtualKeyboard {
+            active: true,
+            keys: k.keys,
+            ..Default::default()
+        };
+    }
     let mut kb = VirtualKeyboard {
         active: true,
         ..Default::default()
     };
     for (&dev_key, k) in keyboards {
-        if exclude_kbs.contains(&dev_key) {
+        if !exclude_kbs.is_empty() && exclude_kbs.contains(&dev_key) {
             continue;
         }
         for (dst, src) in kb.keys.iter_mut().zip(&k.keys) {
@@ -73,13 +83,29 @@ pub(super) fn combined_mice_excluding(
     cursor: Option<(i32, i32)>,
     exclude_mice: &[u64],
 ) -> VirtualMouse {
+    if exclude_mice.is_empty()
+        && mice.len() == 1
+        && let Some(m) = mice.values().next()
+    {
+        let (cursor_x, cursor_y) = cursor.unwrap_or((m.cursor_x, m.cursor_y));
+        return VirtualMouse {
+            active: true,
+            cursor_x,
+            cursor_y,
+            delta_x: m.delta_x,
+            delta_y: m.delta_y,
+            wheel_delta: m.wheel_delta,
+            buttons: m.buttons,
+            ..Default::default()
+        };
+    }
     let mut ms = VirtualMouse {
         active: true,
         ..Default::default()
     };
     let mut any_cursor = false;
     for (&dev_key, m) in mice {
-        if exclude_mice.contains(&dev_key) {
+        if !exclude_mice.is_empty() && exclude_mice.contains(&dev_key) {
             continue;
         }
         ms.buttons |= m.buttons;
