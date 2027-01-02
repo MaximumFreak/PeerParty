@@ -194,6 +194,10 @@ impl GameSaves {
     /// Where player 1's saves were seen (logs and caches in the game's folder left
     /// out), and where a Unity game keeps them before it was ever seen there.
     pub fn discovered(&self) -> Vec<Discovered> {
+        self.discovered_with_verified_reg().0
+    }
+
+    fn discovered_with_verified_reg(&self) -> (Vec<Discovered>, Option<String>) {
         let text = crate::read_to_string_bounded(
             &self.player_dir(0).join(layout::DISCOVERED),
             crate::MAX_SCAN_FILE_BYTES,
@@ -203,7 +207,8 @@ impl GameSaves {
             .into_iter()
             .filter(|d| !matches!(d, Discovered::Files { zone: Zone::GameDir, rel, .. } if layout::noise_in_game_dir(rel)))
             .collect();
-        for guess in self.unity_saves() {
+        let (guesses, verified_reg) = self.unity_saves();
+        for guess in guesses {
             let same = |d: &Discovered| match (d, &guess) {
                 (
                     Discovered::Files {
@@ -220,19 +225,19 @@ impl GameSaves {
                 all.push(guess);
             }
         }
-        all
+        (all, verified_reg)
     }
 
     /// A Unity game's saves before player 1 ran it under PeerParty: its
     /// `persistentDataPath` (`LocalLow\<company>\<product>`) and its PlayerPrefs key
     /// (`HKCU\Software\<company>\<product>`), named by `<exe>_Data\app.info`, when they're
     /// there. Without it the card said player 1 had no saves until the first run.
-    fn unity_saves(&self) -> Vec<Discovered> {
+    fn unity_saves(&self) -> (Vec<Discovered>, Option<String>) {
         let Some(exe) = self.exe.as_deref() else {
-            return Vec::new();
+            return (Vec::new(), None);
         };
         let (Some(dir), Some(stem)) = (exe.parent(), exe.file_stem()) else {
-            return Vec::new();
+            return (Vec::new(), None);
         };
         let mut data = stem.to_os_string();
         data.push("_Data");
@@ -249,7 +254,7 @@ impl GameSaves {
         };
         let (Some(company), Some(product)) = (lines.next().filter(ok), lines.next().filter(ok))
         else {
-            return Vec::new();
+            return (Vec::new(), None);
         };
         let rel = format!("{company}\\{product}");
         let mut out = Vec::new();
@@ -263,29 +268,21 @@ impl GameSaves {
             });
         }
         let key = format!("Software\\{rel}");
-        if layout::game_registry_key(&key).is_some() && reg::exists(&key) {
-            out.push(Discovered::Registry(key));
-        }
-        out
+        let verified_reg = if layout::game_registry_key(&key).is_some() && reg::exists(&key) {
+            out.push(Discovered::Registry(key.clone()));
+            Some(key)
+        } else {
+            None
+        };
+        (out, verified_reg)
     }
 
-    /// Where player 1's saves are best shown: a game's folder in Windows' data folders
-    /// before one in its own folder, a folder of saves there before any other file.
-    fn best_place(discovered: &[Discovered]) -> Option<(Zone, &str, &str)> {
-        let rank = |zone: Zone, rel: &str| match zone {
+    fn place_rank(zone: Zone, rel: &str) -> u8 {
+        match zone {
             Zone::GameDir if layout::strict_in_game_dir(rel) => 1,
             Zone::GameDir => 2,
             _ => 0,
-        };
-        discovered
-            .iter()
-            .filter_map(|d| match d {
-                Discovered::Files { zone, rel, real } if Path::new(real).exists() => {
-                    Some((*zone, rel.as_str(), real.as_str()))
-                }
-                _ => None,
-            })
-            .min_by_key(|(zone, rel, _)| rank(*zone, rel))
+        }
     }
 
     /// Notes where player 1's saves are by hand (a folder the player picked).
@@ -358,9 +355,10 @@ impl GameSaves {
     /// discovered save locations, reading `discovered()` only once.
     pub fn inspect_with_known(&self) -> (Vec<PlayerSaves>, bool) {
         let running = self.running();
-        let discovered = self.discovered();
+        let (discovered, verified_reg) = self.discovered_with_verified_reg();
         let known = !discovered.is_empty();
-        let best = Self::best_place(&discovered);
+        let mut best: Option<(Zone, &str, &str)> = None;
+        let mut best_rank = u8::MAX;
         let store_candidates = self.store_candidates();
         let marker = ["\u{1}".to_string()];
         let players = (0..layout::MAX_PLAYERS)
@@ -371,7 +369,7 @@ impl GameSaves {
                     backups: self.backups(slot),
                     ..PlayerSaves::default()
                 };
-                let add = |path: &Path, kind: SourceKind, p: &mut PlayerSaves| {
+                let add = |path: &Path, kind: SourceKind, p: &mut PlayerSaves| -> bool {
                     let (n, bytes, newest) = tree_stats(path);
                     if n > 0 {
                         p.files += n;
@@ -380,15 +378,26 @@ impl GameSaves {
                         if !p.kinds.contains(&kind) {
                             p.kinds.push(kind);
                         }
+                        return true;
                     }
+                    false
                 };
                 if slot == 0 {
                     for d in &discovered {
-                        if let Discovered::Files { real, .. } = d {
-                            add(Path::new(real), SourceKind::Files, &mut p);
+                        if let Discovered::Files { zone, rel, real } = d
+                            && add(Path::new(real), SourceKind::Files, &mut p)
+                        {
+                            let r = Self::place_rank(*zone, rel);
+                            if r < best_rank {
+                                best_rank = r;
+                                best = Some((*zone, rel.as_str(), real.as_str()));
+                            }
                         }
                         if let Discovered::Registry(k) = d
-                            && reg::exists(k)
+                            && (verified_reg
+                                .as_deref()
+                                .is_some_and(|vk| vk.eq_ignore_ascii_case(k))
+                                || reg::exists(k))
                             && !p.kinds.contains(&SourceKind::Prefs)
                         {
                             p.kinds.push(SourceKind::Prefs);
