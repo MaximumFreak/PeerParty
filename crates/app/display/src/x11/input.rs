@@ -97,16 +97,6 @@ pub fn push_forwarded(ev: ForwardedInput) {
     }
 }
 
-/// Drains queued X11 game input events into `out`, preserving `FORWARDED` capacity across ticks.
-pub fn drain_input_into(out: &mut Vec<ForwardedInput>) {
-    out.clear();
-    let mut q = lock(&FORWARDED);
-    if !q.is_empty() {
-        out.extend_from_slice(&q);
-        q.clear();
-    }
-}
-
 /// Drains queued X11 game input events across all monitor compositor windows while preserving
 /// `FORWARDED` capacity across ticks.
 pub fn drain_input() -> Vec<ForwardedInput> {
