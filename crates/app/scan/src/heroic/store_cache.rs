@@ -65,6 +65,68 @@ impl<'de> serde::Deserialize<'de> for OptStr {
     }
 }
 
+enum EntryField {
+    AppName,
+    AppNameAlt,
+    Id,
+    Title,
+    Other,
+}
+
+impl<'de> serde::Deserialize<'de> for EntryField {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = EntryField;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a store cache entry field name")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(match v {
+                    "app_name" => EntryField::AppName,
+                    "appName" => EntryField::AppNameAlt,
+                    "id" => EntryField::Id,
+                    "title" => EntryField::Title,
+                    _ => EntryField::Other,
+                })
+            }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                self.visit_str(&v)
+            }
+        }
+        d.deserialize_identifier(V)
+    }
+}
+
+enum RootField {
+    Games,
+    Library,
+    Other,
+}
+
+impl<'de> serde::Deserialize<'de> for RootField {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = RootField;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a store cache root field name")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(match v {
+                    "games" => RootField::Games,
+                    "library" => RootField::Library,
+                    _ => RootField::Other,
+                })
+            }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                self.visit_str(&v)
+            }
+        }
+        d.deserialize_identifier(V)
+    }
+}
+
 struct TitleEntrySeed<'a> {
     needed: Option<&'a HashSet<&'a str>>,
     out: &'a mut HashMap<String, String>,
@@ -84,13 +146,13 @@ impl<'de> serde::de::DeserializeSeed<'de> for TitleEntrySeed<'_> {
             }
             fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
                 let (mut app_name, mut app_name_alt, mut id, mut title) = (None, None, None, None);
-                while let Some(key) = map.next_key::<String>()? {
-                    match key.as_str() {
-                        "app_name" => app_name = map.next_value::<OptStr>()?.0,
-                        "appName" => app_name_alt = map.next_value::<OptStr>()?.0,
-                        "id" => id = map.next_value::<OptStr>()?.0,
-                        "title" => title = map.next_value::<OptStr>()?.0,
-                        _ => {
+                while let Some(key) = map.next_key::<EntryField>()? {
+                    match key {
+                        EntryField::AppName => app_name = map.next_value::<OptStr>()?.0,
+                        EntryField::AppNameAlt => app_name_alt = map.next_value::<OptStr>()?.0,
+                        EntryField::Id => id = map.next_value::<OptStr>()?.0,
+                        EntryField::Title => title = map.next_value::<OptStr>()?.0,
+                        EntryField::Other => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
                         }
                     }
@@ -133,7 +195,7 @@ struct OptTitleSeqSeed<'a> {
 
 impl<'de> serde::de::DeserializeSeed<'de> for OptTitleSeqSeed<'_> {
     type Value = Option<HashMap<String, String>>;
-    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+    fn deserialize<D: serde::de::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
         struct V<'a> {
             needed: Option<&'a HashSet<&'a str>>,
         }
@@ -208,19 +270,19 @@ pub(super) fn store_cache_titles_inner(
             mut map: A,
         ) -> Result<Self::Value, A::Error> {
             let (mut games, mut library) = (None, None);
-            while let Some(key) = map.next_key::<String>()? {
-                match key.as_str() {
-                    "games" => {
+            while let Some(key) = map.next_key::<RootField>()? {
+                match key {
+                    RootField::Games => {
                         games = map.next_value_seed(OptTitleSeqSeed {
                             needed: self.needed,
                         })?;
                     }
-                    "library" if games.is_none() => {
+                    RootField::Library if games.is_none() => {
                         library = map.next_value_seed(OptTitleSeqSeed {
                             needed: self.needed,
                         })?;
                     }
-                    _ => {
+                    RootField::Library | RootField::Other => {
                         let _ = map.next_value::<serde::de::IgnoredAny>()?;
                     }
                 }

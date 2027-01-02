@@ -181,11 +181,14 @@ pub(super) fn wine_prefix_roots(
     }
 }
 
+fn is_staging_name(name: &std::ffi::OsStr) -> bool {
+    name.as_encoded_bytes().ends_with(b".peerparty-copy")
+}
+
 /// Leftover atomic copy-up/seed staging files (`*.peerparty-copy`) from an interrupted
 /// copy must never be counted, snapshotted, or installed as player saves.
 pub(super) fn is_staging_copy(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|n| n.to_string_lossy().ends_with(".peerparty-copy"))
+    path.file_name().is_some_and(is_staging_name)
 }
 
 /// The game folders (`seed_root`s) a snapshot's `fs` holds, by zone.
@@ -200,11 +203,11 @@ pub(super) fn seed_entries(fs: &Path) -> Vec<(Zone, String)> {
                 return;
             }
             for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
-                let path = e.path();
-                if is_staging_copy(&path) {
+                if is_staging_name(&e.file_name()) {
                     continue;
                 }
                 let Ok(t) = e.file_type() else { continue };
+                let path = e.path();
                 if t.is_symlink() || is_junction(&path) {
                     continue;
                 }
@@ -234,8 +237,7 @@ pub(super) fn seed_entries(fs: &Path) -> Vec<(Zone, String)> {
 pub(super) fn tree_stats(p: &Path) -> (usize, u64, Option<SystemTime>) {
     fn walk_dir(dir: &Path, acc: &mut (usize, u64, Option<SystemTime>), seen: &mut usize) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let path = e.path();
-            if is_staging_copy(&path) {
+            if is_staging_name(&e.file_name()) {
                 continue;
             }
             let Ok(ft) = e.file_type() else {
@@ -250,7 +252,7 @@ pub(super) fn tree_stats(p: &Path) -> (usize, u64, Option<SystemTime>) {
                 if e.metadata().is_ok_and(|m| is_junction_meta(&m)) {
                     continue;
                 }
-                walk_dir(&path, acc, seen);
+                walk_dir(&e.path(), acc, seen);
             } else if let Ok(meta) = e.metadata() {
                 if is_junction_meta(&meta) {
                     continue;
@@ -297,6 +299,24 @@ pub(super) fn copy_tree(
     copy_tree_inner(from, to, budget, what, 0, false, &meta)
 }
 
+/// Like [`copy_tree`], but returns `Ok(None)` when `from` does not exist instead of
+/// requiring a separate `exists()` stat before calling.
+pub(super) fn copy_tree_if_exists(
+    from: &Path,
+    to: &Path,
+    budget: &mut u64,
+    what: &str,
+) -> Result<Option<usize>, SaveError> {
+    if is_staging_copy(from) {
+        return Ok(Some(0));
+    }
+    match std::fs::symlink_metadata(from) {
+        Ok(meta) => copy_tree_inner(from, to, budget, what, 0, false, &meta).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io("reading", from, e)),
+    }
+}
+
 fn copy_tree_inner(
     from: &Path,
     to: &Path,
@@ -306,7 +326,7 @@ fn copy_tree_inner(
     parent_exists: bool,
     meta: &std::fs::Metadata,
 ) -> Result<usize, SaveError> {
-    if depth > MAX_SAVE_DEPTH || is_staging_copy(from) {
+    if depth > MAX_SAVE_DEPTH {
         return Ok(0);
     }
     if meta.file_type().is_symlink() || is_junction_meta(meta) {
@@ -319,6 +339,10 @@ fn copy_tree_inner(
             .map_err(|e| io("reading", from, e))?
             .flatten()
         {
+            let name = e.file_name();
+            if is_staging_name(&name) {
+                continue;
+            }
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_symlink() {
                 continue;
@@ -331,7 +355,7 @@ fn copy_tree_inner(
             }
             n += copy_tree_inner(
                 &e.path(),
-                &to.join(e.file_name()),
+                &to.join(name),
                 budget,
                 what,
                 depth + 1,
