@@ -12,30 +12,40 @@ pub fn for_each_annex_b_nal<'a, B>(
 ) -> std::ops::ControlFlow<B> {
     let mut i = 0;
     let mut cur_start: Option<usize> = None;
-    while let Some(&b2) = data.get(i + 2) {
-        if b2 > 1 {
-            i += 3;
-        } else if b2 == 1 {
-            if data.get(i) == Some(&0) && data.get(i + 1) == Some(&0) {
-                let sc_start =
-                    if i > 0 && data.get(i - 1) == Some(&0) && cur_start.is_none_or(|s| i > s) {
-                        i - 1
-                    } else {
-                        i
-                    };
-                if let Some(s) = cur_start
-                    && sc_start > s
-                    && let Some(nal) = data.get(s..sc_start)
-                {
-                    let flow = f(nal);
-                    if flow.is_break() {
-                        return flow;
-                    }
-                }
-                cur_start = Some(i + 3);
+    while i + 3 <= data.len() {
+        if cur_start.is_some()
+            && let Some(Ok(arr)) = data.get(i..i + 8).map(<[u8; 8]>::try_from)
+        {
+            let w = u64::from_ne_bytes(arr);
+            if (w.wrapping_sub(0x0101_0101_0101_0101) & !w & 0x8080_8080_8080_8080) == 0 {
+                i += 8;
+                continue;
             }
+        }
+        let Some(&[b0, b1, b2]) = data.get(i..i + 3) else {
+            break;
+        };
+        if b0 == 0 && b1 == 0 && b2 == 1 {
+            let sc_start =
+                if i > 0 && data.get(i - 1) == Some(&0) && cur_start.is_none_or(|s| i > s) {
+                    i - 1
+                } else {
+                    i
+                };
+            if let Some(s) = cur_start
+                && sc_start > s
+                && let Some(nal) = data.get(s..sc_start)
+            {
+                let flow = f(nal);
+                if flow.is_break() {
+                    return flow;
+                }
+            }
+            cur_start = Some(i + 3);
             i += 3;
-        } else if data.get(i + 1).is_some_and(|&b| b > 0) {
+        } else if b2 > 0 {
+            i += 3;
+        } else if b1 > 0 {
             i += 2;
         } else {
             i += 1;
@@ -754,5 +764,41 @@ mod tests {
         assert!(!has_empty);
         assert!(out.is_empty());
         assert_eq!(out.capacity(), initial_cap);
+    }
+
+    #[test]
+    fn split_annex_b_nals_handles_swar_boundaries_and_straddling_start_codes() {
+        let sc3 = [0u8, 0, 1];
+        let sc4 = [0u8, 0, 0, 1];
+        for sc in [sc3.as_slice(), sc4.as_slice()] {
+            for pad_len in 0..=24usize {
+                for tail_len in 1..=12usize {
+                    let mut stream = Vec::new();
+                    let payload_a: Vec<u8> = (0..pad_len).map(|k| ((k % 200) + 1) as u8).collect();
+                    let payload_b: Vec<u8> = (0..tail_len).map(|k| ((k % 200) + 2) as u8).collect();
+                    stream.extend_from_slice(sc);
+                    stream.extend_from_slice(&payload_a);
+                    stream.extend_from_slice(sc);
+                    stream.extend_from_slice(&payload_b);
+                    let nals = split_annex_b_nals(&stream);
+                    if payload_a.is_empty() {
+                        assert_eq!(nals, vec![payload_b.as_slice()]);
+                    } else {
+                        assert_eq!(nals, vec![payload_a.as_slice(), payload_b.as_slice()]);
+                    }
+                }
+            }
+        }
+        // Payload containing embedded zeros and false 00 00 02 sequences must remain intact.
+        let body = [0x41, 0x00, 0x00, 0x02, 0x55, 0x66, 0x77, 0x88, 0x99, 0x00];
+        let idr = [0x65u8, 0xAA];
+        let mut stream = vec![0, 0, 0, 1];
+        stream.extend_from_slice(&body);
+        stream.extend_from_slice(&[0, 0, 1]);
+        stream.extend_from_slice(&idr);
+        assert_eq!(
+            split_annex_b_nals(&stream),
+            vec![body.as_slice(), idr.as_slice()]
+        );
     }
 }
