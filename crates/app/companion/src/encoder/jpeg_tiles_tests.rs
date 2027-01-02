@@ -453,3 +453,144 @@ fn tile_output_reserve_bounds_initial_and_reuses_prior_size() {
     // Partial existing capacity only reserves the deficit up to the cap.
     assert_eq!(tile_output_reserve(300, 0, 64 * 1024), 64 * 1024);
 }
+
+#[test]
+fn encode_block_single_pass_matches_reference_two_pass() {
+    fn encode_block_ref(
+        dct: &[i32; 64],
+        qt: &[i32; 64],
+        qt_recip: &[u64; 64],
+        prev_dc: &mut i32,
+        dc_table: &[(u16, u8); 12],
+        ac_table: &[(u16, u8); 256],
+        bw: &mut BitWriter<'_>,
+    ) {
+        let mut zz = [0i32; 64];
+        for (((dst, &zi), &q), &recip) in zz
+            .iter_mut()
+            .zip(ZIGZAG.iter())
+            .zip(qt.iter())
+            .zip(qt_recip.iter())
+        {
+            if let Some(&d) = dct.get(zi) {
+                *dst = quant_coeff(d, q, recip);
+            }
+        }
+        let dc = zz.first().copied().unwrap_or(0);
+        let diff = dc - *prev_dc;
+        *prev_dc = dc;
+        let (cat, bits) = encode_vli(diff);
+        if let Some(&(code, len)) = dc_table.get(cat.min(11) as usize) {
+            bw.put_bits(u32::from(code), len);
+        }
+        if cat > 0 {
+            bw.put_bits(u32::from(bits), cat);
+        }
+        let mut last_nz = 63usize;
+        while last_nz > 0 && zz.get(last_nz) == Some(&0) {
+            last_nz -= 1;
+        }
+        let mut run = 0u8;
+        if let Some(ac_slice) = zz.get(1..=last_nz) {
+            for &val in ac_slice {
+                if val == 0 {
+                    run += 1;
+                    if run == 16 {
+                        if let Some(&(c, l)) = ac_table.get(0xF0) {
+                            bw.put_bits(u32::from(c), l);
+                        }
+                        run = 0;
+                    }
+                } else {
+                    let clamped = val.clamp(-1023, 1023);
+                    let (cat, bits) = encode_vli(clamped);
+                    let sym = ((run as usize) << 4) | (cat as usize);
+                    if let Some(&(c, l)) = ac_table.get(sym) {
+                        bw.put_bits(u32::from(c), l);
+                    }
+                    bw.put_bits(u32::from(bits), cat);
+                    run = 0;
+                }
+            }
+        }
+        if last_nz < 63
+            && let Some(&(c, l)) = ac_table.get(0x00)
+        {
+            bw.put_bits(u32::from(c), l);
+        }
+    }
+
+    let qt = [1i32; 64];
+    let qt_recip = [quant_recip(1); 64];
+    let set_zz = |blk: &mut [i32; 64], idx: usize, val: i32| {
+        if let Some(&zi) = ZIGZAG.get(idx)
+            && let Some(slot) = blk.get_mut(zi)
+        {
+            *slot = val;
+        }
+    };
+
+    let mut all_zero = [0i32; 64];
+    set_zz(&mut all_zero, 0, 12);
+
+    let mut last_idx_63 = [0i32; 64];
+    set_zz(&mut last_idx_63, 0, -5);
+    set_zz(&mut last_idx_63, 63, 7);
+
+    let mut multi_zrl = [0i32; 64];
+    set_zz(&mut multi_zrl, 0, 3);
+    set_zz(&mut multi_zrl, 33, -9); // 2 ZRLs (32 zeros) before non-zero + trailing ZRL folded into EOB
+
+    let mut mixed_15_16 = [0i32; 64];
+    set_zz(&mut mixed_15_16, 16, 4); // run=15
+    set_zz(&mut mixed_15_16, 33, -1500); // ZRL + clamped val
+    set_zz(&mut mixed_15_16, 63, 1); // no EOB
+
+    let mut cases = vec![all_zero, last_idx_63, multi_zrl, mixed_15_16];
+    let mut state: u64 = 0xCAFE_BABE_DEAD_BEEF;
+    for _ in 0..32usize {
+        let mut blk = [0i32; 64];
+        for slot in &mut blk {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            if (state & 3) == 0 {
+                *slot = ((state >> 56) as i32) - 128;
+            }
+        }
+        cases.push(blk);
+    }
+
+    for (idx, blk) in cases.iter().enumerate() {
+        let (mut got_buf, mut ref_buf) = (Vec::new(), Vec::new());
+        let (mut got_dc, mut ref_dc) = (4i32, 4i32);
+        {
+            let mut bw = BitWriter::new(&mut got_buf);
+            encode_block(
+                blk,
+                &qt,
+                &qt_recip,
+                &mut got_dc,
+                &DC_LUMA_CODES,
+                &AC_LUMA_CODES,
+                &mut bw,
+            );
+            bw.finish();
+        }
+        {
+            let mut bw = BitWriter::new(&mut ref_buf);
+            encode_block_ref(
+                blk,
+                &qt,
+                &qt_recip,
+                &mut ref_dc,
+                &DC_LUMA_CODES,
+                &AC_LUMA_CODES,
+                &mut bw,
+            );
+            bw.finish();
+        }
+        assert_eq!(got_dc, ref_dc, "case {idx}: prev_dc mismatch");
+        assert_eq!(got_buf, ref_buf, "case {idx}: bitstream mismatch");
+    }
+}

@@ -774,18 +774,10 @@ fn encode_block(
     ac_table: &[(u16, u8); 256],
     bw: &mut BitWriter<'_>,
 ) {
-    let mut zz = [0i32; 64];
-    for (((dst, &zi), &q), &recip) in zz
-        .iter_mut()
-        .zip(ZIGZAG.iter())
-        .zip(qt.iter())
-        .zip(qt_recip.iter())
-    {
-        if let Some(&d) = dct.get(zi) {
-            *dst = quant_coeff(d, q, recip);
-        }
-    }
-    let dc = zz[0];
+    let (Some(&d0), Some(&q0), Some(&r0)) = (dct.first(), qt.first(), qt_recip.first()) else {
+        return;
+    };
+    let dc = quant_coeff(d0, q0, r0);
     let diff = dc - *prev_dc;
     *prev_dc = dc;
     let (cat, bits) = encode_vli(diff);
@@ -796,36 +788,40 @@ fn encode_block(
         bw.put_bits(u32::from(bits), cat);
     }
 
-    let mut last_nz = 63usize;
-    while last_nz > 0 && zz.get(last_nz) == Some(&0) {
-        last_nz -= 1;
-    }
     let mut run = 0u8;
-    if let Some(ac_slice) = zz.get(1..=last_nz) {
-        for &val in ac_slice {
-            if val == 0 {
-                run += 1;
-                if run == 16 {
-                    let (c, l) = ac_table[0xF0];
-                    bw.put_bits(u32::from(c), l);
-                    run = 0;
-                }
-            } else {
-                // Baseline Annex K AC Huffman tables define categories 1..=10 (magnitudes <= 1023).
-                let clamped = val.clamp(-1023, 1023);
-                let (cat, bits) = encode_vli(clamped);
-                let sym = ((run as usize) << 4) | (cat as usize);
-                if let Some(&(c, l)) = ac_table.get(sym) {
-                    bw.put_bits(u32::from(c), l);
-                }
-                bw.put_bits(u32::from(bits), cat);
+    let mut zrl_pending = 0u8;
+    for ((&zi, &q), &recip) in ZIGZAG.iter().zip(qt.iter()).zip(qt_recip.iter()).skip(1) {
+        let val = dct.get(zi).map_or(0, |&d| quant_coeff(d, q, recip));
+        if val == 0 {
+            run += 1;
+            if run == 16 {
+                zrl_pending += 1;
                 run = 0;
             }
+            continue;
         }
+        if zrl_pending > 0
+            && let Some(&(c, l)) = ac_table.get(0xF0)
+        {
+            for _ in 0..zrl_pending {
+                bw.put_bits(u32::from(c), l);
+            }
+        }
+        // Baseline Annex K AC Huffman tables define categories 1..=10 (magnitudes <= 1023).
+        let clamped = val.clamp(-1023, 1023);
+        let (cat, bits) = encode_vli(clamped);
+        let sym = ((run as usize) << 4) | (cat as usize);
+        if let Some(&(c, l)) = ac_table.get(sym) {
+            bw.put_bits(u32::from(c), l);
+        }
+        bw.put_bits(u32::from(bits), cat);
+        run = 0;
+        zrl_pending = 0;
     }
-    if last_nz < 63 {
-        let (c, l) = ac_table[0x00]; // EOB
-        bw.put_bits(u32::from(c), l);
+    if (run > 0 || zrl_pending > 0)
+        && let Some(&(c, l)) = ac_table.first()
+    {
+        bw.put_bits(u32::from(c), l); // EOB
     }
 }
 
