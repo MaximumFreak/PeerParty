@@ -13,8 +13,23 @@ use std::sync::OnceLock;
 pub fn debug() -> bool {
     static D: OnceLock<bool> = OnceLock::new();
     *D.get_or_init(|| {
-        std::env::var(peerparty_protocol::env::INET_DEBUG).is_ok_and(|v| v.trim() == "1")
+        let enabled =
+            std::env::var(peerparty_protocol::env::INET_DEBUG).is_ok_and(|v| v.trim() == "1");
+        if enabled {
+            warn_inet_debug_once();
+        }
+        enabled
     })
+}
+
+fn warn_inet_debug_once() {
+    static WARN: std::sync::Once = std::sync::Once::new();
+    WARN.call_once(|| {
+        eprintln!(
+            "WARNING: PEERPARTY_INET_DEBUG=1 is set — IP address redaction is DISABLED. \
+             Logs will contain REAL IP addresses. Do NOT share these logs publicly."
+        );
+    });
 }
 
 fn key() -> &'static [u8; 32] {

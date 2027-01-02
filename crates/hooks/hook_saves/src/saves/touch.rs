@@ -23,32 +23,47 @@ pub(super) fn sources_of(path: &str, pairs: &[Pair]) -> Vec<(String, String, boo
     for pair in pairs {
         let needle = pair.ours_lower.as_str();
         let mut from = 0;
-        while let Some(i) = lower[from..].find(needle).map(|i| i + from) {
-            let end = i + needle.len();
-            let before = lower[..i].chars().next_back();
-            let after = lower[end..].chars().next();
+        while let Some(i) = lower
+            .get(from..)
+            .and_then(|s| s.find(needle))
+            .map(|j| j + from)
+        {
+            let end = i.saturating_add(needle.len());
+            let before = lower.get(..i).and_then(|s| s.chars().next_back());
+            let after = lower.get(end..).and_then(|s| s.chars().next());
             let edge = |c: Option<char>| c.is_none_or(|c| !c.is_ascii_alphanumeric());
             if edge(before) && edge(after) {
-                let next = |at: usize| path[at..].find(['\\', '/']).map_or(path.len(), |j| at + j);
+                let next = |at: usize| {
+                    path.get(at..)
+                        .and_then(|s| s.find(['\\', '/']))
+                        .map_or(path.len(), |j| at + j)
+                };
                 let mut stop = next(end);
                 // Steam's folder for an account holds every game's files: under it, only
                 // this game's folder (`userdata\<account>\<app id>`) is the save.
-                if lower[..i]
-                    .trim_end_matches(['\\', '/'])
-                    .rsplit(['\\', '/'])
-                    .next()
+                if lower
+                    .get(..i)
+                    .and_then(|s| s.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next())
                     == Some("userdata")
                     && stop < path.len()
                 {
                     stop = next(stop + 1);
                 }
-                let root = path[..stop].to_string();
-                let source = if pair.from.is_empty() {
-                    String::new()
-                } else {
-                    format!("{}{}{}", &path[..i], pair.from, &path[end..stop])
-                };
-                out.push((root, source, pair.once, pair.fallback));
+                if let Some(root) = path.get(..stop) {
+                    let source = if pair.from.is_empty() {
+                        String::new()
+                    } else if let (Some(prefix), Some(suffix)) =
+                        (path.get(..i), path.get(end..stop))
+                    {
+                        format!("{prefix}{}{suffix}", pair.from)
+                    } else {
+                        String::new()
+                    };
+                    out.push((root.to_string(), source, pair.once, pair.fallback));
+                }
+                break;
+            }
+            if end <= from {
                 break;
             }
             from = end;
@@ -264,6 +279,60 @@ fn is_abs_win_u8(s: &[u8]) -> bool {
         || matches!(s, [b'\\' | b'/', b'\\' | b'/', ..])
 }
 
+enum Scratch<T> {
+    Stack([T; 512], usize),
+    Heap(Vec<T>),
+}
+
+impl<T> Scratch<T> {
+    fn as_slice(&self) -> &[T] {
+        match self {
+            Self::Stack(buf, len) => buf.get(..*len).unwrap_or(buf),
+            Self::Heap(v) => v.as_slice(),
+        }
+    }
+}
+
+unsafe fn copy_bounded_prefix<T: Copy + Default + PartialEq>(
+    name: *const T,
+    max_len: usize,
+) -> Option<Scratch<T>> {
+    const STACK_CAP: usize = 512;
+    let zero = T::default();
+    let mut stack = [zero; STACK_CAP];
+    let mut heap: Option<Vec<T>> = None;
+    let mut len = 0usize;
+    while len < max_len {
+        // SAFETY: `len < max_len` stays inside the readable region reported by `readable_end`.
+        // Residual TOCTOU: another thread could unmap or reprotect the page between
+        // `readable_end` and this dereference. That race is inherent to in-process hooking
+        // of arbitrary caller pointers without kernel-level memory-pinning guarantees.
+        let ch = unsafe { *name.add(len) };
+        if ch == zero {
+            return if len > 0 {
+                Some(match heap {
+                    Some(v) => Scratch::Heap(v),
+                    None => Scratch::Stack(stack, len),
+                })
+            } else {
+                None
+            };
+        }
+        if let Some(v) = heap.as_mut() {
+            v.push(ch);
+        } else if let Some(slot) = stack.get_mut(len) {
+            *slot = ch;
+        } else {
+            let mut v = Vec::with_capacity(max_len.min(1024));
+            v.extend_from_slice(&stack);
+            v.push(ch);
+            heap = Some(v);
+        }
+        len += 1;
+    }
+    None
+}
+
 unsafe fn might_match_raw<T: Copy + Default + PartialEq>(
     name: *const T,
     check_align: bool,
@@ -280,22 +349,14 @@ unsafe fn might_match_raw<T: Copy + Default + PartialEq>(
         return false;
     };
     let max_len = (end.saturating_sub(name as usize) / std::mem::size_of::<T>()).min(32768);
-    let zero = T::default();
-    let mut len = 0usize;
-    // SAFETY: `len < max_len` stays inside the readable region reported by `readable_end`.
-    // Residual TOCTOU: another thread could unmap or reprotect the page between
-    // `readable_end` and this dereference. That race is inherent to in-process hooking
-    // of arbitrary caller pointers without kernel-level memory-pinning guarantees.
-    while len < max_len && unsafe { *name.add(len) } != zero {
-        len += 1;
-    }
-    if len == 0 || len == max_len {
+    // Copy the bounded prefix into an owned scratch buffer before touching any lock so we
+    // never hold a borrowed slice into arbitrary caller memory across `STATE.pairs.read()`.
+    // SAFETY: `name` is non-low (and aligned when `check_align` is set) and `max_len` is
+    // bounded by `readable_end`.
+    let Some(buf) = (unsafe { copy_bounded_prefix(name, max_len) }) else {
         return false;
-    }
-    // SAFETY: The loop above verified `name[..len]` is mapped and readable (and aligned if
-    // required), subject to the same inherent cross-thread page-unmap TOCTOU window noted
-    // above.
-    let s = unsafe { std::slice::from_raw_parts(name, len) };
+    };
+    let s = buf.as_slice();
     if !is_abs(s) {
         return true;
     }

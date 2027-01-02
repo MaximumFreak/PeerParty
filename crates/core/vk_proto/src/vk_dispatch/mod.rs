@@ -33,19 +33,45 @@ pub const FAST_QUEUE_SLOTS: usize = 8;
 /// Default inline slot count for lock-free per-`VkDevice` dispatch tables.
 pub const FAST_DEVICE_SLOTS: usize = 8;
 
+/// Acquires `m`, recovering the inner value if a prior holder panicked.
+///
+/// Soundness: every `Mutex` in this module is `Mutex<()>` (no protected Rust state to
+/// leave half-mutated on unwind).
 #[inline]
 fn lock_unpoison<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Acquires a shared read lock on `rw`, recovering from poison.
+///
+/// Soundness: writers in this module only mutate `HashMap` entries and seqlock slots
+/// whose `seq` counter returns to even on every individual slot write, so table
+/// invariants hold even if a caller-supplied predicate panics (see `retain_values`).
 #[inline]
 fn read_unpoison<T>(rw: &RwLock<T>) -> RwLockReadGuard<'_, T> {
     rw.read().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Acquires an exclusive write lock on `rw`, recovering from poison.
+///
+/// Soundness: see [`read_unpoison`]. Call sites that invoke a user closure while
+/// mutating an overflow `HashMap` sync `overflow_len` via a drop guard so the cached
+/// length stays accurate even on unwind.
 #[inline]
 fn write_unpoison<T>(rw: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
     rw.write().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Ensures `overflow_len` is synchronized with `map.len()` even if a closure panics.
+struct OverflowLenGuard<'a, V> {
+    len: &'a AtomicUsize,
+    map: RwLockWriteGuard<'a, HashMap<usize, V>>,
+}
+
+impl<V> Drop for OverflowLenGuard<'_, V> {
+    fn drop(&mut self) {
+        self.len.store(self.map.len(), Ordering::Release);
+    }
 }
 
 /// Seqlock-protected `(key, val)` inline slot for `FastHandleMap`.
@@ -194,17 +220,16 @@ impl<const N: usize> FastHandleMap<N> {
     /// Retains only entries whose value satisfies `keep` (e.g. removing all queues owned
     /// by a destroyed `VkDevice`).
     pub fn retain_values(&self, keep: impl Fn(usize) -> bool) {
-        let mut map = write_unpoison(self.overflow());
+        let mut guard = OverflowLenGuard {
+            len: &self.overflow_len,
+            map: write_unpoison(self.overflow()),
+        };
         for slot in &self.slots {
             if slot.key.load(Ordering::Relaxed) != 0 && !keep(slot.val.load(Ordering::Relaxed)) {
                 slot.write_locked(0, 0);
             }
         }
-        let before = map.len();
-        map.retain(|_, v| keep(*v));
-        if map.len() != before {
-            self.overflow_len.store(map.len(), Ordering::Release);
-        }
+        guard.map.retain(|_, v| keep(*v));
     }
 
     /// Returns `true` when `key` currently occupies an inline fast-path slot.
