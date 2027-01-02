@@ -514,7 +514,9 @@ impl ShellUi {
                     self.show_toast(msg, pcol);
                 }
             }
-            presp.on_hover_text(t!("game.input_player", n = i + 1));
+            if presp.hovered() {
+                presp.on_hover_text(t!("game.input_player", n = i + 1));
+            }
         }
         pill_hit
     }
@@ -580,7 +582,9 @@ impl ShellUi {
         }
 
         widgets::ring(ui, &resp, 9.0);
-        resp.on_hover_text(device_card_tooltip(item.label, item.badge));
+        if resp.hovered() {
+            resp.on_hover_text(device_card_tooltip(item.label, item.badge));
+        }
     }
 }
 
@@ -593,14 +597,32 @@ fn paint_sidebar_device_card(
     dragging_this: bool,
     hot: f32,
 ) {
-    let sub_text = if item.active {
-        if item.badge.is_empty() {
-            std::borrow::Cow::Owned(format!("● {}", t!("input_stage.active")))
+    let raw_sub = if item.active && item.badge.is_empty() {
+        t!("input_stage.active")
+    } else {
+        item.badge
+    };
+    let mut stack_buf = [0u8; 96];
+    let mut owned_sub = String::new();
+    let sub_text: &str = if item.active {
+        const DOT: &str = "● ";
+        let need = DOT.len().saturating_add(raw_sub.len());
+        if let Some(dst) = stack_buf.get_mut(..need) {
+            let (head, tail) = dst.split_at_mut(DOT.len());
+            head.copy_from_slice(DOT.as_bytes());
+            tail.copy_from_slice(raw_sub.as_bytes());
+            stack_buf
+                .get(..need)
+                .and_then(|s| std::str::from_utf8(s).ok())
+                .unwrap_or(raw_sub)
         } else {
-            std::borrow::Cow::Owned(format!("● {}", item.badge))
+            owned_sub.reserve(need);
+            owned_sub.push_str(DOT);
+            owned_sub.push_str(raw_sub);
+            &owned_sub
         }
     } else {
-        std::borrow::Cow::Borrowed(item.badge)
+        raw_sub
     };
     paint_device_card_body(
         ui,
@@ -608,7 +630,7 @@ fn paint_sidebar_device_card(
         &DeviceCardBody {
             icon: item.icon,
             label: item.label,
-            sub_text: &sub_text,
+            sub_text,
             active: item.active,
             owner: item.owner,
             selected,

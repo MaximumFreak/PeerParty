@@ -599,6 +599,10 @@ struct SendAudioOptions {
     Buffer: *const AudioBuffer,
 }
 
+thread_local! {
+    static SEND_AUDIO_BUF: std::cell::RefCell<Vec<i16>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn send_audio(_h: usize, o: *const SendAudioOptions) -> i32 {
         let (Some(lan), false) = (lan(), o.is_null()) else { return INVALID_PARAMETERS };
@@ -613,17 +617,44 @@ crate::sys::ffi::ffi_fn! {
             return INVALID_PARAMETERS;
         }
         const MAX_AUDIO_SAMPLES: usize = 1 << 20;
+        const MAX_RETAINED_SAMPLES: usize = 8192;
         let Some(n) = (b.FramesCount as usize).checked_mul(b.Channels as usize) else {
             return INVALID_PARAMETERS;
         };
-        // SAFETY: `b.Frames` is non-null and `n` is checked against `MAX_AUDIO_SAMPLES`.
-        let Some(samples) = (unsafe {
-            crate::sys::ffi::read_unaligned_vec(b.Frames, n, MAX_AUDIO_SAMPLES)
-        }) else {
+        if n > MAX_AUDIO_SAMPLES {
             return INVALID_PARAMETERS;
-        };
-        let f = Frame { rate: b.SampleRate, channels: b.Channels, samples };
-        if with_room_cstr(o.RoomName, |k| voice::send_audio(lan, k, &f)) { SUCCESS } else { NOT_FOUND }
+        }
+        let sent = SEND_AUDIO_BUF.with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                let mut samples = std::mem::take(&mut *slot);
+                samples.resize(n, 0);
+                // SAFETY: `b.Frames` is non-null and `n` is checked against `MAX_AUDIO_SAMPLES`.
+                if !unsafe { crate::sys::ffi::copy_from_unaligned(b.Frames, &mut samples) } {
+                    if samples.capacity() <= MAX_RETAINED_SAMPLES {
+                        *slot = samples;
+                    }
+                    return None;
+                }
+                let f = Frame { rate: b.SampleRate, channels: b.Channels, samples };
+                let ok = with_room_cstr(o.RoomName, |k| voice::send_audio(lan, k, &f));
+                if f.samples.capacity() <= MAX_RETAINED_SAMPLES {
+                    *slot = f.samples;
+                }
+                Some(ok)
+            } else {
+                // SAFETY: `b.Frames` is non-null and `n` is checked against `MAX_AUDIO_SAMPLES`.
+                let samples = unsafe {
+                    crate::sys::ffi::read_unaligned_vec(b.Frames, n, MAX_AUDIO_SAMPLES)
+                }?;
+                let f = Frame { rate: b.SampleRate, channels: b.Channels, samples };
+                Some(with_room_cstr(o.RoomName, |k| voice::send_audio(lan, k, &f)))
+            }
+        });
+        match sent {
+            Some(true) => SUCCESS,
+            Some(false) => NOT_FOUND,
+            None => INVALID_PARAMETERS,
+        }
     }
 }
 

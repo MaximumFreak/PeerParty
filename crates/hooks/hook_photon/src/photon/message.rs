@@ -86,7 +86,7 @@ impl Proto {
     /// Encodes one message; `key` encrypts its payload (never Init, InitResponse or
     /// Disconnect, as in Luxon).
     pub fn encode(self, msg: &Msg, key: Option<&Aes>) -> R<Vec<u8>> {
-        let mut p = Vec::new();
+        let mut p = vec![MAGIC, 0];
         let k = match msg {
             Msg::Init(i) => {
                 write_init(&mut p, i);
@@ -137,7 +137,7 @@ impl Proto {
             key.filter(|_| !matches!(k, kind::INIT | kind::INIT_RESPONSE | kind::DISCONNECT));
         let out = match encrypt {
             Some(aes) => {
-                let payload = aes.encrypt_cbc(&p);
+                let payload = aes.encrypt_cbc(p.get(2..).unwrap_or(&[]));
                 let mut out = Vec::with_capacity(2 + payload.len());
                 out.push(MAGIC);
                 out.push(k | 0x80);
@@ -145,11 +145,10 @@ impl Proto {
                 out
             }
             None => {
-                let mut out = Vec::with_capacity(2 + p.len());
-                out.push(MAGIC);
-                out.push(k);
-                out.extend_from_slice(&p);
-                out
+                if let Some(slot) = p.get_mut(1) {
+                    *slot = k;
+                }
+                p
             }
         };
         Ok(out)
