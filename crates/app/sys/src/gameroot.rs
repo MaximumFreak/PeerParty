@@ -76,7 +76,7 @@ fn wide_env_dirs() -> &'static [String] {
 /// Folders too wide to be one game's.
 fn too_wide(dir: &Path) -> bool {
     let d = lower(dir);
-    if wide_env_dirs().iter().any(|w| *w == d) {
+    if wide_env_dirs().contains(&d) {
         return true;
     }
     // A drive's root, or a folder libraries are made of.
