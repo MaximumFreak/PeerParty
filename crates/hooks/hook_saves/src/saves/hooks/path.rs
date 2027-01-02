@@ -144,8 +144,48 @@ pub(crate) fn encode_ansi(p: &str, reject_lossy: bool) -> Option<Vec<u8>> {
     if w.is_empty() {
         return Some(vec![0]);
     }
+    static ACP: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     // SAFETY: `GetACP` takes no pointers and has no preconditions.
-    let acp = unsafe { GetACP() };
+    let acp = *ACP.get_or_init(|| unsafe { GetACP() });
+    let mut lossy = 0i32;
+    // Windows rejects non-null `lpUsedDefaultChar` with ERROR_INVALID_PARAMETER for
+    // UTF-7, UTF-8, symbol, and GB18030 code pages.
+    let lossy_ptr = if reject_lossy && !matches!(acp, CP_UTF7 | CP_UTF8 | CP_SYMBOL | CP_GB18030) {
+        &mut lossy as *mut i32
+    } else {
+        std::ptr::null_mut()
+    };
+    let mut stack_out = [0u8; 512];
+    // SAFETY: `w` is a live UTF-16 slice and `stack_out` has room for 511 bytes plus trailing NUL.
+    let first = unsafe {
+        WideCharToMultiByte(
+            acp,
+            0,
+            w.as_ptr(),
+            w.len() as i32,
+            stack_out.as_mut_ptr(),
+            (stack_out.len() - 1) as i32,
+            std::ptr::null(),
+            lossy_ptr,
+        )
+    };
+    if first > 0 {
+        if reject_lossy && lossy != 0 {
+            return None;
+        }
+        let len = first as usize;
+        let bytes = stack_out.get(..len)?;
+        let mut out = Vec::with_capacity(len + 1);
+        out.extend_from_slice(bytes);
+        out.push(0);
+        return Some(out);
+    }
+    // SAFETY: `GetLastError` reads the thread-local Win32 error code and has no preconditions.
+    if unsafe { windows_sys::Win32::Foundation::GetLastError() }
+        != windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER
+    {
+        return None;
+    }
     // SAFETY: Sizing query only; `w` is a live UTF-16 slice and output buffer is null with size 0.
     let n = unsafe {
         WideCharToMultiByte(
@@ -163,9 +203,7 @@ pub(crate) fn encode_ansi(p: &str, reject_lossy: bool) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = vec![0u8; n as usize + 1];
-    let mut lossy = 0i32;
-    // Windows rejects non-null `lpUsedDefaultChar` with ERROR_INVALID_PARAMETER for
-    // UTF-7, UTF-8, symbol, and GB18030 code pages.
+    lossy = 0;
     let lossy_ptr = if reject_lossy && !matches!(acp, CP_UTF7 | CP_UTF8 | CP_SYMBOL | CP_GB18030) {
         &mut lossy as *mut i32
     } else {

@@ -191,7 +191,11 @@ pub(super) fn take_dequeued_mouse_move(hwnd: usize, lparam: isize) -> bool {
 /// Clears any cached dequeued `WM_MOUSEMOVE` on this thread so a stale entry never
 /// suppresses a later `WM_MOUSEMOVE` with matching coordinates.
 pub(super) fn clear_dequeued_mouse_move() {
-    LAST_DEQUEUED_MOVE.with(|c| c.set(None));
+    LAST_DEQUEUED_MOVE.with(|c| {
+        if c.get().is_some() {
+            c.set(None);
+        }
+    });
 }
 
 /// When a split-screen game consumes `WM_MOUSEMOVE` directly in `PeekMessage` / `GetMessage`
