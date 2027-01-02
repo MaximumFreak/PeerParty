@@ -56,12 +56,13 @@ impl InputRoutingState {
             if !has_block {
                 continue;
             }
+            let is_pinned_kb = matches!(prof.keyboard, KbmDeviceBinding::Pinned(_));
+            let is_pinned_ms = matches!(prof.mouse, KbmDeviceBinding::Pinned(_));
+            let is_shared_ms = has_session && i == focus && prof.mouse == KbmDeviceBinding::Shared;
+            if !is_pinned_kb && !is_pinned_ms && !is_shared_ms {
+                continue;
+            }
             let hwnd = compositor.and_then(|c| c.source_hwnd(i)).unwrap_or(0);
-            let wake_raw = platform::gpu_wake_raw(compositor, i);
-            let (cw, ch) = instances
-                .get(i)
-                .and_then(|inst| inst.screen_size())
-                .unwrap_or((1280, 720));
             let active = prof.mode != InstanceInputMode::WatchOnly
                 && instances.get(i).is_some_and(|inst| !inst.is_gone())
                 && !is_blocked(i);
@@ -73,29 +74,38 @@ impl InputRoutingState {
                     ^ (u64::from(active) << 3);
                 sig = sig.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(h ^ 1);
             }
-            if let KbmDeviceBinding::Pinned(m) = prof.mouse {
-                any_routing = true;
-                let other_mon = compositor.is_some_and(|c| c.pane_monitor(i) != shell_mon);
-                let pinned_vc = multi_mouse || (shell_on && active && other_mon);
-                let h = m.rotate_left(5)
-                    ^ ((i as u64).rotate_left(31))
-                    ^ ((hwnd as u64).rotate_left(19))
-                    ^ ((wake_raw as u64).rotate_left(7))
-                    ^ (u64::from(cw) << 16)
-                    ^ u64::from(ch)
-                    ^ (u64::from(active) << 4)
-                    ^ (u64::from(pinned_vc) << 6);
-                sig = sig.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(h ^ 2);
-            } else if has_session && i == focus && prof.mouse == KbmDeviceBinding::Shared {
-                any_routing = true;
-                shared_mouse_idx = Some(i);
-                let h = ((i as u64).rotate_left(33))
-                    ^ ((hwnd as u64).rotate_left(21))
-                    ^ ((wake_raw as u64).rotate_left(7))
-                    ^ (u64::from(cw) << 16)
-                    ^ u64::from(ch)
-                    ^ (u64::from(active) << 5);
-                sig = sig.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(h ^ 3);
+            if is_pinned_ms || is_shared_ms {
+                let wake_raw = platform::gpu_wake_raw(compositor, i);
+                let (cw, ch) = instances
+                    .get(i)
+                    .and_then(|inst| inst.screen_size())
+                    .unwrap_or((1280, 720));
+                if let KbmDeviceBinding::Pinned(m) = prof.mouse {
+                    any_routing = true;
+                    let pinned_vc = multi_mouse
+                        || (shell_on
+                            && active
+                            && compositor.is_some_and(|c| c.pane_monitor(i) != shell_mon));
+                    let h = m.rotate_left(5)
+                        ^ ((i as u64).rotate_left(31))
+                        ^ ((hwnd as u64).rotate_left(19))
+                        ^ ((wake_raw as u64).rotate_left(7))
+                        ^ (u64::from(cw) << 16)
+                        ^ u64::from(ch)
+                        ^ (u64::from(active) << 4)
+                        ^ (u64::from(pinned_vc) << 6);
+                    sig = sig.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(h ^ 2);
+                } else {
+                    any_routing = true;
+                    shared_mouse_idx = Some(i);
+                    let h = ((i as u64).rotate_left(33))
+                        ^ ((hwnd as u64).rotate_left(21))
+                        ^ ((wake_raw as u64).rotate_left(7))
+                        ^ (u64::from(cw) << 16)
+                        ^ u64::from(ch)
+                        ^ (u64::from(active) << 5);
+                    sig = sig.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(h ^ 3);
+                }
             }
         }
         if !any_routing && !self.direct_active {
@@ -112,18 +122,30 @@ impl InputRoutingState {
         routing.shared_mouse = None;
         routing.paused = paused;
         for i in 0..self.profiles.len() {
-            let blocked = is_blocked(i);
-            let other_mon = compositor.is_some_and(|c| c.pane_monitor(i) != shell_mon);
-            let hwnd = compositor.and_then(|c| c.source_hwnd(i)).unwrap_or(0);
+            let Some(prof) = self.profiles.get(i) else {
+                continue;
+            };
+            let is_pinned_kb = matches!(prof.keyboard, KbmDeviceBinding::Pinned(_));
+            let is_pinned_ms = matches!(prof.mouse, KbmDeviceBinding::Pinned(_));
+            let is_shared_ms = shared_mouse_idx == Some(i);
             let Some(inst) = instances.get_mut(i) else {
                 continue;
             };
-            let (cw, ch) = inst.screen_size().unwrap_or((1280, 720));
+            if !is_pinned_kb && !is_pinned_ms && !is_shared_ms {
+                if let Some(block) = inst.input.as_mut() {
+                    block.set_direct_mouse(false);
+                }
+                continue;
+            }
+            let blocked = is_blocked(i);
+            let hwnd = compositor.and_then(|c| c.source_hwnd(i)).unwrap_or(0);
+            let (cw, ch) = if is_pinned_ms || is_shared_ms {
+                inst.screen_size().unwrap_or((1280, 720))
+            } else {
+                (1280, 720)
+            };
             let gone = inst.is_gone();
             let Some(block) = inst.input.as_mut() else {
-                continue;
-            };
-            let Some(prof) = self.profiles.get(i) else {
                 continue;
             };
             let active = prof.mode != InstanceInputMode::WatchOnly && !gone && !blocked;
@@ -141,7 +163,10 @@ impl InputRoutingState {
             let is_direct_mouse = if let KbmDeviceBinding::Pinned(ms_key) = prof.mouse {
                 // Force virtual cursor on unblocked pinned mice on other monitors while `ShellUi`
                 // is open so they never yank `ShellUi`'s hardware cursor.
-                let pinned_vc = multi_mouse || (shell_on && active && other_mon);
+                let pinned_vc = multi_mouse
+                    || (shell_on
+                        && active
+                        && compositor.is_some_and(|c| c.pane_monitor(i) != shell_mon));
                 routing.mice.insert(
                     ms_key,
                     platform::make_direct_mouse_target(
@@ -155,7 +180,7 @@ impl InputRoutingState {
                     ),
                 );
                 true
-            } else if shared_mouse_idx == Some(i) {
+            } else if is_shared_ms {
                 routing.shared_mouse = Some(platform::make_direct_mouse_target(
                     compositor,
                     i,

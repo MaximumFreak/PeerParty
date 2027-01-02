@@ -48,10 +48,13 @@ fn composite_canvas_into_monitor_rgba(
         let dy = dy as usize;
         let src_row = sy * canvas.w + sx_start;
         let dst_row = (dy * mon_w + dx_start) * 4;
-        for k in 0..copy_w {
-            let Some(&px) = canvas.px.get(src_row + k) else {
-                continue;
-            };
+        let Some(src_slice) = canvas.px.get(src_row..src_row + copy_w) else {
+            continue;
+        };
+        let Some(dst_slice) = dst.get_mut(dst_row..dst_row + copy_w * 4) else {
+            continue;
+        };
+        for (&px, [dr, dg, db, da]) in src_slice.iter().zip(dst_slice.as_chunks_mut::<4>().0) {
             let sa = ((px >> 24) & 0xff) as u8;
             if blend && sa == 0 {
                 continue;
@@ -59,13 +62,6 @@ fn composite_canvas_into_monitor_rgba(
             let sb = (px & 0xff) as u8;
             let sg = ((px >> 8) & 0xff) as u8;
             let sr = ((px >> 16) & 0xff) as u8;
-            let o = dst_row + k * 4;
-            let Some(dst_px) = dst.get_mut(o..o + 4) else {
-                continue;
-            };
-            let [dr, dg, db, da] = dst_px else {
-                continue;
-            };
             if !blend || sa == 255 || *da == 0 {
                 *dr = sr;
                 *dg = sg;
