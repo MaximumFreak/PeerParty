@@ -269,7 +269,12 @@ impl Disc {
     /// preserving first-seen timestamps for active peers and evicting departed ones so
     /// stale tokens cannot permanently fill `MAX_PEERS_LIST` or trigger endless punches.
     pub(super) fn update_relay_peers(&mut self, me: [u8; 16], tokens: &[[u8; 16]], now: Instant) {
-        self.relay_peers.retain(|t, _| tokens.contains(t));
+        if tokens.len() > 8 {
+            let live: HashSet<&[u8; 16]> = tokens.iter().collect();
+            self.relay_peers.retain(|t, _| live.contains(t));
+        } else {
+            self.relay_peers.retain(|t, _| tokens.contains(t));
+        }
         for &t in tokens {
             if t != me && self.relay_peers.len() < relay::MAX_PEERS_LIST {
                 self.relay_peers.entry(t).or_insert(now);
