@@ -235,11 +235,11 @@ impl NvmlHandle {
         }
     }
 
-    pub(super) fn query_process_vram(&self) -> HashMap<u32, u64> {
+    pub(super) fn query_process_vram(&self, targets: &[u32]) -> HashMap<u32, u64> {
         let Some(f) = self.get_gfx_procs else {
             return HashMap::new();
         };
-        collect_nvml_process_vram(|count, ptr| {
+        collect_nvml_process_vram(targets, |count, ptr| {
             // SAFETY: `self.dev` is valid and `collect_nvml_process_vram` passes a buffer of `*count` items.
             unsafe { f(self.dev, count, ptr) }
         })
@@ -250,12 +250,16 @@ pub(super) const NVML_ERROR_INSUFFICIENT_SIZE: i32 = 7;
 const NVML_MAX_PROCESSES: usize = 512;
 
 pub(super) fn collect_nvml_process_vram(
+    targets: &[u32],
     mut query: impl FnMut(&mut u32, *mut NvmlProcessInfo) -> i32,
 ) -> HashMap<u32, u64> {
     let mut map = HashMap::new();
+    if targets.is_empty() {
+        return map;
+    }
     let record = |map: &mut HashMap<u32, u64>, buf: &[NvmlProcessInfo], count: u32| {
         for info in buf.iter().take(count as usize) {
-            if info.pid != 0 && info.used_gpu_memory != u64::MAX {
+            if info.pid != 0 && info.used_gpu_memory != u64::MAX && targets.contains(&info.pid) {
                 map.insert(info.pid, info.used_gpu_memory);
             }
         }

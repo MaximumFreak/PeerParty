@@ -137,7 +137,14 @@ impl PlatformGpuSampler {
         let fd_sum = if mode == crate::SampleMode::Full {
             let mut sum_group_gpu = 0.0f32;
             let mut any_group_gpu = false;
-            let nvml_procs = self.nvml.as_ref().map(|n| n.query_process_vram());
+            let nvml_procs = self.nvml.as_ref().map(|n| {
+                let targets: Vec<u32> = groups
+                    .values()
+                    .flat_map(|(_, _, _, member_pids)| member_pids.iter().copied())
+                    .filter(|&p| p != 0)
+                    .collect();
+                n.query_process_vram(&targets)
+            });
 
             for (&launch_pid, (_, _, _, member_pids)) in groups {
                 let (fd_vram, fd_engine_ns) = query_group_drm_fdinfo(member_pids);

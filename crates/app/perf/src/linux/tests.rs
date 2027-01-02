@@ -105,8 +105,14 @@ fn cached_drm_sysfs_discovers_once_and_reads_cached_paths() {
 fn collect_nvml_process_vram_retries_on_insufficient_size() {
     use nvml::{NVML_ERROR_INSUFFICIENT_SIZE, collect_nvml_process_vram};
 
+    let empty = collect_nvml_process_vram(&[], |_, _| {
+        panic!("query must not be called for empty targets");
+    });
+    assert!(empty.is_empty());
+
+    let targets: Vec<u32> = (1..=80).collect();
     let mut calls = 0usize;
-    let map = collect_nvml_process_vram(|count, ptr| {
+    let map = collect_nvml_process_vram(&targets, |count, ptr| {
         calls += 1;
         if calls == 1 {
             assert_eq!(*count, 64);
