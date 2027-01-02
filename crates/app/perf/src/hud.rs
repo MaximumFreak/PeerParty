@@ -637,9 +637,9 @@ impl HudRenderer {
         args: HudRenderArgs<'_>,
     ) -> Option<std::sync::Arc<peerparty_gfx::gpu::PaneToast>> {
         let (x, y, width, height) = self.rasterize_pane(args)?;
-        let mut bgra = Vec::with_capacity(self.canvas.px.len() * 4);
-        for &px in &self.canvas.px {
-            bgra.extend_from_slice(&px.to_le_bytes());
+        let mut bgra = vec![0u8; self.canvas.px.len() * 4];
+        for (dst, &px) in bgra.as_chunks_mut::<4>().0.iter_mut().zip(&self.canvas.px) {
+            *dst = px.to_le_bytes();
         }
         Some(std::sync::Arc::new(peerparty_gfx::gpu::PaneToast {
             x,
