@@ -430,10 +430,60 @@ pub fn draw_toast_pill(
 
 const MAX_CONTROLS_GALLEY_CACHE: usize = 64;
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 struct ControlsGalleyKey {
     text: String,
     font_bucket: u8,
+}
+
+trait ControlsKeyRef {
+    fn key(&self) -> (&str, u8);
+}
+
+impl ControlsKeyRef for ControlsGalleyKey {
+    fn key(&self) -> (&str, u8) {
+        (&self.text, self.font_bucket)
+    }
+}
+
+impl ControlsKeyRef for (&str, u8) {
+    fn key(&self) -> (&str, u8) {
+        *self
+    }
+}
+
+impl PartialEq for dyn ControlsKeyRef + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl Eq for dyn ControlsKeyRef + '_ {}
+
+impl std::hash::Hash for dyn ControlsKeyRef + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key().hash(state);
+    }
+}
+
+impl PartialEq for ControlsGalleyKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl Eq for ControlsGalleyKey {}
+
+impl std::hash::Hash for ControlsGalleyKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key().hash(state);
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn ControlsKeyRef + 'a> for ControlsGalleyKey {
+    fn borrow(&self) -> &(dyn ControlsKeyRef + 'a) {
+        self
+    }
 }
 
 fn cached_control_galley(
@@ -443,14 +493,19 @@ fn cached_control_galley(
     font_bucket: u8,
     font: egui::FontId,
 ) -> std::sync::Arc<egui::Galley> {
-    let key = ControlsGalleyKey {
-        text: text.to_owned(),
-        font_bucket,
-    };
     let cache_id = egui::Id::unique("ui-kit-controls-galley-cache");
-    crate::galley_cache::cached_map_entry(ctx, cache_id, MAX_CONTROLS_GALLEY_CACHE, key, || {
-        painter.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER)
-    })
+    let probe: (&str, u8) = (text, font_bucket);
+    crate::galley_cache::cached_map_entry_borrowed(
+        ctx,
+        cache_id,
+        MAX_CONTROLS_GALLEY_CACHE,
+        &probe as &dyn ControlsKeyRef,
+        || ControlsGalleyKey {
+            text: text.to_owned(),
+            font_bucket,
+        },
+        || painter.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER),
+    )
 }
 
 #[cfg(test)]

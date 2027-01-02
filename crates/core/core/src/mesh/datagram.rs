@@ -351,18 +351,12 @@ fn for_each_direct_dgram<'a>(
     sink: &Arc<dyn Sink>,
     mut on_chan: impl FnMut(ChanDataItem<'a>),
 ) {
-    let mut last_conn: Option<(PeerId, Arc<Conn>)> = None;
+    let mut conn_cache = ConnCache::new();
     for &(mesh_addr, d) in dgrams {
         let Some((kind, peer, body)) = parse_datagram(d) else {
             continue;
         };
-        if !matches!(&last_conn, Some((p, _)) if *p == peer) {
-            let Some(c) = sink.conn(peer) else {
-                continue;
-            };
-            last_conn = Some((peer, c));
-        }
-        let Some((_, conn)) = &last_conn else {
+        let Some(conn) = conn_cache.resolve(peer, sink, |c| c.addr == mesh_addr) else {
             continue;
         };
         if conn.addr != mesh_addr {
@@ -376,7 +370,7 @@ fn for_each_direct_dgram<'a>(
                 from: None,
                 elsewhere: false,
             },
-            conn,
+            &conn,
             data,
             sink,
             |conn, socket, channel, reliable, payload| {

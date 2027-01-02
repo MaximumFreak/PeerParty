@@ -9,17 +9,14 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crate::backend;
-use crate::launch::{self, Launch, LaunchError, SplitScreen};
-use peerparty_host as host;
+use crate::launch::{self, Launch, SplitScreen};
 use peerparty_protocol::session::LayoutPreset;
-use peerparty_sys::firewall;
 
 mod commands;
 pub use commands::{CliError, SaveOp};
-use commands::{block_list, net_test, relay_server, save_command};
 
 pub const USAGE: &str = "\
-usage: peerparty [-h|--help] [--room CODE] [--public] [--relay HOST:PORT]
+usage: peerparty [-h|--help] [-V|--version] [--room CODE] [--public] [--relay HOST:PORT]
          [--set key=value]... [--log-dir DIR] [--multi-instance] [--copy-saves]
          [--player N] [--why] [--hosted]
          [--split-screen
@@ -97,6 +94,8 @@ pub(crate) const SUPPORTED_LAYOUTS: &[&str] = &[
 pub(crate) const KNOWN_FLAGS: &[(&str, bool)] = &[
     ("-h", true),
     ("--help", true),
+    ("-V", true),
+    ("--version", true),
     ("--hosted", true),
     ("--split-screen", true),
     ("--instances", true),
@@ -157,6 +156,7 @@ pub(crate) const KNOWN_FLAGS: &[(&str, bool)] = &[
 )]
 pub enum Command {
     Help,
+    Version,
     NewRoom,
     NetTest,
     RelayServer(String),
@@ -599,7 +599,7 @@ fn parse_split_flag(
 
 /// Parses command-line arguments (without `argv[0]`).
 pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliError> {
-    let usage = || CliError(USAGE.into());
+    let missing_exe = || CliError("missing <game.exe> (use --help for usage)".into());
     let mut args = raw.into_iter().peekable();
     let mut launch = Launch::default();
     let mut why_lines = false;
@@ -712,7 +712,8 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
                 let bind = if let Some(val) = inline {
                     if val.is_empty() {
                         return Err(CliError(
-                            "missing value for --relay-server (expected HOST:PORT)".into(),
+                            "missing value for --relay-server (expected IP:PORT (e.g. 0.0.0.0:3479))"
+                                .into(),
                         ));
                     }
                     val.to_string()
@@ -726,7 +727,7 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
                             format!("0.0.0.0:{}", peerparty_core::inet::relay::DEFAULT_PORT)
                         })
                 };
-                reject_extra_arg("--relay-server [HOST:PORT]", &mut args)?;
+                reject_extra_arg("--relay-server [IP:PORT (e.g. 0.0.0.0:3479)]", &mut args)?;
                 return Ok(Command::RelayServer(bind));
             }
             Some("--public") => {
@@ -781,6 +782,16 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
             }
             // `/?` is accepted as a Windows help alias (intentionally omitted from USAGE).
             Some("-h" | "--help" | "/?") => return Ok(Command::Help),
+            Some(w @ ("-V" | "--version")) => {
+                reject_inline_value(w, inline)?;
+                let w = w.to_string();
+                args.next();
+                if is_help_next(&mut args) {
+                    return Ok(Command::Help);
+                }
+                reject_extra_arg(&w, &mut args)?;
+                return Ok(Command::Version);
+            }
             Some("--") => {
                 args.next();
                 break;
@@ -817,7 +828,7 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
             "--player is for one copy; a split-screen session gives each copy its player".into(),
         ));
     }
-    launch.first = PathBuf::from(args.next().ok_or_else(usage)?);
+    launch.first = PathBuf::from(args.next().ok_or_else(missing_exe)?);
     launch.args = args.collect();
     Ok(Command::Launch { launch, why_lines })
 }
@@ -866,7 +877,7 @@ pub fn execute(args: Vec<OsString>) -> ExitCode {
                 ExitCode::from(1)
             }
         }
-        other => match run_utility(other) {
+        other => match commands::run_utility(other) {
             Ok(code) => std::process::exit(process_exit_code(code)),
             Err(e) => {
                 eprintln!("peerparty: {e}");
@@ -893,97 +904,8 @@ pub fn run_launch_in_process(args: &[String]) -> Result<u32, CliError> {
     }
 }
 
-fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
-    match cmd {
-        Command::Launch { .. } | Command::ResumeHandoff => Err(LaunchError::Other(
-            "command must be handled directly in cli::execute".into(),
-        )),
-        Command::Help => {
-            println!("{USAGE}");
-            Ok(0)
-        }
-        Command::NewRoom => {
-            let code = peerparty_core::inet::RoomCode::generate();
-            println!("{code}");
-            eprintln!(
-                "peerparty: a new room code. Give it to the friends you play with (privately: anyone with it can join), and start the game with --room {code}, or put it in the launcher's Settings."
-            );
-            Ok(0)
-        }
-        Command::NetTest => net_test().map_err(|e| LaunchError::Other(e.0)),
-        Command::RelayServer(bind) => relay_server(&bind).map_err(|e| LaunchError::Other(e.0)),
-        Command::UploadLogs => crate::log_upload::run_cli().map_err(|e| LaunchError::Other(e.0)),
-        Command::BlockList { what, arg } => {
-            block_list(&what, arg).map_err(|e| LaunchError::Other(e.0))
-        }
-        Command::Invite => {
-            #[cfg(unix)]
-            let Ok(taken) = backend::signal_invite(false);
-            #[cfg(windows)]
-            let taken =
-                backend::signal_invite(false).map_err(|e| LaunchError::Other(e.to_string()))?;
-            if taken {
-                eprintln!("peerparty: the game in front is inviting every player on your network");
-                Ok(0)
-            } else {
-                Err(LaunchError::Other("no game took the invite: it goes to a game started through peerparty whose window is in front".into()))
-            }
-        }
-        Command::Firewall(exe) => {
-            let exe = std::path::absolute(&exe).unwrap_or(exe);
-            let v = firewall::Checker::default().verdict(&exe);
-            match (v.warning(), v.note()) {
-                (Some(w), _) => eprintln!(
-                    "peerparty: {w} ({} rule(s): peerparty --fix-firewall \"{}\" to fix)",
-                    v.blocks.len(),
-                    v.exe
-                ),
-                (None, Some(n)) => eprintln!("peerparty: {n}"),
-                (None, None) => eprintln!(
-                    "peerparty: Windows Firewall lets other players connect to {}",
-                    v.exe
-                ),
-            }
-            Ok(if v.blocked() { 1 } else { 0 })
-        }
-        Command::FixFirewall {
-            exe,
-            public,
-            report,
-        } => {
-            let exe = std::path::absolute(&exe).unwrap_or(exe);
-            match firewall::fix(&exe, public) {
-                Ok(msg) => {
-                    eprintln!("peerparty: {msg}");
-                    Ok(0)
-                }
-                Err(e) => {
-                    if let Some(pipe) = report {
-                        firewall::report(&pipe, &e.to_string());
-                    }
-                    Err(LaunchError::Other(format!(
-                        "the firewall change failed: {e}"
-                    )))
-                }
-            }
-        }
-        Command::RemoveFirewall => match firewall::remove_all() {
-            Ok(msg) => {
-                eprintln!("peerparty: {msg}");
-                Ok(0)
-            }
-            Err(e) => Err(LaunchError::Other(format!(
-                "removing the firewall rules failed (run it as administrator): {e}"
-            ))),
-        },
-        Command::Pads => {
-            host::print_pads(30);
-            Ok(0)
-        }
-        Command::Attach(rest) => backend::attach(&rest),
-        Command::Saves { op, game } => save_command(op, &game).map_err(|e| LaunchError::Other(e.0)),
-    }
-}
+#[cfg(test)]
+pub(crate) use commands::format_version;
 
 #[cfg(test)]
 mod tests;

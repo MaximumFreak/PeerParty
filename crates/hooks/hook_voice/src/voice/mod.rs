@@ -148,7 +148,6 @@ pub(super) const EVENTS_MAX: usize = 4096;
 
 /// Device format: 16 kHz mono, 20 ms frames.
 pub const DEVICE_RATE: u32 = 16_000;
-#[cfg(any(windows, test))]
 pub(super) const FRAME: usize = 320;
 /// A speaker stops "speaking" this long after its last frame.
 pub(super) const SPEAKING_HOLD: Duration = Duration::from_millis(300);
@@ -231,7 +230,7 @@ mod tests;
 
 #[cfg(any(windows, test))]
 use opus::Gate;
-use opus::encode_audio;
+use opus::encode_audio_pcm;
 pub use opus::{Opus, decode_audio, pan_gains, resample, to_device, to_stereo};
 
 impl Room {
@@ -438,7 +437,7 @@ pub(super) fn send(
     send_sock(lan, peer, &socket(room), ch, data, reliable)
 }
 
-fn send_sock(
+pub(super) fn send_sock(
     lan: &Lan,
     peer: PeerId,
     sock: &str,

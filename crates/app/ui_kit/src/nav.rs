@@ -13,6 +13,7 @@
 
 use peerparty_base::sync::Mutex;
 use peerparty_input::pad;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use egui::{self, Pos2, Rect, Response, Ui};
@@ -261,6 +262,7 @@ struct NavState {
     pass_nr: u64,
     prev_nodes: Vec<NavNode>,
     cur_nodes: Vec<NavNode>,
+    cur_index: HashMap<egui::Id, usize>,
     scope_stack: Vec<ScopeEntry>,
     /// Bidirectional horizontal scope bridges for this pass (e.g. Library <-> Details).
     cur_h_bridges: Vec<(egui::Id, egui::Id)>,
@@ -295,6 +297,7 @@ fn state_for(ctx: &egui::Context) -> Arc<Mutex<NavState>> {
 fn rotate_if_new_pass(st: &mut NavState, pass_nr: u64) {
     if st.pass_nr != pass_nr {
         st.prev_nodes = std::mem::take(&mut st.cur_nodes);
+        st.cur_index.clear();
         st.prev_h_bridges = std::mem::take(&mut st.cur_h_bridges);
         st.prev_down_bridges = std::mem::take(&mut st.cur_down_bridges);
         st.prev_v_bridges = std::mem::take(&mut st.cur_v_bridges);
@@ -430,7 +433,9 @@ pub fn register_with(ui: &Ui, resp: &Response, flags: NavFlags) {
     } else {
         (layer.id, false)
     };
-    if let Some(existing) = st.cur_nodes.iter_mut().find(|n| n.id == resp.id) {
+    if let Some(&idx) = st.cur_index.get(&resp.id)
+        && let Some(existing) = st.cur_nodes.get_mut(idx)
+    {
         existing.rect = resp.rect;
         existing.scope = scope;
         existing.trapped = trapped;
@@ -439,7 +444,8 @@ pub fn register_with(ui: &Ui, resp: &Response, flags: NavFlags) {
         existing.locks_vertical |= flags.locks_vertical;
         return;
     }
-    let order = st.cur_nodes.len() as u32;
+    let idx = st.cur_nodes.len();
+    let order = idx as u32;
     st.cur_nodes.push(NavNode {
         id: resp.id,
         rect: resp.rect,
@@ -450,6 +456,7 @@ pub fn register_with(ui: &Ui, resp: &Response, flags: NavFlags) {
         locks_vertical: flags.locks_vertical,
         order,
     });
+    st.cur_index.insert(resp.id, idx);
 }
 
 /// Clears sticky anchor and recovery memory (e.g. when leaving nav mode or switching tabs).

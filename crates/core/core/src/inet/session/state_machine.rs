@@ -408,7 +408,7 @@ pub(super) struct ConfirmInput<'a> {
     pub(super) target: [u8; 48],
     pub(super) ad: &'a [u8],
     pub(super) sealed: &'a mut [u8],
-    pub(super) tag: &'a str,
+    pub(super) tag: redact::RedactedAddr,
     pub(super) room_id: &'a [u8; 8],
     pub(super) psk: &'a [u8; 32],
 }
@@ -735,32 +735,6 @@ impl Session {
         }
     }
 
-    fn seal_and_send_pkt(&mut self, cx: &mut Ctx, buf: &mut [u8], plain_len: usize, now: Instant) {
-        const AD: usize = HEAD + 8;
-        let Some(keys) = self.handshake.keys() else {
-            return;
-        };
-        let c = self.tx_state.next_counter();
-        let Some(h) = buf.get_mut(..HEAD) else {
-            return;
-        };
-        h.copy_from_slice(&head(T_DATA));
-        let Some(cb) = buf.get_mut(HEAD..AD) else {
-            return;
-        };
-        cb.copy_from_slice(&c.to_le_bytes());
-        let Some(n) = keys.seal_in_place_slice(c, buf, AD, plain_len) else {
-            return;
-        };
-        let relay_tok = (self.path == self.addr)
-            .then_some(self.relay_token)
-            .flatten();
-        if let Some(pkt) = buf.get(..n) {
-            cx.send_session(self.path, relay_tok, pkt);
-        }
-        self.note_tx(now);
-    }
-
     /// Sends the stream's segments and acknowledgements, packed into packets.
     pub(in crate::inet) fn flush(&mut self, cx: &mut Ctx, now: Instant) {
         self.stream.poll_into(now, &mut self.tx_out);
@@ -770,48 +744,77 @@ impl Session {
         const AD: usize = HEAD + 8;
         let mut pkt = [0u8; AD + MAX_PLAIN + 16];
         let mut plain_len = 0usize;
+        let (stream, tx_out, handshake, tx_state, last_tx) = (
+            &self.stream,
+            &self.tx_out,
+            &self.handshake,
+            &self.tx_state,
+            &mut self.last_tx,
+        );
+        let path = self.path;
+        let addr = self.addr;
+        let relay_token = self.relay_token;
+        let mut seal_and_send_pkt = |cx: &mut Ctx, buf: &mut [u8], len: usize| {
+            let Some(keys) = handshake.keys() else {
+                return;
+            };
+            let c = tx_state.next_counter();
+            let Some(h) = buf.get_mut(..HEAD) else {
+                return;
+            };
+            h.copy_from_slice(&head(T_DATA));
+            let Some(cb) = buf.get_mut(HEAD..AD) else {
+                return;
+            };
+            cb.copy_from_slice(&c.to_le_bytes());
+            let Some(n) = keys.seal_in_place_slice(c, buf, AD, len) else {
+                return;
+            };
+            let relay_tok = (path == addr).then_some(relay_token).flatten();
+            if let Some(out) = buf.get(..n) {
+                cx.send_session(path, relay_tok, out);
+            }
+            *last_tx = now;
+            tx_state.note_tx(now);
+        };
 
-        for i in 0..self.tx_out.len() {
-            let Some(&item) = self.tx_out.get(i) else {
+        for i in 0..tx_out.len() {
+            let Some(&item) = tx_out.get(i) else {
                 break;
             };
-            let frame_len = match item {
+            let (seg_data, frame_len) = match item {
                 stream::TxItem::Seg { seq } => {
-                    let Some(data) = self.stream.segment_data(seq) else {
+                    let Some(data) = stream.segment_data(seq) else {
                         continue;
                     };
-                    7 + data.len()
+                    (Some((seq, data)), 7 + data.len())
                 }
-                stream::TxItem::Ack { .. } => 13,
+                stream::TxItem::Ack { .. } => (None, 13),
             };
             if plain_len + frame_len > MAX_PLAIN && plain_len > 0 {
-                self.seal_and_send_pkt(cx, &mut pkt, plain_len, now);
+                seal_and_send_pkt(cx, &mut pkt, plain_len);
                 plain_len = 0;
             }
             if frame_len > MAX_PLAIN {
                 // ACK frames are fixed 13 bytes and always fit inside MAX_PLAIN.
-                let stream::TxItem::Seg { seq } = item else {
+                let Some((seq, data)) = seg_data else {
                     continue;
                 };
-                let Some(data) = self.stream.segment_data(seq) else {
-                    continue;
-                };
-                let mut f = Vec::with_capacity(frame_len);
+                let mut f = Vec::with_capacity(AD + frame_len + 16);
+                f.resize(AD, 0);
                 f.push(F_SEG);
                 f.extend_from_slice(&seq.to_le_bytes());
                 f.extend_from_slice(&(data.len() as u16).to_le_bytes());
                 f.extend_from_slice(data);
-                self.send_plain(cx, &f, now);
+                f.resize(AD + frame_len + 16, 0);
+                seal_and_send_pkt(cx, &mut f, frame_len);
                 continue;
             }
             let Some(dst) = pkt.get_mut(AD + plain_len..AD + plain_len + frame_len) else {
                 continue;
             };
-            match item {
-                stream::TxItem::Seg { seq } => {
-                    let Some(data) = self.stream.segment_data(seq) else {
-                        continue;
-                    };
+            match (item, seg_data) {
+                (stream::TxItem::Seg { .. }, Some((seq, data))) => {
                     let Some((tag, rest)) = dst.split_first_mut() else {
                         continue;
                     };
@@ -826,7 +829,7 @@ impl Session {
                     lb.copy_from_slice(&(data.len() as u16).to_le_bytes());
                     pl.copy_from_slice(data);
                 }
-                stream::TxItem::Ack { next, sack } => {
+                (stream::TxItem::Ack { next, sack }, _) => {
                     let Some((tag, rest)) = dst.split_first_mut() else {
                         continue;
                     };
@@ -837,11 +840,12 @@ impl Session {
                     nb.copy_from_slice(&next.to_le_bytes());
                     sb.copy_from_slice(&sack.to_le_bytes());
                 }
+                (stream::TxItem::Seg { .. }, None) => continue,
             }
             plain_len += frame_len;
         }
         if plain_len > 0 {
-            self.seal_and_send_pkt(cx, &mut pkt, plain_len, now);
+            seal_and_send_pkt(cx, &mut pkt, plain_len);
         }
     }
 

@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use peerparty_protocol::saves::{self as layout, Discovered, Zone};
 
-use super::fs_ops::{Manifest, copy_tree, remove_any, rename_tokens, seed_entries};
+use super::fs_ops::{
+    Manifest, copy_tree, copy_tree_if_exists, remove_any, rename_tokens, seed_entries,
+};
 use super::{GameSaves, KEEP_BACKUPS, MAX_COPY, Report, SaveError, atomic_write, io, reg};
 
 impl GameSaves {
@@ -13,7 +15,7 @@ impl GameSaves {
     /// Player `slot`'s saves, copied into `into` (a new folder).
     fn capture(&self, slot: u32, into: &Path, report: &mut Report) -> Result<(), SaveError> {
         std::fs::create_dir_all(into).map_err(|e| io("making", into, e))?;
-        let mut lines: Vec<String> = Vec::new();
+        let mut lines: Vec<String> = vec![format!("player\t{}", slot + 1)];
         let mut budget = MAX_COPY;
         if slot == 0 {
             let found = self.discovered();
@@ -22,11 +24,12 @@ impl GameSaves {
                 match d {
                     Discovered::Files { zone, rel, real } => {
                         let from = Path::new(real);
-                        if !from.exists() {
-                            continue;
-                        }
                         let to = layout::sandbox_path(&into.join("fs"), *zone, rel);
-                        report.files += copy_tree(from, &to, &mut budget, real)?;
+                        let Some(copied) = copy_tree_if_exists(from, &to, &mut budget, real)?
+                        else {
+                            continue;
+                        };
+                        report.files += copied;
                         lines.push(
                             Discovered::Files {
                                 zone: *zone,
@@ -58,19 +61,20 @@ impl GameSaves {
             let dir = self.player_dir(slot);
             for part in ["fs", layout::STEAM_REMOTE] {
                 let src = dir.join(part);
-                if src.exists() {
-                    report.files += copy_tree(
-                        &src,
-                        &into.join(part),
-                        &mut budget,
-                        &format!("player {}'s saves", slot + 1),
-                    )?;
+                if let Some(copied) = copy_tree_if_exists(
+                    &src,
+                    &into.join(part),
+                    &mut budget,
+                    &format!("player {}'s saves", slot + 1),
+                )? {
+                    report.files += copied;
                 }
             }
             let whiteouts = dir.join(layout::WHITEOUTS);
-            if whiteouts.exists() {
-                std::fs::copy(&whiteouts, into.join(layout::WHITEOUTS))
-                    .map_err(|e| io("copying", &dir, e))?;
+            match std::fs::copy(&whiteouts, into.join(layout::WHITEOUTS)) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io("copying", &dir, e)),
             }
             report.keys += reg::export(
                 &[layout::registry_key(&self.id, slot)],
@@ -98,7 +102,6 @@ impl GameSaves {
                 "PeerParty's stores",
             )?;
         }
-        lines.insert(0, format!("player\t{}", slot + 1));
         let text = lines.join("\r\n") + "\r\n";
         atomic_write(&into.join("snapshot.txt"), text.as_bytes())
             .map_err(|e| io("writing", into, e))
@@ -135,7 +138,8 @@ impl GameSaves {
                 }
             }
             // Each game folder of the snapshot goes where player 1's game keeps it.
-            for (zone, rel) in seed_entries(&snap.join("fs")) {
+            let snap_fs = snap.join("fs");
+            for (zone, rel) in seed_entries(&snap_fs) {
                 let existing = known.iter().find_map(|d| match d {
                     Discovered::Files {
                         zone: z,
@@ -166,9 +170,13 @@ impl GameSaves {
                         None => continue,
                     },
                 };
-                let from = layout::sandbox_path(&snap.join("fs"), zone, &rel);
+                let from = layout::sandbox_path(&snap_fs, zone, &rel);
                 let to = PathBuf::from(&real);
-                remove_any(&to).map_err(|e| io("replacing", &to, e))?;
+                // Existing known paths were already removed above; only clear newly discovered
+                // destinations to avoid a redundant syscall per entry.
+                if is_new {
+                    remove_any(&to).map_err(|e| io("replacing", &to, e))?;
+                }
                 report.files += copy_tree(&from, &to, &mut budget, &real)?;
                 if is_new {
                     known.push(Discovered::Files { zone, rel, real });
@@ -206,14 +214,13 @@ impl GameSaves {
                 let dst = dir.join(part);
                 let src = snap.join(part);
                 remove_any(&dst).map_err(|e| io("replacing", &dst, e))?;
-                if src.exists() {
-                    report.files += copy_tree(
-                        &src,
-                        &dst,
-                        &mut budget,
-                        &format!("player {}'s saves", slot + 1),
-                    )?;
-                }
+                report.files += copy_tree_if_exists(
+                    &src,
+                    &dst,
+                    &mut budget,
+                    &format!("player {}'s saves", slot + 1),
+                )?
+                .unwrap_or(0);
             }
             let whiteouts_dst = dir.join(layout::WHITEOUTS);
             let whiteouts_src = snap.join(layout::WHITEOUTS);

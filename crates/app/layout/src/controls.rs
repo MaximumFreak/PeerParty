@@ -130,9 +130,12 @@ pub(super) fn pill_button_ex(ui: &mut egui::Ui, btn: PillButton<'_>) -> bool {
     } else {
         TEXT2
     };
-    let gal =
-        ui.painter()
-            .layout_no_wrap(label.to_string(), theme::strong(12.0), Color32::PLACEHOLDER);
+    let gal = peerparty_ui_kit::galley_cache::cached_no_wrap_map(
+        ui.painter(),
+        egui::Id::unique("studio-pill-btn-galley-cache"),
+        label,
+        theme::strong(12.0),
+    );
     let gw = glyph.map(|gl| icons::glyph_width(gl) + 5.0).unwrap_or(0.0);
     let iw = if icon.is_some() {
         14.0 + if label.is_empty() { 0.0 } else { 4.0 }

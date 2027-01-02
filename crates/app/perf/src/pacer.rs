@@ -130,8 +130,7 @@ impl AutoFairPacer {
             self.pause_until_settled(now);
             return None;
         }
-        let mut active: Vec<&CopyPerf> = Vec::with_capacity(active_count);
-        active.extend(copies.iter().filter(|c| !c.gone && c.fps >= 5.0));
+        let active = || copies.iter().filter(|c| !c.gone && c.fps >= 5.0);
         match self.phase {
             PacerPhase::Settling { until } | PacerPhase::Cooldown { until } if now < until => {
                 return None;
@@ -149,7 +148,7 @@ impl AutoFairPacer {
         let mut sum_fps = 0.0f32;
         let mut stuttering = false;
         let mut low_stutter_at_cap = false;
-        for c in &active {
+        for c in active() {
             lo_fps = lo_fps.min(c.fps);
             hi_fps = hi_fps.max(c.fps);
             sum_fps += c.fps;
@@ -162,16 +161,16 @@ impl AutoFairPacer {
                 low_stutter_at_cap = true;
             }
         }
-        let avg_fps = sum_fps / active.len() as f32;
+        let avg_fps = sum_fps / active_count as f32;
 
         // Suppress mixed-refresh disparity ONLY when the faster copy is genuinely near its
         // own display refresh (e.g. 90 FPS @ 90 Hz + 60 FPS @ 60 Hz). When the faster copy
         // is already bottlenecked below its refresh (e.g. 44 FPS @ 90 Hz + 34 FPS @ 60 Hz),
         // raw disparity is real GPU starvation and must not be masked by monitor_hz ratios.
         let mut starving = false;
-        for (idx, a) in active.iter().enumerate() {
-            for b in active.iter().skip(idx + 1) {
-                let (hi, lo) = if a.fps >= b.fps { (*a, *b) } else { (*b, *a) };
+        for (idx, a) in active().enumerate() {
+            for b in active().skip(idx + 1) {
+                let (hi, lo) = if a.fps >= b.fps { (a, b) } else { (b, a) };
                 if hi.fps - lo.fps < 6.0 || lo.fps >= hi.fps * 0.85 {
                     continue;
                 }
@@ -228,7 +227,7 @@ impl AutoFairPacer {
             None
         };
 
-        let stable_lows = active.iter().all(|c| {
+        let stable_lows = active().all(|c| {
             self.active_cap
                 .is_none_or(|cap| !copy_stuttering(c, f32::from(cap), 0.72))
         });

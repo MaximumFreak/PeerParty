@@ -72,13 +72,36 @@ class CompanionInput {
     this._keyBuf[0] = 0x16;
     this.mouseButtons = 0;
     this.lastMousePos = [0, 0];
+    this._mousePt = [0, 0];
+    this._canvasRect = null;
+    this._canvasResizeObserver = null;
+    this._stickRectUpdaters = [];
     this.pressedKeys = new Set();
+    window.addEventListener('resize', () => {
+      this._canvasRect = null;
+      for (const refresh of this._stickRectUpdaters) refresh();
+    });
     this.bindTouchControls();
     this.bindKeyboardMouse();
   }
 
+  _observeCanvasRect() {
+    if (this._canvasResizeObserver) {
+      this._canvasResizeObserver.disconnect();
+      this._canvasResizeObserver = null;
+    }
+    this._canvasRect = null;
+    if (this.canvas && typeof ResizeObserver === 'function') {
+      this._canvasResizeObserver = new ResizeObserver(() => {
+        this._canvasRect = null;
+      });
+      this._canvasResizeObserver.observe(this.canvas);
+    }
+  }
+
   setCanvas(newCanvas) {
     this.canvas = newCanvas;
+    this._observeCanvasRect();
     this.bindCanvasMouseEvents();
   }
 
@@ -88,8 +111,11 @@ class CompanionInput {
       const nub = document.getElementById(nubId);
       if (!zone || !nub) return;
       let pid = null;
+      let zoneRect = null;
+      const refreshRect = () => { zoneRect = zone.getBoundingClientRect(); };
+      this._stickRectUpdaters.push(refreshRect);
       const update = (e) => {
-        const r = zone.getBoundingClientRect();
+        const r = zoneRect || (zoneRect = zone.getBoundingClientRect());
         const cx = r.left + r.width * 0.5, cy = r.top + r.height * 0.5;
         const maxR = r.width * 0.42;
         let dx = (e.clientX - cx) / maxR, dy = (e.clientY - cy) / maxR;
@@ -100,7 +126,7 @@ class CompanionInput {
         this.touchAxes[axY] = Math.round(-dy * 32767); // XInput +Y is up
       };
       zone.addEventListener('pointerdown', (e) => {
-        e.preventDefault(); pid = e.pointerId; zone.setPointerCapture(pid); update(e);
+        e.preventDefault(); pid = e.pointerId; zone.setPointerCapture(pid); refreshRect(); update(e);
       });
       zone.addEventListener('pointermove', (e) => { if (e.pointerId === pid) { e.preventDefault(); update(e); } });
       const end = (e) => {
@@ -210,15 +236,18 @@ class CompanionInput {
     document.addEventListener('visibilitychange', () => { if (document.hidden) this.releaseAllInputs(); });
 
     const mapCoords = (e) => {
-      const r = this.canvas.getBoundingClientRect();
+      const r = this._canvasRect || (this._canvasRect = this.canvas.getBoundingClientRect());
       const [vw, vh] = this.getVirtualSize();
       const sx = (e.clientX - r.left) / Math.max(1, r.width);
       const sy = (e.clientY - r.top) / Math.max(1, r.height);
       const uv = computeUvRect(vw, vh, Math.max(1, r.width), Math.max(1, r.height), this.getFitMode());
       const nx = Math.max(0, Math.min(1, uv[0] + sx * (uv[2] - uv[0])));
       const ny = Math.max(0, Math.min(1, uv[1] + sy * (uv[3] - uv[1])));
-      const pt = [Math.round(nx * vw), Math.round(ny * vh)];
-      this.lastMousePos = pt;
+      const pt = this._mousePt;
+      pt[0] = Math.round(nx * vw);
+      pt[1] = Math.round(ny * vh);
+      this.lastMousePos[0] = pt[0];
+      this.lastMousePos[1] = pt[1];
       return pt;
     };
     const btnBit = (b) => b === 0 ? 1 : b === 2 ? 2 : b === 1 ? 4 : b === 3 ? 8 : b === 4 ? 16 : 0;
@@ -230,9 +259,10 @@ class CompanionInput {
       if (!(this.mouseButtons & bit)) return;
       this.mouseButtons &= ~bit;
       const isRel = document.pointerLockElement === this.canvas;
-      const [x, y] = mapCoords(e);
-      sendMouse(isRel, x, y, 0, 0, 0, this.mouseButtons);
+      const pt = mapCoords(e);
+      sendMouse(isRel, pt[0], pt[1], 0, 0, 0, this.mouseButtons);
     });
+    this._observeCanvasRect();
     this.bindCanvasMouseEvents();
   }
 
@@ -244,22 +274,26 @@ class CompanionInput {
     this.canvas.addEventListener('mousemove', (e) => {
       if (!this.enabled) return;
       const isRel = document.pointerLockElement === this.canvas;
-      const [x, y] = mapCoords(e);
-      sendMouse(isRel, x, y, e.movementX || 0, e.movementY || 0, 0, this.mouseButtons);
+      if (isRel) {
+        sendMouse(true, this.lastMousePos[0], this.lastMousePos[1], e.movementX || 0, e.movementY || 0, 0, this.mouseButtons);
+        return;
+      }
+      const pt = mapCoords(e);
+      sendMouse(false, pt[0], pt[1], e.movementX || 0, e.movementY || 0, 0, this.mouseButtons);
     });
     this.canvas.addEventListener('mousedown', (e) => {
       if (!this.enabled) return;
       this.mouseButtons |= btnBit(e.button);
       const isRel = document.pointerLockElement === this.canvas;
-      const [x, y] = mapCoords(e);
-      sendMouse(isRel, x, y, 0, 0, 0, this.mouseButtons);
+      const pt = mapCoords(e);
+      sendMouse(isRel, pt[0], pt[1], 0, 0, 0, this.mouseButtons);
     });
     this.canvas.addEventListener('wheel', (e) => {
       if (!this.enabled) return;
       e.preventDefault();
-      const [x, y] = mapCoords(e);
+      const pt = mapCoords(e);
       const delta = e.deltaY < 0 ? 120 : e.deltaY > 0 ? -120 : 0;
-      sendMouse(document.pointerLockElement === this.canvas, x, y, 0, 0, delta, this.mouseButtons);
+      sendMouse(document.pointerLockElement === this.canvas, pt[0], pt[1], 0, 0, delta, this.mouseButtons);
     }, { passive: false });
   }
 

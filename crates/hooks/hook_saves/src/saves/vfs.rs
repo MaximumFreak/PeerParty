@@ -392,14 +392,9 @@ fn route_full(st: &State, full: &str, intent: Intent) -> Route {
     game_dir_route(st, &rel, full, intent)
 }
 
-/// Checks whether `rel` (lowercased) is in any of the active `GameDir` tracking sets
-/// without heap-allocating for ASCII relative paths up to 512 bytes.
-fn game_dir_tracked(rel: &str, any_noted: bool, any_own: bool, any_white: bool) -> bool {
-    let check = |key: &str| {
-        (any_noted && VFS.noted_game_dir.read().contains(key))
-            || (any_own && VFS.own.read().contains(key))
-            || (any_white && VFS.whiteouts.read().contains(key))
-    };
+/// Runs `f` on `rel` lowercased using a 512-byte stack buffer for ASCII paths,
+/// falling back to `rel.to_lowercase()` only for longer or non-ASCII paths.
+fn with_lower_key<R>(rel: &str, f: impl FnOnce(&str) -> R) -> R {
     if rel.len() <= 512 && rel.is_ascii() {
         let mut buf = [0u8; 512];
         for (dst, src) in buf.iter_mut().zip(rel.as_bytes()) {
@@ -409,11 +404,21 @@ fn game_dir_tracked(rel: &str, any_noted: bool, any_own: bool, any_white: bool) 
             .get(..rel.len())
             .and_then(|b| std::str::from_utf8(b).ok())
         {
-            return check(key);
+            return f(key);
         }
     }
     let key = rel.to_lowercase();
-    check(&key)
+    f(&key)
+}
+
+/// Checks whether `rel` (lowercased) is in any of the active `GameDir` tracking sets
+/// without heap-allocating for ASCII relative paths up to 512 bytes.
+fn game_dir_tracked(rel: &str, any_noted: bool, any_own: bool, any_white: bool) -> bool {
+    with_lower_key(rel, |key| {
+        (any_noted && VFS.noted_game_dir.read().contains(key))
+            || (any_own && VFS.own.read().contains(key))
+            || (any_white && VFS.whiteouts.read().contains(key))
+    })
 }
 
 /// The game's own folder: read through until written (module comment).
@@ -443,175 +448,181 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
             Route::Same
         };
     }
-    let sandbox = layout::sandbox_path(&st.fs, Zone::GameDir, rel);
-    let key = rel.to_lowercase();
-    let strict = layout::strict_in_game_dir(rel)
-        || (VFS.noted_game_dir_any.load(Ordering::Acquire)
-            && VFS.noted_game_dir.read().contains(&key));
-    let own = VFS.own_any.load(Ordering::Acquire) && VFS.own.read().contains(&key);
-    let deleted = VFS.whiteouts_any.load(Ordering::Acquire) && VFS.whiteouts.read().contains(&key);
-    let to = || Route::To(as_game_path(&sandbox));
-    let mine = |st: &State| {
-        {
-            let mut o = VFS.own.write();
-            if o.len() < MAX_OWN_ENTRIES {
-                o.insert(key.clone());
-                VFS.own_any.store(true, Ordering::Release);
-            } else if !o.contains(&key) {
-                crate::log_throttled!(8, |_| {
-                    log!(
-                        "gap: saves: player {}'s game-dir ownership table reached {MAX_OWN_ENTRIES} entries; not tracking {key}",
-                        st.slot + 1
-                    );
-                });
-            }
-        }
-        let removed = {
-            let mut w = VFS.whiteouts.write();
-            let removed = w.remove(&key);
-            if removed {
-                VFS.whiteouts_any.store(!w.is_empty(), Ordering::Release);
-            }
-            removed
-        };
-        if removed {
-            save_whiteouts(st);
-        }
-    };
-    match intent {
-        Intent::Read => Route::Same,
-        Intent::Write | Intent::WriteExisting | Intent::MoveFrom => {
-            if own || strict || deleted {
-                // Moving from or modifying a whiteouted (deleted) path that the player does
-                // not own must fail without clearing the whiteout or recording phantom ownership.
-                if matches!(intent, Intent::MoveFrom | Intent::WriteExisting) && !own && deleted {
-                    return to();
-                }
-                ensure_parent(&sandbox);
-                mine(st);
-                return to();
-            }
-            let _copying = lock_copy(&key);
-            let own_now = VFS.own_any.load(Ordering::Acquire) && VFS.own.read().contains(&key);
-            let deleted_now =
-                VFS.whiteouts_any.load(Ordering::Acquire) && VFS.whiteouts.read().contains(&key);
-            if own_now || deleted_now {
-                if matches!(intent, Intent::MoveFrom | Intent::WriteExisting)
-                    && !own_now
-                    && deleted_now
-                {
-                    return to();
-                }
-                ensure_parent(&sandbox);
-                mine(st);
-                return to();
-            }
-            if sandbox.exists() {
-                mine(st);
-                return to();
-            }
-            match std::fs::metadata(real) {
-                Ok(m) if m.is_dir() => {
-                    let _ = std::fs::create_dir_all(&sandbox);
-                    mine(st);
-                    to()
-                }
-                Ok(m) if m.len() > COPY_UP_MAX => {
+    with_lower_key(rel, |key| {
+        let sandbox_cell = std::cell::OnceCell::new();
+        let sandbox =
+            || sandbox_cell.get_or_init(|| layout::sandbox_path(&st.fs, Zone::GameDir, rel));
+        let strict = layout::strict_in_game_dir(rel)
+            || (VFS.noted_game_dir_any.load(Ordering::Acquire)
+                && VFS.noted_game_dir.read().contains(key));
+        let own = VFS.own_any.load(Ordering::Acquire) && VFS.own.read().contains(key);
+        let deleted =
+            VFS.whiteouts_any.load(Ordering::Acquire) && VFS.whiteouts.read().contains(key);
+        let to = || Route::To(as_game_path(sandbox()));
+        let mine = |st: &State| {
+            {
+                let mut o = VFS.own.write();
+                if o.len() < MAX_OWN_ENTRIES {
+                    o.insert(key.to_owned());
+                    VFS.own_any.store(true, Ordering::Release);
+                } else if !o.contains(key) {
                     crate::log_throttled!(8, |_| {
                         log!(
-                            "gap: saves: {real} is {} MB, too big to copy for player {}: it writes the game's own",
-                            m.len() >> 20,
+                            "gap: saves: player {}'s game-dir ownership table reached {MAX_OWN_ENTRIES} entries; not tracking {key}",
                             st.slot + 1
                         );
                     });
-                    Route::Same
                 }
-                Ok(_) => {
-                    ensure_parent(&sandbox);
-                    match copy_fresh(Path::new(real), &sandbox) {
-                        Ok(_) => {
-                            log!(
-                                "saves: player {} writes {real}: copied into its own folder first ({})",
-                                st.slot + 1,
-                                sandbox.display()
-                            );
-                            mine(st);
-                            to()
-                        }
-                        Err(e) => {
-                            if matches!(intent, Intent::MoveFrom | Intent::WriteExisting) {
-                                log!(
-                                    "gap: saves: {real} couldn't be copied for player {} ({e}); not claiming ownership",
-                                    st.slot + 1
-                                );
-                                return to();
-                            }
-                            log!(
-                                "gap: saves: {real} couldn't be copied for player {} ({e}); it starts as a new file there",
-                                st.slot + 1
-                            );
-                            mine(st);
-                            to()
-                        }
-                    }
+            }
+            let removed = {
+                let mut w = VFS.whiteouts.write();
+                let removed = w.remove(key);
+                if removed {
+                    VFS.whiteouts_any.store(!w.is_empty(), Ordering::Release);
                 }
-                Err(_) => {
-                    if matches!(intent, Intent::MoveFrom | Intent::WriteExisting) {
+                removed
+            };
+            if removed {
+                save_whiteouts(st);
+            }
+        };
+        match intent {
+            Intent::Read => Route::Same,
+            Intent::Write | Intent::WriteExisting | Intent::MoveFrom => {
+                if own || strict || deleted {
+                    // Moving from or modifying a whiteouted (deleted) path that the player does
+                    // not own must fail without clearing the whiteout or recording phantom ownership.
+                    if matches!(intent, Intent::MoveFrom | Intent::WriteExisting) && !own && deleted
+                    {
                         return to();
                     }
-                    ensure_parent(&sandbox);
+                    ensure_parent(sandbox());
                     mine(st);
-                    to()
+                    return to();
                 }
-            }
-        }
-        Intent::Create | Intent::Mkdir => {
-            ensure_parent(&sandbox);
-            mine(st);
-            to()
-        }
-        Intent::Delete | Intent::RemoveDir => {
-            let there = Path::new(real).exists();
-            if own {
-                let mut o = VFS.own.write();
-                o.remove(&key);
-                VFS.own_any.store(!o.is_empty(), Ordering::Release);
-            }
-            if there && !strict {
-                let inserted = {
-                    let mut w = VFS.whiteouts.write();
-                    if w.len() < MAX_WHITEOUTS_ENTRIES {
-                        let inserted = w.insert(key.clone());
-                        if inserted {
-                            VFS.whiteouts_any.store(true, Ordering::Release);
-                        }
-                        inserted
-                    } else {
-                        if !w.contains(&key) {
-                            crate::log_throttled!(8, |_| {
+                let _copying = lock_copy(key);
+                let own_now = VFS.own_any.load(Ordering::Acquire) && VFS.own.read().contains(key);
+                let deleted_now =
+                    VFS.whiteouts_any.load(Ordering::Acquire) && VFS.whiteouts.read().contains(key);
+                if own_now || deleted_now {
+                    if matches!(intent, Intent::MoveFrom | Intent::WriteExisting)
+                        && !own_now
+                        && deleted_now
+                    {
+                        return to();
+                    }
+                    ensure_parent(sandbox());
+                    mine(st);
+                    return to();
+                }
+                if sandbox().exists() {
+                    mine(st);
+                    return to();
+                }
+                match std::fs::metadata(real) {
+                    Ok(m) if m.is_dir() => {
+                        let _ = std::fs::create_dir_all(sandbox());
+                        mine(st);
+                        to()
+                    }
+                    Ok(m) if m.len() > COPY_UP_MAX => {
+                        crate::log_throttled!(8, |_| {
+                            log!(
+                                "gap: saves: {real} is {} MB, too big to copy for player {}: it writes the game's own",
+                                m.len() >> 20,
+                                st.slot + 1
+                            );
+                        });
+                        Route::Same
+                    }
+                    Ok(_) => {
+                        let sb = sandbox();
+                        ensure_parent(sb);
+                        match copy_fresh(Path::new(real), sb) {
+                            Ok(_) => {
                                 log!(
-                                    "gap: saves: player {}'s whiteout table reached {MAX_WHITEOUTS_ENTRIES} entries; not tracking {key}",
+                                    "saves: player {} writes {real}: copied into its own folder first ({})",
+                                    st.slot + 1,
+                                    sb.display()
+                                );
+                                mine(st);
+                                to()
+                            }
+                            Err(e) => {
+                                if matches!(intent, Intent::MoveFrom | Intent::WriteExisting) {
+                                    log!(
+                                        "gap: saves: {real} couldn't be copied for player {} ({e}); not claiming ownership",
+                                        st.slot + 1
+                                    );
+                                    return to();
+                                }
+                                log!(
+                                    "gap: saves: {real} couldn't be copied for player {} ({e}); it starts as a new file there",
                                     st.slot + 1
                                 );
-                            });
+                                mine(st);
+                                to()
+                            }
                         }
-                        false
                     }
-                };
-                if inserted {
-                    log!(
-                        "saves: player {} deleted {real}: gone for it, kept for player 1",
-                        st.slot + 1
-                    );
-                    save_whiteouts(st);
-                }
-                if !own {
-                    return Route::Done;
+                    Err(_) => {
+                        if matches!(intent, Intent::MoveFrom | Intent::WriteExisting) {
+                            return to();
+                        }
+                        ensure_parent(sandbox());
+                        mine(st);
+                        to()
+                    }
                 }
             }
-            to()
+            Intent::Create | Intent::Mkdir => {
+                ensure_parent(sandbox());
+                mine(st);
+                to()
+            }
+            Intent::Delete | Intent::RemoveDir => {
+                let there = Path::new(real).exists();
+                if own {
+                    let mut o = VFS.own.write();
+                    o.remove(key);
+                    VFS.own_any.store(!o.is_empty(), Ordering::Release);
+                }
+                if there && !strict {
+                    let inserted = {
+                        let mut w = VFS.whiteouts.write();
+                        if w.len() < MAX_WHITEOUTS_ENTRIES {
+                            let inserted = w.insert(key.to_owned());
+                            if inserted {
+                                VFS.whiteouts_any.store(true, Ordering::Release);
+                            }
+                            inserted
+                        } else {
+                            if !w.contains(key) {
+                                crate::log_throttled!(8, |_| {
+                                    log!(
+                                        "gap: saves: player {}'s whiteout table reached {MAX_WHITEOUTS_ENTRIES} entries; not tracking {key}",
+                                        st.slot + 1
+                                    );
+                                });
+                            }
+                            false
+                        }
+                    };
+                    if inserted {
+                        log!(
+                            "saves: player {} deleted {real}: gone for it, kept for player 1",
+                            st.slot + 1
+                        );
+                        save_whiteouts(st);
+                    }
+                    if !own {
+                        return Route::Done;
+                    }
+                }
+                to()
+            }
         }
-    }
+    })
 }
 
 /// A move's source is gone once the move is done: in the game's folder, the game's file

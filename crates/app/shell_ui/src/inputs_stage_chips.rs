@@ -36,27 +36,29 @@ pub(super) struct StageDrawCtx<'a> {
     pub(super) is_targeting: bool,
     pub(super) hovered_drag_pane: Option<usize>,
     pub(super) hovered_select_pane: Option<usize>,
-    pub(super) drag_dev: Option<StageDevice>,
 }
 
-pub(super) struct ChipLayout {
+#[derive(Default)]
+pub(super) struct ChipLayoutScratch {
     pub(super) chip_font: f32,
     pub(super) chip_icon: f32,
     pub(super) chip_h: f32,
     pub(super) chip_pad_x: f32,
     pub(super) chip_gap: f32,
     pub(super) measured: Vec<(f32, f32, Option<std::sync::Arc<egui::Galley>>)>,
+    pub(super) ideal_ws: Vec<f32>,
     pub(super) rows: Vec<Vec<(usize, f32)>>,
 }
 
-pub(super) fn compute_chip_layout(
+pub(super) fn compute_chip_layout_into(
     clip: &egui::Painter,
     pane_idx: usize,
-    chips: &[PaneChip],
+    chips: &[PaneChip<'_>],
     avail_w: f32,
     avail_h: f32,
     is_auto: bool,
-) -> ChipLayout {
+    out: &mut ChipLayoutScratch,
+) {
     let size_basis = avail_w.min(avail_h * 1.6);
     let scale = ((size_basis - 180.0) / 360.0).clamp(0.0, 1.0);
     let mut chip_font = 11.5 + 5.5 * scale;
@@ -65,63 +67,68 @@ pub(super) fn compute_chip_layout(
     let mut chip_pad_x = 10.0 + 6.0 * scale;
     let mut chip_gap = 6.0 + 4.0 * scale;
 
-    let measure_widths = |font_sz: f32,
-                          icon_sz: f32,
-                          pad_x: f32|
-     -> Vec<(f32, f32, Option<std::sync::Arc<egui::Galley>>)> {
-        chips
-            .iter()
-            .enumerate()
-            .map(|(chip_idx, chip)| {
-                let removable = chip.pinned_dev.is_some();
-                let dot_w = if chip.active { icon_sz * 0.65 } else { 0.0 };
-                let x_w = if removable { icon_sz * 1.15 + 4.0 } else { 0.0 };
-                let extra_w = pad_x * 2.0 + icon_sz + 8.0 + dot_w + x_w;
-                let gal = cached_no_wrap_galley(
-                    clip,
-                    egui::Id::unique(("stage-chip-lbl", pane_idx, chip_idx)),
-                    &chip.label,
-                    theme::strong(font_sz),
-                );
-                let total_w = gal.size().x + extra_w;
-                let fits = total_w <= avail_w;
-                (total_w.min(avail_w), extra_w, fits.then_some(gal))
-            })
-            .collect()
+    let measure_into = |font_sz: f32,
+                        icon_sz: f32,
+                        pad_x: f32,
+                        measured: &mut Vec<(f32, f32, Option<std::sync::Arc<egui::Galley>>)>,
+                        ideal_ws: &mut Vec<f32>| {
+        measured.clear();
+        ideal_ws.clear();
+        for (chip_idx, chip) in chips.iter().enumerate() {
+            let removable = chip.pinned_dev.is_some();
+            let dot_w = if chip.active { icon_sz * 0.65 } else { 0.0 };
+            let x_w = if removable { icon_sz * 1.15 + 4.0 } else { 0.0 };
+            let extra_w = pad_x * 2.0 + icon_sz + 8.0 + dot_w + x_w;
+            let gal = cached_no_wrap_galley(
+                clip,
+                egui::Id::unique(("stage-chip-lbl", pane_idx, chip_idx)),
+                &chip.label,
+                theme::strong(font_sz),
+            );
+            let total_w = gal.size().x + extra_w;
+            let fits = total_w <= avail_w;
+            let w = total_w.min(avail_w);
+            measured.push((w, extra_w, fits.then_some(gal)));
+            ideal_ws.push(w);
+        }
     };
 
-    let mut measured = measure_widths(chip_font, chip_icon, chip_pad_x);
-    let mut ideal_ws: Vec<f32> = Vec::with_capacity(measured.len());
-    ideal_ws.extend(measured.iter().map(|(w, _, _)| *w));
-    let mut rows = layout_pane_chips(&ideal_ws, avail_w, chip_gap);
+    measure_into(
+        chip_font,
+        chip_icon,
+        chip_pad_x,
+        &mut out.measured,
+        &mut out.ideal_ws,
+    );
+    out.rows = layout_pane_chips(&out.ideal_ws, avail_w, chip_gap);
     let auto_hint_h = if is_auto { 20.0 } else { 0.0 };
     let rows_h =
         |n: usize, ch: f32, gap: f32| -> f32 { n as f32 * ch + (n.saturating_sub(1)) as f32 * gap };
-    let needed_h = rows_h(rows.len(), chip_h, chip_gap) + auto_hint_h;
+    let needed_h = rows_h(out.rows.len(), chip_h, chip_gap) + auto_hint_h;
     if needed_h > avail_h && chip_h > 26.0 {
         let shrink = ((avail_h - auto_hint_h).max(26.0)
-            / rows_h(rows.len(), chip_h, chip_gap).max(1.0))
+            / rows_h(out.rows.len(), chip_h, chip_gap).max(1.0))
         .clamp(0.55, 1.0);
         chip_h = (chip_h * shrink).max(26.0);
         chip_font = (chip_font * shrink).max(11.0);
         chip_icon = (chip_icon * shrink).max(12.5);
         chip_pad_x = (chip_pad_x * shrink).max(9.0);
         chip_gap = (chip_gap * shrink).max(5.0);
-        measured = measure_widths(chip_font, chip_icon, chip_pad_x);
-        ideal_ws.clear();
-        ideal_ws.extend(measured.iter().map(|(w, _, _)| *w));
-        rows = layout_pane_chips(&ideal_ws, avail_w, chip_gap);
+        measure_into(
+            chip_font,
+            chip_icon,
+            chip_pad_x,
+            &mut out.measured,
+            &mut out.ideal_ws,
+        );
+        out.rows = layout_pane_chips(&out.ideal_ws, avail_w, chip_gap);
     }
 
-    ChipLayout {
-        chip_font,
-        chip_icon,
-        chip_h,
-        chip_pad_x,
-        chip_gap,
-        measured,
-        rows,
-    }
+    out.chip_font = chip_font;
+    out.chip_icon = chip_icon;
+    out.chip_h = chip_h;
+    out.chip_pad_x = chip_pad_x;
+    out.chip_gap = chip_gap;
 }
 
 impl ShellUi {
@@ -203,15 +210,16 @@ impl ShellUi {
     }
 }
 
-pub(super) fn collect_pane_chips(
-    view: &ShellSessionView,
+pub(super) fn collect_pane_chips_into<'a>(
+    view: &'a ShellSessionView,
     pane_idx: usize,
     prof: &InstanceInputs,
     col: Color32,
-) -> Vec<PaneChip> {
-    let mut chips: Vec<PaneChip> = Vec::new();
+    chips: &mut Vec<PaneChip<'a>>,
+) {
+    chips.clear();
     if prof.mode == InstanceInputMode::WatchOnly {
-        return chips;
+        return;
     }
     // Keyboard chip
     match prof.keyboard {
@@ -219,7 +227,7 @@ pub(super) fn collect_pane_chips(
             let (lbl, active) = kbm_info_for(key, KbmKind::Keyboard, &view.input.kbm_devices);
             chips.push(PaneChip {
                 icon: Icon::Keyboard,
-                label: lbl.clone(),
+                label: std::borrow::Cow::Owned(lbl.clone()),
                 active,
                 accent: col,
                 pinned_dev: Some(StageDevice::Keyboard { key, label: lbl }),
@@ -230,7 +238,7 @@ pub(super) fn collect_pane_chips(
         {
             chips.push(PaneChip {
                 icon: Icon::Keyboard,
-                label: t!("input_stage.kb_shared").to_string(),
+                label: std::borrow::Cow::Borrowed(t!("input_stage.kb_shared")),
                 active: view
                     .input
                     .kbm_devices
@@ -248,7 +256,7 @@ pub(super) fn collect_pane_chips(
             let (lbl, active) = kbm_info_for(key, KbmKind::Mouse, &view.input.kbm_devices);
             chips.push(PaneChip {
                 icon: Icon::Mouse,
-                label: lbl.clone(),
+                label: std::borrow::Cow::Owned(lbl.clone()),
                 active,
                 accent: col,
                 pinned_dev: Some(StageDevice::Mouse { key, label: lbl }),
@@ -259,7 +267,7 @@ pub(super) fn collect_pane_chips(
         {
             chips.push(PaneChip {
                 icon: Icon::Mouse,
-                label: t!("input_stage.mouse_shared").to_string(),
+                label: std::borrow::Cow::Borrowed(t!("input_stage.mouse_shared")),
                 active: view
                     .input
                     .kbm_devices
@@ -287,9 +295,12 @@ pub(super) fn collect_pane_chips(
                     None => (tok.clone(), pad_pressed),
                 };
                 let lbl = if multi_pad {
-                    format!("{} · {raw_lbl}", t!("input_stage.port", n = port_idx + 1))
+                    std::borrow::Cow::Owned(format!(
+                        "{} · {raw_lbl}",
+                        t!("input_stage.port", n = port_idx + 1)
+                    ))
                 } else {
-                    raw_lbl.clone()
+                    std::borrow::Cow::Owned(raw_lbl.clone())
                 };
                 chips.push(PaneChip {
                     icon: Icon::Gamepad,
@@ -312,9 +323,12 @@ pub(super) fn collect_pane_chips(
                     .filter(|s| !s.is_empty())
                 {
                     let lbl = if multi_pad {
-                        format!("{} · {name}", t!("input_stage.port", n = port_idx + 1))
+                        std::borrow::Cow::Owned(format!(
+                            "{} · {name}",
+                            t!("input_stage.port", n = port_idx + 1)
+                        ))
                     } else {
-                        name.clone()
+                        std::borrow::Cow::Borrowed(name.as_str())
                     };
                     let dev_active = view
                         .input
@@ -333,12 +347,11 @@ pub(super) fn collect_pane_chips(
             }
         }
     }
-    chips
 }
 
-pub(super) struct PaneChip {
+pub(super) struct PaneChip<'a> {
     pub(super) icon: Icon,
-    pub(super) label: String,
+    pub(super) label: std::borrow::Cow<'a, str>,
     pub(super) active: bool,
     pub(super) accent: Color32,
     pub(super) pinned_dev: Option<StageDevice>,

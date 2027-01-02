@@ -322,6 +322,9 @@ pub(crate) struct ShellState {
     pub(crate) external_view_gen: u64,
     /// Last zero-allocation fast-state signature computed in `frame_shell_inner`.
     pub(crate) last_fast_sig: u64,
+    /// Reused scratch buffers for `LayoutStudio`'s per-tick `StudioInfo` snapshot.
+    pub(crate) studio_players: Vec<peerparty_layout::PlayerInfo>,
+    pub(crate) studio_pictures: Vec<Option<(u32, u32)>>,
 }
 
 /// Live performance telemetry, in-game HUD rasterizer, FPS caps, and handheld fair-share pacing.

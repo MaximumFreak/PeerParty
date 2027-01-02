@@ -72,6 +72,7 @@ mod imp {
         imported: AtomicBool,
         active_peer_id: AtomicU64,
         next_surface_epoch: AtomicU64,
+        surface_epoch: AtomicU64,
         import_refs: Mutex<(u64, usize)>,
         latest_seq: AtomicU64,
         has_surface: AtomicBool,
@@ -108,6 +109,7 @@ mod imp {
             {
                 let mut surface = self.surface.lock();
                 *surface = None;
+                self.surface_epoch.store(0, Ordering::Release);
                 self.has_surface.store(false, Ordering::Release);
             }
             *self.latest_frame.lock() = None;
@@ -197,6 +199,7 @@ mod imp {
                 imported: AtomicBool::new(false),
                 active_peer_id: AtomicU64::new(0),
                 next_surface_epoch: AtomicU64::new(0),
+                surface_epoch: AtomicU64::new(0),
                 import_refs: Mutex::new((0, 0)),
                 latest_seq: AtomicU64::new(0),
                 has_surface: AtomicBool::new(false),
@@ -335,6 +338,11 @@ mod imp {
         /// Returns whether a DMA-BUF surface set is currently announced without locking.
         pub fn has_surface(&self) -> bool {
             self.inner.has_surface.load(Ordering::Acquire)
+        }
+
+        /// Returns the active DMA-BUF surface epoch (`0` when no surface is announced).
+        pub fn surface_epoch(&self) -> u64 {
+            self.inner.surface_epoch.load(Ordering::Acquire)
         }
 
         /// Returns the latest announced DMA-BUF surface set, if any.
@@ -599,6 +607,7 @@ mod imp {
                                     surface_epoch,
                                     peer_id: peer.id,
                                 }));
+                                inner.surface_epoch.store(surface_epoch, Ordering::Release);
                                 inner.has_surface.store(true, Ordering::Release);
                             }
                             inner.fire_wake();

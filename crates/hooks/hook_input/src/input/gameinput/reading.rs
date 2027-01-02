@@ -10,7 +10,10 @@ use super::device::{
     all_own_known, any_own_known, any_own_pad_active, is_own_device, own_kbm_device,
     own_kbm_reading, own_reading,
 };
-use super::state::{DETOURS, Relay, STATE, filtered, filtered_kbm, note_reached, should_hold};
+use super::state::{
+    DETOURS, Relay, STATE, filtered_kbm_with, filtered_with, note_reached, should_hold,
+    should_hold_with,
+};
 
 /// How far back or on a split-screen copy looks for its own device's reading.
 const WALK: usize = 64;
@@ -48,7 +51,8 @@ fn current(i: usize, this: usize, kind: u32, device: usize, out: *mut usize) -> 
         // SAFETY: Forwards the caller's `GetCurrentReading` arguments to the real method.
         return unsafe { h.call(this, kind, device, out) };
     }
-    if let Some(snap) = filtered(kind) {
+    let pol = super::super::policy();
+    if let Some(snap) = filtered_with(&pol, kind) {
         return own_current(
             |t, k, d, o| {
                 // SAFETY: Forwards `GetCurrentReading` arguments to the real method.
@@ -58,11 +62,11 @@ fn current(i: usize, this: usize, kind: u32, device: usize, out: *mut usize) -> 
             kind,
             device,
             out,
-            &snap,
+            snap,
         );
     }
-    if !should_hold(kind) {
-        if let Some(snap) = filtered_kbm(kind) {
+    if !should_hold_with(&pol, kind) {
+        if let Some(snap) = filtered_kbm_with(&pol, kind) {
             return own_kbm_current(
                 |t, k, d, o| {
                     // SAFETY: Forwards `GetCurrentReading` arguments to the real method.
@@ -72,7 +76,7 @@ fn current(i: usize, this: usize, kind: u32, device: usize, out: *mut usize) -> 
                 kind,
                 device,
                 out,
-                &snap,
+                snap,
             );
         }
         // SAFETY: Forwards the caller's `GetCurrentReading` arguments to the real method.
@@ -261,9 +265,10 @@ fn next(i: usize, this: usize, reference: usize, kind: u32, device: usize, out: 
         // SAFETY: Forwards the caller's `GetNextReading` arguments to the real method.
         return unsafe { h.call(this, reference, kind, device, out) };
     }
-    if let Some(snap) = filtered(kind) {
+    let pol = super::super::policy();
+    if let Some(snap) = filtered_with(&pol, kind) {
         if device != 0
-            && all_own_known(&snap)
+            && all_own_known(snap)
             && identity(device).is_some_and(|id| !is_own_device(id))
         {
             // SAFETY: Checked `out` is non-null.
@@ -281,16 +286,16 @@ fn next(i: usize, this: usize, reference: usize, kind: u32, device: usize, out: 
             kind,
             device,
             out,
-            |r| own_reading(r, &snap),
+            |r| own_reading(r, snap),
         );
     }
-    if should_hold(kind) {
+    if should_hold_with(&pol, kind) {
         // SAFETY: Checked `out` is non-null.
         unsafe { *out = 0 };
         return NOT_FOUND;
     }
-    if let Some(snap) = filtered_kbm(kind) {
-        if device != 0 && !own_kbm_device(device, kind, &snap) {
+    if let Some(snap) = filtered_kbm_with(&pol, kind) {
+        if device != 0 && !own_kbm_device(device, kind, snap) {
             // SAFETY: Checked `out` is non-null.
             unsafe { *out = 0 };
             return NOT_FOUND;
@@ -305,7 +310,7 @@ fn next(i: usize, this: usize, reference: usize, kind: u32, device: usize, out: 
             kind,
             device,
             out,
-            |r| own_kbm_reading(r, kind, &snap),
+            |r| own_kbm_reading(r, kind, snap),
         );
     }
     // SAFETY: Forwards the caller's `GetNextReading` arguments to the real method.
@@ -320,14 +325,15 @@ fn next(i: usize, this: usize, reference: usize, kind: u32, device: usize, out: 
 
 /// Whether a callback's reading of `kind` reaches the game.
 fn passes(kind: u32, reading: usize) -> bool {
-    if let Some(snap) = filtered(kind) {
-        return reading != 0 && own_reading(reading, &snap);
+    let pol = super::super::policy();
+    if let Some(snap) = filtered_with(&pol, kind) {
+        return reading != 0 && own_reading(reading, snap);
     }
-    if should_hold(kind) {
+    if should_hold_with(&pol, kind) {
         return false;
     }
-    if let Some(snap) = filtered_kbm(kind) {
-        return reading != 0 && own_kbm_reading(reading, kind, &snap);
+    if let Some(snap) = filtered_kbm_with(&pol, kind) {
+        return reading != 0 && own_kbm_reading(reading, kind, snap);
     }
     true
 }

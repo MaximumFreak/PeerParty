@@ -479,16 +479,20 @@ vtable_group! {
             receive_conn(h, out, max)
         }
         "ReceiveMessagesOnListenSocket~3" fn receive_on_listen(_this: usize, l: u32, out: *mut *mut Message, max: i32) -> i32 {
-            if !crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").listens.contains_key(&l) {
-                return -1;
-            }
-            receive(out, max, |s, c| s.conns.get(&c).is_some_and(|c| c.listen == l))
+            receive(
+                out,
+                max,
+                |s| s.listens.contains_key(&l),
+                |s, c| s.conns.get(&c).is_some_and(|c| c.listen == l),
+            )
         }
         "ReceiveMessagesOnPollGroup" fn receive_on_poll_group(_this: usize, g: u32, out: *mut *mut Message, max: i32) -> i32 {
-            if !crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").groups.contains(&g) {
-                return -1;
-            }
-            receive(out, max, |s, c| s.conns.get(&c).is_some_and(|c| c.group == g))
+            receive(
+                out,
+                max,
+                |s| s.groups.contains(&g),
+                |s, c| s.conns.get(&c).is_some_and(|c| c.group == g),
+            )
         }
         "GetConnectionInfo" fn get_connection_info(_this: usize, h: u32, out: *mut ConnInfo) -> bool {
             let _ = my_steam_id();

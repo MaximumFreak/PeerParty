@@ -36,13 +36,27 @@ fn check_one(exe: &Path) -> Option<String> {
     })
 }
 
+fn strip_verbatim(p: &Path) -> &Path {
+    #[cfg(windows)]
+    {
+        if let Some(s) = p.to_str()
+            && let Some(rest) = s.strip_prefix(r"\\?\")
+        {
+            return Path::new(rest);
+        }
+    }
+    p
+}
+
 /// `check_one` for `exe`, and for where it really is when it's a link to another folder.
 pub fn refuse(exe: &Path) -> Option<String> {
     if let Some(found) = check_one(exe) {
         return Some(found);
     }
     let canon = std::fs::canonicalize(exe).ok()?;
-    if canon != exe {
+    let same_dir = canon.parent().map(strip_verbatim) == exe.parent().map(strip_verbatim);
+    let same_name = canon.file_name() == exe.file_name();
+    if !(same_dir && same_name) {
         return check_one(&canon);
     }
     None

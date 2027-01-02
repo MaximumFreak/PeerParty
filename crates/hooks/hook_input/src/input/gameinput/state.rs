@@ -675,10 +675,10 @@ pub(super) fn held_kind(kind: u32) -> bool {
     kind == 0 || kind & !(KEYBOARD | MOUSE) != 0
 }
 
-/// Whether `kind` should be held under the current `Policy` (a split-screen copy's
-/// controller readings are filtered by device instead: `own_reading`).
-pub(super) fn should_hold(kind: u32) -> bool {
-    match policy() {
+/// Whether `kind` should be held under `pol` (a split-screen copy's controller readings
+/// are filtered by device instead: `own_reading`).
+pub(super) fn should_hold_with(pol: &Policy, kind: u32) -> bool {
+    match pol {
         Policy::PassThrough => false,
         Policy::BlockAll => held_kind(kind),
         Policy::Virtual(snap) => {
@@ -692,10 +692,16 @@ pub(super) fn should_hold(kind: u32) -> bool {
     }
 }
 
+/// Whether `kind` should be held under the current `Policy` (a split-screen copy's
+/// controller readings are filtered by device instead: `own_reading`).
+pub(super) fn should_hold(kind: u32) -> bool {
+    should_hold_with(&policy(), kind)
+}
+
 /// In a split-screen copy, the snapshot when `kind` reads controllers (their readings
 /// are the copy's own device's alone).
-pub(super) fn filtered(kind: u32) -> Option<InputSnapshot> {
-    match policy() {
+pub(super) fn filtered_with(pol: &Policy, kind: u32) -> Option<&InputSnapshot> {
+    match pol {
         Policy::Virtual(snap) if held_kind(kind) => {
             super::super::first_use(
                 &super::super::GLOBALS.api_usage.gameinput,
@@ -709,8 +715,8 @@ pub(super) fn filtered(kind: u32) -> Option<InputSnapshot> {
 
 /// In a split-screen copy with dedicated physical KBM (`device_key != 0`), the snapshot
 /// when `kind` reads keyboard/mouse so only the seat's pinned physical device reaches it.
-pub(super) fn filtered_kbm(kind: u32) -> Option<InputSnapshot> {
-    match policy() {
+pub(super) fn filtered_kbm_with(pol: &Policy, kind: u32) -> Option<&InputSnapshot> {
+    match pol {
         Policy::Virtual(snap) if !held_kind(kind) => {
             let filter_kb =
                 kind & KEYBOARD != 0 && snap.keyboard.active && snap.keyboard.device_key != 0;

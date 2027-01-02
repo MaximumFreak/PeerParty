@@ -20,15 +20,6 @@
   ],
   "crates/app/display": [
     [
-      "linux_present",
-      "linux_present::pacing",
-      "wayland",
-      "wayland::dispatch",
-      "wayland::imp",
-      "x11",
-      "x11::focus"
-    ],
-    [
       "x11::event_loop",
       "x11::event_loop::events"
     ]

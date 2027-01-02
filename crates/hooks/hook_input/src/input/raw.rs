@@ -425,22 +425,28 @@ crate::sys::ffi::ffi_fn! {
         let Some(d) = GLOBALS.detours.raw.data.get() else { return u32::MAX };
         // SAFETY: Forwards the caller's `GetRawInputData` arguments to the real export.
         let rc = unsafe { d.call(h, cmd, data, size, header) };
-        if cmd != RID_INPUT || data.is_null() || rc == u32::MAX || (rc as usize) < 4 {
+        if cmd != RID_INPUT || data.is_null() || rc == u32::MAX || (rc as usize) < RAW_HEADER {
             return rc;
         }
         // `rc`: the bytes written to `data` (the process's own layout, whatever Windows'
         // is: `GetRawInputData` converts it).
         // SAFETY: `data` is non-null and the real `GetRawInputData` wrote `rc` bytes into it.
         let report = unsafe { std::slice::from_raw_parts_mut(data, rc as usize) };
-        if let Some(kind_bytes) = report.first_chunk::<4>().copied() {
-            match u32::from_le_bytes(kind_bytes) {
-                RIM_TYPEKEYBOARD | RIM_TYPEMOUSE if matches!(kbm::kbm_policy(), kbm::KbmPolicy::PassThrough) && !has_overlay_hotkeys() => return rc,
-                RIM_TYPEHID if policy() == Policy::PassThrough => return rc,
-                _ => {}
-            }
+        let (kind, pol) = match report.first_chunk::<4>().copied().map(u32::from_le_bytes) {
+            Some(k @ (RIM_TYPEKEYBOARD | RIM_TYPEMOUSE)) => (k, Ok(kbm::kbm_policy())),
+            Some(k @ RIM_TYPEHID) => (k, Err(policy())),
+            _ => return rc,
+        };
+        if matches!(&pol, Ok(kbm::KbmPolicy::PassThrough) if !has_overlay_hotkeys())
+            || matches!(&pol, Err(Policy::PassThrough))
+        {
+            return rc;
         }
         let err = crate::sys::win::LastErrorGuard::new();
-        let kept = keep_raw(report, RAW_HEADER);
+        let kept = match &pol {
+            Ok(p) => keep_raw_kbm(report, RAW_HEADER, kind, p),
+            Err(p) => keep_raw_with(report, RAW_HEADER, p),
+        };
         let res = finalize_raw_input_data(report, RAW_HEADER, rc, kept);
         if res == u32::MAX {
             err.disarm();
@@ -487,23 +493,16 @@ pub(crate) fn spoof_raw_foreground(report: &mut [u8], header: usize) -> bool {
     }
 }
 
+#[cfg(test)]
 pub(super) fn keep_raw(report: &mut [u8], header: usize) -> bool {
     if report.len() < header {
         return true;
     }
-    let Some(kind_bytes) = report.first_chunk::<4>().copied() else {
-        return true;
-    };
-    let kind = u32::from_le_bytes(kind_bytes);
-    match kind {
-        RIM_TYPEKEYBOARD | RIM_TYPEMOUSE => {
-            let pol = kbm::kbm_policy();
-            keep_raw_kbm(report, header, kind, &pol)
+    match report.first_chunk::<4>().copied().map(u32::from_le_bytes) {
+        Some(k @ (RIM_TYPEKEYBOARD | RIM_TYPEMOUSE)) => {
+            keep_raw_kbm(report, header, k, &kbm::kbm_policy())
         }
-        RIM_TYPEHID => {
-            let pol = policy();
-            keep_raw_with(report, header, &pol)
-        }
+        Some(RIM_TYPEHID) => keep_raw_with(report, header, &policy()),
         _ => true,
     }
 }

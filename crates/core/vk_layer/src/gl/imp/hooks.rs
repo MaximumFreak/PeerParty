@@ -127,6 +127,7 @@ unsafe fn query_glx_size(dpy: *mut c_void, drawable: usize, glx: &GlxFuncs) -> O
 thread_local! {
     static IN_GL_SWAP: Cell<bool> = const { Cell::new(false) };
     static GLX_SIZE_CACHE: Cell<Option<GlxSizeCache>> = const { Cell::new(None) };
+    static EGL_SIZE_CACHE: Cell<Option<GlxSizeCache>> = const { Cell::new(None) };
 }
 
 struct SwapGuard;
@@ -285,12 +286,32 @@ ffi_fn! {
             {
                 let ctx = (egl.get_current_context)();
                 if !ctx.is_null() {
-                    let mut w = 0i32;
-                    let mut h = 0i32;
-                    if (egl.query_surface)(dpy, surface, EGL_WIDTH, &mut w) == EGL_TRUE
-                        && (egl.query_surface)(dpy, surface, EGL_HEIGHT, &mut h) == EGL_TRUE
-                        && let (Ok(wu), Ok(hu)) = (u32::try_from(w), u32::try_from(h))
-                    {
+                    let size = EGL_SIZE_CACHE.with(|cell| {
+                        let mut cached = cell.get();
+                        let s = GlxSizeCache::lookup_or_query(
+                            &mut cached,
+                            dpy as usize,
+                            surface as usize,
+                            || {
+                                let mut w = 0i32;
+                                let mut h = 0i32;
+                                if (egl.query_surface)(dpy, surface, EGL_WIDTH, &mut w) == EGL_TRUE
+                                    && (egl.query_surface)(dpy, surface, EGL_HEIGHT, &mut h)
+                                        == EGL_TRUE
+                                    && let (Ok(wu), Ok(hu)) = (u32::try_from(w), u32::try_from(h))
+                                    && (1..=MAX_DIMENSION).contains(&wu)
+                                    && (1..=MAX_DIMENSION).contains(&hu)
+                                {
+                                    Some((wu, hu))
+                                } else {
+                                    None
+                                }
+                            },
+                        );
+                        cell.set(cached);
+                        s
+                    });
+                    if let Some((wu, hu)) = size {
                         result = capture_current_frame(
                             ctx as usize,
                             surface as usize,

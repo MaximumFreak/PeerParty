@@ -17,7 +17,7 @@ use crate::pace::{FramePacer, PaceRing};
 use crate::sync::Mutex;
 
 use super::super::{
-    DefaultFbProps, SyncRelayOutcome, is_default_read_buffer, on_drawable_change, select_free_slot,
+    DefaultFbProps, SyncRelayOutcome, is_default_read_buffer, on_drawable_change,
     should_skip_real_swap, upright_blit_rect,
 };
 use super::export::{create_egl_capture, create_vk_mem_capture};

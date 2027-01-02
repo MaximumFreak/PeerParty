@@ -472,17 +472,43 @@ function Restore-Hooks {
 }
 
 # One cargo test run, timed: cargo-nextest's when it's installed (its summary, and each
-# failed, hung or slow test with its output), else cargo test's.
+# failed, hung or slow test with its output), else cargo test's. Raw output is teed to a
+# log file so failure diffs, panic locations, and compiler context are never swallowed.
 function Invoke-CargoTests([string]$name, [string[]]$cargoArgs) {
     $t = Get-Date
+    $safeName = ($name -replace '[^A-Za-z0-9_.-]+', '_').Trim('_')
+    $logDir = if ($RunDir) { $RunDir } else { [System.IO.Path]::GetTempPath() }
+    if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
+    $logPath = Join-Path $logDir "cargo_$safeName.log"
     if ($nextest) {
-        cargo nextest run --profile ci --locked @cargoArgs 2>&1 | Select-String '^\s*Summary|^\s*(FAIL|TIMEOUT|SLOW|SIGSEGV|ABORT|LEAK)\b|panicked|error(\[|:)' | ForEach-Object Line
+        $raw = cargo nextest run --profile ci --locked @cargoArgs 2>&1
     }
     else {
-        cargo test --locked @cargoArgs 2>&1 | Select-String '^test result|FAILED|panicked|error(\[|:)' | ForEach-Object Line
+        $raw = cargo test --locked @cargoArgs 2>&1
     }
+    $exit = $LASTEXITCODE
+    $raw | Out-File -FilePath $logPath -Encoding utf8
     $secs = ((Get-Date) - $t).TotalSeconds
-    if ($LASTEXITCODE -eq 0) { Note $name 'pass' '' $secs } else { Note $name 'FAIL' 'see output above' $secs }
+    if ($exit -eq 0) {
+        if ($nextest) {
+            $raw | Select-String '^\s*Summary|^\s*(TIMEOUT|SLOW|LEAK)\b' | ForEach-Object Line
+        }
+        else {
+            $raw | Select-String '^test result' | ForEach-Object Line
+        }
+        Note $name 'pass' '' $secs
+    }
+    else {
+        Write-Host "--- $name FAILED (full log: $logPath) ---"
+        if ($raw.Count -gt 200) {
+            Write-Host "... (showing last 200 of $($raw.Count) lines; see $logPath)"
+            $raw | Select-Object -Last 200 | ForEach-Object { Write-Host $_ }
+        }
+        else {
+            $raw | ForEach-Object { Write-Host $_ }
+        }
+        Note $name 'FAIL' "see $logPath" $secs
+    }
 }
 
 Push-Location $root

@@ -38,9 +38,49 @@ pub(crate) fn shell_pad(
     prefs: &Prefs,
     input: &mut InputController,
 ) -> StudioPad {
+    struct SeatBuf {
+        buf: [usize; 8],
+        len: usize,
+        overflow: Vec<usize>,
+        has_seated: bool,
+    }
+    impl SeatBuf {
+        fn push<T>(&mut self, seat: usize, seat_info: &[Option<T>]) {
+            self.has_seated |= seat_info.get(seat).is_some_and(Option::is_some);
+            if self.overflow.is_empty() {
+                if let Some(slot) = self.buf.get_mut(self.len) {
+                    *slot = seat;
+                    self.len += 1;
+                    return;
+                }
+                self.overflow
+                    .extend_from_slice(self.buf.get(..self.len).unwrap_or(&[]));
+            }
+            self.overflow.push(seat);
+        }
+        fn as_slice(&self) -> &[usize] {
+            if self.overflow.is_empty() {
+                self.buf.get(..self.len).unwrap_or(&[])
+            } else {
+                &self.overflow
+            }
+        }
+        fn contains(&self, target: usize) -> bool {
+            self.as_slice().contains(&target)
+        }
+    }
     let routing = &input.routing;
     let pads = &input.pads;
-    let mut seats = routing.seats_on_monitor(target_mon, instances, compositor);
+    let seat_info = input.hub.pads().seat_info();
+    let mut seats = SeatBuf {
+        buf: [0usize; 8],
+        len: 0,
+        overflow: Vec::new(),
+        has_seated: false,
+    };
+    routing.for_each_seat_on_monitor(target_mon, instances, compositor, |seat| {
+        seats.push(seat, &seat_info);
+    });
     let mut buttons = 0u32;
     for (i, inst) in instances.iter().enumerate() {
         if inst.is_gone() {
@@ -61,21 +101,18 @@ pub(crate) fn shell_pad(
         buttons |= routing.pane_pad(inv, focus, instances, compositor, pads);
         if let Some(ports) = routing.seat_map.get(inv) {
             for &seat in ports {
-                if !seats.contains(&seat) {
-                    seats.push(seat);
+                if !seats.contains(seat) {
+                    seats.push(seat, &seat_info);
                 }
             }
         } else if let InputAssignment::Controller { index } = inv_inst.spec.input_assignment
             && let Ok(k) = usize::try_from(index)
-            && !seats.contains(&k)
+            && !seats.contains(k)
         {
-            seats.push(k);
+            seats.push(k, &seat_info);
         }
     }
-    let seat_info = input.hub.pads().seat_info();
-    let has_seated = seats
-        .iter()
-        .any(|&flat| seat_info.get(flat).is_some_and(Option::is_some));
+    let has_seated = seats.has_seated;
     let invoker_unseated = shell.invoker.is_none_or(|inv| {
         routing.seat_map.get(inv).is_none_or(|ports| {
             !ports
@@ -94,7 +131,7 @@ pub(crate) fn shell_pad(
         buttons |= pads.all;
         input.hub.pads().studio_analog()
     } else {
-        let (lt_val, rt_val, rx, ry) = input.hub.pads().studio_analog_for(&seats);
+        let (lt_val, rt_val, rx, ry) = input.hub.pads().studio_analog_for(seats.as_slice());
         let connected = has_seated || pads.spare != 0 || input.hub.pads().has_any_physical_pad();
         (lt_val > 0.5, rt_val > 0.5, rx, ry, connected)
     };

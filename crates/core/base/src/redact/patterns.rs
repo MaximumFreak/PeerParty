@@ -571,7 +571,7 @@ fn is_valid_email_domain(d: &str) -> bool {
 pub(super) fn scrub_sids(s: &str) -> Option<String> {
     // Domain/local user SIDs (`S-1-5-21-...`) and Entra ID / Azure AD SIDs (`S-1-12-1-...`).
     const PREFIXES: [&[u8]; 2] = [b"S-1-5-21-", b"S-1-12-1-"];
-    if s.len() < 14 {
+    if s.len() < 14 || !s.as_bytes().contains(&b'-') {
         return None;
     }
     rewrite_matches(s, "<sid>", |s, from| {

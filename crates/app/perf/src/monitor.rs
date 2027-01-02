@@ -1,6 +1,7 @@
 //! Stateful ~2 Hz telemetry monitor and pacing math.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::diag::{DiagContext, IssueTracker, diagnose_issues};
@@ -66,7 +67,7 @@ pub struct PerfMonitor {
     pub(crate) ft_history: HashMap<usize, VecDeque<f32>>,
     gpu: PlatformGpuSampler,
     issue_tracker: IssueTracker,
-    snapshot: PerfSnapshot,
+    snapshot: Arc<PerfSnapshot>,
 }
 
 impl PerfMonitor {
@@ -129,8 +130,9 @@ impl PerfMonitor {
         monitor_hz: &[u32],
         diag: DiagContext,
         mode: SampleMode,
-    ) -> &PerfSnapshot {
-        self.sample_now(instances, target_hz, monitor_hz, diag, mode, Instant::now())
+    ) -> Arc<PerfSnapshot> {
+        self.sample_now(instances, target_hz, monitor_hz, diag, mode, Instant::now());
+        Arc::clone(&self.snapshot)
     }
 
     pub(crate) fn sample_now(
@@ -144,7 +146,9 @@ impl PerfMonitor {
     ) -> &PerfSnapshot {
         self.last_at = Some(now);
         self.last_mode = mode;
-        let logical_cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+        static LOGICAL_CORES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        let logical_cores = *LOGICAL_CORES
+            .get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get() as u32));
         let (ram_used_mib, ram_total_mib) = platform::query_system_ram_mib();
         self.update_system_cpu();
 
@@ -196,11 +200,11 @@ impl PerfMonitor {
         } else {
             Vec::new()
         };
-        self.snapshot = PerfSnapshot {
+        self.snapshot = Arc::new(PerfSnapshot {
             copies,
             system,
             issues,
-        };
+        });
         &self.snapshot
     }
 

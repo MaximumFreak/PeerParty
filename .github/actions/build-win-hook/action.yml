@@ -8,6 +8,10 @@ inputs:
   profile:
     description: Cargo build profile ('testexe', 'nightly', or 'release')
     required: true
+  strict-warnings:
+    description: When 'true', compiles peerparty_hook with cargo rustc -- -D warnings
+    required: false
+    default: "true"
 
 runs:
   using: composite
@@ -17,6 +21,7 @@ runs:
       env:
         HOOK_ARCH: ${{ inputs.arch }}
         HOOK_PROFILE: ${{ inputs.profile }}
+        STRICT_WARNINGS: ${{ inputs.strict-warnings }}
       run: |
         $ErrorActionPreference = "Stop"
         if ($env:HOOK_ARCH -eq "x64") {
@@ -48,10 +53,18 @@ runs:
         $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
 
         if ($env:HOOK_PROFILE -eq "release") {
-          cargo build --release --locked -p peerparty_hook --target $targetTriple
+          if ($env:STRICT_WARNINGS -eq "true") {
+            cargo rustc --release --locked -p peerparty_hook --target $targetTriple -- -D warnings
+          } else {
+            cargo build --release --locked -p peerparty_hook --target $targetTriple
+          }
           $profileDir = "release"
         } else {
-          cargo build --profile $env:HOOK_PROFILE --locked -p peerparty_hook --target $targetTriple
+          if ($env:STRICT_WARNINGS -eq "true") {
+            cargo rustc --profile $env:HOOK_PROFILE --locked -p peerparty_hook --target $targetTriple -- -D warnings
+          } else {
+            cargo build --profile $env:HOOK_PROFILE --locked -p peerparty_hook --target $targetTriple
+          }
           $profileDir = $env:HOOK_PROFILE
         }
         if ($LASTEXITCODE -ne 0) { throw "$env:HOOK_ARCH $env:HOOK_PROFILE hook build failed" }

@@ -16,11 +16,16 @@ pub struct Opus {
 /// 2.5, 5, 10, 20, 40 or 60 ms.
 pub(super) const OPUS_RATES: [u32; 5] = [8_000, 12_000, 16_000, 24_000, 48_000];
 
-pub(super) fn opus_takes(f: &Frame) -> Option<usize> {
-    if !(1..=2).contains(&f.channels) || !f.samples.len().is_multiple_of(f.channels as usize) {
+pub(super) fn opus_takes_pcm(rate: u32, channels: u32, samples: &[i16]) -> Option<usize> {
+    if !(1..=2).contains(&channels) || !samples.len().is_multiple_of(channels as usize) {
         return None;
     }
-    opus_length(f.rate, f.samples.len() / f.channels as usize)
+    opus_length(rate, samples.len() / channels as usize)
+}
+
+#[cfg(test)]
+pub(super) fn opus_takes(f: &Frame) -> Option<usize> {
+    opus_takes_pcm(f.rate, f.channels, &f.samples)
 }
 
 /// `n` samples a channel, when Opus has a frame that long at `rate`.
@@ -67,17 +72,28 @@ impl Opus {
     }
 
     /// Encodes a frame as an OPUS message into `self.enc_buf`, returning a borrowed slice.
+    #[cfg(test)]
     pub(super) fn encode_slice(&mut self, f: &Frame) -> Option<&[u8]> {
-        let n = opus_takes(f)?;
-        let shape = (f.rate, f.channels);
+        self.encode_pcm_slice(f.rate, f.channels, &f.samples)
+    }
+
+    /// Encodes raw PCM samples as an OPUS message into `self.enc_buf`, returning a borrowed slice.
+    pub(super) fn encode_pcm_slice(
+        &mut self,
+        rate: u32,
+        channels: u32,
+        samples: &[i16],
+    ) -> Option<&[u8]> {
+        let n = opus_takes_pcm(rate, channels, samples)?;
+        let shape = (rate, channels);
         if self.enc.as_ref().is_none_or(|(s, _)| *s != shape) {
             let mut e = rusty_opus::OpusEncoder::new(
-                f.rate as i32,
-                f.channels as usize,
+                rate as i32,
+                channels as usize,
                 rusty_opus::Application::Voip,
             )
             .ok()?;
-            e.bitrate_bps = opus_bitrate(f.rate, f.channels);
+            e.bitrate_bps = opus_bitrate(rate, channels);
             self.enc = Some((shape, Box::new(e)));
         }
         let (_, e) = self.enc.as_mut()?;
@@ -88,10 +104,10 @@ impl Opus {
             *tag = OPUS;
         }
         if let Some(dst) = self.enc_buf.get_mut(1..5) {
-            dst.copy_from_slice(&f.rate.to_le_bytes());
+            dst.copy_from_slice(&rate.to_le_bytes());
         }
         if let Some(ch) = self.enc_buf.get_mut(5) {
-            *ch = f.channels as u8;
+            *ch = channels as u8;
         }
         if let Some(dst) = self.enc_buf.get_mut(6..8) {
             dst.copy_from_slice(&(n as u16).to_le_bytes());
@@ -99,7 +115,7 @@ impl Opus {
         const INV_I16_SCALE: f32 = 1.0 / 32768.0;
         self.enc_pcm.clear();
         self.enc_pcm
-            .extend(f.samples.iter().map(|&s| f32::from(s) * INV_I16_SCALE));
+            .extend(samples.iter().map(|&s| f32::from(s) * INV_I16_SCALE));
         let enc_dst = self.enc_buf.get_mut(8..)?;
         let Ok(len) = e.encode(&self.enc_pcm, n, enc_dst) else {
             self.enc = None;
@@ -147,7 +163,6 @@ impl Opus {
                 &mut e.insert((shape, Box::new(d))).1
             }
         };
-        self.dec_pcm.clear();
         self.dec_pcm.resize(n * channels as usize, 0.0);
         // A decoder is someone else's code reading a stranger's bytes: if it ever
         // panics on one (it is written not to), that stays with this packet.
@@ -343,12 +358,17 @@ pub fn to_stereo(f: &Frame) -> Vec<[i16; 2]> {
     out
 }
 
+#[cfg(test)]
 pub(super) fn encode_audio(f: &Frame) -> Vec<u8> {
-    let mut out = Vec::with_capacity(6 + f.samples.len() * 2);
+    encode_audio_pcm(f.rate, f.channels, &f.samples)
+}
+
+pub(super) fn encode_audio_pcm(rate: u32, channels: u32, samples: &[i16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(6 + samples.len() * 2);
     out.push(AUDIO);
-    out.extend_from_slice(&f.rate.to_le_bytes());
-    out.push(f.channels as u8);
-    for s in &f.samples {
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.push(channels as u8);
+    for s in samples {
         out.extend_from_slice(&s.to_le_bytes());
     }
     out
@@ -428,23 +448,31 @@ pub fn resample(f: &Frame, rate: u32) -> Vec<i16> {
 #[cfg(windows)]
 pub(super) fn from_microphone(samples: &[i16]) {
     let Some(lan) = crate::net::lan() else { return };
-    let rooms: Vec<String> = crate::sys::lock(&S)
-        .rooms
-        .iter()
-        .filter(|(_, r)| r.device_in && r.sending)
-        .map(|(k, _)| k.clone())
-        .collect();
-    if rooms.is_empty() {
-        return;
+    std::thread_local! {
+        static MIC_ROOMS: std::cell::RefCell<Vec<String>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
-    let f = Frame {
-        rate: DEVICE_RATE,
-        channels: 1,
-        samples: samples.to_vec(),
-    };
-    for room in rooms {
-        send_audio(lan, &room, &f);
-    }
+    MIC_ROOMS.with(|cell| {
+        let mut rooms = cell.borrow_mut();
+        let mut count = 0usize;
+        {
+            let s = crate::sys::lock(&S);
+            for (k, r) in &s.rooms {
+                if r.device_in && r.sending {
+                    if let Some(slot) = rooms.get_mut(count) {
+                        slot.clone_from(k);
+                    } else {
+                        rooms.push(k.clone());
+                    }
+                    count += 1;
+                }
+            }
+        }
+        rooms.truncate(count);
+        for room in rooms.iter() {
+            controls::send_audio_pcm(lan, room, DEVICE_RATE, 1, samples);
+        }
+    });
 }
 
 /// Whether a 20 ms frame carries voice: its level against a fixed floor, held open for

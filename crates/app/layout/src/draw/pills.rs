@@ -235,13 +235,13 @@ impl LayoutStudio {
                 .filter(|s| !s.is_empty())
             {
                 let max_inp_w = (max_pill_w - 28.0).max(60.0);
-                let mut job = egui::text::LayoutJob::simple_singleline(
-                    inp.to_string(),
+                let gal = peerparty_ui_kit::galley_cache::cached_truncated(
+                    ui.painter(),
+                    egui::Id::unique(("studio-pill-inp", i)),
+                    inp,
                     theme::strong(10.5),
-                    color,
+                    max_inp_w,
                 );
-                job.wrap = egui::text::TextWrapping::truncate_at_width(max_inp_w);
-                let gal = ui.painter().layout_job(job);
                 let (ir, iresp) = ui.allocate_exact_size(
                     vec2((gal.size().x + 10.0).min(max_pill_w - 16.0), 17.0),
                     egui::Sense::hover(),

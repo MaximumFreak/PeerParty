@@ -583,13 +583,69 @@ pub fn text_field(
     r
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 struct SelectorGalleyKey {
     text: String,
     strong: bool,
     truncate: bool,
     font_size_bits: u32,
     max_w_bits: u32,
+}
+
+trait SelectorKeyRef {
+    fn key(&self) -> (&str, bool, bool, u32, u32);
+}
+
+impl SelectorKeyRef for SelectorGalleyKey {
+    fn key(&self) -> (&str, bool, bool, u32, u32) {
+        (
+            &self.text,
+            self.strong,
+            self.truncate,
+            self.font_size_bits,
+            self.max_w_bits,
+        )
+    }
+}
+
+impl SelectorKeyRef for (&str, bool, bool, u32, u32) {
+    fn key(&self) -> (&str, bool, bool, u32, u32) {
+        *self
+    }
+}
+
+impl PartialEq for dyn SelectorKeyRef + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl Eq for dyn SelectorKeyRef + '_ {}
+
+impl std::hash::Hash for dyn SelectorKeyRef + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key().hash(state);
+    }
+}
+
+impl PartialEq for SelectorGalleyKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl Eq for SelectorGalleyKey {}
+
+impl std::hash::Hash for SelectorGalleyKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key().hash(state);
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn SelectorKeyRef + 'a> for SelectorGalleyKey {
+    fn borrow(&self) -> &(dyn SelectorKeyRef + 'a) {
+        self
+    }
 }
 
 fn cached_selector_galley(
@@ -603,31 +659,40 @@ fn cached_selector_galley(
 ) -> std::sync::Arc<egui::Galley> {
     const MAX_ENTRIES: usize = 128;
     let cache_id = egui::Id::unique("ui-kit-selectors-galley-cache");
-    let key = SelectorGalleyKey {
-        text: text.to_owned(),
-        strong,
-        truncate,
-        font_size_bits: font_size.to_bits(),
-        max_w_bits: max_w.to_bits(),
-    };
-    crate::galley_cache::cached_map_entry(ctx, cache_id, MAX_ENTRIES, key, || {
-        let font = if strong {
-            theme::strong(font_size)
-        } else {
-            theme::font(font_size)
-        };
-        if truncate {
-            let mut job = egui::text::LayoutJob::simple_singleline(
-                text.to_owned(),
-                font,
-                Color32::PLACEHOLDER,
-            );
-            job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
-            p.layout_job(job)
-        } else {
-            p.layout(text.to_owned(), font, Color32::PLACEHOLDER, max_w)
-        }
-    })
+    let font_size_bits = font_size.to_bits();
+    let max_w_bits = max_w.to_bits();
+    let probe: (&str, bool, bool, u32, u32) = (text, strong, truncate, font_size_bits, max_w_bits);
+    crate::galley_cache::cached_map_entry_borrowed(
+        ctx,
+        cache_id,
+        MAX_ENTRIES,
+        &probe as &dyn SelectorKeyRef,
+        || SelectorGalleyKey {
+            text: text.to_owned(),
+            strong,
+            truncate,
+            font_size_bits,
+            max_w_bits,
+        },
+        || {
+            let font = if strong {
+                theme::strong(font_size)
+            } else {
+                theme::font(font_size)
+            };
+            if truncate {
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    text.to_owned(),
+                    font,
+                    Color32::PLACEHOLDER,
+                );
+                job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
+                p.layout_job(job)
+            } else {
+                p.layout(text.to_owned(), font, Color32::PLACEHOLDER, max_w)
+            }
+        },
+    )
 }
 
 #[cfg(test)]

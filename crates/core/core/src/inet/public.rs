@@ -47,15 +47,50 @@ const MAX_BLOCKED: usize = 10_000;
 const MAX_PINS: usize = 4096;
 /// Keys remembered in memory for this session once the file is full.
 const MAX_SESSION_PINS: usize = 65536;
-fn transcript(room_id: &[u8; 8], sender: &[u8; 48], receiver: &[u8; 48], info: &[u8]) -> Vec<u8> {
-    let mut t = Vec::with_capacity(CONFIRM_CONTEXT.len() + 8 + 96 + 4 + info.len());
+const TRANSCRIPT_STACK_CAP: usize = 512;
+
+fn with_transcript<R>(
+    room_id: &[u8; 8],
+    sender: &[u8; 48],
+    receiver: &[u8; 48],
+    info: &[u8],
+    f: impl FnOnce(&[u8]) -> R,
+) -> R {
+    let len_bytes = (info.len() as u32).to_le_bytes();
+    let total = CONFIRM_CONTEXT.len() + 8 + 96 + 4 + info.len();
+    let mut stack = [0u8; TRANSCRIPT_STACK_CAP];
+    if total <= stack.len() {
+        let mut pos = 0usize;
+        let mut ok = true;
+        for part in [
+            CONFIRM_CONTEXT,
+            room_id.as_slice(),
+            sender.as_slice(),
+            receiver.as_slice(),
+            len_bytes.as_slice(),
+            info,
+        ] {
+            let end = pos.saturating_add(part.len());
+            if let Some(dst) = stack.get_mut(pos..end) {
+                dst.copy_from_slice(part);
+                pos = end;
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if ok && let Some(slice) = stack.get(..pos) {
+            return f(slice);
+        }
+    }
+    let mut t = Vec::with_capacity(total);
     t.extend_from_slice(CONFIRM_CONTEXT);
     t.extend_from_slice(room_id);
     t.extend_from_slice(sender);
     t.extend_from_slice(receiver);
-    t.extend_from_slice(&(info.len() as u32).to_le_bytes());
+    t.extend_from_slice(&len_bytes);
     t.extend_from_slice(info);
-    t
+    f(&t)
 }
 
 /// What a public player seals into its CONFIRM: its details (`info`), its public key, and
@@ -71,7 +106,7 @@ pub fn advert(
     let info = info
         .get(..info.len().min(u16::MAX as usize))
         .unwrap_or(info);
-    let sig = key.sign(&transcript(room_id, mine, theirs, info));
+    let sig = with_transcript(room_id, mine, theirs, info, |t| key.sign(t));
     let mut out = Vec::with_capacity(2 + info.len() + KEY_LEN + SIG_LEN);
     out.extend_from_slice(&(info.len() as u16).to_le_bytes());
     out.extend_from_slice(info);
@@ -96,10 +131,9 @@ pub fn open_advert<'a>(
     let key: [u8; KEY_LEN] = plain.get(2 + len..2 + len + KEY_LEN)?.try_into().ok()?;
     let sig: [u8; SIG_LEN] = plain.get(2 + len + KEY_LEN..)?.try_into().ok()?;
     let vk = VerifyingKey::from_bytes(&key).ok()?;
-    vk.verify_strict(
-        &transcript(room_id, sender, receiver, info),
-        &Signature::from_bytes(&sig),
-    )
+    with_transcript(room_id, sender, receiver, info, |t| {
+        vk.verify_strict(t, &Signature::from_bytes(&sig))
+    })
     .ok()?;
     Some((info, key))
 }

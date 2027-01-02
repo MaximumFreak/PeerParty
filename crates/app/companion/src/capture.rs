@@ -312,9 +312,11 @@ impl FrameTap {
                 ring.signal_pace();
             }
             let (w, h, is_bgra, _) = res?;
+            let stride = w as usize * 4;
+            let needed = stride.checked_mul(h as usize)?;
             Some(CapturedFrameRef {
-                pixels: &self.scratch,
-                stride: w as usize * 4,
+                pixels: self.scratch.get(..needed)?,
+                stride,
                 width: w,
                 height: h,
                 is_bgra,
@@ -328,9 +330,11 @@ impl FrameTap {
                 && let Some((width, height, is_bgra)) =
                     self.grab_dmabuf(ring, dmabuf, source.owns_pane)
             {
+                let stride = width as usize * 4;
+                let needed = stride.checked_mul(height as usize)?;
                 return Some(CapturedFrameRef {
-                    pixels: &self.scratch,
-                    stride: width as usize * 4,
+                    pixels: self.scratch.get(..needed)?,
+                    stride,
                     width,
                     height,
                     is_bgra,
@@ -386,33 +390,39 @@ impl FrameTap {
             }
             return None;
         };
-        if self.scratch.len() != needed {
+        if self.scratch.len() < needed {
             self.scratch.resize(needed, 0);
         }
-        let src = pf.slot(pub_frame.slot);
-        let is_bgra = if is_sdr_4bpp(pf.format)
-            && copy_rows_4bpp(src, pf.stride as usize, w, h, &mut self.scratch)
-        {
-            is_bgra_4bpp(pf.format)
-        } else {
-            tonemap::to_bgra(
-                pf.format,
-                pf.color_space,
-                src,
-                pf.stride as usize,
-                w,
-                h,
-                &mut self.scratch,
-            );
-            true
+        let Some(dst) = self.scratch.get_mut(..needed) else {
+            if owns_pane {
+                hdr.stop_reading();
+                ring.signal_pace();
+            }
+            return None;
         };
+        let src = pf.slot(pub_frame.slot);
+        let is_bgra =
+            if is_sdr_4bpp(pf.format) && copy_rows_4bpp(src, pf.stride as usize, w, h, dst) {
+                is_bgra_4bpp(pf.format)
+            } else {
+                tonemap::to_bgra(
+                    pf.format,
+                    pf.color_space,
+                    src,
+                    pf.stride as usize,
+                    w,
+                    h,
+                    dst,
+                );
+                true
+            };
         if owns_pane {
             hdr.stop_reading();
             hdr.presented();
             ring.signal_pace();
         }
         Some(CapturedFrameRef {
-            pixels: &self.scratch,
+            pixels: dst,
             stride: w * 4,
             width: pf.width,
             height: pf.height,
@@ -526,38 +536,25 @@ impl FrameTap {
             dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
             return None;
         };
-        if self.scratch.len() != needed {
+        if self.scratch.len() < needed {
             self.scratch.resize(needed, 0);
         }
+        let Some(dst) = self.scratch.get_mut(..needed) else {
+            dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
+            return None;
+        };
         #[cfg(target_os = "linux")]
         dmabuf_sync(raw_fd, true);
         // SAFETY: `mapped` is valid for `map_len` bytes for the lifetime of `self.dmabuf_maps`
         // (not mutated while `src` is live), and `offset + src_len == map_len`.
         let src = unsafe { std::slice::from_raw_parts(mapped.cast::<u8>().add(offset), src_len) };
         let is_bgra = if s.y_flip {
-            tonemap::to_bgra_y_flip(
-                s.dxgi_format,
-                s.color_space,
-                src,
-                stride,
-                w,
-                h,
-                &mut self.scratch,
-            );
+            tonemap::to_bgra_y_flip(s.dxgi_format, s.color_space, src, stride, w, h, dst);
             true
-        } else if is_sdr_4bpp(s.dxgi_format) && copy_rows_4bpp(src, stride, w, h, &mut self.scratch)
-        {
+        } else if is_sdr_4bpp(s.dxgi_format) && copy_rows_4bpp(src, stride, w, h, dst) {
             is_bgra_4bpp(s.dxgi_format)
         } else {
-            tonemap::to_bgra(
-                s.dxgi_format,
-                s.color_space,
-                src,
-                stride,
-                w,
-                h,
-                &mut self.scratch,
-            );
+            tonemap::to_bgra(s.dxgi_format, s.color_space, src, stride, w, h, dst);
             true
         };
         #[cfg(target_os = "linux")]
@@ -908,14 +905,23 @@ mod win_d3d {
             let src_len = pitch.checked_mul(h)?;
             let needed = w.checked_mul(h)?.checked_mul(4)?;
             let row_bytes = w.checked_mul(4)?;
-            if dst.len() != needed {
+            if dst.len() < needed {
                 dst.resize(needed, 0);
             }
+            let dst_slice = dst.get_mut(..needed)?;
             let is_bgra =
                 if peerparty_gfx::tonemap::supported(o.format) && !super::is_sdr_4bpp(o.format) {
                     // SAFETY: `mapped.data` is valid for `pitch * h` bytes while mapped.
                     let src = unsafe { std::slice::from_raw_parts(mapped.data, src_len) };
-                    peerparty_gfx::tonemap::to_bgra(o.format, o.color_space, src, pitch, w, h, dst);
+                    peerparty_gfx::tonemap::to_bgra(
+                        o.format,
+                        o.color_space,
+                        src,
+                        pitch,
+                        w,
+                        h,
+                        dst_slice,
+                    );
                     true
                 } else {
                     if peerparty_protocol::frame_ring::bytes_per_pixel(o.format) != Some(4)
@@ -926,7 +932,7 @@ mod win_d3d {
                     if pitch == row_bytes {
                         // SAFETY: `mapped.data` is valid for `pitch * h == needed` bytes while mapped.
                         let src = unsafe { std::slice::from_raw_parts(mapped.data, needed) };
-                        dst.copy_from_slice(src);
+                        dst_slice.copy_from_slice(src);
                     } else {
                         for y in 0..h {
                             let src_off = y.checked_mul(pitch)?;
@@ -935,7 +941,7 @@ mod win_d3d {
                             let row = unsafe {
                                 std::slice::from_raw_parts(mapped.data.add(src_off), row_bytes)
                             };
-                            let dst_row = dst.get_mut(dst_off..dst_off + row_bytes)?;
+                            let dst_row = dst_slice.get_mut(dst_off..dst_off + row_bytes)?;
                             dst_row.copy_from_slice(row);
                         }
                     }

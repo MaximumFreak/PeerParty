@@ -413,6 +413,7 @@ fn draw(
     hwnd: usize,
     f: Option<super::Frame>,
     back: Option<(&ComPtr<IDirect3DSurface9>, SurfaceDesc)>,
+    reported_size: bool,
 ) {
     let Some(f) = f else {
         // Don't keep a D3DPOOL_DEFAULT texture + state block + device ref alive when
@@ -432,7 +433,9 @@ fn draw(
     }
     let old_rt = device.get_render_target(0);
     if let Some((back, desc)) = back {
-        super::report_viewport(desc.width, desc.height, hwnd, "d3d9");
+        if !reported_size {
+            super::report_viewport(desc.width, desc.height, hwnd, "d3d9");
+        }
         let (w, h) = (desc.width as f32, desc.height as f32);
         device.set_render_target(0, back);
         // The whole back buffer (SetRenderTarget resets the viewport, but a game's own may
@@ -549,6 +552,7 @@ fn presenting_swap(
     } else {
         None
     };
+    let mut reported_size = false;
     if outer
         && !lost
         && (split || pending_resize)
@@ -562,6 +566,7 @@ fn presenting_swap(
         // overlay showing, avoid touching the device's back buffer every frame (`draw`
         // still reports the viewport whenever an overlay frame is active).
         let _ = std::panic::catch_unwind(|| report_size(dev_ref.as_raw(), d, hwnd, pending_resize));
+        reported_size = true;
     }
     // Drawn with Vulkan underneath (DXVK): drawn into and copied there.
     let lower = outer
@@ -582,7 +587,7 @@ fn presenting_swap(
             let back = back_info
                 .as_ref()
                 .map(|(b, desc)| (b, desc.unwrap_or_default()));
-            let _ = std::panic::catch_unwind(|| draw(dev_ref, hwnd, f, back));
+            let _ = std::panic::catch_unwind(|| draw(dev_ref, hwnd, f, back, reported_size));
         }
         // After the overlay: the session shows the frame as the window would.
         if cap

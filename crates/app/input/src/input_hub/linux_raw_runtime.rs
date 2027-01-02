@@ -196,6 +196,11 @@ fn dispatch_events_with_scratch(
         let mut st = direct_state().lock();
         refresh_routing(&mut st);
         let mut mouse_dev: Option<u64> = None;
+        let mut batch_mono_ms: Option<u64> = None;
+        let mut moved_devs = [0u64; 8];
+        let mut moved_len = 0usize;
+        let mut scrolled_devs = [0u64; 8];
+        let mut scrolled_len = 0usize;
         for &ev in events {
             match ev {
                 RawEvent::Key { device, vk, down } => {
@@ -204,8 +209,9 @@ fn dispatch_events_with_scratch(
                             flag.store(down, Ordering::Release);
                         }
                         if down {
+                            let now_ms = *batch_mono_ms.get_or_insert_with(mono_ms);
                             if let Some(ts) = EVDEV.physical_kb_last_ms.get(vk as usize) {
-                                ts.store(mono_ms(), Ordering::Release);
+                                ts.store(now_ms, Ordering::Release);
                             }
                             note_activity(device, &vk_short_label(vk));
                         }
@@ -230,13 +236,38 @@ fn dispatch_events_with_scratch(
                     if record_activity {
                         match ev {
                             RawEvent::Buttons { down, .. } if down != 0 => {
+                                let now_ms = *batch_mono_ms.get_or_insert_with(mono_ms);
                                 EVDEV
                                     .physical_ms_btn_last_ms
-                                    .store(mono_ms(), Ordering::Release);
+                                    .store(now_ms, Ordering::Release);
                                 note_activity(device, mouse_button_label(down));
                             }
-                            RawEvent::Wheel { .. } => note_activity(device, "Scroll"),
-                            RawEvent::Motion { .. } => note_activity(device, "Moving"),
+                            RawEvent::Wheel { .. } => {
+                                let seen = scrolled_devs
+                                    .get(..scrolled_len)
+                                    .is_some_and(|s| s.contains(&device));
+                                if !seen {
+                                    if let Some(slot) = scrolled_devs.get_mut(scrolled_len) {
+                                        *slot = device;
+                                        scrolled_len += 1;
+                                    } else {
+                                        note_activity(device, "Scroll");
+                                    }
+                                }
+                            }
+                            RawEvent::Motion { .. } => {
+                                let seen = moved_devs
+                                    .get(..moved_len)
+                                    .is_some_and(|s| s.contains(&device));
+                                if !seen {
+                                    if let Some(slot) = moved_devs.get_mut(moved_len) {
+                                        *slot = device;
+                                        moved_len += 1;
+                                    } else {
+                                        note_activity(device, "Moving");
+                                    }
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -249,6 +280,14 @@ fn dispatch_events_with_scratch(
                     mouse_dev = Some(device);
                     mouse_batch.push(ev);
                 }
+            }
+        }
+        if record_activity {
+            for &device in moved_devs.get(..moved_len).into_iter().flatten() {
+                note_activity(device, "Moving");
+            }
+            for &device in scrolled_devs.get(..scrolled_len).into_iter().flatten() {
+                note_activity(device, "Scroll");
             }
         }
         if let Some(dev) = mouse_dev
@@ -539,7 +578,8 @@ struct OpenDev {
     packet: EvdevPacket,
 }
 
-fn scan_kbm_devices(devs: &mut Vec<OpenDev>) {
+fn scan_kbm_devices(devs: &mut Vec<OpenDev>) -> bool {
+    let mut added = false;
     for path in list_event_paths() {
         if devs.iter().any(|d| d.path == path) {
             continue;
@@ -564,7 +604,7 @@ fn scan_kbm_devices(devs: &mut Vec<OpenDev>) {
             }
             continue;
         }
-        let (kb_key, ms_key) = kbm_device_keys(&probe.key_seed, probe.is_kb, probe.is_mouse);
+        let (kb_key, ms_key) = kbm_device_keys(probe.key_seed(&path), probe.is_kb, probe.is_mouse);
         devs.push(OpenDev {
             path,
             file,
@@ -572,6 +612,7 @@ fn scan_kbm_devices(devs: &mut Vec<OpenDev>) {
             ms_key,
             packet: EvdevPacket::default(),
         });
+        added = true;
         EVDEV.hotplug_gen.fetch_add(1, Ordering::Release);
     }
     let has_kb = devs.iter().any(|d| d.kb_key.is_some());
@@ -582,6 +623,7 @@ fn scan_kbm_devices(devs: &mut Vec<OpenDev>) {
         // Release any X11 fallback keys/buttons held before evdev took over.
         release_x11_fallback();
     }
+    added
 }
 
 pub(super) fn evdev_fallback_scan_interval(inotify_active: bool) -> Duration {
@@ -594,7 +636,7 @@ pub(super) fn evdev_fallback_scan_interval(inotify_active: bool) -> Duration {
 
 fn run_evdev_monitor() {
     let mut devs: Vec<OpenDev> = Vec::new();
-    scan_kbm_devices(&mut devs);
+    let _ = scan_kbm_devices(&mut devs);
 
     #[cfg(target_os = "linux")]
     let mut inotify_fd = super::open_dev_input_inotify();
@@ -606,6 +648,8 @@ fn run_evdev_monitor() {
     let mut buf = [0u8; EVENT_SIZE * 64];
     let mut inotify_buf = [0u8; 4096];
     let mut pfds: Vec<libc::pollfd> = Vec::new();
+    let mut pfds_dirty = true;
+    let mut pfds_inotify_fd = inotify_fd;
     let mut cleared_kbs: Vec<u64> = Vec::new();
     let mut mouse_batch: Vec<RawEvent> = Vec::new();
     let mut read_batch: Vec<RawEvent> = Vec::new();
@@ -615,30 +659,39 @@ fn run_evdev_monitor() {
     let mut fallback_scan_interval = evdev_fallback_scan_interval(inotify_fd >= 0);
 
     loop {
-        if acl_retry_at.is_some_and(|at| Instant::now() >= at) {
+        let now = Instant::now();
+        if acl_retry_at.is_some_and(|at| now >= at) {
             acl_retry_at = None;
-            scan_kbm_devices(&mut devs);
-            last_scan = Instant::now();
-        } else if last_scan.elapsed() >= fallback_scan_interval {
-            scan_kbm_devices(&mut devs);
-            last_scan = Instant::now();
+            pfds_dirty |= scan_kbm_devices(&mut devs);
+            last_scan = now;
+        } else if now.saturating_duration_since(last_scan) >= fallback_scan_interval {
+            pfds_dirty |= scan_kbm_devices(&mut devs);
+            last_scan = now;
         }
 
-        pfds.clear();
-        pfds.reserve(devs.len() + usize::from(inotify_fd >= 0));
-        if inotify_fd >= 0 {
-            pfds.push(libc::pollfd {
-                fd: inotify_fd,
-                events: libc::POLLIN,
-                revents: 0,
-            });
-        }
-        for d in &devs {
-            pfds.push(libc::pollfd {
-                fd: d.file.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            });
+        if pfds_dirty || pfds_inotify_fd != inotify_fd {
+            pfds.clear();
+            pfds.reserve(devs.len() + usize::from(inotify_fd >= 0));
+            if inotify_fd >= 0 {
+                pfds.push(libc::pollfd {
+                    fd: inotify_fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+            }
+            for d in &devs {
+                pfds.push(libc::pollfd {
+                    fd: d.file.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+            }
+            pfds_dirty = false;
+            pfds_inotify_fd = inotify_fd;
+        } else {
+            for p in &mut pfds {
+                p.revents = 0;
+            }
         }
 
         let next_fallback_scan = last_scan + fallback_scan_interval;
@@ -646,7 +699,7 @@ fn run_evdev_monitor() {
             Some(at) => at.min(next_fallback_scan),
             None => next_fallback_scan,
         };
-        let rem = next_deadline.saturating_duration_since(Instant::now());
+        let rem = next_deadline.saturating_duration_since(now);
         let rem_ms = rem.as_nanos().saturating_add(999_999) / 1_000_000;
         let timeout_ms = i32::try_from(rem_ms.clamp(1, 30_000)).unwrap_or(30_000);
 
@@ -668,6 +721,7 @@ fn run_evdev_monitor() {
             // SAFETY: `inotify_fd` is owned by this thread and closed once on error.
             unsafe { libc::close(inotify_fd) };
             inotify_fd = -1;
+            pfds_dirty = true;
             EVDEV.inotify_active.store(false, Ordering::Release);
             fallback_scan_interval = evdev_fallback_scan_interval(false);
         } else if inotify_fd >= 0 && inotify_revents & libc::POLLIN != 0 {
@@ -685,13 +739,15 @@ fn run_evdev_monitor() {
                 }
             }
             std::thread::sleep(Duration::from_millis(35));
-            scan_kbm_devices(&mut devs);
+            pfds_dirty |= scan_kbm_devices(&mut devs);
             EVDEV.hotplug_gen.fetch_add(1, Ordering::Release);
-            last_scan = Instant::now();
-            acl_retry_at = Some(Instant::now() + Duration::from_millis(180));
+            let scan_now = Instant::now();
+            last_scan = scan_now;
+            acl_retry_at = Some(scan_now + Duration::from_millis(180));
         }
 
         let mut dead: Vec<usize> = Vec::new();
+        read_batch.clear();
         for (idx, pfd) in pfds.iter().skip(dev_offset).enumerate() {
             if idx >= devs.len() {
                 break;
@@ -713,7 +769,6 @@ fn run_evdev_monitor() {
                         break;
                     }
                     Ok(n) => {
-                        read_batch.clear();
                         for ev in events(buf.get(..n).unwrap_or(&buf)) {
                             if dev
                                 .packet
@@ -731,14 +786,6 @@ fn run_evdev_monitor() {
                                 release_device(dev.kb_key, dev.ms_key);
                             }
                         }
-                        if !read_batch.is_empty() {
-                            dispatch_events_with_scratch(
-                                &read_batch,
-                                true,
-                                &mut cleared_kbs,
-                                &mut mouse_batch,
-                            );
-                        }
                     }
                     Err(e)
                         if e.kind() == std::io::ErrorKind::WouldBlock
@@ -753,6 +800,10 @@ fn run_evdev_monitor() {
                 }
             }
         }
+        if !read_batch.is_empty() {
+            dispatch_events_with_scratch(&read_batch, true, &mut cleared_kbs, &mut mouse_batch);
+            read_batch.clear();
+        }
 
         if !dead.is_empty() {
             dead.sort_unstable();
@@ -761,6 +812,7 @@ fn run_evdev_monitor() {
                 let removed = devs.remove(idx);
                 release_device(removed.kb_key, removed.ms_key);
             }
+            pfds_dirty = true;
             EVDEV
                 .has_kb
                 .store(devs.iter().any(|d| d.kb_key.is_some()), Ordering::Release);

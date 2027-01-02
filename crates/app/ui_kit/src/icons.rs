@@ -141,13 +141,22 @@ impl Icon {
     /// Draws the icon centred on `c`, `size` points tall.
     pub fn paint(self, p: &Painter, c: Pos2, size: f32, color: Color32) {
         if theme::have_icon_font() {
-            p.text(
-                c,
-                Align2::CENTER_CENTER,
-                self.code(),
-                FontId::new(size, theme::icons()),
-                color,
+            let code = self.code();
+            let gal: std::sync::Arc<egui::Galley> = crate::galley_cache::cached_map_entry(
+                p.ctx(),
+                egui::Id::unique("ui-kit-icon-galleys"),
+                128,
+                (code, size.to_bits()),
+                || {
+                    p.layout_no_wrap(
+                        code.to_string(),
+                        FontId::new(size, theme::icons()),
+                        Color32::PLACEHOLDER,
+                    )
+                },
             );
+            let half = gal.size() * 0.5;
+            p.galley(egui::pos2(c.x - half.x, c.y - half.y), gal, color);
             return;
         }
         vector::paint_vector(self, p, c, size, color);

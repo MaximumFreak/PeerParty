@@ -20,7 +20,10 @@ pub(crate) fn sample_platform(
             .filter(|i| !i.gone && i.pid != 0)
             .map(|i| i.pid)
             .collect();
-        (gpu.sample(&pids, now), crate::win::query_thread_counts())
+        (
+            gpu.sample(&pids, now),
+            crate::win::query_thread_counts(&pids),
+        )
     } else {
         (gpu.sample(&[], now), HashMap::new())
     };

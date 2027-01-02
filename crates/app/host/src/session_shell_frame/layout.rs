@@ -88,7 +88,25 @@ pub(crate) fn frame_studio(host: &mut SessionHost) {
         bottom: bounds.y.saturating_add(h),
     };
     let total = host.shell.studio.slots.len().max(host.instances.len());
-    let info = build_studio_info_for(host, bounds, monitor_count, zoomed, total);
+    let mut players = std::mem::take(&mut host.shell.studio_players);
+    let mut pictures = std::mem::take(&mut host.shell.studio_pictures);
+    fill_studio_players_into(
+        &host.instances,
+        &host.input.routing,
+        &host.audio,
+        total,
+        &mut players,
+    );
+    fill_studio_pictures_into(&host.instances, total, &mut pictures);
+    let info = StudioInfo {
+        players,
+        screen: (bounds.width, bounds.height),
+        monitor_count,
+        keyboard: (!*host.input.routing.kbm_off).then_some(*host.focus),
+        zoomed,
+        sync: host.perf.studio_sync(),
+        pictures,
+    };
     let pad = session_shell::studio_pad(&host.prefs, &host.input.pads, &mut host.input.hub);
     let active_mon = host
         .shell
@@ -135,6 +153,8 @@ pub(crate) fn frame_studio(host: &mut SessionHost) {
         );
         acts
     };
+    host.shell.studio_players = info.players;
+    host.shell.studio_pictures = info.pictures;
     let mut close_studio = false;
     for action in actions {
         close_studio |= session_actions::apply_studio_action(host, action);
@@ -144,79 +164,108 @@ pub(crate) fn frame_studio(host: &mut SessionHost) {
     }
 }
 
-fn build_studio_players(
+fn fill_input_summary(dst: &mut String, routing: &InputRoutingState, i: usize) {
+    dst.clear();
+    let Some(p) = routing.profiles.get(i) else {
+        return;
+    };
+    if p.mode == InstanceInputMode::WatchOnly {
+        dst.push_str("Watch");
+    } else if p.is_auto() {
+        dst.push_str("Auto");
+    } else {
+        let push_part = |dst: &mut String, part: &str| {
+            if !dst.is_empty() {
+                dst.push_str(" + ");
+            }
+            dst.push_str(part);
+        };
+        if matches!(p.keyboard, KbmDeviceBinding::Pinned(_)) {
+            push_part(dst, "KB");
+        }
+        if matches!(p.mouse, KbmDeviceBinding::Pinned(_)) {
+            push_part(dst, "Mouse");
+        }
+        if dst.is_empty()
+            && p.keyboard == KbmDeviceBinding::Shared
+            && p.mouse == KbmDeviceBinding::Shared
+            && p.pads.is_empty()
+        {
+            dst.push_str("KB/M");
+        }
+        if !p.pads.is_empty() {
+            if p.pads.len() == 1 {
+                push_part(dst, "1 Pad");
+            } else {
+                if !dst.is_empty() {
+                    dst.push_str(" + ");
+                }
+                use std::fmt::Write as _;
+                let _ = write!(dst, "{} Pads", p.pads.len());
+            }
+        }
+    }
+}
+
+fn fill_studio_players_into(
     instances: &[InstanceConn],
     routing: &InputRoutingState,
     audio: &AudioState,
     total: usize,
-) -> Vec<PlayerInfo> {
-    (0..total)
-        .map(|i| {
-            let input_summary = routing.profiles.get(i).map_or_else(String::new, |p| {
-                if p.mode == InstanceInputMode::WatchOnly {
-                    "Watch".into()
-                } else if p.is_auto() {
-                    "Auto".into()
-                } else {
-                    let mut summary = String::new();
-                    let push_part = |dst: &mut String, part: &str| {
-                        if !dst.is_empty() {
-                            dst.push_str(" + ");
-                        }
-                        dst.push_str(part);
-                    };
-                    if matches!(p.keyboard, KbmDeviceBinding::Pinned(_)) {
-                        push_part(&mut summary, "KB");
-                    }
-                    if matches!(p.mouse, KbmDeviceBinding::Pinned(_)) {
-                        push_part(&mut summary, "Mouse");
-                    }
-                    if summary.is_empty()
-                        && p.keyboard == KbmDeviceBinding::Shared
-                        && p.mouse == KbmDeviceBinding::Shared
-                        && p.pads.is_empty()
-                    {
-                        summary.push_str("KB/M");
-                    }
-                    if !p.pads.is_empty() {
-                        if p.pads.len() == 1 {
-                            push_part(&mut summary, "1 Pad");
-                        } else {
-                            if !summary.is_empty() {
-                                summary.push_str(" + ");
-                            }
-                            use std::fmt::Write as _;
-                            let _ = write!(&mut summary, "{} Pads", p.pads.len());
-                        }
-                    }
-                    summary
-                }
+    out: &mut Vec<PlayerInfo>,
+) {
+    out.truncate(total);
+    for i in 0..total {
+        if out.len() <= i {
+            out.push(PlayerInfo {
+                name: String::new(),
+                muted: false,
+                starting: false,
+                gone: false,
+                input_summary: String::new(),
             });
-            match instances.get(i) {
-                Some(inst) => {
-                    let name = if !inst.state.me.is_empty() {
-                        inst.state.me.clone()
-                    } else {
-                        inst.spec.identity_override.clone().unwrap_or_default()
-                    };
-                    PlayerInfo {
-                        name,
-                        muted: audio.is_slot_muted(i, inst.pid),
-                        starting: false,
-                        gone: inst.is_gone(),
-                        input_summary,
-                    }
+        }
+        let Some(slot) = out.get_mut(i) else {
+            break;
+        };
+        fill_input_summary(&mut slot.input_summary, routing, i);
+        slot.name.clear();
+        match instances.get(i) {
+            Some(inst) => {
+                if !inst.state.me.is_empty() {
+                    slot.name.push_str(&inst.state.me);
+                } else if let Some(over) = inst.spec.identity_override.as_deref() {
+                    slot.name.push_str(over);
                 }
-                None => PlayerInfo {
-                    name: String::new(),
-                    muted: false,
-                    starting: true,
-                    gone: false,
-                    input_summary,
-                },
+                slot.muted = audio.is_slot_muted(i, inst.pid);
+                slot.starting = false;
+                slot.gone = inst.is_gone();
             }
-        })
-        .collect()
+            None => {
+                slot.muted = false;
+                slot.starting = true;
+                slot.gone = false;
+            }
+        }
+    }
+}
+
+fn fill_studio_pictures_into(
+    instances: &[InstanceConn],
+    total: usize,
+    out: &mut Vec<Option<(u32, u32)>>,
+) {
+    out.clear();
+    out.reserve(total.saturating_sub(out.capacity()));
+    for i in 0..total {
+        out.push(
+            instances
+                .get(i)
+                .and_then(|inst| inst.viewport.as_ref())
+                .map(|v| (v.width, v.height))
+                .filter(|&(w, h)| w > 0 && h > 0),
+        );
+    }
 }
 
 fn build_studio_info_for(
@@ -226,22 +275,24 @@ fn build_studio_info_for(
     zoomed: Option<usize>,
     total: usize,
 ) -> StudioInfo {
+    let mut players = Vec::new();
+    let mut pictures = Vec::new();
+    fill_studio_players_into(
+        &host.instances,
+        &host.input.routing,
+        &host.audio,
+        total,
+        &mut players,
+    );
+    fill_studio_pictures_into(&host.instances, total, &mut pictures);
     StudioInfo {
-        players: build_studio_players(&host.instances, &host.input.routing, &host.audio, total),
+        players,
         screen: (bounds.width, bounds.height),
         monitor_count,
         keyboard: (!*host.input.routing.kbm_off).then_some(*host.focus),
         zoomed,
         sync: host.perf.studio_sync(),
-        pictures: (0..total)
-            .map(|i| {
-                host.instances
-                    .get(i)
-                    .and_then(|inst| inst.viewport.as_ref())
-                    .map(|v| (v.width, v.height))
-                    .filter(|&(w, h)| w > 0 && h > 0)
-            })
-            .collect(),
+        pictures,
     }
 }
 

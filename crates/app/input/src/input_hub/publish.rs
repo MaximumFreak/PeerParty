@@ -495,21 +495,29 @@ impl InputHub {
         if !instances.iter().any(|i| i.has_input_block()) {
             return;
         }
-        if focus.is_some() {
-            self.want_kbm();
-        }
+        let mut need_kbm = focus.is_some();
+        let mut bounds = Vec::new();
         for inst in instances.iter().filter(|i| i.has_input_block()) {
             if let InputAssignment::KeyboardMouse { device_id } = inst.input_assignment()
                 && device_id != ANY_KEYBOARD
             {
-                self.want_kbm();
+                need_kbm = true;
                 let mouse = self.pairs.get(&device_id).copied().unwrap_or(device_id);
                 if let Some((w, h)) = inst.screen_size() {
-                    self.with_kbm(|k| k.set_bounds(mouse, w, h));
+                    bounds.push((mouse, w, h));
                 }
             }
         }
-        let devices = self.devices();
+        if need_kbm {
+            self.want_kbm();
+        }
+        let (keyboards, mice) = self.with_kbm(|k| {
+            for &(mouse, w, h) in &bounds {
+                k.set_bounds(mouse, w, h);
+            }
+            (k.keyboards.clone(), k.mice.clone())
+        });
+        let devices = self.devices_with_kbm(keyboards, mice);
         let is_open = |i: usize| open.get(i).copied().unwrap_or(false);
         let is_held = |i: usize| pads_held.get(i).copied().unwrap_or(false);
         self.kbm_focus = focus.filter(|&f| !is_open(f));

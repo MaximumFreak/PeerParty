@@ -8,9 +8,13 @@ use std::time::Instant;
 use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, FLAG_HIDDEN};
 use peerparty_protocol::session::PaneRect;
 
-use crate::x11::{
-    OUT_OF_DATE, PresentInfo, SUBOPTIMAL, Shared, Swap, SwapFns, Want, effective_egui_layer,
-    effective_overlay, lock, pane_became_live, present_mode_name, should_detach_old_ring,
+use crate::linux_shared::{
+    Shared, Want, effective_egui_layer, effective_overlay, should_detach_old_ring,
+};
+use crate::x11::common::lock;
+use crate::x11::gamescope::pane_became_live;
+use crate::x11::swapchain::{
+    OUT_OF_DATE, PresentInfo, SUBOPTIMAL, Swap, SwapFns, present_mode_name,
 };
 use peerparty_gfx::gpu_egui::{EguiLayer, EguiTextureCache};
 use peerparty_gfx::vkblit::{

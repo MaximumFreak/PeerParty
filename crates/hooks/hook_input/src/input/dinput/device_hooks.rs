@@ -405,14 +405,21 @@ unsafe fn dev_data_mouse(
 /// and `count` must be non-null and writable.
 unsafe fn dev_data_joystick(
     this: usize,
-    joy: &JoyPoll,
+    joy: &mut JoyPoll,
     p: &Policy,
     buf: EventBuffer,
     count: *mut u32,
     flags: u32,
 ) {
-    let emit = |f: &super::state::Format,
-                pad: Option<&peerparty_protocol::input_shm::VirtualPad>| {
+    fn emit(
+        this: usize,
+        joy: &mut JoyPoll,
+        buf: EventBuffer,
+        count: *mut u32,
+        flags: u32,
+        f: &super::state::Format,
+        pad: Option<&peerparty_protocol::input_shm::VirtualPad>,
+    ) {
         let fallback_ranges;
         let r: &[Option<(i32, i32)>] = match joy.ranges.as_deref() {
             Some(r) if r.len() == f.objs.len() => r,
@@ -421,53 +428,72 @@ unsafe fn dev_data_joystick(
                 &fallback_ranges
             }
         };
+        let mut stack_next = [0u8; 272];
+        let mut heap_next = Vec::new();
+        let mut next_len: Option<usize> = None;
+        let store_peek = flags & DIGDD_PEEK == 0;
         // SAFETY: Caller guarantees `buf.data` has space for `buf.room` records of `buf.sz` bytes.
-        let (w, next_last) = unsafe {
-            emit_joystick_events_cached(buf, f, r, pad, joy.last.as_deref(), || {
-                COUNTERS.next_sequence()
-            })
+        let w = unsafe {
+            emit_joystick_events_cached(
+                buf,
+                f,
+                r,
+                pad,
+                joy.last.as_deref(),
+                || COUNTERS.next_sequence(),
+                |bytes| {
+                    if !store_peek {
+                        return;
+                    }
+                    next_len = Some(bytes.len());
+                    if let Some(dst) = stack_next.get_mut(..bytes.len()) {
+                        dst.copy_from_slice(bytes);
+                    } else {
+                        heap_next.clear();
+                        heap_next.extend_from_slice(bytes);
+                    }
+                },
+            )
         };
         // SAFETY: Caller guarantees `count` is non-null and writable.
         unsafe { *count = w };
-        if flags & DIGDD_PEEK == 0
-            && let Some(given) = next_last
-        {
-            update_dev(this, |k| k.last = Some(given));
+        if let Some(len) = next_len {
+            let next_slice = stack_next.get(..len).unwrap_or(heap_next.as_slice());
+            // Drop our local Arc clone so `k.last` is uniquely owned and reusable in place.
+            joy.last = None;
+            update_dev(this, |k| {
+                if let Some(arc) = k.last.as_mut()
+                    && let Some(dst) = Arc::get_mut(arc)
+                    && dst.len() == next_slice.len()
+                {
+                    dst.copy_from_slice(next_slice);
+                } else {
+                    k.last = Some(Arc::<[u8]>::from(next_slice));
+                }
+            });
         }
-    };
-    fn resolve_joy_format<'a>(
-        joy_fmt: &'a Option<Arc<super::state::Format>>,
-        fallback: &'a mut Option<Arc<super::state::Format>>,
-    ) -> Option<&'a super::state::Format> {
-        if let Some(f) = joy_fmt.as_deref() {
-            return Some(f);
-        }
-        *fallback = standard_joystick(80);
-        fallback.as_deref()
     }
     if let Policy::Virtual(snap) = p {
         // Its own events are the device's own; any other joystick's are dropped,
         // and the one carrying the virtual pad gets its changes as events.
-        let mut fallback = None;
-        let Some(f) = resolve_joy_format(&joy.format, &mut fallback) else {
+        let Some(fmt) = joy.format.clone().or_else(|| standard_joystick(80)) else {
             return;
         };
         match joystick_fields(joy.this, joy.hid, joy.xinput_side, snap, 0) {
             Joy::Own => {}
             Joy::Rest => {
                 if joy.last.is_some() {
-                    emit(f, None);
+                    emit(this, joy, buf, count, flags, &fmt, None);
                 } else {
                     // SAFETY: Caller guarantees `count` is non-null and writable.
                     unsafe { *count = 0 };
                 }
             }
-            Joy::Pad(pad) => emit(f, Some(&pad)),
+            Joy::Pad(pad) => emit(this, joy, buf, count, flags, &fmt, Some(&pad)),
         }
     } else if joy.last.is_some() {
-        let mut fallback = None;
-        if let Some(f) = resolve_joy_format(&joy.format, &mut fallback) {
-            emit(f, None);
+        if let Some(fmt) = joy.format.clone().or_else(|| standard_joystick(80)) {
+            emit(this, joy, buf, count, flags, &fmt, None);
         } else {
             // SAFETY: Caller guarantees `count` is non-null and writable.
             unsafe { *count = 0 };
@@ -563,9 +589,9 @@ pub(super) fn dev_data(
             );
         },
         Kind::Joystick => {
-            if let Some(joy) = joy_poll {
+            if let Some(mut joy) = joy_poll {
                 // SAFETY: Checked `data` and `count` are non-null and `buf.sz >= EVENT_MIN`.
-                unsafe { dev_data_joystick(this, &joy, &p, buf, count, flags) }
+                unsafe { dev_data_joystick(this, &mut joy, &p, buf, count, flags) }
             }
         }
         Kind::Other => {}

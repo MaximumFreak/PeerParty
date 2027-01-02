@@ -183,12 +183,12 @@ pub fn diagnose_issues(
     let mut issues = Vec::new();
 
     // 1. Mismatched framerates between active copies (normalized per monitor refresh rate).
-    let active_fps: Vec<&CopyPerf> = copies.iter().filter(|c| !c.gone && c.fps >= 5.0).collect();
-    if active_fps.len() >= 2 {
+    let active_fps = || copies.iter().filter(|c| !c.gone && c.fps >= 5.0);
+    {
         let mut worst: Option<(&CopyPerf, &CopyPerf, f32)> = None;
-        for (idx, a) in active_fps.iter().enumerate() {
-            for b in active_fps.iter().skip(idx + 1) {
-                let (hi, lo) = if a.fps >= b.fps { (*a, *b) } else { (*b, *a) };
+        for (idx, a) in active_fps().enumerate() {
+            for b in active_fps().skip(idx + 1) {
+                let (hi, lo) = if a.fps >= b.fps { (a, b) } else { (b, a) };
                 let diff = hi.fps - lo.fps;
                 if diff < 10.0 || lo.fps >= hi.fps * 0.80 {
                     continue;
@@ -261,9 +261,7 @@ pub fn diagnose_issues(
     // 3. GPU saturation bottleneck (System GPU >= 95% while at least one copy drops below 85% target).
     if let Some(gpu_pct) = system.gpu_pct
         && gpu_pct >= 95.0
-        && let Some(slow) = active_fps
-            .iter()
-            .find(|c| c.fps < c.monitor_hz.max(30) as f32 * 0.85)
+        && let Some(slow) = active_fps().find(|c| c.fps < c.monitor_hz.max(30) as f32 * 0.85)
     {
         let next_scale = suggested_lower_scale(copies, diag.render_scale, 85);
         issues.push(PerfIssue {
@@ -290,7 +288,7 @@ pub fn diagnose_issues(
             (cpu + c.cpu_pct, thr + c.threads)
         });
     let cpu_peak = total_cpu.max(system.cpu_pct);
-    if total_cpu >= 90.0 || (system.cpu_pct >= 94.0 && !active_fps.is_empty()) {
+    if total_cpu >= 90.0 || (system.cpu_pct >= 94.0 && active_fps().next().is_some()) {
         let fix = if !diag.cpu_balance_on && copies.len() >= 2 {
             Some(PerfFix::EnableCpuBalance)
         } else {
@@ -310,8 +308,7 @@ pub fn diagnose_issues(
     }
 
     // 5. Severe frame-pacing stutter (1% Low drops below 65% of Avg FPS on an active copy).
-    if let Some(stut) = active_fps
-        .iter()
+    if let Some(stut) = active_fps()
         .find(|c| c.fps >= 30.0 && c.fps_1pct_low >= 1.0 && c.fps_1pct_low < c.fps * 0.65)
     {
         let fix = if !diag.priority_boost_on {
@@ -333,16 +330,21 @@ pub fn diagnose_issues(
     }
 
     // 6. Fallback capture path (Windows DWM thumbnail instead of GPU shared texture).
-    let dwm_copies: Vec<String> = copies
+    let mut dwm_players = String::new();
+    for c in copies
         .iter()
         .filter(|c| !c.gone && c.capture == CaptureKind::DwmFallback)
-        .map(|c| format!("P{}", c.index + 1))
-        .collect();
-    if !dwm_copies.is_empty() {
+    {
+        if !dwm_players.is_empty() {
+            dwm_players.push_str(", ");
+        }
+        let _ = std::fmt::Write::write_fmt(&mut dwm_players, format_args!("P{}", c.index + 1));
+    }
+    if !dwm_players.is_empty() {
         issues.push(PerfIssue {
             kind: IssueKind::DwmFallback,
             severity: IssueSeverity::Info,
-            title: t!("perf.issue_dwm_title", players = dwm_copies.join(", ")),
+            title: t!("perf.issue_dwm_title", players = dwm_players),
             detail: t!("perf.issue_dwm_detail").to_string(),
             fix: None,
         });

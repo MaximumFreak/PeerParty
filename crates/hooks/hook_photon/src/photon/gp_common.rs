@@ -24,7 +24,9 @@ pub(crate) fn cap(n: usize, r: &Rd) -> usize {
 
 pub(crate) fn read_str<C: GpCodec>(r: &mut Rd) -> R<String> {
     let n = C::read_count(r)?;
-    String::from_utf8(r.take(n)?.to_vec()).map_err(|_| "string isn't UTF-8")
+    std::str::from_utf8(r.take(n)?)
+        .map(str::to_owned)
+        .map_err(|_| "string isn't UTF-8")
 }
 
 pub(crate) fn write_table<C: GpCodec>(w: &mut Vec<u8>, t: &Table, depth: usize) -> R<()> {

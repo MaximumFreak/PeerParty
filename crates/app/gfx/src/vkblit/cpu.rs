@@ -61,6 +61,33 @@ pub(super) fn blit_bgra_cpu_with_scratch(
     let dw_bytes = dw * 4;
     let x0_bytes = x0 * 4;
     let x1_bytes = x1 * 4;
+    if rot == 0
+        && u0 == 0.0
+        && v0 == 0.0
+        && u_span == 1.0
+        && v_span == 1.0
+        && sw == dest.width as usize
+        && sh == dest.height as usize
+    {
+        let sx0 = (x0 as i64 - dest.x as i64).max(0) as usize;
+        let sx1 = (x1 as i64 - dest.x as i64).max(0) as usize;
+        let sx0_bytes = sx0 * 4;
+        let sx1_bytes = sx1 * 4;
+        for y in y0..y1 {
+            let sy = (y as i64 - dest.y as i64).max(0) as usize;
+            let Some(src_row) = src.get(sy * sw_bytes + sx0_bytes..sy * sw_bytes + sx1_bytes)
+            else {
+                continue;
+            };
+            let dst_row_start = y * dw_bytes;
+            let Some(dst_row) = dst.get_mut(dst_row_start + x0_bytes..dst_row_start + x1_bytes)
+            else {
+                continue;
+            };
+            dst_row.copy_from_slice(src_row);
+        }
+        return;
+    }
     lut_scratch.clear();
     if rot == 0 || rot == 2 {
         let flip = rot == 2;

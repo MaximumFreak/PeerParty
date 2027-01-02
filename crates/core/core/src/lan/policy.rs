@@ -357,6 +357,43 @@ pub(super) fn scrub_lobby(l: &mut Lobby, with: std::net::Ipv4Addr) {
     }
 }
 
+fn attrs_need_scrub(attrs: &[Attr], with: std::net::Ipv4Addr) -> bool {
+    attrs.iter().any(|a| match &a.value {
+        crate::lobby::Value::Str(s) => crate::redact::scrub(&a.key, s, with).is_some(),
+        crate::lobby::Value::Int(n) => crate::redact::scrub_int(&a.key, *n, with).is_some(),
+        _ => false,
+    })
+}
+
+fn lobby_needs_scrub(l: &Lobby, with: std::net::Ipv4Addr) -> bool {
+    attrs_need_scrub(&l.attrs, with)
+        || l.members.iter().any(|m| {
+            let own = if m.id == PeerId::default() {
+                with
+            } else {
+                crate::redact::stand_in(&m.id.0)
+            };
+            attrs_need_scrub(&m.attrs, own)
+        })
+}
+
+fn needs_scrub(msg: &Msg, with: std::net::Ipv4Addr) -> bool {
+    match msg {
+        Msg::Presence { kv } => kv
+            .iter()
+            .any(|(k, v)| k == PORTS_PRESENCE_KEY || crate::redact::scrub(k, v, with).is_some()),
+        Msg::SearchReply { lobbies, .. } => lobbies.iter().any(|l| lobby_needs_scrub(l, with)),
+        Msg::State { lobby, .. } => lobby_needs_scrub(lobby, with),
+        Msg::Numbered { msg, .. } => needs_scrub(msg, with),
+        Msg::MemberAttrs { attrs, .. } => attrs_need_scrub(attrs, with),
+        Msg::Invite { connect, lobby } => {
+            crate::redact::scrub("connect", connect, with).is_some()
+                || lobby.as_ref().is_some_and(|l| lobby_needs_scrub(l, with))
+        }
+        _ => false,
+    }
+}
+
 /// Replaces the IP addresses in what a public session carries to or from the game
 /// (lobby, member and presence attributes, invite connect strings) with `with`: our own
 /// stand-in on the way out, so no game ever tells a stranger our real or LAN address,
@@ -366,7 +403,7 @@ pub(super) fn scrub_lobby(l: &mut Lobby, with: std::net::Ipv4Addr) {
 /// The outgoing policy for a public player's connection (`Conn::scrub_as`): a scrubbed
 /// copy of what may carry addresses.
 pub(super) fn scrub_outbound(msg: &Msg, with: std::net::Ipv4Addr) -> Option<Msg> {
-    may_carry_addresses(msg).then(|| {
+    needs_scrub(msg, with).then(|| {
         let mut m = msg.clone();
         scrub_public(&mut m, with);
         m

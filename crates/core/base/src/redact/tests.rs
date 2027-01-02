@@ -6,13 +6,15 @@ fn tags_hide_addresses_and_stay_stable() {
     let a: SocketAddr = "203.0.113.7:4000".parse().unwrap();
     let t = addr(a);
     if !debug() {
+        let is_lower_hex = |b: u8| b.is_ascii_hexdigit() && !b.is_ascii_uppercase();
         assert!(
-            t.starts_with("peer-") && !t.contains("203") && !t.contains("4000"),
+            t.strip_prefix("peer-")
+                .is_some_and(|h| h.len() == 6 && h.bytes().all(is_lower_hex)),
             "{t}"
         );
         assert_eq!(addr(a), t);
         assert_ne!(addr("203.0.113.8:4000".parse().unwrap()), t);
-        assert!(!own(a).contains("203"));
+        assert_eq!(own(a), "<hidden>:4000");
     }
     assert_eq!(lan("192.168.1.5:10".parse().unwrap()), "192.168.1.5:10");
 }

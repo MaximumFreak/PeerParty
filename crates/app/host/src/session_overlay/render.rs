@@ -242,18 +242,18 @@ impl OverlayController {
             let Some(pane) = self.panes.get_mut(i) else {
                 return;
             };
-            let mut out_delta = if need_snapshot {
-                pane.render.gpu_tex_cache.snapshot_delta()
-            } else {
-                eframe::egui::TexturesDelta::default()
-            };
-            pane.render.gpu_tex_cache.apply_delta(delta.clone());
-            out_delta.append(delta);
             if let Some(c) = compositor {
+                let mut out_delta = if need_snapshot {
+                    pane.render.gpu_tex_cache.snapshot_delta()
+                } else {
+                    eframe::egui::TexturesDelta::default()
+                };
+                pane.render.gpu_tex_cache.apply_delta_ref(&delta);
+                out_delta.append(delta);
                 c.set_overlay_ui(target.mon, Some(layer), out_delta);
                 shell.set_monitor_overlay_owner(target.mon, Some(owner));
             } else {
-                out_delta.clear();
+                pane.render.gpu_tex_cache.apply_delta_ref(&delta);
             }
         }
     }

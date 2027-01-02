@@ -55,21 +55,15 @@ impl InputRoutingState {
                 });
             }
         }
+        let focused_inst = instances.get(f);
+        let focused_block = focused_inst.and_then(|i| i.input.as_ref());
         // Only idle-hide the pointer when KBM is off OR the *focused* pane itself is
         // driven by a controller (never hide a KB/M player's cursor just because another
         // pane in the session uses a controller).
-        let focused_has_pad = instances
-            .get(f)
-            .is_some_and(|i| i.input.as_ref().is_some_and(|b| b.pad_connected()));
-        let fb = instances
-            .get(f)
-            .and_then(|i| i.input.as_ref())
+        let focused_has_pad = focused_block.is_some_and(|b| b.pad_connected());
+        let fb = focused_block
             .and_then(|b| b.cursor_channel())
             .and_then(|ch| ch.read_feedback());
-        let cursor_bmp = instances
-            .get(f)
-            .and_then(|i| i.input.as_ref())
-            .and_then(|b| b.cursor_bitmap());
         let multi_mouse = self.multi_mouse_active(f, instances);
         let shell_visible = shell.ui.is_visible();
         let shell_on = shell.is_active();
@@ -107,7 +101,7 @@ impl InputRoutingState {
         let Some(c) = compositor.as_mut() else {
             return;
         };
-        let active = ours && !focus_blocked && instances.get(f).is_some_and(|i| !i.is_gone());
+        let active = ours && !focus_blocked && focused_inst.is_some_and(|i| !i.is_gone());
         let (clipped, recentering, hidden_show, hidden_shape, shape, shape_gen, clip_norm) =
             match fb {
                 Some((fb, sgen)) => (
@@ -120,7 +114,7 @@ impl InputRoutingState {
                     fb.clip_norm(),
                 ),
                 None => {
-                    let Some(inst) = instances.get(f) else {
+                    let Some(inst) = focused_inst else {
                         return;
                     };
                     (
@@ -142,8 +136,10 @@ impl InputRoutingState {
             && !*self.kbm_off
             && !multi_mouse
             && (clipped || recentering);
-        let shape = if active && !*self.kbm_off && !multi_mouse {
-            shape
+        let shape_active = active && !*self.kbm_off && !multi_mouse;
+        let shape = if shape_active { shape } else { None };
+        let cursor_bmp = if shape_active {
+            focused_block.and_then(|b| b.cursor_bitmap())
         } else {
             None
         };

@@ -186,6 +186,23 @@ unsafe fn requested_channel(version: i32, cutoff: i32, field: *const *const u8) 
     (!p.is_null()).then(|| unsafe { *p })
 }
 
+fn cached_puid(peer: peerparty_core::PeerId) -> usize {
+    thread_local! {
+        static LAST_PEER: std::cell::Cell<Option<(peerparty_core::PeerId, usize)>> =
+            const { std::cell::Cell::new(None) };
+    }
+    LAST_PEER.with(|slot| {
+        if let Some((cached_peer, puid)) = slot.get()
+            && cached_peer == peer
+        {
+            return puid;
+        }
+        let puid = ids::puid(peer);
+        slot.set(Some((peer, puid)));
+        puid
+    })
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn receive_packet(
         _h: usize,
@@ -234,9 +251,10 @@ crate::sys::ffi::ffi_fn! {
         };
         // A short buffer truncates; the packet is consumed either way.
         let n = p.data.len().min(max_data_size as usize);
+        let peer_puid = cached_puid(p.peer);
         // SAFETY: All output pointers were checked non-null above, and `n <= max_data_size`.
         unsafe {
-            *out_peer = ids::puid(p.peer);
+            *out_peer = peer_puid;
             out_socket.write(socket_id(&p.socket));
             *out_channel = p.channel;
             if n > 0 && !out_data.is_null() {
@@ -600,7 +618,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 pub fn on_event(lan: &Lan, ev: &Event) {
-    let local = ids::puid(lan.me());
     match ev {
         Event::ChanRequest { socket, .. }
         | Event::ChanOpen { socket, .. }
@@ -608,12 +625,14 @@ pub fn on_event(lan: &Lan, ev: &Event) {
             if !is_eos_socket(socket) => {}
         Event::ChanRequest { peer, socket } => {
             trace("P2P request", || format!("{peer} {socket}"));
+            let local = ids::puid(lan.me());
+            let remote = ids::puid(*peer);
             let sid = socket_id(socket);
             for_each_listener(Kind::P2PRequest, Some(socket), |f, cd| {
                 let info = abi::ConnectionInfo {
                     ClientData: cd,
                     LocalUserId: local,
-                    RemoteUserId: ids::puid(*peer),
+                    RemoteUserId: remote,
                     SocketId: &sid,
                 };
                 // SAFETY: `f` is a registered `P2PRequest` callback and `info` lives for the call.
@@ -622,12 +641,14 @@ pub fn on_event(lan: &Lan, ev: &Event) {
         }
         Event::ChanOpen { peer, socket } => {
             trace("P2P established", || format!("{peer} {socket}"));
+            let local = ids::puid(lan.me());
+            let remote = ids::puid(*peer);
             let sid = socket_id(socket);
             for_each_listener(Kind::P2PEstablished, Some(socket), |f, cd| {
                 let info = abi::ConnectionEstablishedInfo {
                     ClientData: cd,
                     LocalUserId: local,
-                    RemoteUserId: ids::puid(*peer),
+                    RemoteUserId: remote,
                     SocketId: &sid,
                     // EOS_CET_NewConnection, EOS_NCT_DirectConnection
                     ConnectionType: 0,
@@ -643,13 +664,15 @@ pub fn on_event(lan: &Lan, ev: &Event) {
             reason,
         } => {
             trace("P2P closed", || format!("{peer} {socket} {reason:?}"));
+            let local = ids::puid(lan.me());
+            let remote = ids::puid(*peer);
             let sid = socket_id(socket);
             if *reason == CloseReason::Lost {
                 for_each_listener(Kind::P2PInterrupted, Some(socket), |f, cd| {
                     let info = abi::ConnectionInfo {
                         ClientData: cd,
                         LocalUserId: local,
-                        RemoteUserId: ids::puid(*peer),
+                        RemoteUserId: remote,
                         SocketId: &sid,
                     };
                     // SAFETY: `f` is a registered `P2PInterrupted` callback and `info` lives for the call.
@@ -665,7 +688,7 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                 let info = abi::ConnectionClosedInfo {
                     ClientData: cd,
                     LocalUserId: local,
-                    RemoteUserId: ids::puid(*peer),
+                    RemoteUserId: remote,
                     SocketId: &sid,
                     Reason: code,
                 };

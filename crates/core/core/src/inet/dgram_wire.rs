@@ -24,6 +24,7 @@ pub(crate) const SEQ_HEADER: usize = 4 + 4;
 pub(crate) const DGRAM_HEADER: usize = 2 + 2 + 1 + 16;
 
 /// A datagram's header, in a buffer with room for `body` bytes after it.
+#[cfg(any(test, feature = "test-util"))]
 pub(crate) fn datagram_head(kind: u8, from: PeerId, body: usize) -> Vec<u8> {
     let mut d = Vec::with_capacity(DGRAM_HEADER + body);
     d.extend_from_slice(b"PP");

@@ -236,10 +236,21 @@ impl Inner {
 
     /// How a connection reaches us, for the log (no internet address).
     pub(super) fn how(&self, conn: &Conn) -> String {
-        if self.relayed(conn) {
-            return "another player".into();
+        if !conn.addr.ip().is_loopback() {
+            return crate::redact::RedactedLanAddr::new(conn.addr).to_string();
         }
-        match self.trust(conn) {
+        let trust = match self
+            .tunnels
+            .lock()
+            .get(&conn.addr)
+            .map(|e| (e.tunnel.public, e.relayed))
+        {
+            Some((_, Some(_))) => return "another player".into(),
+            Some((true, None)) => Trust::Public,
+            Some((false, None)) => Trust::Room,
+            None => Trust::Lan,
+        };
+        match trust {
             Trust::Lan => crate::redact::RedactedLanAddr::new(conn.addr).to_string(),
             t => describe(t).into(),
         }

@@ -168,18 +168,27 @@ pub fn executables(config: &str) -> Vec<(String, Option<String>)> {
 /// MultiplayerProtocol names when it lists several (the one other players join), else the
 /// first. Any other one is picked like a second program of any game.
 pub fn main_program(config: &str) -> Option<String> {
-    let programs = executables(config);
     let multiplayer = tag(config, "MultiplayerProtocol")
         .and_then(|t| attr(t, "Executable"))
         .map(|n| n.replace('/', "\\"));
-    let idx = multiplayer
-        .and_then(|m| {
-            programs
-                .iter()
-                .position(|(n, _)| n.eq_ignore_ascii_case(&m))
-        })
-        .unwrap_or(0);
-    programs.into_iter().nth(idx).map(|(n, _)| n)
+    let mut first = None;
+    let mut matched = None;
+    visit_tags(config, "Executable", |t| {
+        let Some(name) = attr(t, "Name").map(|n| n.replace('/', "\\")) else {
+            return true;
+        };
+        if let Some(m) = &multiplayer
+            && name.eq_ignore_ascii_case(m)
+        {
+            matched = Some(name);
+            return false;
+        }
+        if first.is_none() {
+            first = Some(name);
+        }
+        multiplayer.is_some()
+    });
+    matched.or(first)
 }
 
 #[cfg(test)]

@@ -36,7 +36,8 @@ struct SidebarDevice<'a> {
 
 struct KbmSidebarArgs<'a> {
     kind: KbmKind,
-    devs: &'a [&'a KbmDeviceInfo],
+    devs: &'a [KbmDeviceInfo],
+    section_count: usize,
     count: usize,
     profiles: &'a [InstanceInputs],
     ptr: SidebarPointer,
@@ -92,20 +93,14 @@ impl ShellUi {
             cursor,
             pressed_now,
         };
-        let kbs: Vec<&KbmDeviceInfo> = view
-            .input
-            .kbm_devices
-            .iter()
-            .filter(|d| d.kind == KbmKind::Keyboard)
-            .collect();
-        let mice: Vec<&KbmDeviceInfo> = view
-            .input
-            .kbm_devices
-            .iter()
-            .filter(|d| d.kind == KbmKind::Mouse)
-            .collect();
-        let has_any_device =
-            !kbs.is_empty() || !mice.is_empty() || !view.input.pad_devices.is_empty();
+        let (mut kb_count, mut mouse_count) = (0usize, 0usize);
+        for d in &view.input.kbm_devices {
+            match d.kind {
+                KbmKind::Keyboard => kb_count += 1,
+                KbmKind::Mouse => mouse_count += 1,
+            }
+        }
+        let has_any_device = kb_count > 0 || mouse_count > 0 || !view.input.pad_devices.is_empty();
         self.inputs_tab.any_active = view.input.kbm_devices.iter().any(|d| d.active)
             || view.input.pad_devices.iter().any(|d| d.active)
             || view.session.players.iter().any(|p| p.pad_pressed);
@@ -135,7 +130,8 @@ impl ShellUi {
             ui,
             KbmSidebarArgs {
                 kind: KbmKind::Keyboard,
-                devs: &kbs,
+                devs: &view.input.kbm_devices,
+                section_count: kb_count,
                 count,
                 profiles: &profiles,
                 ptr,
@@ -149,7 +145,8 @@ impl ShellUi {
             ui,
             KbmSidebarArgs {
                 kind: KbmKind::Mouse,
-                devs: &mice,
+                devs: &view.input.kbm_devices,
+                section_count: mouse_count,
                 count,
                 profiles: &profiles,
                 ptr,
@@ -244,10 +241,11 @@ impl ShellUi {
                 }
                 if multi_mouse_in(profiles) {
                     let lbl = t!("input_stage.cursor_multi");
-                    let gal = ui.painter().layout_no_wrap(
-                        lbl.to_string(),
+                    let gal = peerparty_ui_kit::galley_cache::cached_no_wrap(
+                        ui.painter(),
+                        egui::Id::unique("shell-inputs-multi-cursor-badge"),
+                        lbl,
                         theme::strong(10.5),
-                        ACCENT_HI,
                     );
                     let (r, _) =
                         ui.allocate_exact_size(gal.size() + vec2(12.0, 8.0), Sense::hover());
@@ -321,13 +319,14 @@ impl ShellUi {
         let KbmSidebarArgs {
             kind,
             devs,
+            section_count,
             count,
             profiles,
             ptr,
         } = args;
         let (icon, title) = kbm_section_meta(kind);
-        draw_device_section_header(ui, Some(icon), title, Some(devs.len()));
-        if devs.is_empty() {
+        draw_device_section_header(ui, Some(icon), title, Some(section_count));
+        if section_count == 0 {
             ui.label(
                 RichText::new(t!("input_stage.none"))
                     .font(theme::font(11.5))
@@ -335,7 +334,7 @@ impl ShellUi {
             );
             return;
         }
-        for dev in devs {
+        for dev in devs.iter().filter(|d| d.kind == kind) {
             let sd = stage_device_for_kbm(dev);
             let sub = kbm_activity_sub_badge(dev);
             let item = SidebarDevice {
@@ -514,7 +513,9 @@ impl ShellUi {
                     self.show_toast(msg, pcol);
                 }
             }
-            presp.on_hover_text(t!("game.input_player", n = i + 1));
+            if presp.hovered() {
+                presp.on_hover_text(t!("game.input_player", n = i + 1));
+            }
         }
         pill_hit
     }
@@ -580,7 +581,9 @@ impl ShellUi {
         }
 
         widgets::ring(ui, &resp, 9.0);
-        resp.on_hover_text(device_card_tooltip(item.label, item.badge));
+        if resp.hovered() {
+            resp.on_hover_text(device_card_tooltip(item.label, item.badge));
+        }
     }
 }
 
@@ -593,14 +596,32 @@ fn paint_sidebar_device_card(
     dragging_this: bool,
     hot: f32,
 ) {
-    let sub_text = if item.active {
-        if item.badge.is_empty() {
-            std::borrow::Cow::Owned(format!("● {}", t!("input_stage.active")))
+    let raw_sub = if item.active && item.badge.is_empty() {
+        t!("input_stage.active")
+    } else {
+        item.badge
+    };
+    let mut stack_buf = [0u8; 96];
+    let mut owned_sub = String::new();
+    let sub_text: &str = if item.active {
+        const DOT: &str = "● ";
+        let need = DOT.len().saturating_add(raw_sub.len());
+        if let Some(dst) = stack_buf.get_mut(..need) {
+            let (head, tail) = dst.split_at_mut(DOT.len());
+            head.copy_from_slice(DOT.as_bytes());
+            tail.copy_from_slice(raw_sub.as_bytes());
+            stack_buf
+                .get(..need)
+                .and_then(|s| std::str::from_utf8(s).ok())
+                .unwrap_or(raw_sub)
         } else {
-            std::borrow::Cow::Owned(format!("● {}", item.badge))
+            owned_sub.reserve(need);
+            owned_sub.push_str(DOT);
+            owned_sub.push_str(raw_sub);
+            &owned_sub
         }
     } else {
-        std::borrow::Cow::Borrowed(item.badge)
+        raw_sub
     };
     paint_device_card_body(
         ui,
@@ -608,7 +629,7 @@ fn paint_sidebar_device_card(
         &DeviceCardBody {
             icon: item.icon,
             label: item.label,
-            sub_text: &sub_text,
+            sub_text,
             active: item.active,
             owner: item.owner,
             selected,

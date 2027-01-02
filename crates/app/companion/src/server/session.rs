@@ -85,10 +85,33 @@ struct TelemetrySample {
     rx_kbps: u32,
 }
 
+struct WsPong {
+    data: [u8; 125],
+    len: u8,
+}
+
+impl WsPong {
+    fn from_slice(src: &[u8]) -> Self {
+        let len = src.len().min(125);
+        let mut data = [0u8; 125];
+        if let (Some(dst), Some(s)) = (data.get_mut(..len), src.get(..len)) {
+            dst.copy_from_slice(s);
+        }
+        Self {
+            data,
+            len: len as u8,
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        self.data.get(..usize::from(self.len)).unwrap_or(&[])
+    }
+}
+
 #[derive(Default)]
 struct ReaderMailbox {
     pongs: Vec<(u64, u64)>,
-    ws_pongs: Vec<Vec<u8>>,
+    ws_pongs: Vec<WsPong>,
     telemetry: Vec<TelemetrySample>,
     pli_requested: bool,
     resizes: Vec<ClientResize>,
@@ -514,7 +537,7 @@ fn spawn_reader_thread<R: Read + Send + 'static>(
                     |ping| {
                         let mut mb = mailbox.lock();
                         if mb.ws_pongs.len() < 8 {
-                            mb.ws_pongs.push(ping.to_vec());
+                            mb.ws_pongs.push(WsPong::from_slice(ping));
                             mailbox_dirty.store(true, Ordering::Release);
                             drop(mb);
                             session_wake.notify();
@@ -527,7 +550,7 @@ fn spawn_reader_thread<R: Read + Send + 'static>(
                         ws::OP_PING => {
                             let mut mb = mailbox.lock();
                             if mb.ws_pongs.len() < 8 {
-                                mb.ws_pongs.push(rx_buf.clone());
+                                mb.ws_pongs.push(WsPong::from_slice(&rx_buf));
                                 mailbox_dirty.store(true, Ordering::Release);
                                 drop(mb);
                                 session_wake.notify();
@@ -723,8 +746,8 @@ fn drain_mailbox(
         mailbox_dirty.store(false, Ordering::Release);
         std::mem::swap(&mut *mb, &mut st.drained_mailbox);
     }
-    for payload in st.drained_mailbox.ws_pongs.drain(..) {
-        if ws::write_frame(writer, ws::OP_PONG, &payload).is_err() {
+    for pong in st.drained_mailbox.ws_pongs.drain(..) {
+        if ws::write_frame(writer, ws::OP_PONG, pong.as_slice()).is_err() {
             return false;
         }
     }

@@ -256,6 +256,7 @@ pub(super) struct DmabufPane {
     pub(super) current_slot: Option<usize>,
     pub(super) last_used_in_slot: Option<usize>,
     pub(super) last_seq: u32,
+    pub(super) last_rx_seq: u64,
     pub(super) needs_barrier: bool,
 }
 
@@ -555,6 +556,7 @@ impl Blitter {
             current_slot: None,
             last_used_in_slot: None,
             last_seq: 0,
+            last_rx_seq: 0,
             needs_barrier: false,
         })
     }
@@ -638,102 +640,119 @@ impl Blitter {
         {
             dmabuf.set_host_caps(self.host_dmabuf_caps.clone());
         }
-        let Some(set) = dmabuf.surface() else {
-            if self.dmabuf_panes.get(i).is_some_and(Option::is_some) {
-                let idle = self.wait_all_idle();
-                if let Some(old) = self.dmabuf_panes.get_mut(i).and_then(Option::take) {
-                    if idle {
-                        self.drop_dmabuf_pane(old);
-                    } else {
-                        self.retired_dmabuf_panes.push(old);
+        let live_epoch = dmabuf.surface_epoch();
+        let already_imported = live_epoch != 0
+            && self
+                .dmabuf_panes
+                .get(i)
+                .and_then(Option::as_ref)
+                .is_some_and(|p| Arc::ptr_eq(&p.receiver, dmabuf) && p.surface_epoch == live_epoch);
+
+        if !already_imported {
+            let Some(set) = dmabuf.surface() else {
+                if self.dmabuf_panes.get(i).is_some_and(Option::is_some) {
+                    let idle = self.wait_all_idle();
+                    if let Some(old) = self.dmabuf_panes.get_mut(i).and_then(Option::take) {
+                        if idle {
+                            self.drop_dmabuf_pane(old);
+                        } else {
+                            self.retired_dmabuf_panes.push(old);
+                        }
                     }
                 }
-            }
-            if let Some(failed) = self.dmabuf_failed.get_mut(i) {
-                *failed = None;
-            }
-            return false;
-        };
-
-        let gen_id = set.surface.generation;
-        let surface_epoch = set.surface_epoch;
-        let peer_id = set.peer_id;
-        let rx_key = (Arc::as_ptr(dmabuf) as usize, surface_epoch);
-        let same = self
-            .dmabuf_panes
-            .get(i)
-            .and_then(Option::as_ref)
-            .is_some_and(|p| Arc::ptr_eq(&p.receiver, dmabuf) && p.surface_epoch == surface_epoch);
-
-        if !same {
-            if self.dmabuf_failed.get(i).copied().flatten() == Some(rx_key) {
+                if let Some(failed) = self.dmabuf_failed.get_mut(i) {
+                    *failed = None;
+                }
                 return false;
-            }
-            if self.dmabuf_panes.get(i).is_some_and(Option::is_some) {
-                let idle = self.wait_all_idle();
-                if let Some(old) = self.dmabuf_panes.get_mut(i).and_then(Option::take) {
-                    if idle {
-                        self.drop_dmabuf_pane(old);
-                    } else {
-                        self.retired_dmabuf_panes.push(old);
-                    }
-                }
-            }
-            match self.import_dmabuf_surface(i, dmabuf, &set) {
-                Some(imported) => {
-                    let imported_peer = imported.peer_id;
-                    if let Some(failed) = self.dmabuf_failed.get_mut(i) {
-                        *failed = None;
-                    }
-                    if let Some(pane) = self.dmabuf_panes.get_mut(i) {
-                        *pane = Some(imported);
-                    }
-                    dmabuf.acquire_import(imported_peer);
-                }
-                None => {
-                    if let Some(failed) = self.dmabuf_failed.get_mut(i) {
-                        *failed = Some(rx_key);
-                    }
-                    if set.surface.drm_modifier != DRM_FORMAT_MOD_LINEAR
-                        && set.surface.drm_modifier != DRM_FORMAT_MOD_INVALID
-                    {
-                        eprintln!(
-                            "peerparty: vkblit: pane {i} failed to import tiled DMA-BUF (gen {gen_id}, mod {:#x}, planes {}); requesting linear fallback",
-                            set.surface.drm_modifier, set.surface.plane_count
-                        );
-                        dmabuf.send_surface_reject_for_peer(peer_id, gen_id, true);
-                    }
+            };
+
+            let gen_id = set.surface.generation;
+            let surface_epoch = set.surface_epoch;
+            let peer_id = set.peer_id;
+            let rx_key = (Arc::as_ptr(dmabuf) as usize, surface_epoch);
+            let same = self
+                .dmabuf_panes
+                .get(i)
+                .and_then(Option::as_ref)
+                .is_some_and(|p| {
+                    Arc::ptr_eq(&p.receiver, dmabuf) && p.surface_epoch == surface_epoch
+                });
+
+            if !same {
+                if self.dmabuf_failed.get(i).copied().flatten() == Some(rx_key) {
                     return false;
+                }
+                if self.dmabuf_panes.get(i).is_some_and(Option::is_some) {
+                    let idle = self.wait_all_idle();
+                    if let Some(old) = self.dmabuf_panes.get_mut(i).and_then(Option::take) {
+                        if idle {
+                            self.drop_dmabuf_pane(old);
+                        } else {
+                            self.retired_dmabuf_panes.push(old);
+                        }
+                    }
+                }
+                match self.import_dmabuf_surface(i, dmabuf, &set) {
+                    Some(imported) => {
+                        let imported_peer = imported.peer_id;
+                        if let Some(failed) = self.dmabuf_failed.get_mut(i) {
+                            *failed = None;
+                        }
+                        if let Some(pane) = self.dmabuf_panes.get_mut(i) {
+                            *pane = Some(imported);
+                        }
+                        dmabuf.acquire_import(imported_peer);
+                    }
+                    None => {
+                        if let Some(failed) = self.dmabuf_failed.get_mut(i) {
+                            *failed = Some(rx_key);
+                        }
+                        if set.surface.drm_modifier != DRM_FORMAT_MOD_LINEAR
+                            && set.surface.drm_modifier != DRM_FORMAT_MOD_INVALID
+                        {
+                            eprintln!(
+                                "peerparty: vkblit: pane {i} failed to import tiled DMA-BUF (gen {gen_id}, mod {:#x}, planes {}); requesting linear fallback",
+                                set.surface.drm_modifier, set.surface.plane_count
+                            );
+                            dmabuf.send_surface_reject_for_peer(peer_id, gen_id, true);
+                        }
+                        return false;
+                    }
                 }
             }
         }
 
+        let rx_seq = dmabuf.latest_seq();
         let mut release_prev = None;
         let mut sync_to_wait = None;
         let has_slot = if let Some(dp) = self.dmabuf_panes.get_mut(i).and_then(Option::as_mut) {
-            if let Some((frame, sync_fd)) = dmabuf.take_frame_for_epoch(dp.surface_epoch) {
-                if frame.generation == dp.generation && usize::from(frame.slot) < dp.slots.len() {
-                    let new_slot = usize::from(frame.slot);
-                    if let Some(old_slot) = dp.current_slot
-                        && old_slot != new_slot
+            if rx_seq != dp.last_rx_seq {
+                dp.last_rx_seq = rx_seq;
+                if let Some((frame, sync_fd)) = dmabuf.take_frame_for_epoch(dp.surface_epoch) {
+                    if frame.generation == dp.generation && usize::from(frame.slot) < dp.slots.len()
                     {
-                        release_prev = Some((
-                            dp.receiver.clone(),
-                            dp.peer_id,
-                            dp.generation,
-                            old_slot as u8,
-                            dp.last_used_in_slot.take(),
-                        ));
+                        let new_slot = usize::from(frame.slot);
+                        if let Some(old_slot) = dp.current_slot
+                            && old_slot != new_slot
+                        {
+                            release_prev = Some((
+                                dp.receiver.clone(),
+                                dp.peer_id,
+                                dp.generation,
+                                old_slot as u8,
+                                dp.last_used_in_slot.take(),
+                            ));
+                        }
+                        if dp.current_slot != Some(new_slot) || frame.seq != dp.last_seq {
+                            dp.current_slot = Some(new_slot);
+                            dp.last_seq = frame.seq;
+                            dp.needs_barrier = true;
+                        }
+                        sync_to_wait = sync_fd;
+                    } else {
+                        dp.receiver
+                            .send_release_for_peer(dp.peer_id, frame.generation, frame.slot);
                     }
-                    if dp.current_slot != Some(new_slot) || frame.seq != dp.last_seq {
-                        dp.current_slot = Some(new_slot);
-                        dp.last_seq = frame.seq;
-                        dp.needs_barrier = true;
-                    }
-                    sync_to_wait = sync_fd;
-                } else {
-                    dp.receiver
-                        .send_release_for_peer(dp.peer_id, frame.generation, frame.slot);
                 }
             }
             dp.current_slot.is_some()

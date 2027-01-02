@@ -157,7 +157,8 @@ impl Game {
 
     /// Luxon `Game::get_game_props`.
     pub(super) fn props(&self) -> Table {
-        let mut t = self.custom.clone();
+        let mut t = Vec::with_capacity(self.custom.len() + 9);
+        t.extend_from_slice(&self.custom);
         table_set(
             &mut t,
             Value::Byte(prop::MAX_PLAYERS),

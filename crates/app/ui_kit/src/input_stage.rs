@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use egui::{self, Align2, Color32, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
+use egui::{self, Color32, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 use peerparty_input::input_hub::{KbmDeviceInfo, KbmKind};
 use peerparty_input::pad::{self, DevicePin};
 use peerparty_input::stage::StageDevice;
@@ -494,20 +494,20 @@ pub fn paint_owner_badge(
 ) -> Rect {
     let (owner_text, owner_col) = match owner {
         Some((idx, Some(port))) => (
-            format!("P{}·{}", idx + 1, port + 1),
+            std::borrow::Cow::Owned(format!("P{}·{}", idx + 1, port + 1)),
             player_colors
                 .get(idx % player_colors.len().max(1))
                 .copied()
                 .unwrap_or(ACCENT_HI),
         ),
         Some((idx, None)) => (
-            format!("P{}", idx + 1),
+            theme::player_label(idx),
             player_colors
                 .get(idx % player_colors.len().max(1))
                 .copied()
                 .unwrap_or(ACCENT_HI),
         ),
-        None => (t!("input_stage.free").to_string(), TEXT3),
+        None => (std::borrow::Cow::Borrowed(t!("input_stage.free")), TEXT3),
     };
     let ogal = cached_stage_galley(p, &owner_text, theme::strong(10.5), None);
     let ow = ogal.size().x + 10.0;
@@ -579,17 +579,14 @@ pub fn paint_quick_assign_pill(p: &egui::Painter, rect: Rect, draw: QuickAssignP
             StrokeKind::Inside,
         );
     }
-    p.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        format!("P{}", draw.player_idx + 1),
-        theme::strong(draw.font_size),
-        if draw.is_owner {
-            draw.player_col
-        } else {
-            theme::mix(TEXT3, draw.player_col, draw.hot)
-        },
-    );
+    let label = theme::player_label(draw.player_idx);
+    let gal = cached_stage_galley(p, &label, theme::strong(draw.font_size), None);
+    let fg = if draw.is_owner {
+        draw.player_col
+    } else {
+        theme::mix(TEXT3, draw.player_col, draw.hot)
+    };
+    p.galley(rect.center() - gal.size() * 0.5, gal, fg);
 }
 
 /// Paints a 6-dot drag grip handle centered at `center`.

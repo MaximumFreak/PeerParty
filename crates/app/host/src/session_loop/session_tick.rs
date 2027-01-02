@@ -266,9 +266,14 @@ pub(in super::super) fn forward_queued_input(
         && !*routing.kbm_off
         && !routing.multi_mouse_active(focus, instances)
         && focus_ms_shared;
+    let has_kbm = routing
+        .profiles
+        .iter()
+        .any(InstanceInputs::wants_shared_kbm_focus);
     can_click_scratch.clear();
     for i in 0..instances.len() {
-        can_click_scratch.push(routing.click_can_focus(i));
+        can_click_scratch
+            .push(!(has_kbm && routing.inputs.get(i).is_some_and(SlotInput::is_controller)));
     }
     let clicked_focus = match compositor {
         Some(c) => c.forward_input(

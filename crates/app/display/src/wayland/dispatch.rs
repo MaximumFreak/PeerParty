@@ -29,11 +29,11 @@ use super::{
     physical_extent_for_fractional_scale, select_target_output_index, swapchain_scale_120,
     wayland_axis_to_wheel, wayland_button_to_mouse,
 };
+use crate::linux_shared::Shared;
 use crate::wayland_outputs::WaylandOutputInfo;
-use crate::x11::{
-    ForwardedInput, Shared, lock, push_forwarded, set_wayland_focus, should_hide_x11_cursor,
-    wayland_any_focused,
-};
+use crate::x11::common::lock;
+use crate::x11::focus::{set_wayland_focus, should_hide_x11_cursor, wayland_any_focused};
+use crate::x11::input::{ForwardedInput, push_forwarded};
 use peerparty_rt::display::MonitorBounds;
 use peerparty_rt::linux_display::scale_to_dpi;
 
