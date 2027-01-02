@@ -198,8 +198,16 @@ impl LayoutStudio {
             paint_corner_handles(p, pr, border_col, if is_sel { 18.0 } else { 12.0 });
 
             if is_swap && let Some((src, dst)) = swap_target {
-                let msg = t!("studio.swap_hint", a = src + 1, b = dst + 1);
-                let gal = p.layout_no_wrap(msg, theme::strong(14.0), TEXT);
+                let gal = peerparty_ui_kit::galley_cache::cached_map_entry(
+                    p.ctx(),
+                    egui::Id::unique("studio-swap-hint"),
+                    peerparty_ui_kit::galley_cache::DEFAULT_CACHE_CAP,
+                    (src, dst),
+                    || {
+                        let msg = t!("studio.swap_hint", a = src + 1, b = dst + 1);
+                        p.layout_no_wrap(msg, theme::strong(14.0), TEXT)
+                    },
+                );
                 let size = vec2((gal.size().x + 28.0).min(screen.x - 12.0), 38.0);
                 let bounds = Rect::from_min_size(Pos2::ZERO, screen).shrink(6.0);
                 let cx = pr.center().x.clamp(
@@ -395,12 +403,21 @@ impl LayoutStudio {
                 .unwrap_or(d.pos);
             let pct_a = (f32::from(pos) / f32::from(NORM_SCALE) * 100.0).round() as u32;
             let pct_b = 100u32.saturating_sub(pct_a);
-            let txt = if self.kbm.alt_down && self.snap {
-                format!("{pct_a}%  |  {pct_b}%  ·  {}", t!("studio.free_tag"))
-            } else {
-                format!("{pct_a}%  |  {pct_b}%")
-            };
-            let gal = p.layout_no_wrap(txt, theme::strong(12.5), TEXT);
+            let free_tag = self.kbm.alt_down && self.snap;
+            let gal = peerparty_ui_kit::galley_cache::cached_map_entry(
+                p.ctx(),
+                egui::Id::unique("studio-divider-badge"),
+                peerparty_ui_kit::galley_cache::DEFAULT_CACHE_CAP,
+                (pct_a, free_tag),
+                || {
+                    let txt = if free_tag {
+                        format!("{pct_a}%  |  {pct_b}%  ·  {}", t!("studio.free_tag"))
+                    } else {
+                        format!("{pct_a}%  |  {pct_b}%")
+                    };
+                    p.layout_no_wrap(txt, theme::strong(12.5), TEXT)
+                },
+            );
             let size = vec2((gal.size().x + 22.0).min(screen.x - 12.0), 26.0);
             let bounds = Rect::from_min_size(Pos2::ZERO, screen).shrink(6.0);
             let target = self.cursor + vec2(0.0, -26.0);
@@ -413,11 +430,7 @@ impl LayoutStudio {
                 (bounds.bottom() - size.y / 2.0).max(bounds.top() + size.y / 2.0),
             );
             let badge = Rect::from_center_size(pos2(cx, cy), size);
-            let accent = if self.kbm.alt_down && self.snap {
-                WARN
-            } else {
-                ACCENT_HI
-            };
+            let accent = if free_tag { WARN } else { ACCENT_HI };
             fx::shadow(p, badge, 8.0, 14, 4, 110);
             p.rect_filled(badge, 8.0, BAR_BG);
             p.rect_stroke(
