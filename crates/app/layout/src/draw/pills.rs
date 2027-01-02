@@ -28,6 +28,14 @@ pub(super) struct PanePillsArgs<'a> {
     pub(super) embedded: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum PillResKey {
+    Gone,
+    Starting,
+    Fixed(u32, u32, u32, u32),
+    Virtual(u32, u32),
+}
+
 struct PillHeaderArgs<'a> {
     i: usize,
     p_info: Option<&'a PlayerInfo>,
@@ -202,9 +210,9 @@ impl LayoutStudio {
         let (vw, vh) = slot.virtual_size_for(phys.width, phys.height, info.screen.0, info.screen.1);
         // Player badge dot + name + live resolution readout.
         let title = if compact || pname.is_empty() {
-            format!("P{}", i + 1)
+            peerparty_ui_kit::theme::player_label(i)
         } else {
-            format!("P{} · {pname}", i + 1)
+            std::borrow::Cow::Owned(format!("P{} · {pname}", i + 1))
         };
         ui.add(
             egui::Label::new(
@@ -216,20 +224,33 @@ impl LayoutStudio {
         );
         if !compact {
             let fixed = fixed_res.iter().find(|&&(idx, _, _)| idx == i);
-            let (res, res_col) = if gone {
-                (t!("overlay.seat_gone").to_string(), TEXT2)
+            let (res_key, res_col) = if gone {
+                (PillResKey::Gone, TEXT2)
             } else if starting {
-                (t!("studio.starting").to_string(), TEXT2)
+                (PillResKey::Starting, TEXT2)
             } else if let Some(&(_, (pw, ph), _)) = fixed {
-                (format!("{pw}×{ph} → {vw}×{vh}"), WARN)
+                (PillResKey::Fixed(pw, ph, vw, vh), WARN)
             } else {
-                (format!("{vw}×{vh}"), TEXT2)
+                (PillResKey::Virtual(vw, vh), TEXT2)
             };
-            ui.label(
-                egui::RichText::new(res)
-                    .font(theme::font(11.5))
-                    .color(res_col),
+            let res_gal = peerparty_ui_kit::galley_cache::cached_map_entry(
+                ui.ctx(),
+                egui::Id::unique("studio-pill-res"),
+                peerparty_ui_kit::galley_cache::DEFAULT_CACHE_CAP,
+                res_key,
+                || {
+                    let text = match res_key {
+                        PillResKey::Gone => t!("overlay.seat_gone").to_string(),
+                        PillResKey::Starting => t!("studio.starting").to_string(),
+                        PillResKey::Fixed(pw, ph, vw, vh) => format!("{pw}×{ph} → {vw}×{vh}"),
+                        PillResKey::Virtual(vw, vh) => format!("{vw}×{vh}"),
+                    };
+                    ui.painter()
+                        .layout_no_wrap(text, theme::font(11.5), Color32::PLACEHOLDER)
+                },
             );
+            let (res_rect, _) = ui.allocate_exact_size(res_gal.size(), egui::Sense::hover());
+            ui.painter().galley(res_rect.min, res_gal, res_col);
             if let Some(inp) = p_info
                 .map(|p| p.input_summary.as_str())
                 .filter(|s| !s.is_empty())
