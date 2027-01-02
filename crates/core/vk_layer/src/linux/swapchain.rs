@@ -75,14 +75,17 @@ pub(super) fn drain_all_device_messages(inner: &mut DeviceInner) -> bool {
                 match entry {
                     SwapchainEntry::Virtual(vsc) if vsc.generation() == rel.generation => {
                         vsc.on_release(rel.slot);
+                        break;
                     }
                     SwapchainEntry::Real(real) => {
                         if let Some(cap) = real.capture.as_mut()
                             && cap.generation() == rel.generation
                         {
                             cap.on_release(rel.slot);
+                            break;
                         } else if real.in_flight_generation == Some(rel.generation) {
                             real.record_pending_release(rel.slot);
+                            break;
                         }
                     }
                     _ => {}
@@ -97,16 +100,19 @@ pub(super) fn drain_all_device_messages(inner: &mut DeviceInner) -> bool {
                         if rej.force_linear {
                             record_surface_force_linear(surface_force_linear, vsc.surface());
                         }
+                        break;
                     }
                     SwapchainEntry::Real(real) => {
                         if let Some(cap) = real.capture.as_mut()
                             && cap.generation() == rej.generation
                         {
                             cap.on_surface_reject(rej.force_linear);
+                            break;
                         } else if real.in_flight_generation == Some(rej.generation)
                             && rej.force_linear
                         {
                             real.pending_force_linear = true;
+                            break;
                         }
                     }
                     _ => {}
