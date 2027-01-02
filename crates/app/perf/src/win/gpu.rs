@@ -253,13 +253,10 @@ impl PlatformGpuSampler {
         if n_nodes > 0 {
             let mut cur_nodes = [0u64; MAX_TRACKED_NODES as usize];
             if let Some(cur_slice) = cur_nodes.get_mut(..n_nodes) {
+                let mut nq =
+                    D3dkmtQueryStatistics::new(QS_NODE, self.luid, std::ptr::null_mut(), 0);
                 for (node, slot) in cur_slice.iter_mut().enumerate() {
-                    let mut nq = D3dkmtQueryStatistics::new(
-                        QS_NODE,
-                        self.luid,
-                        std::ptr::null_mut(),
-                        node as u32,
-                    );
+                    nq.query_id = node as u32;
                     // SAFETY: `nq` is a valid initialized `D3dkmtQueryStatistics` struct.
                     let st = unsafe { query(&mut nq) };
                     if st >= 0 {
@@ -332,8 +329,9 @@ impl PlatformGpuSampler {
             if (!vram_ok || vram_bytes == 0) && !self.dedicated_segments.is_empty() {
                 let mut seg_sum = 0u64;
                 let mut any_seg_ok = false;
+                let mut psq = D3dkmtQueryStatistics::new(QS_PROCESS_SEGMENT, self.luid, h, 0);
                 for &seg in &self.dedicated_segments {
-                    let mut psq = D3dkmtQueryStatistics::new(QS_PROCESS_SEGMENT, self.luid, h, seg);
+                    psq.query_id = seg;
                     // SAFETY: `psq` is valid and `h` is a live process handle.
                     let ps_st = unsafe { query(&mut psq) };
                     if ps_st >= 0 {
@@ -357,9 +355,9 @@ impl PlatformGpuSampler {
                 let mut any_node_ok = false;
                 let mut first_node_err = 0i32;
                 if let Some(p_slice) = p_nodes.get_mut(..n_nodes) {
+                    let mut pnq = D3dkmtQueryStatistics::new(QS_PROCESS_NODE, self.luid, h, 0);
                     for (node, slot) in p_slice.iter_mut().enumerate() {
-                        let mut pnq =
-                            D3dkmtQueryStatistics::new(QS_PROCESS_NODE, self.luid, h, node as u32);
+                        pnq.query_id = node as u32;
                         // SAFETY: `pnq` is valid and `h` is a live process handle.
                         let st = unsafe { query(&mut pnq) };
                         if st >= 0 {
