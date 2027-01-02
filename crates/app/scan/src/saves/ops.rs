@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use peerparty_protocol::saves::{self as layout, Discovered, Zone};
 
-use super::fs_ops::{Manifest, copy_tree, remove_any, rename_tokens, seed_entries};
+use super::fs_ops::{
+    Manifest, copy_tree, copy_tree_if_exists, remove_any, rename_tokens, seed_entries,
+};
 use super::{GameSaves, KEEP_BACKUPS, MAX_COPY, Report, SaveError, atomic_write, io, reg};
 
 impl GameSaves {
@@ -135,7 +137,8 @@ impl GameSaves {
                 }
             }
             // Each game folder of the snapshot goes where player 1's game keeps it.
-            for (zone, rel) in seed_entries(&snap.join("fs")) {
+            let snap_fs = snap.join("fs");
+            for (zone, rel) in seed_entries(&snap_fs) {
                 let existing = known.iter().find_map(|d| match d {
                     Discovered::Files {
                         zone: z,
@@ -166,9 +169,13 @@ impl GameSaves {
                         None => continue,
                     },
                 };
-                let from = layout::sandbox_path(&snap.join("fs"), zone, &rel);
+                let from = layout::sandbox_path(&snap_fs, zone, &rel);
                 let to = PathBuf::from(&real);
-                remove_any(&to).map_err(|e| io("replacing", &to, e))?;
+                // Existing known paths were already removed above; only clear newly discovered
+                // destinations to avoid a redundant syscall per entry.
+                if is_new {
+                    remove_any(&to).map_err(|e| io("replacing", &to, e))?;
+                }
                 report.files += copy_tree(&from, &to, &mut budget, &real)?;
                 if is_new {
                     known.push(Discovered::Files { zone, rel, real });
@@ -206,14 +213,12 @@ impl GameSaves {
                 let dst = dir.join(part);
                 let src = snap.join(part);
                 remove_any(&dst).map_err(|e| io("replacing", &dst, e))?;
-                if src.exists() {
-                    report.files += copy_tree(
-                        &src,
-                        &dst,
-                        &mut budget,
-                        &format!("player {}'s saves", slot + 1),
-                    )?;
-                }
+                report.files += copy_tree_if_exists(
+                    &src,
+                    &dst,
+                    &mut budget,
+                    &format!("player {}'s saves", slot + 1),
+                )?;
             }
             let whiteouts_dst = dir.join(layout::WHITEOUTS);
             let whiteouts_src = snap.join(layout::WHITEOUTS);
