@@ -119,10 +119,13 @@ pub fn open_steam_keyboard(in_gamescope: bool) {
 pub fn is_steamos() -> bool {
     #[cfg(unix)]
     {
-        let os_release = fs::read_to_string("/etc/os-release").ok();
-        let steam_deck = std::env::var("SteamDeck").ok();
-        let dmi = fs::read_to_string("/sys/devices/virtual/dmi/id/product_name").ok();
-        is_steamos_env(os_release.as_deref(), steam_deck.as_deref(), dmi.as_deref())
+        static IS_STEAMOS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *IS_STEAMOS.get_or_init(|| {
+            let os_release = fs::read_to_string("/etc/os-release").ok();
+            let steam_deck = std::env::var("SteamDeck").ok();
+            let dmi = fs::read_to_string("/sys/devices/virtual/dmi/id/product_name").ok();
+            is_steamos_env(os_release.as_deref(), steam_deck.as_deref(), dmi.as_deref())
+        })
     }
     #[cfg(not(unix))]
     {

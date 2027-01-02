@@ -315,10 +315,21 @@ fn log_exit_lines(log_dir: &Path, exe: &Path, pid: u32, slot: Option<u32>, lines
 pub(super) static LOG_DIR: peerparty_base::sync::RwLock<Option<PathBuf>> =
     peerparty_base::sync::RwLock::new(None);
 
+type SlotLogKey = (PathBuf, u32, Option<u32>);
+
+static SLOT_LOG_CACHE: peerparty_base::sync::Mutex<
+    Option<std::collections::HashMap<SlotLogKey, PathBuf>>,
+> = peerparty_base::sync::Mutex::new(None);
+
+pub(super) struct ShellLog {
+    path: PathBuf,
+    file: peerparty_base::sync::Mutex<Option<fs::File>>,
+}
+
 /// Process-wide launcher/shell log file (`peerparty-shell-<date>-<time>-<pid>.log`),
 /// created lazily on first `shell_note()` call so non-game issues (window sizing, GPU
 /// shell lifecycle, focus/Game Bar, input routing) always leave a clear diagnostic trail.
-pub(super) static SHELL_LOG: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+pub(super) static SHELL_LOG: std::sync::OnceLock<Option<ShellLog>> = std::sync::OnceLock::new();
 
 #[cfg(unix)]
 #[path = "logging_crash.rs"]
@@ -393,6 +404,32 @@ pub fn install_crash_handlers() {
 /// Where the hooks' logs go, for `note`.
 pub fn set_log_dir(dir: &Path) {
     *LOG_DIR.write() = Some(dir.to_path_buf());
+    if let Some(cache) = SLOT_LOG_CACHE.lock().as_mut() {
+        cache.clear();
+    }
+}
+
+fn cached_log_for_slot(dir: &Path, pid: u32, slot: Option<u32>) -> Option<PathBuf> {
+    let key = (dir.to_path_buf(), pid, slot);
+    if let Some(hit) = SLOT_LOG_CACHE
+        .lock()
+        .as_ref()
+        .and_then(|c| c.get(&key).cloned())
+    {
+        return Some(hit);
+    }
+    let found = find_log_for_slot(dir, pid, slot)?;
+    SLOT_LOG_CACHE
+        .lock()
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(key, found.clone());
+    Some(found)
+}
+
+fn invalidate_slot_log(dir: &Path, pid: u32, slot: Option<u32>) {
+    if let Some(cache) = SLOT_LOG_CACHE.lock().as_mut() {
+        cache.remove(&(dir.to_path_buf(), pid, slot));
+    }
 }
 
 /// Appends a timestamped diagnostic line to the launcher/shell log in `%TEMP%\peerparty\logs`
@@ -407,7 +444,7 @@ pub fn shell_note(line: &str) {
         return;
     }
     let _guard = ClearShellNote;
-    let path = SHELL_LOG.get_or_init(|| {
+    let shell_log = SHELL_LOG.get_or_init(|| {
         let explicit = env::var_os(penv::LOG_DIR)
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
@@ -416,7 +453,6 @@ pub fn shell_note(line: &str) {
         }
         let dir = explicit.unwrap_or_else(platform::logs_dir);
         let _ = fs::create_dir_all(&dir);
-        let _ = prune_logs(&dir, MAX_KEPT_LOGS);
         let [year, month, day, hour, minute, second] = platform::local_time();
         let pid = std::process::id();
         let p = dir.join(format!(
@@ -424,13 +460,36 @@ pub fn shell_note(line: &str) {
         ));
         #[cfg(unix)]
         crash_log::publish_path(&p);
-        Some(p)
+        let _ = std::thread::Builder::new()
+            .name("peerparty-log-prune".into())
+            .spawn(move || {
+                let _ = prune_logs(&dir, MAX_KEPT_LOGS);
+            });
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&p)
+            .ok();
+        Some(ShellLog {
+            path: p,
+            file: peerparty_base::sync::Mutex::new(file),
+        })
     });
-    let Some(path) = path.as_ref() else { return };
+    let Some(shell_log) = shell_log.as_ref() else {
+        return;
+    };
     let [_, _, _, hour, minute, second] = platform::local_time();
     let clock = format!("{hour:02}:{minute:02}:{second:02}");
     let out = format_log_line("shell", &clock, line, json_log_enabled());
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
+    let mut guard = shell_log.file.lock();
+    if guard.is_none() {
+        *guard = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&shell_log.path)
+            .ok();
+    }
+    if let Some(f) = guard.as_mut() {
         let _ = f.write_all(out.as_bytes());
     }
 }
@@ -446,15 +505,28 @@ pub fn note(pid: u32, line: &str) {
 /// diagnostics into the matching `-s<slot>-<pid>.log` file instead of another slot's log.
 pub fn note_for_slot(pid: u32, slot: Option<u32>, line: &str) {
     use std::io::Write;
-    let dir = LOG_DIR.read().clone();
-    let Some(path) = dir.and_then(|d| find_log_for_slot(&d, pid, slot)) else {
+    let Some(dir) = LOG_DIR.read().clone() else {
+        return;
+    };
+    let Some(path) = cached_log_for_slot(&dir, pid, slot) else {
         return;
     };
     let [_, _, _, hour, minute, second] = platform::local_time();
     let clock = format!("{hour:02}:{minute:02}:{second:02}");
     let out = format_log_line("peerparty", &clock, line, json_log_enabled());
-    if let Ok(mut f) = fs::OpenOptions::new().append(true).open(&path) {
-        let _ = f.write_all(out.as_bytes());
+    match fs::OpenOptions::new().append(true).open(&path) {
+        Ok(mut f) => {
+            let _ = f.write_all(out.as_bytes());
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            invalidate_slot_log(&dir, pid, slot);
+            if let Some(fresh) = cached_log_for_slot(&dir, pid, slot)
+                && let Ok(mut f) = fs::OpenOptions::new().append(true).open(&fresh)
+            {
+                let _ = f.write_all(out.as_bytes());
+            }
+        }
+        Err(_) => {}
     }
 }
 
