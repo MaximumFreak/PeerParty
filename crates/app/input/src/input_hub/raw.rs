@@ -592,6 +592,7 @@ pub(crate) mod raw_win {
                 let lp = ((cx as u16 as u32) | ((cy as u16 as u32) << 16)) as LPARAM;
                 let post = if let Some(ch) = applied.target.mapping.cursor_channel() {
                     let seq = ch.record_move(mk as u32, cx, cy);
+                    let now = Instant::now();
                     let in_flight =
                         st.mouse_move_posted
                             .get(&applied.pos_key)
@@ -599,15 +600,15 @@ pub(crate) mod raw_win {
                                 ch.coalescing_active()
                                     && last != 0
                                     && !ch.is_move_acked(last)
-                                    && at.elapsed().as_millis() < 16
+                                    && now.saturating_duration_since(at).as_millis() < 16
                             });
                     if in_flight {
                         false
                     } else {
-                        let now = Instant::now();
                         if st.mouse_move_posted.len() >= 64 {
-                            st.mouse_move_posted
-                                .retain(|_, &mut (_, at)| now.duration_since(at).as_millis() < 16);
+                            st.mouse_move_posted.retain(|_, &mut (_, at)| {
+                                now.saturating_duration_since(at).as_millis() < 16
+                            });
                             if st.mouse_move_posted.len() >= 64 {
                                 st.mouse_move_posted.clear();
                             }
