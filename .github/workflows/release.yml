@@ -641,13 +641,17 @@ jobs:
           REMOTE_URL="https://github.com/${GITHUB_REPOSITORY}.git"
           AUTH_B64="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           echo "::add-mask::${AUTH_B64}"
+          AUTH_KEY="http.${REMOTE_URL}.extraheader"
           AUTH_HEADER="AUTHORIZATION: basic ${AUTH_B64}"
           tmp_dir="$(mktemp -d)"
           trap 'rm -rf "$tmp_dir"' EXIT
           git init "$tmp_dir"
           git -C "$tmp_dir" remote add origin "$REMOTE_URL"
-          if [ -n "$(git -C "$tmp_dir" -c "http.${REMOTE_URL}.extraheader=${AUTH_HEADER}" ls-remote --heads origin release-attestations)" ]; then
-            git -C "$tmp_dir" -c "http.${REMOTE_URL}.extraheader=${AUTH_HEADER}" fetch --depth=1 origin release-attestations
+          if [ -n "$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="$AUTH_KEY" GIT_CONFIG_VALUE_0="$AUTH_HEADER" git -C "$tmp_dir" ls-remote --heads origin release-attestations)" ]; then
+            GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="$AUTH_KEY" \
+            GIT_CONFIG_VALUE_0="$AUTH_HEADER" \
+            git -C "$tmp_dir" fetch --depth=1 origin release-attestations
             git -C "$tmp_dir" checkout -B release-attestations FETCH_HEAD
           else
             git -C "$tmp_dir" checkout --orphan release-attestations
@@ -678,7 +682,10 @@ jobs:
             echo "No attestation archive changes for ${TAG}; skipping commit and push."
           else
             git -C "$tmp_dir" commit -m "chore(release): archive attestations for ${TAG}"
-            git -C "$tmp_dir" -c "http.${REMOTE_URL}.extraheader=${AUTH_HEADER}" push origin HEAD:refs/heads/release-attestations
+            GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="$AUTH_KEY" \
+            GIT_CONFIG_VALUE_0="$AUTH_HEADER" \
+            git -C "$tmp_dir" push origin HEAD:refs/heads/release-attestations
           fi
 
       - name: Publish GitHub Release

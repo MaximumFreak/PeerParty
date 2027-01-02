@@ -8,10 +8,20 @@ import shlex
 import tomllib
 
 _ACTION_SHA_PIN_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^\s@]+)?@[0-9a-fA-F]{40}$")
+_DOCKERFILE_FROM_RE = re.compile(
+    r"^\s*FROM\s+(?:--[^\s]+\s+)*(\S+)(?:\s+AS\s+(\S+))?",
+    re.IGNORECASE,
+)
+_IMAGE_SHA256_PIN_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
 _STEP_NAME_RE = re.compile(r"^(\s*)-\s+name:\s*(.+)$")
 _STEP_USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*([^\s#]+)")
 _SIGN_WORD_RE = re.compile(r"\bsign\b", re.IGNORECASE)
 _COSIGN_RE = re.compile(r"\bcosign\b", re.IGNORECASE)
+_SIGNING_TOOL_RE = re.compile(
+    r"\b(?:cosign\s+sign(?:-blob)?|signtool|attest-build-provenance)\b",
+    re.IGNORECASE,
+)
+_CONTINUE_ON_ERROR_TRUE_RE = re.compile(r"^\s*continue-on-error:\s*true\b", re.IGNORECASE)
 _LOCAL_ACTION_USES_RE = re.compile(r"^\./\.github/actions/([^/\s@]+)")
 
 _FUZZ_DENY_SECTIONS = ("graph", "advisories", "sources")
@@ -24,8 +34,41 @@ _FUZZ_DENY_EXTRA_BAN_SKIPS = frozenset(
 )
 
 
+def _check_dockerfile_from_pinning(root: pathlib.Path) -> list[str]:
+    """Assert every Dockerfile `FROM` base image is pinned to a `@sha256:<64-hex>` digest."""
+    dockerfiles: list[pathlib.Path] = []
+    ci_dir = root / ".github" / "ci"
+    if ci_dir.is_dir():
+        dockerfiles.extend(sorted(p for p in ci_dir.glob("Dockerfile*") if p.is_file()))
+    devcontainer_df = root / ".devcontainer" / "Dockerfile"
+    if devcontainer_df.is_file():
+        dockerfiles.append(devcontainer_df)
+
+    errors: list[str] = []
+    for path in dockerfiles:
+        rel = path.relative_to(root).as_posix()
+        stage_aliases: set[str] = set()
+        for ln, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if line.lstrip().startswith("#"):
+                continue
+            m = _DOCKERFILE_FROM_RE.match(line)
+            if not m:
+                continue
+            image = m.group(1)
+            alias = m.group(2)
+            if image.lower() != "scratch" and image.lower() not in stage_aliases:
+                if not _IMAGE_SHA256_PIN_RE.search(image):
+                    errors.append(
+                        f"{rel}:{ln} FROM image `{image}` is missing a pinned "
+                        "@sha256:<64-hex> digest"
+                    )
+            if alias:
+                stage_aliases.add(alias.lower())
+    return errors
+
+
 def check_action_sha_pinning(root: pathlib.Path) -> list[str]:
-    """Assert every `uses:` in workflows/actions is a local path or pinned to a 40-hex commit SHA."""
+    """Assert every `uses:` is pinned to a 40-hex SHA and Dockerfile `FROM` lines pin `@sha256:`."""
     scan_files: list[pathlib.Path] = []
     workflows_dir = root / ".github" / "workflows"
     if workflows_dir.is_dir():
@@ -33,8 +76,6 @@ def check_action_sha_pinning(root: pathlib.Path) -> list[str]:
     actions_dir = root / ".github" / "actions"
     if actions_dir.is_dir():
         scan_files.extend(sorted(actions_dir.glob("*/action.yml")))
-    if not scan_files:
-        return []
 
     errors: list[str] = []
     for path in scan_files:
@@ -53,6 +94,7 @@ def check_action_sha_pinning(root: pathlib.Path) -> list[str]:
                     f"{rel}:{ln} uses unpinned action `{target}` "
                     "(expected ./.github/actions/... or <owner>/<repo>@<40-hex-sha>)"
                 )
+    errors.extend(_check_dockerfile_from_pinning(root))
     return errors
 
 
@@ -88,7 +130,7 @@ def _iter_yaml_steps(text: str) -> list[tuple[int, str, str]]:
 
 
 def check_signing_steps(root: pathlib.Path) -> list[str]:
-    """Assert any workflow/action step claiming signing actually invokes Cosign or a signing action."""
+    """Assert signing/attestation steps invoke valid tooling and never continue-on-error."""
     actions_dir = root / ".github" / "actions"
     workflows_dir = root / ".github" / "workflows"
     scan_files: list[pathlib.Path] = []
@@ -105,15 +147,15 @@ def check_signing_steps(root: pathlib.Path) -> list[str]:
         for act_file in sorted(actions_dir.glob("*/action.yml")):
             action_texts[act_file.parent.name] = act_file.read_text(encoding="utf-8")
 
-    # Compute transitive closure of composite actions that invoke cosign or sign-release-assets.
+    # Compute transitive closure of composite actions that invoke signing/attestation tools.
     changed = True
     while changed:
         changed = False
         for act_name, text in action_texts.items():
             if act_name in signing_actions:
                 continue
-            invokes_cosign = any(
-                _COSIGN_RE.search(line)
+            invokes_signing_tool = any(
+                (_COSIGN_RE.search(line) or _SIGNING_TOOL_RE.search(line))
                 for line in text.splitlines()
                 if not line.lstrip().startswith("#")
                 and "cosign-installer" not in line
@@ -128,7 +170,7 @@ def check_signing_steps(root: pathlib.Path) -> list[str]:
                 if lm and lm.group(1) in signing_actions:
                     calls_signing_action = True
                     break
-            if invokes_cosign or calls_signing_action:
+            if invokes_signing_tool or calls_signing_action:
                 signing_actions.add(act_name)
                 changed = True
 
@@ -137,15 +179,15 @@ def check_signing_steps(root: pathlib.Path) -> list[str]:
         rel = path.relative_to(root).as_posix()
         text = path.read_text(encoding="utf-8")
         for ln, name, block in _iter_yaml_steps(text):
-            if not _SIGN_WORD_RE.search(name):
-                continue
+            body_lines = [
+                line for line in block.splitlines()[1:] if not line.lstrip().startswith("#")
+            ]
             has_cosign = any(
-                _COSIGN_RE.search(line)
-                for line in block.splitlines()[1:]
-                if not line.lstrip().startswith("#") and "cosign-installer" not in line
+                _COSIGN_RE.search(line) for line in body_lines if "cosign-installer" not in line
             )
+            has_signing_tool = any(_SIGNING_TOOL_RE.search(line) for line in body_lines)
             has_signing_action = False
-            for line in block.splitlines()[1:]:
+            for line in body_lines:
                 um = _STEP_USES_RE.match(line)
                 if not um:
                     continue
@@ -153,10 +195,20 @@ def check_signing_steps(root: pathlib.Path) -> list[str]:
                 if lm and lm.group(1) in signing_actions:
                     has_signing_action = True
                     break
-            if not (has_cosign or has_signing_action):
+            if _SIGN_WORD_RE.search(name) and not (
+                has_cosign or has_signing_tool or has_signing_action
+            ):
                 errors.append(
                     f"{rel}:{ln} step '{name}' claims signing but does not invoke "
-                    "cosign or a signing composite action (e.g. ./.github/actions/sign-release-assets)"
+                    "cosign, signtool, attest-build-provenance, or a signing composite action "
+                    "(e.g. ./.github/actions/sign-release-assets)"
+                )
+            if (has_signing_tool or has_signing_action) and any(
+                _CONTINUE_ON_ERROR_TRUE_RE.search(line) for line in body_lines
+            ):
+                errors.append(
+                    f"{rel}:{ln} step '{name}' invokes signing/attestation tooling "
+                    "with continue-on-error: true"
                 )
     return errors
 
@@ -322,9 +374,10 @@ def _parse_pwsh_string_array(text: str, var_name: str) -> list[str] | None:
 
 
 def check_hardening_rustflags_parity(root: pathlib.Path) -> list[str]:
-    """Assert build-win-app and build-linux-app actions keep hardening RUSTFLAGS in sync with .cargo/config.toml."""
+    """Assert build-win-app, build-win-hook, and build-linux-app actions match .cargo/config.toml."""
     cargo_cfg_path = root / ".cargo" / "config.toml"
     win_action_path = root / ".github" / "actions" / "build-win-app" / "action.yml"
+    hook_action_path = root / ".github" / "actions" / "build-win-hook" / "action.yml"
     linux_action_path = root / ".github" / "actions" / "build-linux-app" / "action.yml"
     if (
         not cargo_cfg_path.is_file()
@@ -350,6 +403,8 @@ def check_hardening_rustflags_parity(root: pathlib.Path) -> list[str]:
             return _extract_c_flags([str(item) for item in raw])
         return set()
 
+    expected_x64 = _target_c_flags("x86_64-pc-windows-msvc")
+    expected_x86 = _target_c_flags("i686-pc-windows-msvc")
     errors: list[str] = []
 
     win_text = win_action_path.read_text(encoding="utf-8")
@@ -363,8 +418,6 @@ def check_hardening_rustflags_parity(root: pathlib.Path) -> list[str]:
     else:
         win_x64_flags = _extract_c_flags(common_tokens + (app_extra_tokens or []))
         win_x86_flags = _extract_c_flags(common_tokens + (hook_extra_tokens or []))
-        expected_x64 = _target_c_flags("x86_64-pc-windows-msvc")
-        expected_x86 = _target_c_flags("i686-pc-windows-msvc")
         for flag in sorted(expected_x64 - win_x64_flags):
             errors.append(
                 f".github/actions/build-win-app/action.yml: missing x86_64-pc-windows-msvc "
@@ -375,6 +428,33 @@ def check_hardening_rustflags_parity(root: pathlib.Path) -> list[str]:
                 f".github/actions/build-win-app/action.yml: missing i686-pc-windows-msvc "
                 f"hook fallback hardening flag '-C {flag}' from .cargo/config.toml"
             )
+
+    if hook_action_path.is_file():
+        hook_text = hook_action_path.read_text(encoding="utf-8")
+        hook_base_tokens = _parse_pwsh_string_array(hook_text, "flags")
+        if hook_base_tokens is None:
+            errors.append(
+                ".github/actions/build-win-hook/action.yml: could not locate $flags array"
+            )
+        else:
+            hook_append_tokens = [
+                tok
+                for line in hook_text.splitlines()
+                if not line.lstrip().startswith("#")
+                for tok in re.findall(r'\$flags\s*\+=\s*"([^"]+)"', line)
+            ]
+            hook_x64_flags = _extract_c_flags(hook_base_tokens + hook_append_tokens)
+            hook_x86_flags = _extract_c_flags(hook_base_tokens)
+            for flag in sorted(expected_x64 - hook_x64_flags):
+                errors.append(
+                    f".github/actions/build-win-hook/action.yml: missing x86_64-pc-windows-msvc "
+                    f"hardening flag '-C {flag}' from .cargo/config.toml"
+                )
+            for flag in sorted(expected_x86 - hook_x86_flags):
+                errors.append(
+                    f".github/actions/build-win-hook/action.yml: missing i686-pc-windows-msvc "
+                    f"hardening flag '-C {flag}' from .cargo/config.toml"
+                )
 
     linux_text = linux_action_path.read_text(encoding="utf-8")
     linux_flags_matches = [
