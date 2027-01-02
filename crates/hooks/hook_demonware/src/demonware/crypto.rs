@@ -21,7 +21,7 @@ pub fn hmac_sha1_parts(key: &[u8], parts: &[&[u8]]) -> [u8; 20] {
         for (dst, &b) in inner.iter_mut().zip(k.iter()) {
             *dst = b ^ 0x36;
         }
-        let mut off = 64;
+        let mut off: usize = 64;
         for part in parts {
             let end = off.saturating_add(part.len());
             if let Some(dst) = inner.get_mut(off..end) {
