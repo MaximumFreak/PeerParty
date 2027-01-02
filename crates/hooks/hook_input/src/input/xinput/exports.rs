@@ -140,8 +140,13 @@ pub(super) fn set_state(i: usize, pad: u32, v: *mut u8) -> u32 {
         // caller's `pad` and `v` preserves the original call contract.
         return unsafe { h.call(pad, v) };
     }
-    let blocked = policy() == Policy::BlockAll;
-    let slot = match topology() {
+    let pol = pad_policy();
+    let blocked = pol == Policy::BlockAll;
+    let topo = match pol {
+        Policy::BlockAll => seat_or_nothing().map_or(Policy::BlockAll, Policy::Virtual),
+        p => p,
+    };
+    let slot = match topo {
         Policy::Virtual(snap) => match route(pad, &snap) {
             Route::Real(k) => k,
             Route::Virtual => {
