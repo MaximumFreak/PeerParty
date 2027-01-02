@@ -187,17 +187,34 @@ impl AudioTargets {
     }
 }
 
-fn encode_and_emit(opus: &mut Opus, frame: &Frame, mut emit: impl FnMut(&[u8])) {
-    if let Some(encoded) = opus.encode_slice(frame) {
+fn encode_and_emit(
+    opus: &mut Opus,
+    rate: u32,
+    channels: u32,
+    samples: &[i16],
+    mut emit: impl FnMut(&[u8]),
+) {
+    if let Some(encoded) = opus.encode_pcm_slice(rate, channels, samples) {
         emit(encoded);
     } else {
-        let fallback = encode_audio(frame);
+        let fallback = encode_audio_pcm(rate, channels, samples);
         emit(&fallback);
     }
 }
 
 /// Sends a frame the game (or the microphone) produced to the room. False if not in it.
 pub fn send_audio(lan: &Lan, room: &str, frame: &Frame) -> bool {
+    send_audio_pcm(lan, room, frame.rate, frame.channels, &frame.samples)
+}
+
+/// Slice-taking variant of [`send_audio`] so microphone capture avoids cloning PCM samples.
+pub(super) fn send_audio_pcm(
+    lan: &Lan,
+    room: &str,
+    rate: u32,
+    channels: u32,
+    samples: &[i16],
+) -> bool {
     let (members, gain, opus_enc) = {
         let mut s = crate::sys::lock(&S);
         let Some(r) = s.rooms.get_mut(room) else {
@@ -236,27 +253,23 @@ pub fn send_audio(lan: &Lan, room: &str, frame: &Frame) -> bool {
         }
         (members, r.volume_in, std::sync::Arc::clone(&r.opus_enc))
     };
+    let sock = socket(room);
     let mut enc = crate::sys::lock(&opus_enc);
     if (gain - 1.0).abs() < f32::EPSILON {
-        encode_and_emit(&mut enc.opus, frame, |encoded| {
+        encode_and_emit(&mut enc.opus, rate, channels, samples, |encoded| {
             for &p in members.as_slice() {
-                send(lan, p, room, CH_AUDIO, encoded, false);
+                send_sock(lan, p, &sock, CH_AUDIO, encoded, false);
             }
         });
     } else {
         let mut buf = std::mem::take(&mut enc.scale_buf);
-        scale_into(&frame.samples, gain, &mut buf);
-        let scaled_frame = Frame {
-            rate: frame.rate,
-            channels: frame.channels,
-            samples: buf,
-        };
-        encode_and_emit(&mut enc.opus, &scaled_frame, |encoded| {
+        scale_into(samples, gain, &mut buf);
+        encode_and_emit(&mut enc.opus, rate, channels, &buf, |encoded| {
             for &p in members.as_slice() {
-                send(lan, p, room, CH_AUDIO, encoded, false);
+                send_sock(lan, p, &sock, CH_AUDIO, encoded, false);
             }
         });
-        enc.scale_buf = scaled_frame.samples;
+        enc.scale_buf = buf;
     }
     true
 }
@@ -276,11 +289,12 @@ pub fn send_data(lan: &Lan, room: &str, data: &[u8]) -> bool {
     if members.is_empty() {
         return true;
     }
+    let sock = socket(room);
     let mut msg = Vec::with_capacity(data.len() + 1);
     msg.push(DATA);
     msg.extend_from_slice(data);
     for p in members {
-        send(lan, p, room, CH_DATA, &msg, true);
+        send_sock(lan, p, &sock, CH_DATA, &msg, true);
     }
     true
 }
@@ -300,11 +314,12 @@ pub fn send_data_to(lan: &Lan, room: &str, peers: &[PeerId], data: &[u8]) -> boo
     let Some(blocked) = blocked else {
         return true;
     };
+    let sock = socket(room);
     let mut msg = Vec::with_capacity(data.len() + 1);
     msg.push(DATA);
     msg.extend_from_slice(data);
     for p in peers.iter().filter(|p| !blocked.contains(p)) {
-        send(lan, *p, room, CH_DATA, &msg, true);
+        send_sock(lan, *p, &sock, CH_DATA, &msg, true);
     }
     true
 }
@@ -329,19 +344,31 @@ mod tests {
         };
         let mut first_tag = None;
         let mut first_len = 0usize;
-        encode_and_emit(&mut opus, &opus_frame, |bytes| {
-            first_tag = bytes.first().copied();
-            first_len = bytes.len();
-        });
+        encode_and_emit(
+            &mut opus,
+            opus_frame.rate,
+            opus_frame.channels,
+            &opus_frame.samples,
+            |bytes| {
+                first_tag = bytes.first().copied();
+                first_len = bytes.len();
+            },
+        );
         assert_eq!(first_tag, Some(OPUS));
         assert!(first_len > 8);
 
         let mut second_tag = None;
         let mut second_len = 0usize;
-        encode_and_emit(&mut opus, &opus_frame, |bytes| {
-            second_tag = bytes.first().copied();
-            second_len = bytes.len();
-        });
+        encode_and_emit(
+            &mut opus,
+            opus_frame.rate,
+            opus_frame.channels,
+            &opus_frame.samples,
+            |bytes| {
+                second_tag = bytes.first().copied();
+                second_len = bytes.len();
+            },
+        );
         assert_eq!(second_tag, Some(OPUS));
         assert!(second_len > 8);
 
@@ -351,9 +378,15 @@ mod tests {
             samples: vec![0i16; 100],
         };
         let mut fb_tag = None;
-        encode_and_emit(&mut opus, &fallback_frame, |bytes| {
-            fb_tag = bytes.first().copied();
-        });
+        encode_and_emit(
+            &mut opus,
+            fallback_frame.rate,
+            fallback_frame.channels,
+            &fallback_frame.samples,
+            |bytes| {
+                fb_tag = bytes.first().copied();
+            },
+        );
         assert_eq!(fb_tag, Some(AUDIO));
     }
 }

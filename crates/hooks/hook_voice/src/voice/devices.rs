@@ -156,22 +156,48 @@ pub(super) fn play(room: &str, peer: PeerId, f: &Frame, gain: [f32; 2]) {
     let [g0, g1] = gain;
     let (gl, gr) = (sanitize(g0), sanitize(g1));
     let scale = |s: i16, g: f32| (s as f32 * g).clamp(-32768.0, 32767.0) as i16;
-    let mut q = crate::sys::lock(&QUEUES);
-    let peers = match q.get_mut(room) {
-        Some(peers) => peers,
-        None => q.entry(room.to_string()).or_default(),
+    let enqueue = |samples: &[[i16; 2]]| {
+        let mut q = crate::sys::lock(&QUEUES);
+        let peers = match q.get_mut(room) {
+            Some(peers) => peers,
+            None => q.entry(room.to_string()).or_default(),
+        };
+        let queue = peers.entry(peer).or_default();
+        queue.extend(samples.iter().copied());
+        if queue.len() > MAX_QUEUE {
+            let excess = queue.len() - MAX_QUEUE;
+            queue.drain(..excess);
+        }
+        if !queue.is_empty() {
+            QUEUES_ANY.store(true, Ordering::Release);
+        }
     };
-    let queue = peers.entry(peer).or_default();
-    queue.reserve(n);
-    to_stereo_with(f, |[l, r]| {
-        queue.push_back([scale(l, gl), scale(r, gr)]);
-    });
-    if queue.len() > MAX_QUEUE {
-        let excess = queue.len() - MAX_QUEUE;
-        queue.drain(..excess);
-    }
-    if !queue.is_empty() {
-        QUEUES_ANY.store(true, Ordering::Release);
+    if n <= super::FRAME {
+        let mut stack = [[0i16; 2]; super::FRAME];
+        let mut count = 0usize;
+        to_stereo_with(f, |[l, r]| {
+            if let Some(slot) = stack.get_mut(count) {
+                *slot = [scale(l, gl), scale(r, gr)];
+                count += 1;
+            }
+        });
+        if let Some(samples) = stack.get(..count) {
+            enqueue(samples);
+        }
+    } else {
+        std::thread_local! {
+            static PLAY_SCRATCH: std::cell::RefCell<Vec<[i16; 2]>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
+        PLAY_SCRATCH.with(|cell| {
+            let mut buf = cell.borrow_mut();
+            buf.clear();
+            buf.reserve(n);
+            to_stereo_with(f, |[l, r]| {
+                buf.push([scale(l, gl), scale(r, gr)]);
+            });
+            enqueue(&buf);
+        });
     }
 }
 
