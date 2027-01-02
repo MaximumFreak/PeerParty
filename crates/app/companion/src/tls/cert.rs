@@ -9,10 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::p256::P256SigningKey;
 
-fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(content.len() + 5);
+fn push_der_tlv_header(out: &mut Vec<u8>, tag: u8, len: usize) {
     out.push(tag);
-    let len = content.len();
     if len < 0x80 {
         out.push(len as u8);
     } else if len <= 0xFF {
@@ -23,17 +21,23 @@ fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
         out.push((len >> 8) as u8);
         out.push((len & 0xFF) as u8);
     }
+}
+
+fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(content.len() + 5);
+    push_der_tlv_header(&mut out, tag, content.len());
     out.extend_from_slice(content);
     out
 }
 
 fn der_seq(parts: &[Vec<u8>]) -> Vec<u8> {
     let total: usize = parts.iter().map(Vec::len).sum();
-    let mut body = Vec::with_capacity(total);
+    let mut out = Vec::with_capacity(total + 5);
+    push_der_tlv_header(&mut out, 0x30, total);
     for p in parts {
-        body.extend_from_slice(p);
+        out.extend_from_slice(p);
     }
-    der_tlv(0x30, &body)
+    out
 }
 
 fn der_bit_string(bytes: &[u8]) -> Vec<u8> {
