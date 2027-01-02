@@ -144,7 +144,9 @@ impl PerfMonitor {
     ) -> &PerfSnapshot {
         self.last_at = Some(now);
         self.last_mode = mode;
-        let logical_cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+        static LOGICAL_CORES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        let logical_cores = *LOGICAL_CORES
+            .get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get() as u32));
         let (ram_used_mib, ram_total_mib) = platform::query_system_ram_mib();
         self.update_system_cpu();
 

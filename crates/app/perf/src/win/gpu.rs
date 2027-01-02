@@ -90,7 +90,6 @@ impl D3dkmtQueryStatistics {
 type D3dkmtQueryStatsFn = unsafe extern "system" fn(*mut D3dkmtQueryStatistics) -> i32;
 
 /// Cached WDDM adapter metadata + delta state for ~2 Hz System & Per-Process GPU telemetry.
-#[derive(Default)]
 pub struct PlatformGpuSampler {
     initialized: bool,
     query_fn: Option<D3dkmtQueryStatsFn>,
@@ -100,13 +99,33 @@ pub struct PlatformGpuSampler {
     node_count: u32,
     dedicated_segments: Vec<u32>,
     last_at: Option<Instant>,
-    prev_sys_nodes: Vec<u64>,
-    prev_proc_nodes: HashMap<u32, (Instant, Vec<u64>)>,
+    prev_sys_nodes: [u64; MAX_TRACKED_NODES as usize],
+    prev_proc_nodes: HashMap<u32, (Instant, [u64; MAX_TRACKED_NODES as usize])>,
     /// Cached per-PID GPU % and dedicated VRAM (MiB) from the most recent sample.
     proc_gpu_pct: HashMap<u32, f32>,
     proc_vram_mib: HashMap<u32, u32>,
     /// PIDs for which we already logged a per-process D3DKMT query error (avoid spamming logs).
     logged_proc_err: HashSet<u32>,
+}
+
+impl Default for PlatformGpuSampler {
+    fn default() -> Self {
+        Self {
+            initialized: false,
+            query_fn: None,
+            luid: (0, 0),
+            gpu_name: String::new(),
+            dedicated_vram_mib: 0,
+            node_count: 0,
+            dedicated_segments: Vec::new(),
+            last_at: None,
+            prev_sys_nodes: [0u64; MAX_TRACKED_NODES as usize],
+            prev_proc_nodes: HashMap::new(),
+            proc_gpu_pct: HashMap::new(),
+            proc_vram_mib: HashMap::new(),
+            logged_proc_err: HashSet::new(),
+        }
+    }
 }
 
 impl PlatformGpuSampler {
@@ -230,36 +249,38 @@ impl PlatformGpuSampler {
         }
 
         // 2. System-wide GPU % (max engine node utilization across all nodes, Task Manager formula).
-        let n_nodes = self.node_count as usize;
+        let n_nodes = (self.node_count as usize).min(MAX_TRACKED_NODES as usize);
         if n_nodes > 0 {
-            let mut cur_nodes = vec![0u64; n_nodes];
-            for (node, slot) in cur_nodes.iter_mut().enumerate() {
-                let mut nq = D3dkmtQueryStatistics::new(
-                    QS_NODE,
-                    self.luid,
-                    std::ptr::null_mut(),
-                    node as u32,
-                );
-                // SAFETY: `nq` is a valid initialized `D3dkmtQueryStatistics` struct.
-                let st = unsafe { query(&mut nq) };
-                if st >= 0 {
-                    *slot = nq.i64_at(0).max(0) as u64;
-                }
-            }
-            if let Some(prev_at) = self.last_at
-                && self.prev_sys_nodes.len() == n_nodes
-            {
-                let dt_100ns = now.saturating_duration_since(prev_at).as_nanos() as f64 / 100.0;
-                if dt_100ns >= 500_000.0 {
-                    let mut max_pct = 0.0f64;
-                    for (cur, prev) in cur_nodes.iter().zip(self.prev_sys_nodes.iter()) {
-                        let d = cur.saturating_sub(*prev) as f64;
-                        let pct = (d / dt_100ns) * 100.0;
-                        if pct > max_pct {
-                            max_pct = pct;
-                        }
+            let mut cur_nodes = [0u64; MAX_TRACKED_NODES as usize];
+            if let Some(cur_slice) = cur_nodes.get_mut(..n_nodes) {
+                for (node, slot) in cur_slice.iter_mut().enumerate() {
+                    let mut nq = D3dkmtQueryStatistics::new(
+                        QS_NODE,
+                        self.luid,
+                        std::ptr::null_mut(),
+                        node as u32,
+                    );
+                    // SAFETY: `nq` is a valid initialized `D3dkmtQueryStatistics` struct.
+                    let st = unsafe { query(&mut nq) };
+                    if st >= 0 {
+                        *slot = nq.i64_at(0).max(0) as u64;
                     }
-                    out.gpu_pct = Some((max_pct as f32).clamp(0.0, 100.0));
+                }
+                if let Some(prev_at) = self.last_at
+                    && let Some(prev_slice) = self.prev_sys_nodes.get(..n_nodes)
+                {
+                    let dt_100ns = now.saturating_duration_since(prev_at).as_nanos() as f64 / 100.0;
+                    if dt_100ns >= 500_000.0 {
+                        let mut max_pct = 0.0f64;
+                        for (cur, prev) in cur_slice.iter().zip(prev_slice.iter()) {
+                            let d = cur.saturating_sub(*prev) as f64;
+                            let pct = (d / dt_100ns) * 100.0;
+                            if pct > max_pct {
+                                max_pct = pct;
+                            }
+                        }
+                        out.gpu_pct = Some((max_pct as f32).clamp(0.0, 100.0));
+                    }
                 }
             }
             self.prev_sys_nodes = cur_nodes;
@@ -332,30 +353,31 @@ impl PlatformGpuSampler {
 
             // 4b. Per-process GPU % across engine nodes.
             if n_nodes > 0 {
-                let mut p_nodes = vec![0u64; n_nodes];
+                let mut p_nodes = [0u64; MAX_TRACKED_NODES as usize];
                 let mut any_node_ok = false;
                 let mut first_node_err = 0i32;
-                for (node, slot) in p_nodes.iter_mut().enumerate() {
-                    let mut pnq =
-                        D3dkmtQueryStatistics::new(QS_PROCESS_NODE, self.luid, h, node as u32);
-                    // SAFETY: `pnq` is valid and `h` is a live process handle.
-                    let st = unsafe { query(&mut pnq) };
-                    if st >= 0 {
-                        any_node_ok = true;
-                        *slot = pnq.i64_at(0).max(0) as u64;
-                    } else if first_node_err == 0 {
-                        first_node_err = st;
+                if let Some(p_slice) = p_nodes.get_mut(..n_nodes) {
+                    for (node, slot) in p_slice.iter_mut().enumerate() {
+                        let mut pnq =
+                            D3dkmtQueryStatistics::new(QS_PROCESS_NODE, self.luid, h, node as u32);
+                        // SAFETY: `pnq` is valid and `h` is a live process handle.
+                        let st = unsafe { query(&mut pnq) };
+                        if st >= 0 {
+                            any_node_ok = true;
+                            *slot = pnq.i64_at(0).max(0) as u64;
+                        } else if first_node_err == 0 {
+                            first_node_err = st;
+                        }
                     }
-                }
-                if any_node_ok {
-                    if let Some((prev_at, prev_nodes)) = self.prev_proc_nodes.get(&pid)
-                        && prev_nodes.len() == n_nodes
+                    if any_node_ok
+                        && let Some((prev_at, prev_nodes)) = self.prev_proc_nodes.get(&pid)
+                        && let Some(prev_slice) = prev_nodes.get(..n_nodes)
                     {
                         let dt_100ns =
                             now.saturating_duration_since(*prev_at).as_nanos() as f64 / 100.0;
                         if dt_100ns >= 500_000.0 {
                             let mut max_pct = 0.0f64;
-                            for (cur, prev) in p_nodes.iter().zip(prev_nodes.iter()) {
+                            for (cur, prev) in p_slice.iter().zip(prev_slice.iter()) {
                                 let d = cur.saturating_sub(*prev) as f64;
                                 let pct = (d / dt_100ns) * 100.0;
                                 if pct > max_pct {
@@ -366,6 +388,8 @@ impl PlatformGpuSampler {
                                 .insert(pid, (max_pct as f32).clamp(0.0, 100.0));
                         }
                     }
+                }
+                if any_node_ok {
                     self.prev_proc_nodes.insert(pid, (now, p_nodes));
                 } else if self.logged_proc_err.insert(pid) {
                     peerparty_rt::logging::shell_note(&format!(
