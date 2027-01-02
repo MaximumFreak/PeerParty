@@ -281,8 +281,8 @@ fn is_not_game_dir(name: &str) -> bool {
         b"artbook",
         b"gamingrepair",
     ];
-    let lower = name.as_bytes().to_ascii_lowercase();
-    DIRS.contains(&lower.as_slice())
+    let bytes = name.as_bytes();
+    DIRS.iter().any(|d| bytes.eq_ignore_ascii_case(d))
 }
 
 /// Subdirectories holding fallback compatibility or legacy builds.
@@ -290,6 +290,22 @@ fn is_compat_dir(name: &str) -> bool {
     name.eq_ignore_ascii_case("compat")
         || name.eq_ignore_ascii_case("compatibility")
         || name.eq_ignore_ascii_case("legacy")
+}
+
+fn ends_with_ci(bytes: &[u8], suffix: &[u8]) -> bool {
+    bytes
+        .len()
+        .checked_sub(suffix.len())
+        .and_then(|start| bytes.get(start..))
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+}
+
+fn strip_suffix_ci<'a>(bytes: &'a [u8], suffix: &[u8]) -> Option<&'a [u8]> {
+    let start = bytes.len().checked_sub(suffix.len())?;
+    bytes
+        .get(start..)
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+        .then(|| bytes.get(..start))?
 }
 
 fn matches_tool_base(base: &[u8]) -> bool {
@@ -313,19 +329,19 @@ fn matches_tool_base(base: &[u8]) -> bool {
         b"benchmark",
         b"server",
     ];
-    if SUFFIXES.iter().any(|w| base.ends_with(w)) {
+    if SUFFIXES.iter().any(|w| ends_with_ci(base, w)) {
         return true;
     }
     for tail in [b"maker".as_slice(), b"builder"] {
-        if let Some(rest) = base.strip_suffix(tail) {
+        if let Some(rest) = strip_suffix_ci(base, tail) {
             let trimmed = rest
                 .strip_suffix(b" ")
                 .or_else(|| rest.strip_suffix(b"_"))
                 .or_else(|| rest.strip_suffix(b"-"))
                 .unwrap_or(rest);
-            if trimmed.ends_with(b"map")
-                || trimmed.ends_with(b"level")
-                || trimmed.ends_with(b"world")
+            if ends_with_ci(trimmed, b"map")
+                || ends_with_ci(trimmed, b"level")
+                || ends_with_ci(trimmed, b"world")
             {
                 return true;
             }
@@ -340,12 +356,11 @@ fn is_tool(stem: &str) -> bool {
     if raw.contains(&b'\n') {
         return false;
     }
-    let lower = raw.to_ascii_lowercase();
-    if matches_tool_base(&lower) {
+    if matches_tool_base(raw) {
         return true;
     }
     for suffix in [b"x64".as_slice(), b"x86", b"64", b"32"] {
-        if let Some(rest) = lower.strip_suffix(suffix) {
+        if let Some(rest) = strip_suffix_ci(raw, suffix) {
             let trimmed = rest
                 .strip_suffix(b" ")
                 .or_else(|| rest.strip_suffix(b"_"))
@@ -515,15 +530,14 @@ pub fn root_programs(folder: &Path) -> Vec<PathBuf> {
     let mut data_dirs = HashSet::new();
     for e in entries.flatten() {
         let Ok(ft) = e.file_type() else { continue };
-        let path = e.path();
         if ft.is_dir() {
             record_data_dir(&mut data_dirs, folder, &e.file_name());
         } else if ft.is_file()
-            && path
+            && Path::new(&e.file_name())
                 .extension()
                 .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
         {
-            root_exes.push(path);
+            root_exes.push(e.path());
         }
     }
     rank(folder, &root_exes, None, Some(&data_dirs))
@@ -603,19 +617,18 @@ fn executables_with_data(folder: &Path) -> (Vec<PathBuf>, HashSet<(PathBuf, Stri
                 return (out, data_dirs);
             }
             let Ok(ft) = e.file_type() else { continue };
-            let path = e.path();
             if ft.is_dir() {
                 let name = e.file_name();
                 record_data_dir(&mut data_dirs, &dir, &name);
                 if depth < MAX_DEPTH && !is_not_game_dir(&name.to_string_lossy()) {
-                    stack.push((path, depth + 1));
+                    stack.push((e.path(), depth + 1));
                 }
             } else if ft.is_file()
-                && path
+                && Path::new(&e.file_name())
                     .extension()
                     .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
             {
-                out.push(path);
+                out.push(e.path());
             }
         }
     }

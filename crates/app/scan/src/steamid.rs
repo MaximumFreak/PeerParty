@@ -176,7 +176,7 @@ fn library(exe: &Path) -> Option<String> {
     let mut found = None;
     stream_manifests(install.parent()?.parent()?, |installdir, appid| {
         if installdir.eq_ignore_ascii_case(&dir) {
-            found = Some(appid);
+            found = Some(appid.to_owned());
             true
         } else {
             false
@@ -220,7 +220,7 @@ fn any_library_in(libs: &[PathBuf], folders: &[std::borrow::Cow<'_, str>]) -> Op
             {
                 let is_better = best.as_ref().is_none_or(|(best_idx, _)| idx < *best_idx);
                 if is_better {
-                    best = Some((idx, appid));
+                    best = Some((idx, appid.to_owned()));
                 }
                 return idx == 0;
             }
@@ -247,9 +247,14 @@ fn is_steam_api_dll(name: &[u8]) -> bool {
 
 /// Parses `(installdir, appid)` from a single `appmanifest_<id>.acf` in one pass,
 /// stopping as soon as both fields are found.
-fn parse_manifest_pair(text: &str) -> (Option<String>, Option<String>) {
-    let mut installdir: Option<String> = None;
-    let mut appid: Option<String> = None;
+fn parse_manifest_pair(
+    text: &str,
+) -> (
+    Option<std::borrow::Cow<'_, str>>,
+    Option<std::borrow::Cow<'_, str>>,
+) {
+    let mut installdir = None;
+    let mut appid = None;
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("//") {
@@ -262,7 +267,7 @@ fn parse_manifest_pair(text: &str) -> (Option<String>, Option<String>) {
             if let Some((val, _)) = take_vdf_quoted(rest)
                 && !val.is_empty()
             {
-                installdir = Some(val.into_owned());
+                installdir = Some(val);
                 if appid.is_some() {
                     break;
                 }
@@ -272,7 +277,7 @@ fn parse_manifest_pair(text: &str) -> (Option<String>, Option<String>) {
             && let Some((val, _)) = take_vdf_quoted(rest)
             && !val.is_empty()
         {
-            appid = Some(val.into_owned());
+            appid = Some(val);
             if installdir.is_some() {
                 break;
             }
@@ -283,7 +288,7 @@ fn parse_manifest_pair(text: &str) -> (Option<String>, Option<String>) {
 
 /// Streams `appmanifest_<id>.acf` files in a library's `steamapps` folder one at a time,
 /// stopping early when `visit` returns `true`.
-fn stream_manifests(steamapps: &Path, mut visit: impl FnMut(String, String) -> bool) -> bool {
+fn stream_manifests(steamapps: &Path, mut visit: impl FnMut(&str, &str) -> bool) -> bool {
     let Ok(dir) = fs::read_dir(steamapps) else {
         return false;
     };
@@ -298,7 +303,7 @@ fn stream_manifests(steamapps: &Path, mut visit: impl FnMut(String, String) -> b
         let (Some(installdir), Some(appid)) = parse_manifest_pair(&text) else {
             continue;
         };
-        if visit(installdir, appid) {
+        if visit(&installdir, &appid) {
             return true;
         }
     }
@@ -426,10 +431,22 @@ mod tests {
         let pair = parse_manifest_pair(
             "// \"appid\" \"999\"\n\"AppState\"\n{\n\t\"appid\"\t\t\"123\"\n\t\"installdir\"\t\t\"Target\"\n\t\"appid\"\t\t\"456\"\n}\n",
         );
-        assert_eq!(pair, (Some("Target".to_string()), Some("123".to_string())));
+        assert_eq!(
+            pair,
+            (
+                Some(std::borrow::Cow::Borrowed("Target")),
+                Some(std::borrow::Cow::Borrowed("123"))
+            )
+        );
 
         let rev = parse_manifest_pair("\"installdir\" \"Other\"\n\"appid\" \"789\"\n");
-        assert_eq!(rev, (Some("Other".to_string()), Some("789".to_string())));
+        assert_eq!(
+            rev,
+            (
+                Some(std::borrow::Cow::Borrowed("Other")),
+                Some(std::borrow::Cow::Borrowed("789"))
+            )
+        );
 
         let base = std::env::temp_dir().join(format!("peerparty-acf-prec-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);

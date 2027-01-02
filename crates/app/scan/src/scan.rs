@@ -249,20 +249,20 @@ fn extract_acf_fields(text: &str) -> AcfFields<'_> {
     fields
 }
 
+/// A top-level `"key"  "value"` from a single line of a Steam .acf / .vdf file.
+fn acf_line_value<'a>(line: &'a str, key: &str) -> Option<std::borrow::Cow<'a, str>> {
+    let trimmed = line.trim();
+    let (k, rest) = (!trimmed.starts_with("//")).then(|| take_vdf_quoted(trimmed))??;
+    let (v, _) = k
+        .eq_ignore_ascii_case(key)
+        .then(|| take_vdf_quoted(rest))??;
+    (!v.is_empty()).then_some(v)
+}
+
 /// A top-level `"key"  "value"` from a Steam .acf / .vdf (KeyValues) file.
 pub fn acf_value(text: &str, key: &str) -> Option<String> {
-    text.lines().find_map(|line| {
-        let trimmed = line.trim();
-        if trimmed.starts_with("//") {
-            return None;
-        }
-        let (k, rest) = take_vdf_quoted(trimmed)?;
-        if !k.eq_ignore_ascii_case(key) {
-            return None;
-        }
-        let (v, _) = take_vdf_quoted(rest)?;
-        (!v.is_empty()).then(|| v.into_owned())
-    })
+    text.lines()
+        .find_map(|line| acf_line_value(line, key).map(std::borrow::Cow::into_owned))
 }
 
 /// Returns all `steamapps` library directories referenced by `steam`'s `libraryfolders.vdf`.
@@ -278,8 +278,8 @@ pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
         let mut seen_canon = HashSet::new();
         let mut initial_canon_checked = false;
         for line in vdf.lines() {
-            if let Some(path) = acf_value(line, "path") {
-                let lib = PathBuf::from(path).join("steamapps");
+            if let Some(path) = acf_line_value(line, "path") {
+                let lib = PathBuf::from(path.as_ref()).join("steamapps");
                 let lib_lower = lib.as_os_str().as_encoded_bytes().to_ascii_lowercase();
                 if !seen_lower.insert(lib_lower) {
                     continue;
