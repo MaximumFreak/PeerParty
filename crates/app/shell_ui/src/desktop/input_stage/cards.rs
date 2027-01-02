@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use eframe::egui::{self, Align2, Color32, CornerRadius, Margin, Rect, Sense, Stroke, pos2, vec2};
+use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, Sense, Stroke, pos2, vec2};
 use peerparty_input::stage::{StageDevice, assign_device_to_instance};
 use peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE;
 use peerparty_ui_kit::input_stage::{kbm_label, paint_truncated_text};
@@ -243,14 +243,21 @@ fn draw_card_header(
         let (pr, _) = ui.allocate_exact_size(vec2(28.0, 22.0), Sense::hover());
         ui.painter()
             .rect_filled(pr, 6.0, accent.gamma_multiply(0.22));
-        let p_lbl = theme::player_label(idx);
-        ui.painter().text(
-            pr.center(),
-            Align2::CENTER_CENTER,
-            p_lbl.as_ref(),
-            theme::strong(11.5),
-            accent,
+        let gal = peerparty_ui_kit::galley_cache::cached_map_entry(
+            ui.ctx(),
+            egui::Id::unique("input-stage-card-player-badge"),
+            peerparty_ui_kit::galley_cache::DEFAULT_CACHE_CAP,
+            idx,
+            || {
+                ui.painter().layout_no_wrap(
+                    theme::player_label(idx).into_owned(),
+                    theme::strong(11.5),
+                    Color32::PLACEHOLDER,
+                )
+            },
         );
+        ui.painter()
+            .galley(pr.center() - gal.size() * 0.5, gal, accent);
         ui.allocate_ui_with_layout(
             vec2(name_w, 22.0),
             egui::Layout::left_to_right(egui::Align::Center),
