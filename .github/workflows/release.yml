@@ -702,7 +702,9 @@ jobs:
           VERSION="${TAG#v}"
           TITLE="${CUSTOM_TITLE:-PeerParty $VERSION}"
           # shellcheck disable=SC2016
-          NOTES=$(printf 'SHA-256 checksums:\n- `peerparty.exe`: `%s`\n- `PeerParty-Linux-SteamOS.AppImage`: `%s`\n\nCosign bundles, CycloneDX SBOMs, and third-party notices: https://github.com/%s/tree/release-attestations/releases/%s\n' "$WIN_SHA" "$LINUX_SHA" "$GITHUB_REPOSITORY" "$TAG")
+          NOTES=$(printf 'SHA-256 checksums:\n- `peerparty.exe`: `%s`\n- `PeerParty-Linux-SteamOS.AppImage`: `%s`\n' "$WIN_SHA" "$LINUX_SHA")
+          # shellcheck disable=SC2016
+          VERIFICATION_FOOTER=$(printf '\n\n**Verification:** Cosign bundles, CycloneDX SBOMs, and notices: https://github.com/%s/tree/release-attestations/releases/%s | Provenance: `gh attestation verify <asset> --repo %s`\n' "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_REPOSITORY")
           # GitHub caps release bodies at 125,000 chars; large releases with
           # --generate-notes fail with HTTP 422. Pre-generate via the API and
           # fall back to a concise compare link when it would exceed the cap.
@@ -710,14 +712,15 @@ jobs:
             -f tag_name="$TAG" \
             -f target_commitish="$TARGET_SHA" \
             --jq '.body // ""' 2>/dev/null || true)"
-          if [ -n "$GEN_NOTES" ] && [ $(( ${#NOTES} + ${#GEN_NOTES} + 2 )) -le 120000 ]; then
-            NOTES=$(printf '%s\n\n%s\n' "$NOTES" "$GEN_NOTES")
+          if [ -n "$GEN_NOTES" ] && [ $(( ${#NOTES} + ${#GEN_NOTES} + ${#VERIFICATION_FOOTER} + 2 )) -le 120000 ]; then
+            NOTES=$(printf '%s\n\n%s' "$NOTES" "$GEN_NOTES")
           else
             PREV_TAG="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name // ""' 2>/dev/null || true)"
             if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "$TAG" ]; then
-              NOTES=$(printf '%s\n\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' "$NOTES" "$GITHUB_REPOSITORY" "$PREV_TAG" "$TAG")
+              NOTES=$(printf '%s\n\n**Full Changelog**: https://github.com/%s/compare/%s...%s' "$NOTES" "$GITHUB_REPOSITORY" "$PREV_TAG" "$TAG")
             fi
           fi
+          NOTES=$(printf '%s%s' "$NOTES" "$VERIFICATION_FOOTER")
           NOTES_FILE="$(mktemp)"
           trap 'rm -f "$NOTES_FILE"' EXIT
           printf '%s' "$NOTES" > "$NOTES_FILE"

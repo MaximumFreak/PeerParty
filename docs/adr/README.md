@@ -12,3 +12,4 @@ Short records of the structural decisions that shape PeerParty's workspace, safe
 | [0006](0006-hook-rt-host-capability-bridge.md) | `hook_rt::host` Capability Bridge and Thread-Local Test Isolation | Accepted |
 | [0007](0007-linux-dmabuf-ppdb-and-vulkan-layer.md) | Linux DMA-BUF `PPDB` Protocol and Implicit Vulkan Capture Layer | Accepted |
 | [0008](0008-internet-address-redaction.md) | Internet Address Redaction and Log PII Scrubbing | Accepted |
+| [0009](0009-minimalist-release-assets-and-attestations.md) | Minimalist Release Assets and `release-attestations` Archive | Accepted |
