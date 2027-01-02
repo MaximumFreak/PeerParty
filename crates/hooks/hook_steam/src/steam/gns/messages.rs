@@ -8,6 +8,8 @@ use super::types::{
     steam_identity,
 };
 use super::{PeerId, log, steam_id, vtable_group};
+use peerparty_core::Packet;
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 // ---- messages handed to the game ----
@@ -191,11 +193,18 @@ unsafe fn drain_local_conn(
     }
 }
 
+type MsgMeta = Option<(u32, i64, i64, u64)>;
+
+thread_local! {
+    static RECV_PKTS: RefCell<Vec<Packet>> = const { RefCell::new(Vec::new()) };
+    static RECV_META: RefCell<Vec<MsgMeta>> = const { RefCell::new(Vec::new()) };
+}
+
 /// Single-connection fast path for `ReceiveMessagesOnConnection`: avoids `Vec`, `HashMap`,
 /// and scanning `s.conns`, and drains LAN packets in one lock via `receive_batch_where_channel`.
 pub(super) fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
     let mut n = 0;
-    let socket = {
+    let (lan, socket) = {
         let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
         let Some(c) = s.conns.get_mut(&h) else {
             return -1;
@@ -208,60 +217,69 @@ pub(super) fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
         if n >= max || c.peer.is_none() {
             return n;
         }
-        c.socket.clone()
+        let Some(lan) = lan() else { return n };
+        (lan, c.socket.clone())
     };
-    let Some(lan) = lan() else { return n };
     let limit = (max - n) as usize;
-    let mut pkts = Vec::new();
-    lan.receive_batch_where_channel(
-        limit,
-        |ch, sock| ch != CONTROL && sock == socket.as_ref(),
-        &mut pkts,
-    );
-    if pkts.is_empty() {
-        return n;
-    }
-    for p in &mut pkts {
-        crate::steam::lan::ids_in(p.peer, &mut p.data);
-    }
-    let (mut num, user, remote) = {
-        let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
-        let Some(c) = s.conns.get_mut(&h) else {
+    RECV_PKTS.with(|cell| {
+        let mut local = Vec::new();
+        let mut borrowed = cell.try_borrow_mut();
+        let pkts: &mut Vec<Packet> = match borrowed {
+            Ok(ref mut v) => v,
+            Err(_) => &mut local,
+        };
+        pkts.clear();
+        lan.receive_batch_where_channel(
+            limit,
+            |ch, sock| ch != CONTROL && sock == socket.as_ref(),
+            pkts,
+        );
+        if pkts.is_empty() {
             return n;
-        };
-        let base = c.received;
-        c.received += pkts.len() as i64;
-        (base, c.user_data, c.remote_id)
-    };
-    let mut last_peer: Option<(PeerId, u64)> = None;
-    for p in pkts {
-        num += 1;
-        let from = if remote != 0 {
-            remote
-        } else {
-            cached_steam_id(&mut last_peer, p.peer)
-        };
-        let lane = u16::from(p.channel);
-        let flags = if p.ordered { SEND_RELIABLE } else { 0 };
-        // SAFETY: `pkts.len() <= limit == (max - n)`, so `n < max` and `out.add(n)` is in bounds.
-        unsafe {
-            emit_message(
-                out,
-                &mut n,
-                OutgoingMessage {
-                    data: p.data,
-                    conn: h,
-                    peer: from,
-                    channel: 0,
-                    number: num,
-                    user,
-                    lane,
-                    flags,
-                },
-            );
         }
-    }
-    n
+        for p in pkts.iter_mut() {
+            crate::steam::lan::ids_in(p.peer, &mut p.data);
+        }
+        let (mut num, user, remote) = {
+            let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+            let Some(c) = s.conns.get_mut(&h) else {
+                pkts.clear();
+                return n;
+            };
+            let base = c.received;
+            c.received += pkts.len() as i64;
+            (base, c.user_data, c.remote_id)
+        };
+        let mut last_peer: Option<(PeerId, u64)> = None;
+        for p in pkts.drain(..) {
+            num += 1;
+            let from = if remote != 0 {
+                remote
+            } else {
+                cached_steam_id(&mut last_peer, p.peer)
+            };
+            let lane = u16::from(p.channel);
+            let flags = if p.ordered { SEND_RELIABLE } else { 0 };
+            // SAFETY: `pkts.len() <= limit == (max - n)`, so `n < max` and `out.add(n)` is in bounds.
+            unsafe {
+                emit_message(
+                    out,
+                    &mut n,
+                    OutgoingMessage {
+                        data: p.data,
+                        conn: h,
+                        peer: from,
+                        channel: 0,
+                        number: num,
+                        user,
+                        lane,
+                        flags,
+                    },
+                );
+            }
+        }
+        n
+    })
 }
 
 /// Takes up to `max` data messages for the connections `pick` selects after checking
@@ -344,65 +362,81 @@ pub(super) fn receive(
         return n;
     }
     let limit = (max - n) as usize;
-    let mut pkts = Vec::new();
-    lan.receive_batch_where_channel(
-        limit,
-        |ch, sock| ch != CONTROL && sockets.lookup(sock).is_some(),
-        &mut pkts,
-    );
-    if pkts.is_empty() {
-        return n;
-    }
-    for p in &mut pkts {
-        crate::steam::lan::ids_in(p.peer, &mut p.data);
-    }
-    let mut meta: Vec<Option<(u32, i64, i64, u64)>> = Vec::with_capacity(pkts.len());
-    {
-        let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
-        for p in &pkts {
-            let Some(h) = sockets.lookup(p.socket.as_ref()) else {
-                meta.push(None);
-                continue;
+    RECV_PKTS.with(|pkts_cell| {
+        RECV_META.with(|meta_cell| {
+            let mut local_pkts = Vec::new();
+            let mut borrowed_pkts = pkts_cell.try_borrow_mut();
+            let pkts: &mut Vec<Packet> = match borrowed_pkts {
+                Ok(ref mut v) => v,
+                Err(_) => &mut local_pkts,
             };
-            let Some(c) = s.conns.get_mut(&h) else {
-                meta.push(None);
-                continue;
-            };
-            c.received += 1;
-            meta.push(Some((h, c.received, c.user_data, c.remote_id)));
-        }
-    }
-    let mut last_peer: Option<(PeerId, u64)> = None;
-    for (p, m) in pkts.into_iter().zip(meta) {
-        let Some((h, num, user, remote)) = m else {
-            continue;
-        };
-        let from = if remote != 0 {
-            remote
-        } else {
-            cached_steam_id(&mut last_peer, p.peer)
-        };
-        let lane = u16::from(p.channel);
-        let flags = if p.ordered { SEND_RELIABLE } else { 0 };
-        // SAFETY: `pkts.len() <= limit == (max - n)`, so `n < max` and `out.add(n)` is in bounds.
-        unsafe {
-            emit_message(
-                out,
-                &mut n,
-                OutgoingMessage {
-                    data: p.data,
-                    conn: h,
-                    peer: from,
-                    channel: 0,
-                    number: num,
-                    user,
-                    lane,
-                    flags,
-                },
+            pkts.clear();
+            lan.receive_batch_where_channel(
+                limit,
+                |ch, sock| ch != CONTROL && sockets.lookup(sock).is_some(),
+                pkts,
             );
-        }
-    }
-    n
+            if pkts.is_empty() {
+                return n;
+            }
+            for p in pkts.iter_mut() {
+                crate::steam::lan::ids_in(p.peer, &mut p.data);
+            }
+            let mut local_meta = Vec::new();
+            let mut borrowed_meta = meta_cell.try_borrow_mut();
+            let meta: &mut Vec<MsgMeta> = match borrowed_meta {
+                Ok(ref mut v) => v,
+                Err(_) => &mut local_meta,
+            };
+            meta.clear();
+            {
+                let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+                for p in pkts.iter() {
+                    let Some(h) = sockets.lookup(p.socket.as_ref()) else {
+                        meta.push(None);
+                        continue;
+                    };
+                    let Some(c) = s.conns.get_mut(&h) else {
+                        meta.push(None);
+                        continue;
+                    };
+                    c.received += 1;
+                    meta.push(Some((h, c.received, c.user_data, c.remote_id)));
+                }
+            }
+            let mut last_peer: Option<(PeerId, u64)> = None;
+            for (p, m) in pkts.drain(..).zip(meta.drain(..)) {
+                let Some((h, num, user, remote)) = m else {
+                    continue;
+                };
+                let from = if remote != 0 {
+                    remote
+                } else {
+                    cached_steam_id(&mut last_peer, p.peer)
+                };
+                let lane = u16::from(p.channel);
+                let flags = if p.ordered { SEND_RELIABLE } else { 0 };
+                // SAFETY: `pkts.len() <= limit == (max - n)`, so `n < max` and `out.add(n)` is in bounds.
+                unsafe {
+                    emit_message(
+                        out,
+                        &mut n,
+                        OutgoingMessage {
+                            data: p.data,
+                            conn: h,
+                            peer: from,
+                            channel: 0,
+                            number: num,
+                            user,
+                            lane,
+                            flags,
+                        },
+                    );
+                }
+            }
+            n
+        })
+    })
 }
 
 /// Caps per-connection loopback messages queued by `CreateSocketPair` so an unread pair
