@@ -294,17 +294,49 @@ fn enumerate_devices_static() -> Vec<KbmDeviceInfo> {
         });
     }
     // Disambiguate identical product names ("Logitech G502" -> "Logitech G502 #1", "#2").
-    let mut counts: HashMap<(KbmKind, String), usize> = HashMap::new();
-    for d in &out {
-        *counts.entry((d.kind, d.label.clone())).or_insert(0) += 1;
-    }
-    let mut seen_idx: HashMap<(KbmKind, String), usize> = HashMap::new();
-    for d in &mut out {
-        if counts.get(&(d.kind, d.label.clone())).copied().unwrap_or(0) > 1 {
-            let idx = seen_idx.entry((d.kind, d.label.clone())).or_insert(0);
-            *idx += 1;
-            d.label = format!("{} #{}", d.label, *idx);
+    let mut order: Vec<usize> = (0..out.len()).collect();
+    order.sort_by(|&a, &b| match (out.get(a), out.get(b)) {
+        (Some(da), Some(db)) => (da.kind as u8, da.label.as_str())
+            .cmp(&(db.kind as u8, db.label.as_str()))
+            .then_with(|| a.cmp(&b)),
+        _ => a.cmp(&b),
+    });
+    let mut run_start = 0usize;
+    while run_start < order.len() {
+        let run_end = {
+            let Some(&first_idx) = order.get(run_start) else {
+                break;
+            };
+            let Some((kind, label)) = out.get(first_idx).map(|d| (d.kind, d.label.as_str())) else {
+                run_start += 1;
+                continue;
+            };
+            let mut end = run_start + 1;
+            while let Some(&next_idx) = order.get(end) {
+                if out
+                    .get(next_idx)
+                    .is_some_and(|d| d.kind == kind && d.label.as_str() == label)
+                {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            end
+        };
+        if run_end - run_start > 1 {
+            for (pos, &idx) in order
+                .get(run_start..run_end)
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                if let Some(d) = out.get_mut(idx) {
+                    d.label = format!("{} #{}", d.label, pos + 1);
+                }
+            }
         }
+        run_start = run_end;
     }
     out
 }

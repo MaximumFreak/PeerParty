@@ -14,6 +14,7 @@ struct ScanState {
     pending: bool,
     running: bool,
     stop: bool,
+    exited: bool,
 }
 
 /// Single reusable background scan worker thread (`peerparty-pad-scan`) that parks on a
@@ -52,6 +53,7 @@ impl ScanWorker {
                 let mut st = self.state.0.lock();
                 st.pending = true;
                 st.stop = false;
+                st.exited = false;
             }
             let state = Arc::clone(&self.state);
             let hid = Arc::clone(hid);
@@ -72,6 +74,7 @@ impl ScanWorker {
                             }
                             if st.stop {
                                 st.running = false;
+                                st.exited = true;
                                 cv.notify_all();
                                 break;
                             }
@@ -100,6 +103,7 @@ impl ScanWorker {
                     let mut st = lock.lock();
                     st.pending = false;
                     st.running = false;
+                    st.exited = true;
                     cv.notify_all();
                 }
             }
@@ -140,20 +144,33 @@ impl ScanWorker {
             &mut self.state,
             Arc::new((Mutex::new(ScanState::default()), Condvar::new())),
         );
-        {
-            let (lock, cv) = &*old_state;
-            let mut st = lock.lock();
-            st.stop = true;
-            cv.notify_all();
-        }
+        let (lock, cv) = &*old_state;
+        let mut st = lock.lock();
+        st.stop = true;
+        cv.notify_all();
         if let Some(t) = self.worker.take() {
             let until = Instant::now() + wait;
-            while !t.is_finished() && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(5));
+            let mut exited = st.exited;
+            while !exited {
+                let Some(remaining) = until.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                if remaining.is_zero() {
+                    break;
+                }
+                let (guard, res) = cv.wait_timeout(st, remaining);
+                st = guard;
+                exited = st.exited;
+                if res.timed_out() {
+                    break;
+                }
             }
-            if t.is_finished() {
+            drop(st);
+            if exited {
                 let _ = t.join();
             }
+        } else {
+            drop(st);
         }
     }
 }
