@@ -22,6 +22,7 @@ pub use tuning::{
 };
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -106,10 +107,14 @@ pub fn query_process_cpu_ram(pid: u32) -> (Option<u64>, u32) {
         peak_pagefile_usage: usize,
     }
     type GetMem = unsafe extern "system" fn(HANDLE, *mut ProcessMemoryCounters, u32) -> i32;
+    static GET_MEM: OnceLock<Option<GetMem>> = OnceLock::new();
     let mut ram_mib = 0u32;
-    if let Some(p) = system_proc_pub("kernel32.dll", c"K32GetProcessMemoryInfo") {
-        // SAFETY: `K32GetProcessMemoryInfo` in kernel32.dll matches the `GetMem` ABI.
-        let f: GetMem = unsafe { std::mem::transmute(p) };
+    if let Some(f) = *GET_MEM.get_or_init(|| {
+        system_proc_pub("kernel32.dll", c"K32GetProcessMemoryInfo").map(|p| {
+            // SAFETY: `K32GetProcessMemoryInfo` in kernel32.dll matches the `GetMem` ABI.
+            unsafe { std::mem::transmute::<_, GetMem>(p) }
+        })
+    }) {
         // SAFETY: `ProcessMemoryCounters` is a plain C struct for which zero is valid.
         let mut mc: ProcessMemoryCounters = unsafe { std::mem::zeroed() };
         mc.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
@@ -124,8 +129,19 @@ pub fn query_process_cpu_ram(pid: u32) -> (Option<u64>, u32) {
     (cpu, ram_mib)
 }
 
-pub fn query_thread_counts() -> HashMap<u32, u32> {
+pub fn query_thread_counts(pids: &[u32]) -> HashMap<u32, u32> {
     let mut map = HashMap::new();
+    if pids.is_empty() {
+        return map;
+    }
+    let target_count = pids
+        .iter()
+        .enumerate()
+        .filter(|&(i, &p)| p != 0 && !pids.get(..i).is_some_and(|prev| prev.contains(&p)))
+        .count();
+    if target_count == 0 {
+        return map;
+    }
     // SAFETY: `CreateToolhelp32Snapshot` takes plain flags and returns INVALID_HANDLE_VALUE/NULL on error.
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snap.is_null() || snap == INVALID_HANDLE_VALUE {
@@ -138,7 +154,12 @@ pub fn query_thread_counts() -> HashMap<u32, u32> {
     let first_ok = unsafe { Process32FirstW(snap, &mut pe) };
     if first_ok != 0 {
         loop {
-            map.insert(pe.th32ProcessID, pe.cntThreads);
+            if pe.th32ProcessID != 0 && pids.contains(&pe.th32ProcessID) {
+                map.insert(pe.th32ProcessID, pe.cntThreads);
+                if map.len() >= target_count {
+                    break;
+                }
+            }
             // SAFETY: `snap` is a valid snapshot handle and `pe.dwSize` is initialized.
             let next_ok = unsafe { Process32NextW(snap, &mut pe) };
             if next_ok == 0 {
