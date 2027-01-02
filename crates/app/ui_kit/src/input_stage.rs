@@ -423,9 +423,6 @@ struct StageGalleyKey {
     font_family: egui::FontFamily,
     size_bits: u32,
     max_w_bits: Option<u32>,
-    ppp_bits: u32,
-    lang: &'static str,
-    font_gen: u64,
 }
 
 fn hash_str(s: &str) -> u64 {
@@ -447,42 +444,26 @@ fn cached_stage_galley(
         font_family: font.family.clone(),
         size_bits: font.size.to_bits(),
         max_w_bits: max_w.map(f32::to_bits),
-        ppp_bits: p.ctx().pixels_per_point().to_bits(),
-        lang: peerparty_rt::i18n::code(),
-        font_gen: theme::font_gen(),
     };
-    let cache_id = egui::Id::unique("ui-kit-input-stage-galleys");
-    if let Some(gal) = p.ctx().data_mut(|d| {
-        let map = d
-            .get_temp_mut_or_insert_with::<HashMap<StageGalleyKey, std::sync::Arc<egui::Galley>>>(
-                cache_id,
-                HashMap::new,
-            );
-        map.get(&key).cloned()
-    }) {
-        return gal;
-    }
-    let gal = if let Some(w) = max_w {
-        let mut job =
-            egui::text::LayoutJob::simple_singleline(text.to_string(), font, Color32::PLACEHOLDER);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(w);
-        p.layout_job(job)
-    } else {
-        p.layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER)
-    };
-    let cached = std::sync::Arc::clone(&gal);
-    p.ctx().data_mut(|d| {
-        let map = d
-            .get_temp_mut_or_insert_with::<HashMap<StageGalleyKey, std::sync::Arc<egui::Galley>>>(
-                cache_id,
-                HashMap::new,
-            );
-        if map.len() >= MAX_STAGE_GALLEY_CACHE {
-            map.clear();
-        }
-        map.insert(key, cached);
-    });
-    gal
+    crate::galley_cache::cached_map_entry(
+        p.ctx(),
+        egui::Id::unique("ui-kit-input-stage-galleys"),
+        MAX_STAGE_GALLEY_CACHE,
+        key,
+        || {
+            if let Some(w) = max_w {
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    text.to_string(),
+                    font,
+                    Color32::PLACEHOLDER,
+                );
+                job.wrap = egui::text::TextWrapping::truncate_at_width(w);
+                p.layout_job(job)
+            } else {
+                p.layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER)
+            }
+        },
+    )
 }
 
 /// Paints the top-right owner badge (`P1`, `P1·2`, or `Free`) on a device card and returns its rect.
