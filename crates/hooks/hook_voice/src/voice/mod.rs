@@ -186,6 +186,7 @@ pub(super) struct RoomEncoder {
 }
 
 pub(super) struct Room {
+    socket: std::sync::Arc<str>,
     members: BTreeSet<PeerId>,
     events: VecDeque<RoomEvent>,
     sending: bool,
@@ -234,8 +235,9 @@ use opus::encode_audio_pcm;
 pub use opus::{Opus, decode_audio, pan_gains, resample, to_device, to_stereo};
 
 impl Room {
-    fn new(device_in: bool, device_out: bool) -> Room {
+    fn new(socket: std::sync::Arc<str>, device_in: bool, device_out: bool) -> Room {
         Room {
+            socket,
             members: BTreeSet::new(),
             events: VecDeque::new(),
             sending: true,
@@ -456,20 +458,22 @@ pub(super) fn send_sock(
 
 /// Joins `room` and tells every LAN player; the ones in it answer.
 pub fn join(lan: &Lan, room: &str, device_in: bool, device_out: bool) {
-    {
+    let sock: std::sync::Arc<str> = {
         let mut s = crate::sys::lock(&S);
         if s.rooms.contains_key(room) {
             return;
         }
+        let sock: std::sync::Arc<str> = std::sync::Arc::from(socket(room));
         s.rooms.insert(
             room.to_string(),
             Room::new(
+                std::sync::Arc::clone(&sock),
                 device_in && devices_allowed(),
                 device_out && devices_allowed(),
             ),
         );
-    }
-    let sock = socket(room);
+        sock
+    };
     for (peer, _) in lan.peers() {
         // A stranger hears of the room from `sweep`, once there is reason to tell them.
         if !matches!(

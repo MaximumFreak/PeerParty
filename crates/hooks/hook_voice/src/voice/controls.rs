@@ -172,6 +172,29 @@ enum AudioTargets {
 }
 
 impl AudioTargets {
+    fn collect(peers: impl IntoIterator<Item = PeerId>) -> Self {
+        let mut inline = [PeerId([0; 16]); INLINE_PEERS];
+        let mut count = 0usize;
+        let mut heap: Option<Vec<PeerId>> = None;
+        for p in peers {
+            if let Some(vec) = heap.as_mut() {
+                vec.push(p);
+            } else if let Some(slot) = inline.get_mut(count) {
+                *slot = p;
+                count += 1;
+            } else {
+                let mut vec = Vec::with_capacity(INLINE_PEERS * 2);
+                vec.extend_from_slice(&inline);
+                vec.push(p);
+                heap = Some(vec);
+            }
+        }
+        match heap {
+            Some(vec) => AudioTargets::Heap(vec),
+            None => AudioTargets::Inline(inline, count),
+        }
+    }
+
     fn is_empty(&self) -> bool {
         match self {
             AudioTargets::Inline(_, n) => *n == 0,
@@ -215,7 +238,7 @@ pub(super) fn send_audio_pcm(
     channels: u32,
     samples: &[i16],
 ) -> bool {
-    let (members, gain, opus_enc) = {
+    let (members, gain, opus_enc, sock) = {
         let mut s = crate::sys::lock(&S);
         let Some(r) = s.rooms.get_mut(room) else {
             return false;
@@ -224,36 +247,23 @@ pub(super) fn send_audio_pcm(
             return true;
         }
         // The session's other copies are in the room with the player already.
-        let mut inline = [PeerId([0; 16]); INLINE_PEERS];
-        let mut count = 0usize;
-        let mut heap: Option<Vec<PeerId>> = None;
-        for p in r.members.iter().copied() {
-            if !r.allows_audio_to(p) || same_room_here(p) {
-                continue;
-            }
-            if let Some(vec) = heap.as_mut() {
-                vec.push(p);
-            } else if let Some(slot) = inline.get_mut(count) {
-                *slot = p;
-                count += 1;
-            } else {
-                let mut vec = Vec::with_capacity(INLINE_PEERS * 2);
-                vec.extend_from_slice(&inline);
-                vec.push(p);
-                heap = Some(vec);
-            }
-        }
-        let members = match heap {
-            Some(vec) => AudioTargets::Heap(vec),
-            None => AudioTargets::Inline(inline, count),
-        };
+        let members = AudioTargets::collect(
+            r.members
+                .iter()
+                .copied()
+                .filter(|&p| r.allows_audio_to(p) && !same_room_here(p)),
+        );
         r.last_sent = Some(Instant::now());
         if members.is_empty() {
             return true;
         }
-        (members, r.volume_in, std::sync::Arc::clone(&r.opus_enc))
+        (
+            members,
+            r.volume_in,
+            std::sync::Arc::clone(&r.opus_enc),
+            std::sync::Arc::clone(&r.socket),
+        )
     };
-    let sock = socket(room);
     let mut enc = crate::sys::lock(&opus_enc);
     if (gain - 1.0).abs() < f32::EPSILON {
         encode_and_emit(&mut enc.opus, rate, channels, samples, |encoded| {
@@ -276,7 +286,7 @@ pub(super) fn send_audio_pcm(
 
 /// Broadcasts an opaque data payload to peers in `room` when data sending is enabled.
 pub fn send_data(lan: &Lan, room: &str, data: &[u8]) -> bool {
-    let members = {
+    let (members, sock) = {
         let s = crate::sys::lock(&S);
         let Some(r) = s.rooms.get(room) else {
             return false;
@@ -284,12 +294,11 @@ pub fn send_data(lan: &Lan, room: &str, data: &[u8]) -> bool {
         if !r.data_sending {
             return true;
         }
-        r.data_to()
+        (r.data_to(), std::sync::Arc::clone(&r.socket))
     };
     if members.is_empty() {
         return true;
     }
-    let sock = socket(room);
     let mut msg = Vec::with_capacity(data.len() + 1);
     msg.push(DATA);
     msg.extend_from_slice(data);
@@ -302,24 +311,28 @@ pub fn send_data(lan: &Lan, room: &str, data: &[u8]) -> bool {
 /// Room data to chosen players, members yet or not (their room may still be
 /// announcing itself). False if we're not in the room.
 pub fn send_data_to(lan: &Lan, room: &str, peers: &[PeerId], data: &[u8]) -> bool {
-    let Some(blocked) = with_room(room, |r| {
+    let Some(targets) = with_room(room, |r| {
         if !r.data_sending || peers.is_empty() {
+            return None;
+        }
+        let targets =
+            AudioTargets::collect(peers.iter().copied().filter(|p| !r.blocked.contains(p)));
+        if targets.is_empty() {
             None
         } else {
-            Some(r.blocked.clone())
+            Some((targets, std::sync::Arc::clone(&r.socket)))
         }
     }) else {
         return false;
     };
-    let Some(blocked) = blocked else {
+    let Some((targets, sock)) = targets else {
         return true;
     };
-    let sock = socket(room);
     let mut msg = Vec::with_capacity(data.len() + 1);
     msg.push(DATA);
     msg.extend_from_slice(data);
-    for p in peers.iter().filter(|p| !blocked.contains(p)) {
-        send_sock(lan, *p, &sock, CH_DATA, &msg, true);
+    for &p in targets.as_slice() {
+        send_sock(lan, p, &sock, CH_DATA, &msg, true);
     }
     true
 }
