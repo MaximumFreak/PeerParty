@@ -247,7 +247,7 @@ pub enum Message {
 }
 
 /// Sorts a client message; `server_time` stamps ping answers.
-pub fn sort(msg: Vec<u8>, proto: Proto, server_time: i32) -> Message {
+pub fn sort(mut msg: Vec<u8>, proto: Proto, server_time: i32) -> Message {
     if msg.first() == Some(&0xFB)
         && let Some(len_bytes) = msg.get(1..5).and_then(|s| <[u8; 4]>::try_from(s).ok())
         && msg.len() >= 7
@@ -256,9 +256,9 @@ pub fn sort(msg: Vec<u8>, proto: Proto, server_time: i32) -> Message {
         if len < 7 || len > msg.len() {
             return Message::Drop;
         }
-        if let Some(body) = msg.get(7..len) {
-            return Message::ToServer(body.to_vec());
-        }
+        msg.truncate(len);
+        msg.drain(..7);
+        return Message::ToServer(msg);
     }
     // An internal operation request (kind 6), code 1: a ping.
     if msg.first().is_some_and(|b| matches!(b, 0xF3 | 0xFD))
