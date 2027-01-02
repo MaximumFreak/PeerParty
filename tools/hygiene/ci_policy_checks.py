@@ -13,8 +13,13 @@ _DOCKERFILE_FROM_RE = re.compile(
     re.IGNORECASE,
 )
 _IMAGE_SHA256_PIN_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
-_CONTAINER_OR_SERVICES_RE = re.compile(r"^(\s*)(container|services):\s*(.*)$")
-_IMAGE_FIELD_RE = re.compile(r"^\s*image:\s*(.+?)\s*(?:#.*)?$")
+_APPROVED_IMAGE_EXPR_RE = re.compile(
+    r"^\$\{\{\s*(?:matrix|env|inputs|needs|vars)\.[A-Za-z0-9_.-]+\s*\}\}$"
+)
+_YAML_KEY_VAL_RE = re.compile(r"^([A-Za-z0-9_.-]+):(?:\s+(.*))?$")
+_YAML_BLOCK_SCALAR_RE = re.compile(r"^[|>][+-]?\d*(?:\s+#.*)?$")
+_YAML_ANCHOR_RE = re.compile(r"^&([A-Za-z0-9_.-]+)\s*(.*)$")
+_YAML_ALIAS_RE = re.compile(r"^\*([A-Za-z0-9_.-]+)$")
 _STEP_NAME_RE = re.compile(r"^(\s*)-\s+name:\s*(.+)$")
 _STEP_USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*([^\s#]+)")
 _SIGN_WORD_RE = re.compile(r"\bsign\b", re.IGNORECASE)
@@ -25,6 +30,96 @@ _SIGNING_TOOL_RE = re.compile(
 )
 _CONTINUE_ON_ERROR_TRUE_RE = re.compile(r"^\s*continue-on-error:\s*true\b", re.IGNORECASE)
 _LOCAL_ACTION_USES_RE = re.compile(r"^\./\.github/actions/([^/\s@]+)")
+
+
+def _strip_yaml_comment(raw: str) -> str:
+    """Strip an unquoted trailing `# comment` from a YAML line fragment."""
+    in_single = False
+    in_double = False
+    escaped = False
+    for idx, ch in enumerate(raw):
+        if escaped:
+            escaped = False
+            continue
+        if in_double and ch == "\\":
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if idx == 0 or raw[idx - 1].isspace():
+                return raw[:idx].rstrip()
+    return raw.rstrip()
+
+
+def _unquote_yaml_scalar(val: str) -> str:
+    """Remove matching surrounding single or double YAML quotes from a scalar."""
+    s = val.strip()
+    if len(s) >= 2 and ((s[0] == '"' and s[-1] == '"') or (s[0] == "'" and s[-1] == "'")):
+        return s[1:-1]
+    return s
+
+
+def _iter_yaml_nodes(text: str) -> list[tuple[int, int, str]]:
+    """Yield `(line_no, indent, content)` skipping comments, blanks, and block scalar bodies."""
+    nodes: list[tuple[int, int, str]] = []
+    block_indent: int | None = None
+    for ln, raw in enumerate(text.splitlines(), 1):
+        if block_indent is not None:
+            stripped = raw.lstrip()
+            if not stripped:
+                continue
+            indent = len(raw) - len(stripped)
+            if indent > block_indent:
+                continue
+            block_indent = None
+        stripped = raw.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(stripped)
+        content = _strip_yaml_comment(stripped)
+        if not content:
+            continue
+        nodes.append((ln, indent, content))
+        # Detect block scalar starters (`key: |`, `key: >-`, `- |`, etc.).
+        if content in ("|", "|-", "|+", ">", ">-", ">+"):
+            block_indent = indent
+            continue
+        after_colon = content.split(":", 1)[1].strip() if ":" in content else ""
+        if after_colon and _YAML_BLOCK_SCALAR_RE.match(after_colon):
+            block_indent = indent
+    return nodes
+
+
+def _resolve_yaml_scalar(
+    val: str,
+    nodes: list[tuple[int, int, str]],
+    idx: int,
+    indent: int,
+    anchors: dict[str, str],
+) -> tuple[str, int]:
+    """Resolve a scalar value, handling anchors, aliases, and indented multiline continuations."""
+    raw = val.strip()
+    anchor_name: str | None = None
+    am = _YAML_ANCHOR_RE.match(raw)
+    if am:
+        anchor_name = am.group(1)
+        raw = am.group(2).strip()
+    if not raw and idx + 1 < len(nodes) and nodes[idx + 1][1] > indent:
+        nxt_content = nodes[idx + 1][2]
+        if not _YAML_KEY_VAL_RE.match(nxt_content) and not nxt_content.startswith("- "):
+            raw = nxt_content.strip()
+            idx += 1
+    scalar = _unquote_yaml_scalar(raw)
+    alm = _YAML_ALIAS_RE.match(scalar)
+    if alm and alm.group(1) in anchors:
+        scalar = anchors[alm.group(1)]
+    if anchor_name is not None:
+        anchors[anchor_name] = scalar
+    return scalar, idx
+
 
 _FUZZ_DENY_SECTIONS = ("graph", "advisories", "sources")
 _FUZZ_DENY_EXTRA_LICENSES = frozenset({"NCSA"})
@@ -69,8 +164,15 @@ def _check_dockerfile_from_pinning(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def _is_approved_image_ref(image: str) -> bool:
+    """Return True when `image` pins `@sha256:<64-hex>` or uses an approved expression."""
+    if _APPROVED_IMAGE_EXPR_RE.match(image):
+        return True
+    return bool(_IMAGE_SHA256_PIN_RE.search(image))
+
+
 def _check_workflow_container_pinning(root: pathlib.Path) -> list[str]:
-    """Assert non-expression workflow `container:` and `services:` images pin `@sha256:<64-hex>`."""
+    """Assert workflow `container:` and `services:` images pin `@sha256:<64-hex>`."""
     workflows_dir = root / ".github" / "workflows"
     if not workflows_dir.is_dir():
         return []
@@ -78,42 +180,60 @@ def _check_workflow_container_pinning(root: pathlib.Path) -> list[str]:
     errors: list[str] = []
     for path in sorted(workflows_dir.glob("*.yml")):
         rel = path.relative_to(root).as_posix()
+        nodes = _iter_yaml_nodes(path.read_text(encoding="utf-8"))
+        anchors: dict[str, str] = {}
         section_indent: int | None = None
         section_kind: str | None = None
-        for ln, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            stripped = line.lstrip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            indent = len(line) - len(stripped)
+        idx = 0
+        while idx < len(nodes):
+            ln, indent, content = nodes[idx]
             if section_indent is not None and indent <= section_indent:
                 section_indent = None
                 section_kind = None
-            cm = _CONTAINER_OR_SERVICES_RE.match(line)
-            if cm:
-                kind = cm.group(2)
-                rest = cm.group(3).split("#", 1)[0].strip().strip("\"'")
-                if kind == "container" and rest:
-                    if "${{" not in rest and not _IMAGE_SHA256_PIN_RE.search(rest):
+            kv = _YAML_KEY_VAL_RE.match(content)
+            if kv:
+                key, rest = kv.group(1), kv.group(2) or ""
+                if key in ("container", "services"):
+                    if key == "container" and rest:
+                        image, idx = _resolve_yaml_scalar(rest, nodes, idx, indent, anchors)
+                        if not _is_approved_image_ref(image):
+                            errors.append(
+                                f"{rel}:{ln} container image `{image}` is missing a pinned "
+                                "@sha256:<64-hex> digest"
+                            )
+                    elif key == "container" and not rest:
+                        if idx + 1 < len(nodes) and nodes[idx + 1][1] > indent:
+                            nxt = nodes[idx + 1][2]
+                            if not _YAML_KEY_VAL_RE.match(nxt) and not nxt.startswith("- "):
+                                image, idx = _resolve_yaml_scalar("", nodes, idx, indent, anchors)
+                                if not _is_approved_image_ref(image):
+                                    errors.append(
+                                        f"{rel}:{ln} container image `{image}` is missing a "
+                                        "pinned @sha256:<64-hex> digest"
+                                    )
+                            else:
+                                section_indent = indent
+                                section_kind = key
+                        else:
+                            section_indent = indent
+                            section_kind = key
+                    elif key == "services" and not rest:
+                        section_indent = indent
+                        section_kind = key
+                    idx += 1
+                    continue
+                if section_indent is not None and section_kind is not None and key == "image":
+                    image, idx = _resolve_yaml_scalar(rest, nodes, idx, indent, anchors)
+                    if not _is_approved_image_ref(image):
                         errors.append(
-                            f"{rel}:{ln} container image `{rest}` is missing a pinned "
+                            f"{rel}:{ln} {section_kind} image `{image}` is missing a pinned "
                             "@sha256:<64-hex> digest"
                         )
-                elif not rest:
-                    section_indent = len(cm.group(1))
-                    section_kind = kind
-                continue
-            if section_indent is not None and section_kind is not None:
-                im = _IMAGE_FIELD_RE.match(line)
-                if not im:
+                    idx += 1
                     continue
-                image = im.group(1).strip().strip("\"'")
-                if "${{" in image:
-                    continue
-                if not _IMAGE_SHA256_PIN_RE.search(image):
-                    errors.append(
-                        f"{rel}:{ln} {section_kind} image `{image}` is missing a pinned "
-                        "@sha256:<64-hex> digest"
-                    )
+                if rest and _YAML_ANCHOR_RE.match(rest):
+                    _, idx = _resolve_yaml_scalar(rest, nodes, idx, indent, anchors)
+            idx += 1
     return errors
 
 
@@ -130,20 +250,30 @@ def check_action_sha_pinning(root: pathlib.Path) -> list[str]:
     errors: list[str] = []
     for path in scan_files:
         rel = path.relative_to(root).as_posix()
-        for ln, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if line.lstrip().startswith("#"):
-                continue
-            m = _STEP_USES_RE.match(line)
-            if not m:
-                continue
-            target = m.group(1).strip("\"'")
-            if target.startswith("./.github/actions/"):
-                continue
-            if not _ACTION_SHA_PIN_RE.match(target):
-                errors.append(
-                    f"{rel}:{ln} uses unpinned action `{target}` "
-                    "(expected ./.github/actions/... or <owner>/<repo>@<40-hex-sha>)"
-                )
+        nodes = _iter_yaml_nodes(path.read_text(encoding="utf-8"))
+        anchors: dict[str, str] = {}
+        idx = 0
+        while idx < len(nodes):
+            ln, indent, content = nodes[idx]
+            target_part = content[2:].lstrip() if content.startswith("- ") else content
+            effective_indent = indent + 2 if content.startswith("- ") else indent
+            kv = _YAML_KEY_VAL_RE.match(target_part)
+            if kv:
+                key, rest = kv.group(1), kv.group(2) or ""
+                if key == "uses":
+                    target, idx = _resolve_yaml_scalar(rest, nodes, idx, effective_indent, anchors)
+                    if not target.startswith("./.github/actions/") and not _ACTION_SHA_PIN_RE.match(
+                        target
+                    ):
+                        errors.append(
+                            f"{rel}:{ln} uses unpinned action `{target}` "
+                            "(expected ./.github/actions/... or <owner>/<repo>@<40-hex-sha>)"
+                        )
+                    idx += 1
+                    continue
+                if rest and _YAML_ANCHOR_RE.match(rest):
+                    _, idx = _resolve_yaml_scalar(rest, nodes, idx, effective_indent, anchors)
+            idx += 1
     errors.extend(_check_dockerfile_from_pinning(root))
     errors.extend(_check_workflow_container_pinning(root))
     return errors

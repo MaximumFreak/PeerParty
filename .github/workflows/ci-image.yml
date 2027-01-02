@@ -146,7 +146,12 @@ jobs:
           IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           set -euo pipefail
-          cosign sign --yes "ghcr.io/maximumfreak/peerparty-ci-linux@${IMAGE_DIGEST}"
+          IMAGE_REF="ghcr.io/maximumfreak/peerparty-ci-linux@${IMAGE_DIGEST}"
+          cosign sign --yes "${IMAGE_REF}"
+          cosign verify \
+            --certificate-identity-regexp='^https://github\.com/MaximumFreak/PeerParty/\.github/workflows/ci-image\.yml@refs/heads/main$' \
+            --certificate-oidc-issuer='https://token.actions.githubusercontent.com' \
+            "${IMAGE_REF}"
 
       - name: Generate build provenance attestation
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')

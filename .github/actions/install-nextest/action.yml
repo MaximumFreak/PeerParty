@@ -33,6 +33,72 @@ runs:
       with:
         tool: nextest@0.9.154
 
+    - name: Verify cargo-nextest SHA-256 (Linux x86_64)
+      if: runner.os == 'Linux' && runner.arch == 'X64'
+      shell: bash
+      env:
+        BIN_PATH: ${{ steps.bin.outputs.path }}
+      run: |
+        set -euo pipefail
+        python3 - << 'EOF'
+        import hashlib
+        import io
+        import os
+        import pathlib
+        import sys
+        import tarfile
+        import tomllib
+        import urllib.request
+
+        tool_versions = pathlib.Path(".github/tool-versions.toml")
+        if not tool_versions.is_file():
+            sys.exit(f"Missing {tool_versions} for cargo-nextest SHA-256 verification")
+        data = tomllib.loads(tool_versions.read_text(encoding="utf-8"))
+        nx = data.get("tools", {}).get("cargo-nextest", {})
+        expected_sha = str(nx.get("sha256_linux_x86_64", "")).strip().lower()
+        tar_url = str(nx.get("url_linux_x86_64", "")).strip()
+        if len(expected_sha) != 64 or not tar_url:
+            sys.exit(
+                "Missing or invalid cargo-nextest sha256_linux_x86_64 / "
+                "url_linux_x86_64 in .github/tool-versions.toml"
+            )
+
+        bin_path = pathlib.Path(os.path.expanduser(os.environ["BIN_PATH"]))
+        if not bin_path.is_file():
+            sys.exit(f"Installed cargo-nextest binary not found: {bin_path}")
+        installed_sha = hashlib.sha256(bin_path.read_bytes()).hexdigest()
+
+        req = urllib.request.Request(tar_url, headers={"User-Agent": "PeerParty-CI/1.0"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            tar_bytes = resp.read()
+        actual_tar_sha = hashlib.sha256(tar_bytes).hexdigest()
+        if actual_tar_sha != expected_sha:
+            sys.exit(
+                f"Downloaded cargo-nextest archive SHA-256 mismatch for {tar_url}: "
+                f"got {actual_tar_sha}, expected {expected_sha}"
+            )
+
+        ref_sha = None
+        with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tf:
+            for member in tf.getmembers():
+                if member.isfile() and pathlib.PurePosixPath(member.name).name == "cargo-nextest":
+                    f = tf.extractfile(member)
+                    if f is not None:
+                        ref_sha = hashlib.sha256(f.read()).hexdigest()
+                        break
+        if ref_sha is None:
+            sys.exit(f"Could not locate cargo-nextest binary in verified archive from {tar_url}")
+        if installed_sha != ref_sha:
+            sys.exit(
+                f"Installed cargo-nextest binary SHA-256 mismatch for {bin_path}: "
+                f"got {installed_sha}, expected {ref_sha} (archive sha256={expected_sha})"
+            )
+        print(
+            f"Verified cargo-nextest binary SHA-256 ({installed_sha}) against pinned archive "
+            f"{expected_sha}"
+        )
+        EOF
+
     - name: Save cargo-nextest
       if: inputs.save-if == 'true' && steps.nextest_cache.outputs.cache-hit != 'true'
       continue-on-error: true

@@ -213,6 +213,83 @@ class HygieneCiPolicyTests(unittest.TestCase):
                 errs,
             )
 
+    def test_structural_yaml_handles_block_scalars_multiline_anchors_and_expressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+
+            # Ignore block scalar lines, resolve multiline/anchors, and allowlist expressions.
+            (wf / "structural.yml").write_text(
+                "x-pinned-img: &pinned_img\n"
+                f"  ghcr.io/example/ci:1.0@sha256:{_DIGEST}\n"
+                "jobs:\n"
+                "  ok:\n"
+                "    container:\n"
+                "      image: *pinned_img\n"
+                "    services:\n"
+                "      db:\n"
+                "        image:\n"
+                f'          "redis:7@sha256:{_DIGEST}" # trailing comment\n'
+                "    steps:\n"
+                "      - name: Valid multiline uses\n"
+                "        uses:\n"
+                f"          actions/checkout@{_ACTION_SHA}\n"
+                "      - name: Script with YAML-like text\n"
+                "        run: |\n"
+                "          echo 'uses: evil/action@main'\n"
+                "          echo 'container: ubuntu:latest'\n"
+                "          echo 'image: alpine:3.20'\n"
+                "  expr_ok:\n"
+                "    container: ${{ matrix.image }}\n"
+                "    services:\n"
+                "      cache:\n"
+                '        image: "${{ vars.CACHE_IMAGE }}"\n'
+                "  partial_expr_bad:\n"
+                '    container: "ubuntu:${{ env.TAG }}"\n'
+                "    services:\n"
+                "      bad:\n"
+                "        image:\n"
+                "          redis:7-alpine\n"
+                "    steps:\n"
+                "      - name: Bad multiline uses\n"
+                "        uses:\n"
+                "          actions/setup-node@v4\n",
+                encoding="utf-8",
+            )
+            errs = ci_policy_checks.check_action_sha_pinning(root)
+            self.assertEqual(len(errs), 3, errs)
+            self.assertTrue(any("ubuntu:${{ env.TAG }}" in e for e in errs), errs)
+            self.assertTrue(any("redis:7-alpine" in e for e in errs), errs)
+            self.assertTrue(any("actions/setup-node@v4" in e for e in errs), errs)
+
+    def test_structural_yaml_anchors_resolve_unpinned_images(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            (wf / "anchor.yml").write_text(
+                "jobs:\n"
+                "  first:\n"
+                "    container:\n"
+                "      image: &unpinned ghcr.io/example/app:latest\n"
+                "  second:\n"
+                "    services:\n"
+                "      app:\n"
+                "        image: *unpinned\n",
+                encoding="utf-8",
+            )
+            errs = ci_policy_checks.check_action_sha_pinning(root)
+            self.assertEqual(len(errs), 2, errs)
+            self.assertTrue(
+                any("container image `ghcr.io/example/app:latest`" in e for e in errs),
+                errs,
+            )
+            self.assertTrue(
+                any("services image `ghcr.io/example/app:latest`" in e for e in errs),
+                errs,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
