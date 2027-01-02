@@ -361,12 +361,13 @@ impl MfHardwareEncoder {
             let start = Instant::now();
             (
                 Some(start + Duration::from_millis(u64::from(wait_ms))),
-                Some(start + Duration::from_micros(400)),
+                Some(start + Duration::from_micros(50)),
             )
         } else {
             (None, None)
         };
         let mut got_any = false;
+        let mut empty_waits = 0u32;
         loop {
             let mut drained = false;
             for _ in 0..8 {
@@ -399,13 +400,16 @@ impl MfHardwareEncoder {
                         if now >= end {
                             return true;
                         }
-                        // Spin-yield briefly, then wait on the high-resolution timer to avoid
-                        // the 15.6 ms Windows system timer-tick oversleep.
+                        // Spin-yield briefly (50 us), then wait on the high-resolution timer with
+                        // light progressive backoff (1 ms -> 2 ms) to avoid 15.6 ms system-tick
+                        // oversleep and cut CPU burn during stalls/warmup.
                         if spin_until.is_some_and(|s| now < s) {
                             std::hint::spin_loop();
                             std::thread::yield_now();
                         } else {
-                            wait_1ms_high_res(wait_timer);
+                            let ms = if empty_waits >= 4 { 2 } else { 1 };
+                            empty_waits = empty_waits.saturating_add(1);
+                            wait_high_res_ms(wait_timer, ms);
                         }
                     }
                     None => return true,
@@ -657,10 +661,11 @@ impl MfHardwareEncoder {
     }
 }
 
-fn wait_1ms_high_res(timer: HANDLE) {
+fn wait_high_res_ms(timer: HANDLE, ms: u32) {
+    let clamped_ms = ms.max(1);
     if !timer.is_null() {
-        // Relative due time of -1 ms in 100 ns units.
-        let due: i64 = -10_000;
+        // Relative due time in 100 ns units (negative = relative).
+        let due: i64 = -(i64::from(clamped_ms) * 10_000);
         // SAFETY: `timer` is a live waitable timer handle and `due` is a valid stack local.
         if unsafe { SetWaitableTimer(timer, &due, 0, None, ptr::null(), 0) } != 0 {
             // Timeout guards against a timer that never fires.
@@ -669,7 +674,7 @@ fn wait_1ms_high_res(timer: HANDLE) {
             return;
         }
     }
-    std::thread::sleep(Duration::from_millis(1));
+    std::thread::sleep(Duration::from_millis(u64::from(clamped_ms)));
 }
 
 fn set_bt709_colorimetry(mt: &RawCom) {
