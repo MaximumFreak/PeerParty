@@ -298,38 +298,46 @@ impl InputHub {
     /// The devices now: the controllers as the last poll read them (a packet number
     /// moves on for each one whose state changed), the keyboards and mice, the wheels.
     pub fn devices(&mut self) -> Devices {
-        let readings = self.pads.readings();
+        let (keyboards, mice) = self.with_kbm(|k| (k.keyboards.clone(), k.mice.clone()));
+        self.devices_with_kbm(keyboards, mice)
+    }
+
+    pub(super) fn devices_with_kbm(
+        &mut self,
+        keyboards: HashMap<u64, peerparty_protocol::input_shm::VirtualKeyboard>,
+        mice: HashMap<u64, peerparty_protocol::input_shm::VirtualMouse>,
+    ) -> Devices {
+        self.pads.fill_readings(&mut self.scratch_readings, true);
         self.last_pads
-            .resize(readings.len(), (pad::State::default(), 0));
-        let mut pads = Vec::with_capacity(readings.len());
-        let mut pad_wheels = Vec::with_capacity(readings.len());
-        let mut pad_names = Vec::with_capacity(readings.len());
-        let mut pad_claim_press = Vec::with_capacity(readings.len());
-        for (r, (last, packet)) in readings.iter().zip(self.last_pads.iter_mut()) {
+            .resize(self.scratch_readings.len(), (pad::State::default(), 0));
+        self.scratch_pads.clear();
+        self.scratch_pad_wheels.clear();
+        self.scratch_pad_claim_press.clear();
+        let mut pad_names = Vec::with_capacity(self.scratch_readings.len());
+        for (r, (last, packet)) in self.scratch_readings.iter().zip(self.last_pads.iter_mut()) {
             // A seat whose controller is away: its copy has no controller meanwhile.
             let Some(r) = r else {
-                pads.push(VirtualPad::default());
-                pad_wheels.push(None);
+                self.scratch_pads.push(VirtualPad::default());
+                self.scratch_pad_wheels.push(None);
                 pad_names.push(None);
-                pad_claim_press.push(false);
+                self.scratch_pad_claim_press.push(false);
                 continue;
             };
             if r.state != *last {
                 *last = r.state;
                 *packet = packet.wrapping_add(1);
             }
-            pads.push(reading_pad(r, *packet));
-            pad_wheels.push(reading_wheel(r));
+            self.scratch_pads.push(reading_pad(r, *packet));
+            self.scratch_pad_wheels.push(reading_wheel(r));
             pad_names.push(Some(r.name.clone()));
-            pad_claim_press.push(r.claim_press);
+            self.scratch_pad_claim_press.push(r.claim_press);
         }
-        assign_non_xinput_slots(&mut pads);
-        let (keyboards, mice) = self.with_kbm(|k| (k.keyboards.clone(), k.mice.clone()));
+        assign_non_xinput_slots(&mut self.scratch_pads);
         Devices {
-            pads,
-            pad_wheels,
+            pads: self.scratch_pads.clone(),
+            pad_wheels: self.scratch_pad_wheels.clone(),
             pad_names,
-            pad_claim_press,
+            pad_claim_press: self.scratch_pad_claim_press.clone(),
             keyboards,
             mice,
             wheels: self.wheels.clone(),
