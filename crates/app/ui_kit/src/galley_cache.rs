@@ -125,6 +125,43 @@ where
     value
 }
 
+/// Looks up `probe` in a bounded temp-storage map that clears automatically when
+/// `ppp_bits`, `lang`, or `font_gen` changes. Only invokes `build_key` and `build_val`
+/// on cache miss so cache hits allocate zero heap memory.
+pub fn cached_map_entry_borrowed<K, Q, V>(
+    ctx: &egui::Context,
+    cache_id: egui::Id,
+    cap: usize,
+    probe: &Q,
+    build_key: impl FnOnce() -> K,
+    build_val: impl FnOnce() -> V,
+) -> V
+where
+    K: Eq + Hash + Clone + Send + Sync + std::borrow::Borrow<Q> + 'static,
+    Q: Eq + Hash + ?Sized,
+    V: Clone + Send + Sync + 'static,
+{
+    let env = GalleyEnv::current(ctx);
+    if let Some(hit) = ctx.data_mut(|d| {
+        let map = d.get_temp_mut_or_insert_with(cache_id, || EnvMap::<K, V>::new(env));
+        map.reset_if_stale(env);
+        map.entries.get(probe).cloned()
+    }) {
+        return hit;
+    }
+    let key = build_key();
+    let value = build_val();
+    ctx.data_mut(|d| {
+        let map = d.get_temp_mut_or_insert_with(cache_id, || EnvMap::<K, V>::new(env));
+        map.reset_if_stale(env);
+        if map.entries.len() >= cap.max(1) {
+            map.entries.clear();
+        }
+        map.entries.insert(key, value.clone());
+    });
+    value
+}
+
 #[derive(Clone)]
 struct SingleGalleySlot<K> {
     env: GalleyEnv,

@@ -4,8 +4,8 @@ mod dividers;
 pub(super) use dividers::find_shared_dividers;
 pub(super) use dividers::{
     ResizeDragArgs, apply_divider_drag, apply_move_drag, apply_resize_drag, bring_to_front,
-    find_shared_dividers_on, find_shared_dividers_on_into, find_swap_target, hit_pane_edges_on,
-    peer_edges, rects_overlap, snap_value,
+    find_shared_dividers_on, find_shared_dividers_on_into, find_swap_target,
+    hit_pane_edges_on_shown, peer_edges, rects_overlap, snap_value,
 };
 
 use egui::{self, Color32, Pos2, Rect, Stroke, Vec2, pos2};
@@ -527,16 +527,6 @@ pub(super) fn relock_divider(
             slot.rect = NormRect::clamped(r.x, r.y, r.w, r.h);
         }
     }
-}
-
-/// `slots` with each pane where `shown` says (its picture, when it has bars), for
-/// grabbing panes by what's seen of them.
-pub(super) fn shown_slots(slots: &[PaneSlot], shown: &[NormRect]) -> Vec<PaneSlot> {
-    slots
-        .iter()
-        .zip(shown)
-        .map(|(s, r)| PaneSlot { rect: *r, ..*s })
-        .collect()
 }
 
 /// `next`, a resize of `start` by `edges`, made `aspect` (width over height, in pixels)
