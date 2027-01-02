@@ -21,6 +21,7 @@ struct ScanState {
 /// `Condvar` between scans instead of spawning a new OS thread every scan interval.
 pub(super) struct ScanWorker {
     state: Arc<(Mutex<ScanState>, Condvar)>,
+    busy: Arc<AtomicBool>,
     pub(super) worker: Option<JoinHandle<()>>,
 }
 
@@ -28,16 +29,13 @@ impl ScanWorker {
     pub(super) fn new() -> Self {
         Self {
             state: Arc::new((Mutex::new(ScanState::default()), Condvar::new())),
+            busy: Arc::new(AtomicBool::new(false)),
             worker: None,
         }
     }
 
     pub(super) fn is_idle(&self) -> bool {
-        if self.worker.is_none() {
-            return true;
-        }
-        let st = self.state.0.lock();
-        !st.running && !st.pending
+        self.worker.is_none() || !self.busy.load(Ordering::Acquire)
     }
 
     pub(super) fn trigger(
@@ -54,8 +52,10 @@ impl ScanWorker {
                 st.pending = true;
                 st.stop = false;
                 st.exited = false;
+                self.busy.store(true, Ordering::Release);
             }
             let state = Arc::clone(&self.state);
+            let busy = Arc::clone(&self.busy);
             let hid = Arc::clone(hid);
             #[cfg(windows)]
             let x_ig = Arc::clone(x_ig);
@@ -73,8 +73,10 @@ impl ScanWorker {
                                 st = cv.wait(st);
                             }
                             if st.stop {
+                                st.pending = false;
                                 st.running = false;
                                 st.exited = true;
+                                busy.store(false, Ordering::Release);
                                 cv.notify_all();
                                 break;
                             }
@@ -91,6 +93,9 @@ impl ScanWorker {
                             let (lock, cv) = &*state;
                             let mut st = lock.lock();
                             st.running = false;
+                            if !st.pending {
+                                busy.store(false, Ordering::Release);
+                            }
                             cv.notify_all();
                         }
                     }
@@ -104,6 +109,7 @@ impl ScanWorker {
                     st.pending = false;
                     st.running = false;
                     st.exited = true;
+                    self.busy.store(false, Ordering::Release);
                     cv.notify_all();
                 }
             }
@@ -112,6 +118,7 @@ impl ScanWorker {
         let (lock, cv) = &*self.state;
         let mut st = lock.lock();
         st.pending = true;
+        self.busy.store(true, Ordering::Release);
         cv.notify_one();
     }
 
@@ -144,9 +151,14 @@ impl ScanWorker {
             &mut self.state,
             Arc::new((Mutex::new(ScanState::default()), Condvar::new())),
         );
+        let old_busy = std::mem::replace(&mut self.busy, Arc::new(AtomicBool::new(false)));
         let (lock, cv) = &*old_state;
         let mut st = lock.lock();
         st.stop = true;
+        st.pending = false;
+        if !st.running {
+            old_busy.store(false, Ordering::Release);
+        }
         cv.notify_all();
         if let Some(t) = self.worker.take() {
             let until = Instant::now() + wait;
