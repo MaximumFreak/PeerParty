@@ -362,8 +362,9 @@ pub(crate) fn publish_hid_state(state: &Mutex<State>, next: State) -> bool {
         PAD_HOME_SEQ.fetch_add(1, Ordering::AcqRel);
     }
     let wake_gen = WAKE_GEN.load(Ordering::Acquire);
+    type WakeCacheEntry = (u64, Option<Arc<dyn Fn() + Send + Sync>>);
     thread_local! {
-        static CACHED_WAKE: std::cell::RefCell<(u64, Option<Arc<dyn Fn() + Send + Sync>>)> =
+        static CACHED_WAKE: std::cell::RefCell<WakeCacheEntry> =
             const { std::cell::RefCell::new((u64::MAX, None)) };
     }
     let wake = CACHED_WAKE.with(|cell| {
