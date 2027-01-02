@@ -323,7 +323,7 @@ pub(crate) struct ShellState {
     /// Last zero-allocation fast-state signature computed in `frame_shell_inner`.
     pub(crate) last_fast_sig: u64,
     /// Reused scratch buffers for `LayoutStudio`'s per-tick `StudioInfo` snapshot.
-    pub(crate) studio_players: Vec<PlayerInfo>,
+    pub(crate) studio_players: Vec<peerparty_layout::PlayerInfo>,
     pub(crate) studio_pictures: Vec<Option<(u32, u32)>>,
 }
 
