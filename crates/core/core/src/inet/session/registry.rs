@@ -191,20 +191,20 @@ impl<'a> SessionRegistry<'a> {
         &self,
         target: &[u8; 48],
         from: SocketAddr,
+        slots: &mut Vec<(SocketAddr, Arc<SessionSlot>)>,
     ) -> Option<(SocketAddr, Arc<SessionSlot>)> {
-        for (addr, cand) in self.snapshot() {
+        self.snapshot_into(slots);
+        let found = slots.iter().find_map(|(addr, cand)| {
             let s = cand.inner.lock();
-            if !s.removed
+            (!s.removed
                 && !s.handshake.is_confirmed()
                 && !s.inbound
                 && s.eph.blob == *target
-                && s.punch_alts.contains(&from)
-            {
-                drop(s);
-                return Some((addr, cand));
-            }
-        }
-        None
+                && s.punch_alts.contains(&from))
+            .then(|| (*addr, cand.clone()))
+        });
+        slots.clear();
+        found
     }
 
     /// Admits a new inbound session for `from`, evicting the oldest unanswered outbound
@@ -215,6 +215,7 @@ impl<'a> SessionRegistry<'a> {
         relay_token: Option<[u8; 16]>,
         now: Instant,
         acts: &mut ActBuf,
+        slots: &mut Vec<(SocketAddr, Arc<SessionSlot>)>,
     ) -> Option<Arc<SessionSlot>> {
         let is_full = {
             let ss = self.sh.sessions.read();
@@ -228,7 +229,8 @@ impl<'a> SessionRegistry<'a> {
             // A handshake from a live address beats a punch to one that has
             // never answered (often a stale DHT find): drop the oldest of those.
             let mut oldest: Option<(Instant, SocketAddr, Arc<SessionSlot>)> = None;
-            for (a, cand) in self.snapshot() {
+            self.snapshot_into(slots);
+            for (a, cand) in &*slots {
                 let s = cand.inner.lock();
                 if !s.removed
                     && !s.inbound
@@ -238,9 +240,10 @@ impl<'a> SessionRegistry<'a> {
                 {
                     let created = s.created;
                     drop(s);
-                    oldest = Some((created, a, cand));
+                    oldest = Some((created, *a, cand.clone()));
                 }
             }
+            slots.clear();
             match oldest {
                 Some((_, old_addr, old_slot)) => {
                     let still_stale = {

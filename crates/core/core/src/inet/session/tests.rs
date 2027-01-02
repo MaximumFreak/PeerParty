@@ -936,10 +936,17 @@ fn admit_inbound_full_returns_existing_without_evicting_outbound() {
     }
     let (dup_addr, dup_slot) = existing_inbound.unwrap();
     let mut acts = ActBuf::default();
+    let mut slots = Vec::new();
 
     // A duplicate inbound packet for an already-tracked peer must return its slot
     // without evicting the live unanswered outbound punch.
-    let admitted = reg.admit_inbound(dup_addr, None, now + Duration::from_secs(2), &mut acts);
+    let admitted = reg.admit_inbound(
+        dup_addr,
+        None,
+        now + Duration::from_secs(2),
+        &mut acts,
+        &mut slots,
+    );
     assert!(admitted.is_some_and(|s| Arc::ptr_eq(&s, &dup_slot)));
     assert!(sh.sessions.read().contains_key(&outbound_addr));
     assert!(!outbound_slot.inner.lock().removed);
