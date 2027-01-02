@@ -139,29 +139,27 @@ pub(super) fn handle_lan_event(lan: &Lan, ev: Event) {
             let pid = peer_uuid(peer);
             let pres = peer_presence(lan, peer);
             let sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
-            for sock in sockets.values() {
-                if sock.follow_all_status || sock.following_status.contains(&pid) {
-                    push_envelope(
-                        &sock.tx,
-                        "status_presence_event",
-                        Json::obj(vec![("joins", Json::Arr(vec![pres.clone()]))]),
-                    );
-                }
-            }
+            push_envelope_many(
+                sockets
+                    .values()
+                    .filter(|sock| sock.follow_all_status || sock.following_status.contains(&pid))
+                    .map(|sock| &sock.tx),
+                "status_presence_event",
+                Json::obj(vec![("joins", Json::Arr(vec![pres]))]),
+            );
         }
         Event::PeerLeft(peer) => {
             let pid = peer_uuid(peer);
             let pres = peer_presence(lan, peer);
             let sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
-            for sock in sockets.values() {
-                if sock.follow_all_status || sock.following_status.contains(&pid) {
-                    push_envelope(
-                        &sock.tx,
-                        "status_presence_event",
-                        Json::obj(vec![("leaves", Json::Arr(vec![pres.clone()]))]),
-                    );
-                }
-            }
+            push_envelope_many(
+                sockets
+                    .values()
+                    .filter(|sock| sock.follow_all_status || sock.following_status.contains(&pid))
+                    .map(|sock| &sock.tx),
+                "status_presence_event",
+                Json::obj(vec![("leaves", Json::Arr(vec![pres]))]),
+            );
         }
         Event::MemberStatus {
             lobby,
@@ -170,48 +168,43 @@ pub(super) fn handle_lan_event(lan: &Lan, ev: Event) {
         } => {
             let pres = peer_presence(lan, member);
             let sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
-            for sock in sockets.values() {
-                if sock.matches.contains(&lobby) {
-                    let key = if status == MemberStatus::Joined {
-                        "joins"
-                    } else {
-                        "leaves"
-                    };
-                    push_envelope(
-                        &sock.tx,
-                        "match_presence_event",
-                        Json::obj(vec![
-                            ("match_id", Json::str(&lobby)),
-                            (key, Json::Arr(vec![pres.clone()])),
-                        ]),
-                    );
-                }
-                if sock.parties.contains(&lobby) {
-                    if status == MemberStatus::Promoted {
-                        push_envelope(
-                            &sock.tx,
-                            "party_leader",
-                            Json::obj(vec![
-                                ("party_id", Json::str(&lobby)),
-                                ("presence", pres.clone()),
-                            ]),
-                        );
-                    } else {
-                        let key = if status == MemberStatus::Joined {
-                            "joins"
-                        } else {
-                            "leaves"
-                        };
-                        push_envelope(
-                            &sock.tx,
-                            "party_presence_event",
-                            Json::obj(vec![
-                                ("party_id", Json::str(&lobby)),
-                                (key, Json::Arr(vec![pres.clone()])),
-                            ]),
-                        );
-                    }
-                }
+            let match_key = if status == MemberStatus::Joined {
+                "joins"
+            } else {
+                "leaves"
+            };
+            push_envelope_many(
+                sockets
+                    .values()
+                    .filter(|sock| sock.matches.contains(&lobby))
+                    .map(|sock| &sock.tx),
+                "match_presence_event",
+                Json::obj(vec![
+                    ("match_id", Json::str(&lobby)),
+                    (match_key, Json::Arr(vec![pres.clone()])),
+                ]),
+            );
+            if status == MemberStatus::Promoted {
+                push_envelope_many(
+                    sockets
+                        .values()
+                        .filter(|sock| sock.parties.contains(&lobby))
+                        .map(|sock| &sock.tx),
+                    "party_leader",
+                    Json::obj(vec![("party_id", Json::str(&lobby)), ("presence", pres)]),
+                );
+            } else {
+                push_envelope_many(
+                    sockets
+                        .values()
+                        .filter(|sock| sock.parties.contains(&lobby))
+                        .map(|sock| &sock.tx),
+                    "party_presence_event",
+                    Json::obj(vec![
+                        ("party_id", Json::str(&lobby)),
+                        (match_key, Json::Arr(vec![pres])),
+                    ]),
+                );
             }
         }
         Event::JoinDone { lobby, result } => {

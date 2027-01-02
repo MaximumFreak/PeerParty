@@ -139,13 +139,17 @@ fn crc_table() -> &'static [u32; 256] {
     })
 }
 
-/// Photon's CRC: CRC-32 table, start 0xFFFFFFFF, no final xor, CRC field zeroed.
-pub fn crc(data: &[u8]) -> u32 {
+fn crc_update(crc: u32, data: &[u8]) -> u32 {
     let t = crc_table();
-    data.iter().fold(0xFFFF_FFFFu32, |c, b| {
+    data.iter().fold(crc, |c, b| {
         let idx = ((c as u8) ^ b) as usize;
         (c >> 8) ^ t.get(idx).copied().unwrap_or(0)
     })
+}
+
+/// Photon's CRC: CRC-32 table, start 0xFFFFFFFF, no final xor, CRC field zeroed.
+pub fn crc(data: &[u8]) -> u32 {
+    crc_update(0xFFFF_FFFFu32, data)
 }
 
 fn parse_cmds(data: &[u8], count: usize) -> Result<Vec<Cmd>, &'static str> {
@@ -228,11 +232,12 @@ pub fn parse(data: &[u8]) -> Result<(Header, Vec<Cmd>), &'static str> {
             return Err("CRC flag without a CRC");
         }
         let got = be32(data, HEADER)?;
-        let mut copy = data.to_vec();
-        if let Some(slot) = copy.get_mut(HEADER..HEADER + 4) {
-            slot.fill(0);
-        }
-        if crc(&copy) != got {
+        let head = data.get(..HEADER).ok_or("CRC flag without a CRC")?;
+        let tail = data.get(HEADER + 4..).ok_or("CRC flag without a CRC")?;
+        let mut c = crc_update(0xFFFF_FFFFu32, head);
+        c = crc_update(c, &[0u8; 4]);
+        c = crc_update(c, tail);
+        if c != got {
             return Err("CRC mismatch");
         }
         off += 4;
