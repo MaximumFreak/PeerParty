@@ -8,8 +8,20 @@ mod pipe;
 #[path = "vk_ffi_raw_types.rs"]
 mod types;
 
-pub use pipe::*;
-pub use types::*;
+pub use pipe::{
+    BlendState, DescPoolInfo, DynamicState, FramebufferInfo, ImageDesc, InputAssembly, Multisample,
+    PassBegin, PipelineInfo, PipelineLayoutInfo, Raster, RenderPassInfo, SetAllocInfo,
+    SetLayoutBinding, SetLayoutInfo, ShaderInfo, StageInfo, Subpass, VertexAttribute,
+    VertexBinding, VertexInput, ViewportState, WriteSet,
+};
+pub use types::{
+    AcquireNextImageInfo, AllocInfo, AppInfo, BeginInfo, BufferBarrier, BufferImageCopy,
+    BufferInfo, DedicatedAlloc, DeviceInfo, ExternalImage, Flagged, ImageBarrier,
+    ImageFormatListInfo, ImageInfo, ImportSemaphoreWin32, ImportWin32Memory, InstanceInfo,
+    MappedMemoryRange, MemAlloc, PresentInfo, QueueInfo, QueueInfo2, SamplerInfo,
+    SemaphoreTypeInfo, SemaphoreWaitInfo, SubmitInfo, SurfaceInfo, SwapchainInfo,
+    TimelineSemaphoreFeatures, TimelineSubmitInfo, ViewInfo, Win32Props,
+};
 
 /// Raw opaque function pointer returned by `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`.
 pub type Pfn = usize;

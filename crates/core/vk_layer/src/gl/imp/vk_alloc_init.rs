@@ -58,7 +58,7 @@ unsafe fn create_raw_instance() -> Option<RawVkInstance> {
             libc::dlclose(lib);
             return None;
         };
-        std::mem::transmute_copy(&f)
+        peerparty_vk_proto::vk_dispatch::cast_void_fn(f)
     };
 
     let app_info = vk::VkApplicationInfo {
@@ -102,7 +102,7 @@ unsafe fn create_raw_instance() -> Option<RawVkInstance> {
     };
     // SAFETY: Function pointer returned for `vkDestroyInstance` matches `PfnVkDestroyInstance`.
     let destroy_instance: vk::PfnVkDestroyInstance =
-        unsafe { std::mem::transmute_copy(&destroy_fn) };
+        unsafe { peerparty_vk_proto::vk_dispatch::cast_void_fn(destroy_fn) };
 
     Some(RawVkInstance {
         lib,
@@ -116,7 +116,7 @@ unsafe fn load_inst_fn<T: Copy>(raw: &RawVkInstance, name: &CStr) -> Option<T> {
     // SAFETY: `raw.instance` is valid and `name` is a null-terminated C string.
     let f = unsafe { (raw.gipa)(raw.instance, name.as_ptr()) }?;
     // SAFETY: Caller specifies the Vulkan function pointer type matching `name`.
-    Some(unsafe { std::mem::transmute_copy(&f) })
+    Some(unsafe { peerparty_vk_proto::vk_dispatch::cast_void_fn(f) })
 }
 
 unsafe fn find_matching_physical_device(
@@ -397,7 +397,7 @@ pub(super) unsafe fn create_glx_vk_allocator(gl_device_uuid: [u8; 16]) -> Option
     // SAFETY: `device` is valid; loading `vkDestroyDevice` immediately for cleanup safety.
     let destroy_device = unsafe { gdpa(device, c"vkDestroyDevice".as_ptr()) }
         // SAFETY: Returned pointer matches `PfnVkDestroyDevice`.
-        .map(|f| unsafe { std::mem::transmute_copy::<_, vk::PfnVkDestroyDevice>(&f) })
+        .map(|f| unsafe { peerparty_vk_proto::vk_dispatch::cast_void_fn::<vk::PfnVkDestroyDevice>(f) })
         .or_else(|| {
             // SAFETY: `raw.instance` is valid; fall back to `vkGetInstanceProcAddr` if
             // `vkGetDeviceProcAddr` returned null so the created `VkDevice` is not leaked.
@@ -422,13 +422,15 @@ pub(super) unsafe fn create_glx_vk_allocator(gl_device_uuid: [u8; 16]) -> Option
         ($name:literal, $ty:ty) => {{
             let f = load_opt($name)?;
             // SAFETY: Caller passes the exact Vulkan function pointer type for `$name`.
-            unsafe { std::mem::transmute_copy::<_, $ty>(&f) }
+            unsafe { peerparty_vk_proto::vk_dispatch::cast_void_fn::<$ty>(f) }
         }};
     }
     macro_rules! opt_dev_fn {
         ($name:literal, $ty:ty) => {{
-            // SAFETY: Caller passes the exact Vulkan function pointer type for `$name`.
-            load_opt($name).map(|f| unsafe { std::mem::transmute_copy::<_, $ty>(&f) })
+            load_opt($name).map(|f| {
+                // SAFETY: Caller passes the exact Vulkan function pointer type for `$name`.
+                unsafe { peerparty_vk_proto::vk_dispatch::cast_void_fn::<$ty>(f) }
+            })
         }};
     }
 
