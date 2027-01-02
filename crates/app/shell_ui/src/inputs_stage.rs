@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use eframe::egui::{self, Align2, Color32, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 
 use super::inputs_stage_chips::{
     ChipLayoutScratch, PaneChip, StageDrawCtx, StagePointer, assign_toast_msg,
@@ -674,11 +674,13 @@ impl ShellUi {
                     TEXT3.gamma_multiply(0.65)
                 },
             );
-            clip.text(
+            let drop_font_q = ((12.0 + 2.5 * drop_scale) * 4.0).round() * 0.25;
+            paint_centered_cached(
+                clip,
                 drop_r.center(),
-                Align2::CENTER_CENTER,
+                "stage-pane-drop-here",
                 t!("shell.inputs_drop_here"),
-                theme::strong(12.0 + 2.5 * drop_scale),
+                theme::strong(drop_font_q),
                 if pane.is_target { TEXT } else { TEXT2 },
             );
             return false;
@@ -799,11 +801,13 @@ impl ShellUi {
                     if x_hov {
                         clip.rect_filled(xr, 5.0, Color32::from_white_alpha(26));
                     }
-                    clip.text(
+                    let x_font = (chip_font * 0.95).clamp(11.5, 16.0);
+                    paint_centered_cached(
+                        clip,
                         xr.center(),
-                        Align2::CENTER_CENTER,
+                        "stage-chip-x",
                         "×",
-                        theme::strong((chip_font * 0.95).clamp(11.5, 16.0)),
+                        theme::strong(x_font),
                         if x_hov { TEXT } else { TEXT3 },
                     );
                     if stage.pointer.pressed_now && x_hov {
@@ -845,21 +849,29 @@ impl ShellUi {
             cy += chip_h + chip_gap;
         }
         if pane.is_auto && cy + 16.0 <= chips_bottom {
-            let tag = t!("shell.inputs_auto_pin");
             let tgal = cached_no_wrap_galley(
                 clip,
                 egui::Id::unique("stage-pane-auto-pin"),
-                tag,
+                t!("shell.inputs_auto_pin"),
                 theme::font((chip_font * 0.78).clamp(10.5, 13.0)),
             );
-            clip.galley(
-                pos2(card.center().x - tgal.size().x * 0.5, cy + 2.0),
-                tgal,
-                TEXT3,
-            );
+            let center = pos2(card.center().x, cy + 2.0 + tgal.size().y * 0.5);
+            clip.galley(center - tgal.size() * 0.5, tgal, TEXT3);
         }
         interactive_hit
     }
+}
+
+fn paint_centered_cached(
+    clip: &egui::Painter,
+    center: egui::Pos2,
+    id_key: &'static str,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+) {
+    let gal = cached_no_wrap_galley(clip, egui::Id::unique(id_key), text, font);
+    clip.galley(center - gal.size() * 0.5, gal, color);
 }
 
 #[cfg(test)]
