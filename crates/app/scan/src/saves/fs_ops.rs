@@ -208,7 +208,9 @@ pub(super) fn seed_entries(fs: &Path) -> Vec<(Zone, String)> {
                 }
                 let Ok(t) = e.file_type() else { continue };
                 let path = e.path();
-                if t.is_symlink() || is_junction(&path) {
+                if t.is_symlink()
+                    || (cfg!(windows) && e.metadata().is_ok_and(|m| is_junction_meta(&m)))
+                {
                     continue;
                 }
                 let rel = path
@@ -343,7 +345,9 @@ fn copy_tree_inner(
             if is_staging_name(&name) {
                 continue;
             }
-            let Ok(ft) = e.file_type() else { continue };
+            let Ok(ft) = e.file_type() else {
+                continue;
+            };
             if ft.is_symlink() {
                 continue;
             }
@@ -392,10 +396,6 @@ pub(super) fn is_junction_meta(_: &std::fs::Metadata) -> bool {
     false
 }
 
-pub(super) fn is_junction(p: &Path) -> bool {
-    std::fs::symlink_metadata(p).is_ok_and(|m| is_junction_meta(&m))
-}
-
 pub(super) fn remove_any(p: &Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(p) {
         Ok(m) if m.is_dir() && !m.file_type().is_symlink() && !is_junction_meta(&m) => {
@@ -434,7 +434,7 @@ fn rename_tokens_inner(
     for e in entries.flatten() {
         let path = e.path();
         let Ok(t) = e.file_type() else { continue };
-        if t.is_symlink() || is_junction(&path) {
+        if t.is_symlink() || (cfg!(windows) && e.metadata().is_ok_and(|m| is_junction_meta(&m))) {
             continue;
         }
         if t.is_dir() {
