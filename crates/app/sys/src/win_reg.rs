@@ -40,6 +40,59 @@ impl Drop for RegKey {
     }
 }
 
+const ERROR_MORE_DATA: u32 = 234;
+
+fn decode_reg_string(buf: &[u16], len_bytes: u32) -> String {
+    let units = buf
+        .get(..(len_bytes as usize / 2).min(buf.len()))
+        .unwrap_or(&[]);
+    String::from_utf16_lossy(units.strip_suffix(&[0]).unwrap_or(units))
+}
+
+fn read_reg_string(
+    hkey: HKEY,
+    subkey: *const u16,
+    value: *const u16,
+    flags: u32,
+) -> Option<String> {
+    let mut stack = [0u16; 256];
+    let mut len = (stack.len() * 2) as u32;
+    // SAFETY: `hkey` is a valid key handle/root, `subkey`/`value` are null or NUL-terminated
+    // UTF-16 strings, and `stack` holds `len` bytes matching `stack.len() * 2`.
+    let rc = unsafe {
+        RegGetValueW(
+            hkey,
+            subkey,
+            value,
+            flags,
+            ptr::null_mut(),
+            stack.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    if rc == 0 {
+        return Some(decode_reg_string(&stack, len));
+    }
+    if rc != ERROR_MORE_DATA {
+        return None;
+    }
+    let mut heap = vec![0u16; (len as usize).div_ceil(2).max(256)];
+    len = (heap.len() * 2) as u32;
+    // SAFETY: Same preconditions as above; `heap` holds `len` bytes matching `heap.len() * 2`.
+    let rc = unsafe {
+        RegGetValueW(
+            hkey,
+            subkey,
+            value,
+            flags,
+            ptr::null_mut(),
+            heap.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    (rc == 0).then(|| decode_reg_string(&heap, len))
+}
+
 impl RegKey {
     /// Opens an existing subkey under `hive` for reading (32-bit view for `Hive::Machine`).
     pub fn open_read(hive: Hive, path: &str) -> Option<Self> {
@@ -59,28 +112,7 @@ impl RegKey {
     /// Reads a `REG_SZ` string value directly from this already-open key handle.
     pub fn get_string(&self, value: &str) -> Option<String> {
         let v = wide(value);
-        let mut buf = vec![0u16; 2048];
-        let mut len = (buf.len() * 2) as u32;
-        // SAFETY: `self.0` is an open registry key, `v` is NUL-terminated UTF-16, and `buf`
-        // holds `len` bytes matching `buf.len() * 2`.
-        let rc = unsafe {
-            RegGetValueW(
-                self.0,
-                ptr::null(),
-                v.as_ptr(),
-                RRF_RT_REG_SZ,
-                ptr::null_mut(),
-                buf.as_mut_ptr().cast(),
-                &mut len,
-            )
-        };
-        if rc != 0 {
-            return None;
-        }
-        let units = buf.get(..(len as usize / 2).min(buf.len())).unwrap_or(&[]);
-        Some(String::from_utf16_lossy(
-            units.strip_suffix(&[0]).unwrap_or(units),
-        ))
+        read_reg_string(self.0, ptr::null(), v.as_ptr(), RRF_RT_REG_SZ)
     }
 
     /// Opens an existing subkey under `HKEY_CURRENT_USER` for reading.
@@ -146,8 +178,9 @@ impl RegKey {
     /// Enumerates all `(name, type_code, raw_bytes)` values directly on this key.
     pub fn enum_values(&self) -> Vec<(String, u32, Vec<u8>)> {
         const MAX_VALUE_BYTES: u32 = 16 * 1024 * 1024;
+        const MAX_NAME_UNITS: usize = 16384;
         let mut out = Vec::new();
-        let mut name = vec![0u16; 16384];
+        let mut name = vec![0u16; 256];
         let mut i = 0;
         loop {
             let mut name_len = name.len() as u32;
@@ -166,6 +199,10 @@ impl RegKey {
                     &mut len,
                 )
             };
+            if rc == ERROR_MORE_DATA && name.len() < MAX_NAME_UNITS {
+                name.resize((name.len() * 2).min(MAX_NAME_UNITS), 0);
+                continue;
+            }
             if rc != 0 {
                 break;
             }
@@ -189,8 +226,10 @@ impl RegKey {
                     &mut len,
                 )
             };
-            const ERROR_MORE_DATA: u32 = 234;
             if rc == ERROR_MORE_DATA && len <= MAX_VALUE_BYTES {
+                if name_len as usize >= name.len() && name.len() < MAX_NAME_UNITS {
+                    name.resize((name.len() * 2).min(MAX_NAME_UNITS), 0);
+                }
                 data.resize(len as usize, 0);
                 name_len = name.len() as u32;
                 // SAFETY: `self.0` is an open registry key, `name` holds `name_len` UTF-16
@@ -268,33 +307,13 @@ const RRF_SUBKEY_WOW6432KEY: u32 = 0x0002_0000;
 pub fn reg_string(hive: Hive, key: &str, value: &str) -> Option<String> {
     let k = wide(key);
     let v = wide(value);
-    let mut buf = vec![0u16; 2048];
-    let mut len = (buf.len() * 2) as u32;
     let flags = RRF_RT_REG_SZ
         | if matches!(hive, Hive::Machine) {
             RRF_SUBKEY_WOW6432KEY
         } else {
             0
         };
-    // SAFETY: `k` and `v` are NUL-terminated UTF-16 strings; `buf` holds `len` bytes matching `buf.len() * 2`.
-    let rc = unsafe {
-        RegGetValueW(
-            root(&hive),
-            k.as_ptr(),
-            v.as_ptr(),
-            flags,
-            ptr::null_mut(),
-            buf.as_mut_ptr().cast(),
-            &mut len,
-        )
-    };
-    if rc != 0 {
-        return None;
-    }
-    let units = buf.get(..(len as usize / 2).min(buf.len())).unwrap_or(&[]);
-    Some(String::from_utf16_lossy(
-        units.strip_suffix(&[0]).unwrap_or(units),
-    ))
+    read_reg_string(root(&hive), k.as_ptr(), v.as_ptr(), flags)
 }
 
 /// Lists the names of a key's direct subkeys. Machine keys are read from the 32-bit view.
