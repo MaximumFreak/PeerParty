@@ -138,6 +138,7 @@ pub(crate) fn encode_ansi(p: &str, reject_lossy: bool) -> Option<Vec<u8>> {
         }
         stack.get(..n).unwrap_or(&stack)
     } else {
+        heap.reserve(p.len());
         heap.extend(p.encode_utf16());
         &heap
     };
@@ -254,7 +255,12 @@ impl PathChar for u16 {
         BUSY.with(|b| b.set(false));
         match r {
             Route::Same => Own::Same,
-            Route::To(p) => Own::To(p.encode_utf16().chain(Some(0)).collect()),
+            Route::To(p) => {
+                let mut v = Vec::with_capacity(p.len() + 1);
+                v.extend(p.encode_utf16());
+                v.push(0);
+                Own::To(v)
+            }
             Route::Done => Own::Done,
         }
     }
@@ -282,7 +288,10 @@ impl PathChar for u16 {
         .unwrap_or(None);
         BUSY.with(|b| b.set(false));
         r.map_or(Own::Same, |p| {
-            Own::To(p.encode_utf16().chain(Some(0)).collect())
+            let mut v = Vec::with_capacity(p.len() + 1);
+            v.extend(p.encode_utf16());
+            v.push(0);
+            Own::To(v)
         })
     }
 

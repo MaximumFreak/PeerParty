@@ -10,14 +10,14 @@ use super::super::*;
 /// session's and the Start menu, and unseen by screen captures).
 pub fn screen_for_caller() -> Option<(u32, u32)> {
     let size = virtual_size()?;
-    (!from_graphics_driver() && crate::config::screen_on("screen_size")).then_some(size)
+    (crate::config::screen_on("screen_size") && !from_graphics_driver()).then_some(size)
 }
 
 /// The size the display mode lists (DXGI's, Direct3D 9's, user32's) are made of in a
 /// pane: as `screen_for_caller`, for `modes`.
 pub fn modes_for_caller() -> Option<(u32, u32)> {
     let size = virtual_size()?;
-    (!from_graphics_driver() && crate::config::screen_on("modes")).then_some(size)
+    (crate::config::screen_on("modes") && !from_graphics_driver()).then_some(size)
 }
 
 /// What a module calling the screen calls is: Windows' own and PeerParty's are looked
