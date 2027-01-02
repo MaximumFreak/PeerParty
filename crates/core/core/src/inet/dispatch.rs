@@ -29,6 +29,7 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
 
         let mut relay_addr: Option<Option<SocketAddr>> = None;
         let mut has_session_pkt = false;
+        let mut has_other_pkt = false;
         for &(idx, len, from) in &batch {
             let Some(d) = bufs.get(idx).and_then(|b| b.get(..len)) else {
                 continue;
@@ -39,7 +40,11 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
                 let ra = *relay_addr.get_or_insert_with(|| sh.relay_addr());
                 if ra == Some(from) && d.get(3) == Some(&relay::OP_FORWARD) {
                     has_session_pkt = true;
+                } else {
+                    has_other_pkt = true;
                 }
+            } else {
+                has_other_pkt = true;
             }
         }
         let relay_addr = relay_addr.flatten();
@@ -83,6 +88,10 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
             }
             tx.flush(&sh.sock, sh.sock6.as_ref());
             run(sh, &mut acts);
+        }
+
+        if !has_other_pkt {
+            continue;
         }
 
         for &(idx, len, from) in &batch {
