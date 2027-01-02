@@ -251,19 +251,26 @@ struct TlsReadCounters {
     skipped: usize,
 }
 
-/// Decrypts the next application-data TLS 1.3 record into `read_buf`.
+#[derive(Default)]
+struct TlsReadState {
+    buf: Vec<u8>,
+    pos: usize,
+    end: usize,
+}
+
+/// Decrypts the next application-data TLS 1.3 record into `read_state`.
 fn fill_tls_read_buf<R: Read>(
     inner: &mut R,
     cipher: &mut TrafficCipher,
-    read_buf: &mut Vec<u8>,
-    read_pos: &mut usize,
+    read_state: &mut TlsReadState,
     eof: &mut bool,
     counters: &mut TlsReadCounters,
     key_update_requested: &AtomicBool,
 ) -> io::Result<usize> {
     let mut key_updates = 0usize;
     loop {
-        read_buf.clear();
+        read_state.pos = 0;
+        read_state.end = 0;
         if *eof {
             return Ok(0);
         }
@@ -280,17 +287,20 @@ fn fill_tls_read_buf<R: Read>(
                 "tls13 record exceeds max size",
             ));
         }
-        read_buf.resize(rec_len, 0);
-        *read_pos = 0;
-        if let Err(e) = inner.read_exact(read_buf) {
-            read_buf.clear();
-            return Err(e);
+        if read_state.buf.len() < rec_len {
+            read_state.buf.resize(rec_len, 0);
         }
+        let Some(rec) = read_state.buf.get_mut(..rec_len) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "tls13 read buffer error",
+            ));
+        };
+        inner.read_exact(rec)?;
 
         if rec_type == REC_CHANGE_CIPHER_SPEC {
             counters.ccs = counters.ccs.saturating_add(1);
             if counters.ccs > MAX_CCS_RECORDS {
-                read_buf.clear();
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "too many ChangeCipherSpec records",
@@ -299,31 +309,21 @@ fn fill_tls_read_buf<R: Read>(
             continue;
         }
         if rec_type == REC_ALERT {
-            read_buf.clear();
-            *read_pos = 0;
             *eof = true;
             return Ok(0);
         }
         if rec_type != REC_APP_DATA {
-            read_buf.clear();
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "unexpected non-appdata tls13 record",
             ));
         }
-        let (inner_type, plain_len) = match cipher.decrypt_record(&hdr, read_buf) {
-            Ok(v) => v,
-            Err(e) => {
-                read_buf.clear();
-                return Err(e);
-            }
-        };
+        let (inner_type, plain_len) = cipher.decrypt_record(&hdr, rec)?;
         match inner_type {
             REC_APP_DATA => {
                 if plain_len == 0 {
                     counters.skipped = counters.skipped.saturating_add(1);
                     if counters.skipped > MAX_SKIPPED_RECORDS {
-                        read_buf.clear();
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
                             "too many empty TLS application data records",
@@ -331,8 +331,8 @@ fn fill_tls_read_buf<R: Read>(
                     }
                     continue;
                 }
-                read_buf.truncate(plain_len);
-                *read_pos = 0;
+                read_state.pos = 0;
+                read_state.end = plain_len;
                 return Ok(plain_len);
             }
             REC_HANDSHAKE => {
@@ -340,34 +340,28 @@ fn fill_tls_read_buf<R: Read>(
                 // and flagging the writer to reciprocate when `update_requested == 1`.
                 // Bound valid KeyUpdates per read call so long-lived sessions can rotate
                 // keys without permanently exhausting `counters.skipped`.
-                if plain_len >= 1 && read_buf.first() == Some(&HS_KEY_UPDATE) {
+                if plain_len >= 1 && rec.first() == Some(&HS_KEY_UPDATE) {
                     key_updates += 1;
                     if key_updates > MAX_SKIPPED_RECORDS {
-                        read_buf.clear();
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
                             "too many consecutive TLS KeyUpdate records",
                         ));
                     }
-                    let Some([_, 0x00, 0x00, 0x01, req @ 0..=1]) = read_buf.get(..plain_len) else {
-                        read_buf.clear();
+                    let Some([_, 0x00, 0x00, 0x01, req @ 0..=1]) = rec.get(..plain_len) else {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
                             "invalid tls13 KeyUpdate message",
                         ));
                     };
                     let update_requested = *req == 1;
-                    if let Err(e) = cipher.advance_key_update() {
-                        read_buf.clear();
-                        return Err(e);
-                    }
+                    cipher.advance_key_update()?;
                     if update_requested {
                         key_update_requested.store(true, Ordering::Release);
                     }
                 } else {
                     counters.skipped = counters.skipped.saturating_add(1);
                     if counters.skipped > MAX_SKIPPED_RECORDS {
-                        read_buf.clear();
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
                             "too many post-handshake TLS records",
@@ -377,13 +371,10 @@ fn fill_tls_read_buf<R: Read>(
                 continue;
             }
             REC_ALERT => {
-                read_buf.clear();
-                *read_pos = 0;
                 *eof = true;
                 return Ok(0);
             }
             _ => {
-                read_buf.clear();
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "unexpected inner tls13 content type",
@@ -415,8 +406,7 @@ pub struct TlsServerStream<S> {
     inner: S,
     read_cipher: TrafficCipher,
     write_cipher: TrafficCipher,
-    read_buf: Vec<u8>,
-    read_pos: usize,
+    read_state: TlsReadState,
     write_scratch: Vec<u8>,
     key_update_requested: Arc<AtomicBool>,
     eof: bool,
@@ -427,8 +417,7 @@ pub struct TlsServerStream<S> {
 pub struct TlsReader<R> {
     inner: R,
     cipher: TrafficCipher,
-    read_buf: Vec<u8>,
-    read_pos: usize,
+    read_state: TlsReadState,
     key_update_requested: Arc<AtomicBool>,
     eof: bool,
     counters: TlsReadCounters,
@@ -442,13 +431,14 @@ pub struct TlsWriter<W> {
     key_update_requested: Arc<AtomicBool>,
 }
 
-fn copy_read_buf(read_buf: &[u8], read_pos: &mut usize, buf: &mut [u8]) -> usize {
-    let avail = read_buf.get(*read_pos..).unwrap_or(&[]);
+fn copy_read_buf(read_state: &mut TlsReadState, buf: &mut [u8]) -> usize {
+    let valid = read_state.buf.get(..read_state.end).unwrap_or(&[]);
+    let avail = valid.get(read_state.pos..).unwrap_or(&[]);
     let n = avail.len().min(buf.len());
     if let (Some(dst), Some(src)) = (buf.get_mut(..n), avail.get(..n)) {
         dst.copy_from_slice(src);
     }
-    *read_pos += n;
+    read_state.pos += n;
     n
 }
 
@@ -476,12 +466,11 @@ impl<R: Read> Read for TlsReader<R> {
         if buf.is_empty() {
             return Ok(0);
         }
-        if self.read_pos >= self.read_buf.len()
+        if self.read_state.pos >= self.read_state.end
             && fill_tls_read_buf(
                 &mut self.inner,
                 &mut self.cipher,
-                &mut self.read_buf,
-                &mut self.read_pos,
+                &mut self.read_state,
                 &mut self.eof,
                 &mut self.counters,
                 &self.key_update_requested,
@@ -489,7 +478,7 @@ impl<R: Read> Read for TlsReader<R> {
         {
             return Ok(0);
         }
-        Ok(copy_read_buf(&self.read_buf, &mut self.read_pos, buf))
+        Ok(copy_read_buf(&mut self.read_state, buf))
     }
 }
 
@@ -689,8 +678,7 @@ impl<S: Read + Write> TlsServerStream<S> {
             inner,
             read_cipher,
             write_cipher,
-            read_buf: Vec::new(),
-            read_pos: 0,
+            read_state: TlsReadState::default(),
             write_scratch: Vec::with_capacity(4096),
             key_update_requested: Arc::new(AtomicBool::new(false)),
             eof: false,
@@ -717,8 +705,7 @@ impl TlsServerStream<TcpStream> {
         let reader = TlsReader {
             inner: self.inner,
             cipher: self.read_cipher,
-            read_buf: self.read_buf,
-            read_pos: self.read_pos,
+            read_state: self.read_state,
             key_update_requested: Arc::clone(&self.key_update_requested),
             eof: self.eof,
             counters: self.counters,
@@ -738,12 +725,11 @@ impl<S: Read + Write> Read for TlsServerStream<S> {
         if buf.is_empty() {
             return Ok(0);
         }
-        if self.read_pos >= self.read_buf.len()
+        if self.read_state.pos >= self.read_state.end
             && fill_tls_read_buf(
                 &mut self.inner,
                 &mut self.read_cipher,
-                &mut self.read_buf,
-                &mut self.read_pos,
+                &mut self.read_state,
                 &mut self.eof,
                 &mut self.counters,
                 &self.key_update_requested,
@@ -751,7 +737,7 @@ impl<S: Read + Write> Read for TlsServerStream<S> {
         {
             return Ok(0);
         }
-        Ok(copy_read_buf(&self.read_buf, &mut self.read_pos, buf))
+        Ok(copy_read_buf(&mut self.read_state, buf))
     }
 }
 

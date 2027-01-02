@@ -268,11 +268,12 @@ fn read_frame_into_inner<R: Read>(
     set_timeout: &mut impl FnMut(&R, Duration),
     on_ping: &mut impl FnMut(&[u8]),
 ) -> io::Result<Option<u8>> {
-    let Some((fin, opcode)) =
+    let Some((fin, opcode, first_len)) =
         read_single_raw_frame_into(r, max_payload, payload, deadline, set_timeout)?
     else {
         return Ok(None);
     };
+    payload.truncate(first_len);
     if opcode == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -297,7 +298,7 @@ fn read_frame_into_inner<R: Read>(
         apply_deadline(r, deadline, set_timeout)?;
         let remaining = max_payload.saturating_sub(payload.len());
         // Control frames may be up to 125 bytes even when remaining message budget is smaller.
-        let Some((c_fin, c_op)) =
+        let Some((c_fin, c_op, c_len)) =
             read_single_raw_frame_into(r, remaining.max(125), &mut c_data, deadline, set_timeout)?
         else {
             return Err(io::Error::new(
@@ -305,6 +306,7 @@ fn read_frame_into_inner<R: Read>(
                 "timed out awaiting websocket continuation frame",
             ));
         };
+        let c_slice = c_data.get(..c_len).unwrap_or(&[]);
         if c_op >= 0x8 {
             control_frames += 1;
             if control_frames > MAX_INTERLEAVED_CONTROL_FRAMES {
@@ -320,11 +322,12 @@ fn read_frame_into_inner<R: Read>(
                 ));
             }
             if c_op == OP_CLOSE {
+                c_data.truncate(c_len);
                 std::mem::swap(payload, &mut c_data);
                 return Ok(Some(OP_CLOSE));
             }
             if c_op == OP_PING {
-                on_ping(&c_data);
+                on_ping(c_slice);
             }
             continue;
         }
@@ -341,13 +344,13 @@ fn read_frame_into_inner<R: Read>(
                 "too many websocket continuation frames",
             ));
         }
-        if c_data.len() > remaining {
+        if c_slice.len() > remaining {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "websocket frame exceeds limit",
             ));
         }
-        payload.extend_from_slice(&c_data);
+        payload.extend_from_slice(c_slice);
         if c_fin {
             return Ok(Some(opcode));
         }
@@ -360,7 +363,7 @@ fn read_single_raw_frame_into<R: Read>(
     payload: &mut Vec<u8>,
     deadline: Option<Instant>,
     set_timeout: &mut impl FnMut(&R, Duration),
-) -> io::Result<Option<(bool, u8)>> {
+) -> io::Result<Option<(bool, u8, usize)>> {
     let mut head = [0u8; 2];
     match read_header_bytes(r, &mut head, deadline, set_timeout)? {
         FirstByte::WouldBlock => return Ok(None),
@@ -413,12 +416,20 @@ fn read_single_raw_frame_into<R: Read>(
     }
     let mut mask = [0u8; 4];
     read_exact_with_deadline(r, &mut mask, deadline, set_timeout)?;
-    payload.resize(payload_len, 0);
-    if payload_len > 0 {
-        read_exact_with_deadline(r, payload, deadline, set_timeout)?;
-        unmask_payload(payload, mask);
+    if payload.len() < payload_len {
+        payload.resize(payload_len, 0);
     }
-    Ok(Some((fin, opcode)))
+    if payload_len > 0 {
+        let Some(dst) = payload.get_mut(..payload_len) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "websocket frame buffer error",
+            ));
+        };
+        read_exact_with_deadline(r, dst, deadline, set_timeout)?;
+        unmask_payload(dst, mask);
+    }
+    Ok(Some((fin, opcode, payload_len)))
 }
 
 fn unmask_payload(payload: &mut [u8], mask: [u8; 4]) {
