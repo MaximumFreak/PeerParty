@@ -139,6 +139,100 @@ pub(crate) struct KbmListCache {
 }
 
 #[cfg(any(windows, unix))]
+struct KbmEnumJob {
+    cache: &'static peerparty_base::sync::Mutex<KbmListCache>,
+    get_gen: fn() -> u64,
+    enumerate: fn() -> Vec<KbmDeviceInfo>,
+}
+
+#[cfg(any(windows, unix))]
+fn run_kbm_enum_job(job: KbmEnumJob) {
+    let mut any_changed = false;
+    for attempt in 0..4 {
+        let gen_before = (job.get_gen)();
+        let fresh = (job.enumerate)();
+        let gen_after = (job.get_gen)();
+        let (done, wake_cb) = {
+            let mut guard = job.cache.lock();
+            let changed = guard.entries != fresh || guard.updated_at.is_none();
+            any_changed |= changed;
+            guard.entries = fresh;
+            guard.cached_gen = gen_before;
+            guard.updated_at = Some(std::time::Instant::now());
+            if gen_after != gen_before && attempt < 3 {
+                (false, None)
+            } else {
+                guard.in_flight = false;
+                let cb = if any_changed || gen_after != gen_before {
+                    guard.wake.take()
+                } else {
+                    None
+                };
+                guard.wake = None;
+                (true, cb)
+            }
+        };
+        if done {
+            if let Some(w) = wake_cb {
+                w();
+            }
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[cfg(any(windows, unix))]
+fn enqueue_kbm_enum_job(job: KbmEnumJob) -> bool {
+    use std::collections::VecDeque;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WORKER: OnceLock<(
+        peerparty_base::sync::Mutex<VecDeque<KbmEnumJob>>,
+        peerparty_base::sync::Condvar,
+    )> = OnceLock::new();
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    let pair = WORKER.get_or_init(|| {
+        (
+            peerparty_base::sync::Mutex::new(VecDeque::new()),
+            peerparty_base::sync::Condvar::new(),
+        )
+    });
+    if !STARTED.load(Ordering::Acquire)
+        && STARTED
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        && std::thread::Builder::new()
+            .name("peerparty-kbm-enum".into())
+            .spawn(move || {
+                let (lock, cv) = pair;
+                loop {
+                    let next = {
+                        let mut queue = lock.lock();
+                        while queue.is_empty() {
+                            queue = cv.wait(queue);
+                        }
+                        queue.pop_front()
+                    };
+                    if let Some(j) = next {
+                        run_kbm_enum_job(j);
+                    }
+                }
+            })
+            .is_err()
+    {
+        STARTED.store(false, Ordering::Release);
+        return false;
+    }
+    let (lock, cv) = pair;
+    let mut queue = lock.lock();
+    queue.push_back(job);
+    drop(queue);
+    cv.notify_one();
+    true
+}
+
+#[cfg(any(windows, unix))]
 pub(crate) fn refresh_kbm_list_cache(
     cache: &'static peerparty_base::sync::Mutex<KbmListCache>,
     cur_gen: u64,
@@ -165,44 +259,11 @@ pub(crate) fn refresh_kbm_list_cache(
         (guard.entries.clone(), should_spawn)
     };
     if spawn
-        && std::thread::Builder::new()
-            .name("peerparty-kbm-enum".into())
-            .spawn(move || {
-                let mut any_changed = false;
-                for attempt in 0..4 {
-                    let gen_before = get_gen();
-                    let fresh = enumerate();
-                    let gen_after = get_gen();
-                    let (done, wake_cb) = {
-                        let mut guard = cache.lock();
-                        let changed = guard.entries != fresh || guard.updated_at.is_none();
-                        any_changed |= changed;
-                        guard.entries = fresh;
-                        guard.cached_gen = gen_before;
-                        guard.updated_at = Some(std::time::Instant::now());
-                        if gen_after != gen_before && attempt < 3 {
-                            (false, None)
-                        } else {
-                            guard.in_flight = false;
-                            let cb = if any_changed || gen_after != gen_before {
-                                guard.wake.take()
-                            } else {
-                                None
-                            };
-                            guard.wake = None;
-                            (true, cb)
-                        }
-                    };
-                    if done {
-                        if let Some(w) = wake_cb {
-                            w();
-                        }
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-            })
-            .is_err()
+        && !enqueue_kbm_enum_job(KbmEnumJob {
+            cache,
+            get_gen,
+            enumerate,
+        })
     {
         let mut guard = cache.lock();
         guard.in_flight = false;

@@ -210,13 +210,25 @@ impl EvdevPacket {
     ) -> bool {
         match (ev.kind, ev.code) {
             (EV_SYN, SYN_DROPPED) => {
-                *self = Self::default();
+                self.dx = 0;
+                self.dy = 0;
+                self.wheel_lo = 0;
+                self.wheel_hires = 0;
+                self.btn_down = 0;
+                self.btn_up = 0;
+                self.keys.clear();
                 self.dropped = true;
                 true
             }
             (EV_SYN, SYN_REPORT) => {
                 if std::mem::take(&mut self.dropped) {
-                    *self = Self::default();
+                    self.dx = 0;
+                    self.dy = 0;
+                    self.wheel_lo = 0;
+                    self.wheel_hires = 0;
+                    self.btn_down = 0;
+                    self.btn_up = 0;
+                    self.keys.clear();
                     return false;
                 }
                 if let Some(dev) = kb_key {

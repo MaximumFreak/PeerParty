@@ -618,7 +618,8 @@ mod win {
                     last_was_empty || super::pads_changed_quantized(&prev_out, &out)
                 };
                 if changed {
-                    *list.lock() = Arc::new(out.clone());
+                    let snap = Arc::new(out.clone());
+                    *list.lock() = snap;
                     generation.fetch_add(1, Ordering::Release);
                     last_was_empty = is_empty;
                     std::mem::swap(&mut prev_out, &mut out);

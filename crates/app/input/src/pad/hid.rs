@@ -129,11 +129,24 @@ pub(super) fn scan_hid(
             keep
         });
     }
+    let non_gamepads: HashSet<String> = NON_GAMEPADS.lock().clone();
+    let active_ig: HashSet<String> = x_ig
+        .lock()
+        .iter()
+        .filter(|h| h.alive.load(Ordering::Acquire) && h.readable)
+        .map(|h| h.path.clone())
+        .collect();
+    let active_list: HashSet<String> = list
+        .lock()
+        .iter()
+        .filter(|h| h.alive.load(Ordering::Acquire))
+        .map(|h| h.path.clone())
+        .collect();
     for path in paths {
         if threads.stopping() {
             return;
         }
-        if NON_GAMEPADS.lock().contains(&path) {
+        if non_gamepads.contains(&path) {
             continue;
         }
         if path
@@ -141,20 +154,12 @@ pub(super) fn scan_hid(
             .windows(3)
             .any(|w| w.eq_ignore_ascii_case(b"ig_"))
         {
-            if !x_ig
-                .lock()
-                .iter()
-                .any(|h| h.path == path && h.alive.load(Ordering::Acquire) && h.readable)
-            {
+            if !active_ig.contains(&path) {
                 open_ig_hid(x_ig, threads, path);
             }
             continue;
         }
-        if list
-            .lock()
-            .iter()
-            .any(|h| h.alive.load(Ordering::Acquire) && h.path == path)
-        {
+        if active_list.contains(&path) {
             continue;
         }
         open_hid(list, threads, path);
