@@ -583,20 +583,13 @@ pub fn text_field(
     r
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct SelectorGalleyKey {
     text: String,
     strong: bool,
     truncate: bool,
     font_size_bits: u32,
     max_w_bits: u32,
-    ppp_bits: u32,
-    font_gen: u64,
-}
-
-#[derive(Default)]
-struct SelectorGalleyCache {
-    entries: Vec<(SelectorGalleyKey, std::sync::Arc<egui::Galley>)>,
 }
 
 fn cached_selector_galley(
@@ -609,68 +602,32 @@ fn cached_selector_galley(
     max_w: f32,
 ) -> std::sync::Arc<egui::Galley> {
     const MAX_ENTRIES: usize = 128;
-    let ppp_bits = ctx.pixels_per_point().to_bits();
-    let font_gen = theme::font_gen();
-    let font_size_bits = font_size.to_bits();
-    let max_w_bits = max_w.to_bits();
     let cache_id = egui::Id::unique("ui-kit-selectors-galley-cache");
-    let hit = ctx.data(|d| {
-        let cache =
-            d.get_temp::<std::sync::Arc<std::sync::Mutex<SelectorGalleyCache>>>(cache_id)?;
-        let guard = cache.lock().ok()?;
-        guard
-            .entries
-            .iter()
-            .find(|(k, _)| {
-                k.strong == strong
-                    && k.truncate == truncate
-                    && k.font_size_bits == font_size_bits
-                    && k.max_w_bits == max_w_bits
-                    && k.ppp_bits == ppp_bits
-                    && k.font_gen == font_gen
-                    && k.text == text
-            })
-            .map(|(_, g)| std::sync::Arc::clone(g))
-    });
-    if let Some(g) = hit {
-        return g;
-    }
-    let font = if strong {
-        theme::strong(font_size)
-    } else {
-        theme::font(font_size)
-    };
-    let g = if truncate {
-        let mut job =
-            egui::text::LayoutJob::simple_singleline(text.to_owned(), font, Color32::PLACEHOLDER);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
-        p.layout_job(job)
-    } else {
-        p.layout(text.to_owned(), font, Color32::PLACEHOLDER, max_w)
-    };
     let key = SelectorGalleyKey {
         text: text.to_owned(),
         strong,
         truncate,
-        font_size_bits,
-        max_w_bits,
-        ppp_bits,
-        font_gen,
+        font_size_bits: font_size.to_bits(),
+        max_w_bits: max_w.to_bits(),
     };
-    let cache = ctx
-        .data(|d| d.get_temp::<std::sync::Arc<std::sync::Mutex<SelectorGalleyCache>>>(cache_id))
-        .unwrap_or_else(|| {
-            let c = std::sync::Arc::new(std::sync::Mutex::new(SelectorGalleyCache::default()));
-            ctx.data_mut(|d| d.insert_temp(cache_id, std::sync::Arc::clone(&c)));
-            c
-        });
-    if let Ok(mut guard) = cache.lock() {
-        if guard.entries.len() >= MAX_ENTRIES {
-            let _ = guard.entries.remove(0);
+    crate::galley_cache::cached_map_entry(ctx, cache_id, MAX_ENTRIES, key, || {
+        let font = if strong {
+            theme::strong(font_size)
+        } else {
+            theme::font(font_size)
+        };
+        if truncate {
+            let mut job = egui::text::LayoutJob::simple_singleline(
+                text.to_owned(),
+                font,
+                Color32::PLACEHOLDER,
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
+            p.layout_job(job)
+        } else {
+            p.layout(text.to_owned(), font, Color32::PLACEHOLDER, max_w)
         }
-        guard.entries.push((key, std::sync::Arc::clone(&g)));
-    }
-    g
+    })
 }
 
 #[cfg(test)]
