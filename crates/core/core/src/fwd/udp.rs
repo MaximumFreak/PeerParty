@@ -655,24 +655,33 @@ impl Forwarder {
         {
             return;
         }
-        let vlan = self.vlan_mode.load(Ordering::Relaxed);
+        let (vlan, now) = (self.vlan_mode.load(Ordering::Relaxed), Instant::now());
+        let refill = |at: Option<Instant>, tok: f32| {
+            at.map_or(BROADCAST_BURST, |p| {
+                let dt = now.saturating_duration_since(p).as_secs_f32();
+                (tok + dt / BROADCAST_EVERY.as_secs_f32()).min(BROADCAST_BURST)
+            })
+        };
+        {
+            let mut st = self.st.lock();
+            let tokens = refill(st.bcast_at, st.bcast_tokens);
+            if tokens < 1.0 {
+                (st.bcast_at, st.bcast_tokens) = (Some(now), tokens);
+                return;
+            }
+        }
         let standing = self.lan.standing_relay_peers();
         let mut peers = [PeerId([0; 16]); MAX_BROADCAST_PEERS];
         let mut n_peers = 0usize;
         {
             let mut st = self.st.lock();
-            let primary_net = if vlan {
-                None
-            } else {
-                Self::primary_net(&mut st)
-            };
+            let primary_net = (!vlan).then(|| Self::primary_net(&mut st)).flatten();
             for (p, is_internet, game_ip) in standing {
                 let is_local_slot = st.local_peers.contains(&p);
-                let peer_ip = if is_local_slot { None } else { game_ip };
-                if should_relay_peer(is_internet, peer_ip, is_local_slot, vlan, primary_net) {
-                    let Some(slot) = peers.get_mut(n_peers) else {
-                        break;
-                    };
+                let peer_ip = (!is_local_slot).then_some(game_ip).flatten();
+                if should_relay_peer(is_internet, peer_ip, is_local_slot, vlan, primary_net)
+                    && let Some(slot) = peers.get_mut(n_peers)
+                {
                     *slot = p;
                     n_peers += 1;
                     if n_peers == MAX_BROADCAST_PEERS {
@@ -684,24 +693,14 @@ impl Forwarder {
             if n_peers == 0 {
                 return;
             }
-            let now = Instant::now();
-            let prev = st.bcast_at.unwrap_or(now);
-            let tokens = if st.bcast_at.is_none() {
-                BROADCAST_BURST
-            } else {
-                (st.bcast_tokens
-                    + now.saturating_duration_since(prev).as_secs_f32()
-                        / BROADCAST_EVERY.as_secs_f32())
-                .min(BROADCAST_BURST)
-            };
+            let tokens = refill(st.bcast_at, st.bcast_tokens);
             st.bcast_at = Some(now);
             if tokens < 1.0 {
                 st.bcast_tokens = tokens;
                 return;
             }
             st.bcast_tokens = tokens - 1.0;
-            // Ensure a brand-new ephemeral broadcaster socket is visible to replies without
-            // waiting out OWNER_REFRESH.
+            // Ensure a brand-new ephemeral broadcaster socket is visible to replies immediately.
             if st
                 .owned
                 .as_ref()
