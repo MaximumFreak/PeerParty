@@ -1,6 +1,7 @@
 //! Streaming `store_cache/*.json` title extractor using `serde::de::IgnoredAny`
 //! so non-matching catalog entries are skipped without building a DOM tree.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 macro_rules! ignore_scalars {
@@ -26,21 +27,27 @@ macro_rules! ignore_scalars {
     };
 }
 
-struct OptStr(Option<String>);
+struct OptStr<'de>(Option<Cow<'de, str>>);
 
-impl<'de> serde::Deserialize<'de> for OptStr {
+impl<'de> serde::Deserialize<'de> for OptStr<'de> {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct V;
         impl<'de> serde::de::Visitor<'de> for V {
-            type Value = OptStr;
+            type Value = OptStr<'de>;
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str("any json value")
             }
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                v: &'de str,
+            ) -> Result<Self::Value, E> {
+                Ok(OptStr(Some(Cow::Borrowed(v))))
+            }
             fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(OptStr(Some(v.to_owned())))
+                Ok(OptStr(Some(Cow::Owned(v.to_owned()))))
             }
             fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
-                Ok(OptStr(Some(v)))
+                Ok(OptStr(Some(Cow::Owned(v))))
             }
             ignore_scalars!(OptStr(None));
             fn visit_seq<A: serde::de::SeqAccess<'de>>(
@@ -148,28 +155,24 @@ impl<'de> serde::de::DeserializeSeed<'de> for TitleEntrySeed<'_> {
                 let (mut app_name, mut app_name_alt, mut id, mut title) = (None, None, None, None);
                 while let Some(key) = map.next_key::<EntryField>()? {
                     match key {
-                        EntryField::AppName => app_name = map.next_value::<OptStr>()?.0,
-                        EntryField::AppNameAlt => app_name_alt = map.next_value::<OptStr>()?.0,
-                        EntryField::Id => id = map.next_value::<OptStr>()?.0,
-                        EntryField::Title => title = map.next_value::<OptStr>()?.0,
+                        EntryField::AppName => app_name = map.next_value::<OptStr<'de>>()?.0,
+                        EntryField::AppNameAlt => app_name_alt = map.next_value::<OptStr<'de>>()?.0,
+                        EntryField::Id => id = map.next_value::<OptStr<'de>>()?.0,
+                        EntryField::Title => title = map.next_value::<OptStr<'de>>()?.0,
                         EntryField::Other => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
                         }
                     }
                 }
-                let Some(app) = app_name
-                    .or(app_name_alt)
-                    .or(id)
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty())
-                else {
+                let app_raw = app_name.or(app_name_alt).or(id);
+                let Some(app) = app_raw.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
                     return Ok(());
                 };
-                if self.needed.is_some_and(|set| !set.contains(app.as_str())) {
+                if self.needed.is_some_and(|set| !set.contains(app)) {
                     return Ok(());
                 }
-                if let Some(t) = title.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
-                    self.out.insert(app, t);
+                if let Some(t) = title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    self.out.insert(app.to_owned(), t.to_owned());
                 }
                 Ok(())
             }
