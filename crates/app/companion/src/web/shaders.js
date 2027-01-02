@@ -323,6 +323,8 @@ class WebGl2CasRenderer {
     this._lastSrcH = 0;
     this._lastSharp = -1;
     this._lastFit = '';
+    gl.useProgram(this.prog);
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -350,9 +352,6 @@ class WebGl2CasRenderer {
       this._vpH = ch;
       gl.viewport(0, 0, cw, ch);
     }
-    gl.useProgram(this.prog);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.tex);
     if (srcW !== this.texW || srcH !== this.texH) {
       this.texW = srcW;
       this.texH = srcH;
