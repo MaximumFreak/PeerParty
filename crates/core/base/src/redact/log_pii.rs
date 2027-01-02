@@ -369,35 +369,91 @@ fn is_generic_hostname(h: &str) -> bool {
     NAMES.iter().any(|k| h.eq_ignore_ascii_case(k))
 }
 
+const TRIG_SEP: u8 = 1 << 0;
+const TRIG_AT: u8 = 1 << 1;
+const TRIG_DASH: u8 = 1 << 2;
+const TRIG_UNDERSCORE: u8 = 1 << 3;
+const TRIG_B_CI: u8 = 1 << 4;
+const TRIG_COLON: u8 = 1 << 5;
+const TRIG_T_CI: u8 = 1 << 6;
+const TRIG_ALL: u8 =
+    TRIG_SEP | TRIG_AT | TRIG_DASH | TRIG_UNDERSCORE | TRIG_B_CI | TRIG_COLON | TRIG_T_CI;
+const TRIG_IPC: u8 = TRIG_COLON | TRIG_T_CI;
+
+fn trigger_mask(bytes: &[u8]) -> u8 {
+    let mut mask = 0u8;
+    for &b in bytes {
+        match b {
+            b'\\' | b'/' => mask |= TRIG_SEP,
+            b'@' => mask |= TRIG_AT,
+            b'-' => mask |= TRIG_DASH,
+            b'_' => mask |= TRIG_UNDERSCORE,
+            b'b' | b'B' => mask |= TRIG_B_CI,
+            b':' => mask |= TRIG_COLON,
+            b't' | b'T' => mask |= TRIG_T_CI,
+            _ => continue,
+        }
+        if mask == TRIG_ALL {
+            break;
+        }
+    }
+    mask
+}
+
 pub(super) fn redact_log_line_with<'a>(s: &'a str, pii: &LogPii) -> Cow<'a, str> {
     let mut cur: Cow<'a, str> = Cow::Borrowed(s);
-    let has_sep = cur.as_bytes().iter().any(|&b| b == b'\\' || b == b'/');
-    if has_sep || pii.has_non_sep_prefix {
+    let mut mask = trigger_mask(cur.as_bytes());
+    let mut changed = false;
+    if (mask & TRIG_SEP != 0) || pii.has_non_sep_prefix {
         for (needle, repl) in &pii.home_prefixes {
             if let Some(next) = replace_path_prefix(&cur, needle, repl) {
                 cur = Cow::Owned(next);
+                changed = true;
             }
         }
     }
-    if has_sep && let Some(next) = scrub_user_paths(&cur) {
+    if mask & TRIG_SEP != 0
+        && let Some(next) = scrub_user_paths(&cur)
+    {
         cur = Cow::Owned(next);
+        changed = true;
     }
-    if let Some(next) = scrub_emails(&cur) {
+    if changed {
+        mask = trigger_mask(cur.as_bytes());
+    }
+    if mask & TRIG_AT != 0
+        && let Some(next) = scrub_emails(&cur)
+    {
         cur = Cow::Owned(next);
+        mask = trigger_mask(cur.as_bytes());
     }
-    if let Some(next) = scrub_sids(&cur) {
+    if mask & TRIG_DASH != 0
+        && let Some(next) = scrub_sids(&cur)
+    {
         cur = Cow::Owned(next);
+        mask = trigger_mask(cur.as_bytes());
     }
-    if let Some(next) = scrub_room_codes(&cur) {
+    if mask & TRIG_DASH != 0
+        && let Some(next) = scrub_room_codes(&cur)
+    {
         cur = Cow::Owned(next);
+        mask = trigger_mask(cur.as_bytes());
     }
-    if let Some(next) = scrub_github_tokens(&cur) {
+    if mask & TRIG_UNDERSCORE != 0
+        && let Some(next) = scrub_github_tokens(&cur)
+    {
         cur = Cow::Owned(next);
+        mask = trigger_mask(cur.as_bytes());
     }
-    if let Some(next) = scrub_bearer_tokens(&cur) {
+    if mask & TRIG_B_CI != 0
+        && let Some(next) = scrub_bearer_tokens(&cur)
+    {
         cur = Cow::Owned(next);
+        mask = trigger_mask(cur.as_bytes());
     }
-    if let Some(next) = scrub_ipc_tokens(&cur) {
+    if (mask & TRIG_IPC) == TRIG_IPC
+        && let Some(next) = scrub_ipc_tokens(&cur)
+    {
         cur = Cow::Owned(next);
     }
     for host in &pii.hostnames {
