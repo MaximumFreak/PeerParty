@@ -387,24 +387,27 @@ pub fn list_kbm_devices() -> Vec<KbmDeviceInfo> {
 
 /// Opens every gamepad in `/dev/input` not read yet, each read on one of `threads`.
 pub(crate) fn scan(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>) {
+    let active_paths: Vec<String> = list
+        .lock()
+        .iter()
+        .filter(|h| h.alive.load(Ordering::Acquire))
+        .map(|h| h.path.clone())
+        .collect();
+    let non_gamepads: Vec<String> = NON_GAMEPADS.lock().clone();
     let mut physical = Vec::new();
     let mut virtual_xbox = Vec::new();
     for path in list_event_paths() {
         if threads.stopping() {
             return;
         }
-        if list
-            .lock()
-            .iter()
-            .any(|h| h.alive.load(Ordering::Acquire) && h.path == path)
-        {
+        if active_paths.iter().any(|p| p == &path) {
             continue;
         }
         #[cfg(target_os = "linux")]
         if crate::steamdeck_hid::is_steam_companion_path(&path) {
             continue;
         }
-        if NON_GAMEPADS.lock().iter().any(|p| p == &path) {
+        if non_gamepads.iter().any(|p| p == &path) {
             continue;
         }
         let Some(probed) = probe(path) else { continue };
@@ -475,6 +478,13 @@ pub(crate) fn scan(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>) {
 
     let plan = {
         let mut guard = list.lock();
+        if virtual_xbox.is_empty()
+            && !guard
+                .iter()
+                .any(|h| h.alive.load(Ordering::Acquire) && h.bus == 0x06)
+        {
+            return;
+        }
         let existing: Vec<super::PadSummary> = guard
             .iter()
             .filter(|h| h.alive.load(Ordering::Acquire))

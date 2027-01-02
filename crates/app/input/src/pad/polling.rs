@@ -561,6 +561,8 @@ impl Pads {
     /// `with_names` is `false` (hot-path 60-250 Hz publishing).
     pub fn fill_readings(&self, out: &mut Vec<Option<Reading>>, with_names: bool) {
         let mut hid_guard = None;
+        let hid_gen_ok = self.hid_meta_gen == self.hid_gen.load(Ordering::Acquire)
+            && self.hid_states.len() == self.hid_meta.len();
         out.clear();
         for (k, seat) in self.seats.iter().enumerate() {
             let claim_press = self.claim_press.get(k).is_some_and(Option::is_some);
@@ -568,14 +570,17 @@ impl Pads {
                 None => None,
                 Some(Seat::XInput(slot)) => {
                     let i = *slot as usize;
-                    let wgi_id = self
-                        .known
-                        .iter()
-                        .find_map(|k| match (&k.id, &k.twin_of) {
-                            (Seat::Wgi(wid), Some(Seat::XInput(s))) if s == slot => Some(*wid),
-                            _ => None,
-                        })
-                        .unwrap_or(0);
+                    let wgi_id = if self.wgi_snap.is_empty() {
+                        0
+                    } else {
+                        self.known
+                            .iter()
+                            .find_map(|k| match (&k.id, &k.twin_of) {
+                                (Seat::Wgi(wid), Some(Seat::XInput(s))) if s == slot => Some(*wid),
+                                _ => None,
+                            })
+                            .unwrap_or(0)
+                    };
                     let connected = self.connected.get(i).copied().unwrap_or(false);
                     let state = self.x_state.get(i).copied().unwrap_or_default();
                     let raw = self.x_raw.get(i).copied().unwrap_or([0; 12]);
@@ -616,20 +621,19 @@ impl Pads {
                         wgi_id: w.id,
                         claim_press,
                     }),
+                Some(s @ Seat::Device { .. }) if hid_gen_ok => {
+                    self.hid_snapshot_reading(s, with_names, claim_press)
+                }
                 Some(s @ Seat::Device { .. }) => {
-                    if self.hid_meta_gen == self.hid_gen.load(Ordering::Acquire)
-                        && self.hid_states.len() == self.hid_meta.len()
-                    {
-                        self.hid_snapshot_reading(s, with_names, claim_press)
-                    } else {
-                        let hid = hid_guard.get_or_insert_with(|| self.hid.lock());
-                        hid_reading_locked(hid, &self.hid_meta, s, with_names, claim_press)
-                    }
+                    let hid = hid_guard.get_or_insert_with(|| self.hid.lock());
+                    hid_reading_locked(hid, &self.hid_meta, s, with_names, claim_press)
                 }
             };
             out.push(reading);
         }
-        unique_keys(out);
+        if out.len() > 1 {
+            unique_keys(out);
+        }
     }
 
     /// Whether the first HID scan is done, so `found` names every controller there is.
@@ -687,9 +691,17 @@ impl Pads {
             }
         }
         {
+            let use_cached = self.hid_meta_gen == self.hid_gen.load(Ordering::Acquire)
+                && self.hid_states.len() == self.hid_meta.len();
             let hid = self.hid.lock();
-            for d in hid.iter().filter(|d| d.alive.load(Ordering::Relaxed)) {
-                let active = d.state.lock().in_use();
+            for (idx, d) in hid.iter().enumerate() {
+                if !d.alive.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let active = (use_cached && hid.len() == self.hid_states.len())
+                    .then(|| self.hid_states.get(idx))
+                    .flatten()
+                    .map_or_else(|| d.state.lock().in_use(), |s| s.state.in_use());
                 (
                     1u8,
                     Arc::as_ptr(&d.alive) as usize,
@@ -708,18 +720,13 @@ impl Pads {
         if wgi_overflow {
             for (idx, w) in self.wgi_snap.iter().enumerate() {
                 let active = w.state.in_use();
-                let twin_of_x = self
+                let twin = self
                     .known
                     .iter()
                     .any(|k| k.id == Seat::Wgi(w.id) && matches!(k.twin_of, Some(Seat::XInput(_))));
-                if twin_of_x {
-                    continue;
+                if !twin && (idx >= x_count || (active && !any_x_active)) {
+                    (3u8, idx, w.id, &*w.product, active).hash(&mut h);
                 }
-                let show = idx >= x_count || (active && !any_x_active);
-                if !show {
-                    continue;
-                }
-                (3u8, idx, w.id, &*w.product, active).hash(&mut h);
             }
         }
         Some(h.finish())
@@ -729,13 +736,7 @@ impl Pads {
     /// `ignore_nav` is `true`, D-pad and Left Stick movement do not mark `active` so
     /// controller UI navigation doesn't flash the device green.
     pub fn device_list_for_ui(&mut self, ignore_nav: bool) -> Vec<DeviceInfo> {
-        let is_active = |s: &State| {
-            if ignore_nav {
-                s.in_use_non_nav()
-            } else {
-                s.in_use()
-            }
-        };
+        let is_active = |s: &State| !ignore_nav && s.in_use() || ignore_nav && s.in_use_non_nav();
         let mut out = Vec::new();
         let mut x_count = 0usize;
         let mut any_x_active = false;
@@ -800,16 +801,11 @@ impl Pads {
         let wgi_overflow = self.wgi_snap.len() > x_count;
         for (idx, w) in self.wgi_snap.iter().enumerate() {
             let active = is_active(&w.state);
-            let twin_of_x = self
+            let twin = self
                 .known
                 .iter()
                 .any(|k| k.id == Seat::Wgi(w.id) && matches!(k.twin_of, Some(Seat::XInput(_))));
-            if twin_of_x {
-                continue;
-            }
-            let show =
-                (wgi_overflow && idx >= x_count) || (active && !any_x_active && wgi_overflow);
-            if !show {
+            if twin || !wgi_overflow || (idx < x_count && !(active && !any_x_active)) {
                 continue;
             }
             out.push(DeviceInfo {
