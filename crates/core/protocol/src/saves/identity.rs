@@ -216,7 +216,10 @@ pub fn game_registry_key(subkey: &str) -> Option<&str> {
         "razer",
         "logitech",
     ];
-    (!SHARED_VENDORS.contains(&vendor.to_ascii_lowercase().as_str())).then_some(rest)
+    (!SHARED_VENDORS
+        .iter()
+        .any(|v| v.eq_ignore_ascii_case(vendor)))
+    .then_some(rest)
 }
 
 const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
@@ -269,38 +272,78 @@ pub fn lan_gfwl_xuid(peer: &[u8; 16]) -> u64 {
     0x0009_0000_0000_0000 | low.max(1)
 }
 
+fn find_ci_ascii(hay: &str, needle: &str, from: usize) -> Option<usize> {
+    let h = hay.as_bytes();
+    let n = needle.as_bytes();
+    let nlen = n.len();
+    let &n0 = n.first()?;
+    let n0_lo = n0.to_ascii_lowercase();
+    let n0_hi = n0.to_ascii_uppercase();
+    let limit = h.len().checked_sub(nlen)?;
+    let mut i = from;
+    while i <= limit {
+        if let Some(&b) = h.get(i)
+            && (b == n0_lo || b == n0_hi)
+            && h.get(i..i + nlen)
+                .is_some_and(|s| s.eq_ignore_ascii_case(n))
+        {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
 /// `name` with each of `from`'s tokens that stands as a whole token (no letter or digit
 /// either side) replaced by `to`'s at the same place; None when nothing matched.
 pub fn remap_name(name: &str, from: &[String], to: &[String]) -> Option<String> {
-    let mut out = name.to_string();
-    let mut out_low = name.to_ascii_lowercase();
-    let mut changed = false;
+    let edge = |c: Option<char>| c.is_none_or(|c| !c.is_ascii_alphanumeric());
+    let mut out: Option<(String, String)> = None;
     for (f, t) in from.iter().zip(to) {
         if f.is_empty() || f.eq_ignore_ascii_case(t) {
             continue;
         }
+        if out.is_none() && f.is_ascii() && name.len() < f.len() {
+            continue;
+        }
+        let mut at = 0;
+        if out.is_none() && f.is_ascii() {
+            while let Some(i) = find_ci_ascii(name, f, at) {
+                let end = i + f.len();
+                if edge(name.get(..i).and_then(|s| s.chars().next_back()))
+                    && edge(name.get(end..).and_then(|s| s.chars().next()))
+                {
+                    let mut o = name.to_string();
+                    let mut ol = name.to_ascii_lowercase();
+                    let tl = t.to_ascii_lowercase();
+                    o.replace_range(i..end, t);
+                    ol.replace_range(i..end, &tl);
+                    out = Some((o, ol));
+                    at = i + t.len();
+                    break;
+                }
+                at = end;
+            }
+            if out.is_none() {
+                continue;
+            }
+        }
+        let (o, ol) = out.get_or_insert_with(|| (name.to_string(), name.to_ascii_lowercase()));
         let f_low = f.to_ascii_lowercase();
         let mut t_low: Option<String> = None;
-        let mut at = 0;
-        while let Some(i) = out_low
-            .get(at..)
-            .and_then(|s| s.find(&f_low))
-            .map(|i| i + at)
-        {
+        while let Some(i) = ol.get(at..).and_then(|s| s.find(&f_low)).map(|i| i + at) {
             let end = i + f.len();
-            let edge = |c: Option<char>| c.is_none_or(|c| !c.is_ascii_alphanumeric());
-            if edge(out.get(..i).and_then(|s| s.chars().next_back()))
-                && edge(out.get(end..).and_then(|s| s.chars().next()))
+            if edge(o.get(..i).and_then(|s| s.chars().next_back()))
+                && edge(o.get(end..).and_then(|s| s.chars().next()))
             {
                 let tl = t_low.get_or_insert_with(|| t.to_ascii_lowercase());
-                out.replace_range(i..end, t);
-                out_low.replace_range(i..end, tl);
-                changed = true;
+                o.replace_range(i..end, t);
+                ol.replace_range(i..end, tl);
                 at = i + t.len();
             } else {
                 at = end;
             }
         }
     }
-    changed.then_some(out)
+    out.map(|(o, _)| o)
 }
