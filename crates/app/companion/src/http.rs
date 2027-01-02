@@ -2,7 +2,7 @@
 //! web receiver, PWA manifest, and RFC 6455 WebSocket upgrade endpoint.
 
 use std::collections::HashMap;
-use std::io::{self, Read, Write};
+use std::io::{self, IoSlice, Read, Write};
 use std::time::{Duration, Instant};
 
 use crate::ws;
@@ -193,8 +193,30 @@ pub fn write_response<W: Write>(
          Connection: close\r\n\r\n",
         body.len()
     );
-    stream.write_all(hdr.as_bytes())?;
-    stream.write_all(body)?;
+    let mut h = hdr.as_bytes();
+    let mut b = body;
+    while !h.is_empty() || !b.is_empty() {
+        let bufs = [IoSlice::new(h), IoSlice::new(b)];
+        match stream.write_vectored(&bufs) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write whole HTTP response",
+                ));
+            }
+            Ok(n) => {
+                if n < h.len() {
+                    h = h.get(n..).unwrap_or_default();
+                } else {
+                    let rem = n - h.len();
+                    h = &[];
+                    b = b.get(rem..).unwrap_or_default();
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
     stream.flush()
 }
 
