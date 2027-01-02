@@ -54,6 +54,7 @@ impl OverlayController {
             .filter(|v| ingame && v.width > 100 && v.height > 100)
             .map(|v| (v.width, v.height));
         p.render.fonts();
+        p.toast_live = true;
         p.render.toasts(overlay_render::ToastDrawArgs {
             inst,
             overlay: &mut p.overlay,
@@ -77,22 +78,31 @@ pub(in super::super) fn frame_toasts(host: &mut SessionHost, front: bool) {
             continue;
         };
         if pane.visible {
-            platform::clear_pane_toast(host.compositor.as_mut(), i);
+            if pane.toast_live {
+                platform::clear_pane_toast(host.compositor.as_mut(), i);
+                pane.toast_live = false;
+            }
             continue;
         }
         let Some(inst) = host.instances.get_mut(i) else {
             continue;
         };
         if inst.is_gone() || !pane.overlay.has_toasts() {
-            pane.render.hide_toast_window();
-            platform::clear_pane_toast(host.compositor.as_mut(), i);
-            pane.toasts_held = None;
-            if let Some(f) = inst.frame.as_mut() {
-                f.hide();
+            if pane.toast_live || pane.toasts_held.is_some() {
+                pane.render.hide_toast_window();
+                platform::clear_pane_toast(host.compositor.as_mut(), i);
+                pane.toasts_held = None;
+                pane.toast_live = false;
+                if let Some(f) = inst.frame.as_mut() {
+                    f.hide();
+                }
             }
             continue;
         }
         if platform::try_compositor_pane_toast(host, i, scale, time) {
+            if let Some(pane) = host.overlay.panes.get_mut(i) {
+                pane.toast_live = true;
+            }
             continue;
         }
         let Some(inst_ref) = host.instances.get(i) else {

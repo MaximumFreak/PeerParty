@@ -63,6 +63,8 @@ pub(crate) struct PaneOverlay {
     pub(crate) nav: PaneNav,
     /// While its toasts wait for the game to come back to the front: when they last did.
     pub(crate) toasts_held: Option<Instant>,
+    /// True once a toast has been rendered for this pane until hidden/cleared.
+    pub(crate) toast_live: bool,
     /// Last `HostMsg::Hotkeys` sent to this pane (None until first sync).
     pub(crate) sent_hotkeys: Option<Vec<u32>>,
 }
@@ -75,6 +77,7 @@ impl PaneOverlay {
             visible: false,
             nav: PaneNav::new(),
             toasts_held: None,
+            toast_live: false,
             sent_hotkeys: None,
         }
     }
