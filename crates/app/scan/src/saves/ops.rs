@@ -219,7 +219,8 @@ impl GameSaves {
                     &dst,
                     &mut budget,
                     &format!("player {}'s saves", slot + 1),
-                )?;
+                )?
+                .unwrap_or(0);
             }
             let whiteouts_dst = dir.join(layout::WHITEOUTS);
             let whiteouts_src = snap.join(layout::WHITEOUTS);
