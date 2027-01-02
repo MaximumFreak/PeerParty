@@ -33,12 +33,11 @@
 
 mod registry;
 
-use std::io::Write;
 use std::ops::{Deref, DerefMut};
 use std::panic::Location;
 use std::ptr;
+use std::sync::TryLockError;
 use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
-use std::sync::{OnceLock, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 pub use registry::current_thread_id;
@@ -70,21 +69,14 @@ const SPIN_ONLY: u32 = 8;
 const FIRST_SLEEP: Duration = Duration::from_micros(50);
 const MAX_SLEEP: Duration = Duration::from_millis(2);
 
-static REPORTER: OnceLock<fn(&str)> = OnceLock::new();
-
 /// Where reports go; the first call wins, so the host installs it once, early. Without one they are
 /// written to stderr.
 pub fn set_reporter(f: fn(&str)) {
-    let _ = REPORTER.set(f);
+    super::primitives::set_reporter(f);
 }
 
-fn emit(text: &str) {
-    match REPORTER.get() {
-        Some(f) => f(text),
-        None => {
-            let _ = writeln!(std::io::stderr(), "{text}");
-        }
-    }
+pub(super) fn emit(text: &str) {
+    super::primitives::emit(text);
 }
 
 // ---- the mutex
@@ -180,15 +172,19 @@ impl<T> Mutex<T> {
 
     /// Consumes this mutex, returning the underlying data (recovering through poison).
     pub fn into_inner(self) -> T {
-        self.inner
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.inner.into_inner().unwrap_or_else(|e| {
+            super::primitives::record_poison_recovery(Some(self.name));
+            e.into_inner()
+        })
     }
 
     fn acquire(&self, me: u64, site: &'static Location<'static>) -> Option<MutexGuard<'_, T>> {
         let g = match self.inner.try_lock() {
             Ok(g) => g,
-            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::Poisoned(p)) => {
+                super::primitives::record_poison_recovery(Some(self.name));
+                p.into_inner()
+            }
             Err(TryLockError::WouldBlock) => return None,
         };
         self.mark(me, site);

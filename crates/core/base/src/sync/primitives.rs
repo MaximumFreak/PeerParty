@@ -1,22 +1,61 @@
 //! Non-poisoning wrappers around `std::sync::{Mutex, RwLock, Condvar}`.
 
 use std::fmt;
+use std::io::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{PoisonError, TryLockError};
+use std::sync::{OnceLock, PoisonError, TryLockError};
 use std::time::Duration;
 
 pub use std::sync::{MutexGuard, RwLockReadGuard, RwLockWriteGuard, WaitTimeoutResult};
 
 static POISON_RECOVERY_COUNT: AtomicUsize = AtomicUsize::new(0);
+static REPORTER: OnceLock<fn(&str)> = OnceLock::new();
+
+pub(super) fn set_reporter(f: fn(&str)) {
+    let _ = REPORTER.set(f);
+}
+
+pub(super) fn emit(text: &str) {
+    match REPORTER.get() {
+        Some(f) => f(text),
+        None => {
+            let _ = writeln!(std::io::stderr(), "{text}");
+        }
+    }
+}
+
+/// Returns how many poisoned locks have been recovered since process start.
+pub fn poison_recovery_count() -> usize {
+    POISON_RECOVERY_COUNT.load(Ordering::Relaxed)
+}
+
+#[inline]
+pub(super) fn bump_poison_recovery_count() -> usize {
+    POISON_RECOVERY_COUNT.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// Records a poisoned-lock recovery and emits a rate-limited diagnostic report.
+///
+/// Emits on the first recovery and on subsequent power-of-two counts (1, 2, 4, 8, ...)
+/// via the registered reporter (falling back to stderr when none is registered).
+#[inline]
+pub(super) fn record_poison_recovery(context: Option<&str>) {
+    let count = bump_poison_recovery_count();
+    #[cfg(not(loom))]
+    if count.is_power_of_two() {
+        let msg = match context {
+            Some(name) => {
+                format!("lock: recovered from poisoned lock \"{name}\" (total recoveries: {count})")
+            }
+            None => format!("lock: recovered from poisoned lock (total recoveries: {count})"),
+        };
+        emit(&msg);
+    }
+}
 
 #[inline]
 fn recover_poison<T>(err: PoisonError<T>) -> T {
-    if POISON_RECOVERY_COUNT.fetch_add(1, Ordering::Relaxed) == 0 {
-        #[cfg(not(loom))]
-        eprintln!(
-            "peerparty: recovered from poisoned lock (subsequent recoveries counted silently)"
-        );
-    }
+    record_poison_recovery(None);
     err.into_inner()
 }
 
@@ -222,9 +261,9 @@ mod tests {
         .join();
         assert!(res.is_err());
 
-        let before = POISON_RECOVERY_COUNT.load(Ordering::Relaxed);
+        let before = poison_recovery_count();
         let guard = mutex.lock();
         assert_eq!(*guard, 20);
-        assert!(POISON_RECOVERY_COUNT.load(Ordering::Relaxed) > before);
+        assert!(poison_recovery_count() > before);
     }
 }
