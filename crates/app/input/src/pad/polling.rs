@@ -871,11 +871,8 @@ impl Pads {
     /// Combined triggers (`lt`, `rt`) and strongest right-stick deflection `(rx, ry)`
     /// restricted to controllers seated in `flat_seats` (for monitor-scoped `ShellUi`).
     pub fn studio_analog_for(&self, flat_seats: &[usize]) -> (f32, f32, f32, f32) {
-        let mut lt = 0.0f32;
-        let mut rt = 0.0f32;
-        let mut rx = 0.0f32;
-        let mut ry = 0.0f32;
-        let mut best_sq = 0.0f32;
+        let (mut lt, mut rt) = (0.0f32, 0.0f32);
+        let (mut rx, mut ry, mut best_sq) = (0.0f32, 0.0f32, 0.0f32);
         let mut merge = |s: State| {
             lt = lt.max(s.lt);
             rt = rt.max(s.rt);
@@ -886,7 +883,9 @@ impl Pads {
                 ry = s.ry;
             }
         };
-        let hid = self.hid.lock();
+        let mut hid_guard = None;
+        let hid_gen_ok = self.hid_meta_gen == self.hid_gen.load(Ordering::Acquire)
+            && self.hid_states.len() == self.hid_meta.len();
         for &seat_idx in flat_seats {
             let Some(seat) = self.seats.get(seat_idx).and_then(Option::as_ref) else {
                 continue;
@@ -906,10 +905,16 @@ impl Pads {
                         merge(w.state);
                     }
                 }
+                s @ Seat::Device { .. } if hid_gen_ok => {
+                    if let Some(r) = self.hid_snapshot_reading(s, false, false) {
+                        merge(r.state);
+                    }
+                }
                 s @ Seat::Device { .. } => {
+                    let hid = hid_guard.get_or_insert_with(|| self.hid.lock());
                     if let Some(h) = hid
                         .iter()
-                        .find(|h| h.alive.load(Ordering::Relaxed) && same_device_seat(h, &hid, s))
+                        .find(|h| h.alive.load(Ordering::Relaxed) && same_device_seat(h, hid, s))
                     {
                         merge(*h.state.lock());
                     }
