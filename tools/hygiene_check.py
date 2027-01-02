@@ -74,6 +74,8 @@ from hygiene import (  # noqa: E402, F401
     TEST_ENV_MUTATION_RE,
     TEST_MOD_RE,
     TRACED_GROUP_RE,
+    TRANSMUTE_BASELINE_REL,
+    TRANSMUTE_RE,
     UNSAFE_BLOCK_RE,
     UNSAFE_SAFETY_BASELINE_REL,
     UNTRACED_MUTEX_RE,
@@ -115,12 +117,14 @@ from hygiene import (  # noqa: E402, F401
     check_stale_doc_comments,
     check_stale_doc_launcher_paths,
     check_test_env_mutations,
+    check_transmutes,
     check_unsafe_policy,
     check_unsafe_safety,
     check_untraced_mutexes,
     check_workspace_lints,
     check_workspace_parity,
     count_glob_reexports,
+    count_transmutes,
     count_undocumented_unsafe,
     file_cache,
     is_test_file,
@@ -131,6 +135,7 @@ from hygiene import (  # noqa: E402, F401
     tighten_file_size_baseline,
     tighten_fn_size_baseline,
     tighten_glob_reexports_baseline,
+    tighten_transmute_baseline,
     tighten_unsafe_safety_baseline,
 )
 
@@ -494,6 +499,12 @@ def check_repo(
                 "python3 tools/hygiene_check.py --tighten-baseline",
             )
             record(
+                "transmute",
+                "Raw mem::transmute ratchet violations",
+                check_transmutes(root, members),
+                "python3 tools/hygiene_check.py --tighten-baseline",
+            )
+            record(
                 "unsafe-policy",
                 "Unsafe-code policy violations",
                 check_unsafe_policy(root, members),
@@ -636,8 +647,8 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help=(
             "Rewrite tools/file_size_baseline.json, tools/fn_size_baseline.json, "
-            "tools/unsafe_safety_baseline.json, and tools/glob_reexports_baseline.json "
-            "to exact current counts"
+            "tools/unsafe_safety_baseline.json, tools/glob_reexports_baseline.json, "
+            "and tools/transmute_baseline.json to exact current counts"
         ),
     )
     args = parser.parse_args(argv)
@@ -652,10 +663,12 @@ def main(argv: list[str] | None = None) -> int:
         safety_count = tighten_unsafe_safety_baseline(root, members)
         fn_count = tighten_fn_size_baseline(root, members)
         glob_count = tighten_glob_reexports_baseline(root, members)
+        transmute_count = tighten_transmute_baseline(root, members)
         print(f"Tightened {FILE_SIZE_BASELINE_REL} ({size_count} entries).")
         print(f"Tightened {UNSAFE_SAFETY_BASELINE_REL} ({safety_count} entries).")
         print(f"Tightened {FN_SIZE_BASELINE_REL} ({fn_count} entries).")
         print(f"Tightened {GLOB_REEXPORTS_BASELINE_REL} ({glob_count} entries).")
+        print(f"Tightened {TRANSMUTE_BASELINE_REL} ({transmute_count} entries).")
         return 0
     violations = check_repo(root, as_json=args.as_json)
     return 1 if violations else 0

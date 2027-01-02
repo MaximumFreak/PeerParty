@@ -433,3 +433,67 @@ def tighten_glob_reexports_baseline(
     return _tighten_ratchet_baseline(
         root, GLOB_REEXPORTS_BASELINE_REL, tightened, baseline_path=baseline_path
     )
+
+
+TRANSMUTE_BASELINE_REL = "tools/transmute_baseline.json"
+TRANSMUTE_RE = re.compile(r"\bmem::transmute\b")
+
+
+def count_transmutes(path: pathlib.Path, *, rel: str | None = None) -> int:
+    """Count production `mem::transmute` occurrences in a non-test Rust file."""
+    rel_posix = rel if rel is not None else path.as_posix()
+    if is_test_file(path, rel_posix):
+        return 0
+    if "transmute" not in read_cached_text(path):
+        return 0
+    count = 0
+    for _line_no, _raw, code in iter_prod_lines(path):
+        if "transmute" in code:
+            count += len(TRANSMUTE_RE.findall(code))
+    return count
+
+
+def _collect_transmutes(root: pathlib.Path, members: list[str]) -> dict[str, int]:
+    return {
+        rel: count_transmutes(f, rel=rel)
+        for f, rel in _iter_member_rs_files(root, members, include_build=True)
+    }
+
+
+def check_transmutes(
+    root: pathlib.Path,
+    members: list[str],
+    *,
+    headroom_slack: int = 0,
+    baseline_path: pathlib.Path | None = None,
+    require_empty_baseline: bool = False,
+) -> list[str]:
+    """Ratchet production `mem::transmute` occurrences against `transmute_baseline.json`."""
+    actual = _collect_transmutes(root, members)
+    return _check_ratchet_baseline(
+        root,
+        TRANSMUTE_BASELINE_REL,
+        actual,
+        max_allowed=0,
+        headroom_slack=headroom_slack,
+        baseline_path=baseline_path,
+        require_empty_baseline=require_empty_baseline,
+        value_label="mem::transmute call(s)",
+        expected_map_desc="path -> max_transmutes",
+        stale_reason="file missing",
+    )
+
+
+def tighten_transmute_baseline(
+    root: pathlib.Path,
+    members: list[str],
+    *,
+    baseline_path: pathlib.Path | None = None,
+) -> int:
+    """Rewrite `transmute_baseline.json` with exact production `mem::transmute` counts."""
+    tightened = {
+        rel: count for rel, count in _collect_transmutes(root, members).items() if count > 0
+    }
+    return _tighten_ratchet_baseline(
+        root, TRANSMUTE_BASELINE_REL, tightened, baseline_path=baseline_path
+    )

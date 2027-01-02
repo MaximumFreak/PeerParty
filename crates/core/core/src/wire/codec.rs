@@ -49,6 +49,9 @@ impl W {
     pub(super) fn u64(&mut self, v: u64) {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
+    pub(super) fn count(&mut self, len: usize) {
+        self.u32(u32::try_from(len).unwrap_or(u32::MAX));
+    }
     pub(super) fn bytes(&mut self, b: &[u8]) {
         if let Ok(len) = u32::try_from(b.len()) {
             self.u32(len);
@@ -86,7 +89,7 @@ impl W {
         }
     }
     fn attrs(&mut self, attrs: &[Attr]) {
-        self.u32(attrs.len() as u32);
+        self.count(attrs.len());
         for a in attrs {
             self.str(&a.key);
             self.value(&a.value);
@@ -102,7 +105,7 @@ impl W {
         self.u8(l.permission as u8);
         self.u8(l.allow_invites as u8 | (l.host_migration as u8) << 1 | (l.join_by_id as u8) << 2);
         self.attrs(&l.attrs);
-        self.u32(l.members.len() as u32);
+        self.count(l.members.len());
         for m in &l.members {
             self.id(&m.id);
             self.attrs(&m.attrs);
@@ -120,7 +123,7 @@ impl W {
         self.u8(q.member.is_some() as u8);
         self.id(&q.member.unwrap_or_default());
         self.u32(q.max_results);
-        self.u32(q.filters.len() as u32);
+        self.count(q.filters.len());
         for f in &q.filters {
             match f {
                 Filter::Attr { key, op, value } => {
@@ -426,7 +429,7 @@ impl WireField for Vec<u8> {
 }
 impl WireField for Vec<Lobby> {
     fn enc(&self, w: &mut W) {
-        w.u32(self.len() as u32);
+        w.count(self.len());
         for l in self {
             w.lobby(l);
         }
@@ -450,7 +453,7 @@ impl WireField for Vec<Attr> {
 }
 impl WireField for Vec<(String, String)> {
     fn enc(&self, w: &mut W) {
-        w.u32(self.len() as u32);
+        w.count(self.len());
         for (k, v) in self {
             w.str(k);
             w.str(v);
@@ -477,6 +480,32 @@ impl WireField for Option<Lobby> {
             Some(Some(r.lobby()?))
         } else {
             Some(None)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_count_encodes_le_u32_and_clamps_overflow() {
+        let mut w = W::default();
+        w.count(0);
+        w.count(42);
+        w.count(u32::MAX as usize);
+        let mut r = R::new(&w.0);
+        assert_eq!(r.u32(), Some(0));
+        assert_eq!(r.u32(), Some(42));
+        assert_eq!(r.u32(), Some(u32::MAX));
+        assert_eq!(r.p, w.0.len());
+
+        #[cfg(target_pointer_width = "64")]
+        {
+            let mut w_over = W::default();
+            w_over.count(u32::MAX as usize + 1);
+            let mut r_over = R::new(&w_over.0);
+            assert_eq!(r_over.u32(), Some(u32::MAX));
         }
     }
 }
