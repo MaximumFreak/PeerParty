@@ -69,8 +69,10 @@ fn removable_libraries(media: &Path) -> Vec<PathBuf> {
     for e in fs::read_dir(media).into_iter().flatten().flatten() {
         let p = e.path();
         mounts.push(p.clone());
-        for inner in fs::read_dir(&p).into_iter().flatten().flatten() {
-            mounts.push(inner.path());
+        if e.file_type().is_ok_and(|ft| ft.is_dir() || ft.is_symlink()) {
+            for inner in fs::read_dir(&p).into_iter().flatten().flatten() {
+                mounts.push(inner.path());
+            }
         }
     }
     mounts
@@ -226,11 +228,13 @@ fn heroic(send: &dyn Fn(Game)) {
     for config in config_dirs() {
         heroic::scan_heroic_dir(&config.join("heroic"), home_dir.as_deref(), &mut seen, send);
         let standalone_legendary = config.join("legendary/installed.json");
-        for g in heroic::legendary_installed(
-            &crate::read_to_string_bounded(&standalone_legendary, crate::MAX_SCAN_FILE_BYTES)
-                .unwrap_or_default(),
-        ) {
-            heroic::emit_installed(g, Source::Epic, None, home_dir.as_deref(), &mut seen, send);
+        if let Ok(text) =
+            crate::read_to_string_bounded(&standalone_legendary, crate::MAX_SCAN_FILE_BYTES)
+            && !text.is_empty()
+        {
+            for g in heroic::legendary_installed(&text) {
+                heroic::emit_installed(g, Source::Epic, None, home_dir.as_deref(), &mut seen, send);
+            }
         }
     }
     if let Some(h) = home_dir {
