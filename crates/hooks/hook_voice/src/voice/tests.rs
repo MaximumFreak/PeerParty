@@ -341,7 +341,7 @@ fn a_stranger_is_in_a_room_only_while_vouched_for() {
 #[test]
 fn blocking_works_both_ways() {
     let (a, b) = (PeerId([1; 16]), PeerId([2; 16]));
-    let mut r = Room::new(false, false);
+    let mut r = Room::new(std::sync::Arc::from(socket("t")), false, false);
     r.members.extend([a, b]);
     assert_eq!(r.audio_to(), [a, b]);
     r.muted.insert(b);
@@ -432,9 +432,10 @@ fn the_speakers_open_on_the_chosen_device_and_follow_the_choice() {
     }
     let before = endpoints::chosen(true);
     let room = format!("speakers-test-{}", std::process::id());
-    crate::sys::lock(&S)
-        .rooms
-        .insert(room.clone(), Room::new(false, true));
+    crate::sys::lock(&S).rooms.insert(
+        room.clone(),
+        Room::new(std::sync::Arc::from(socket(&room)), false, true),
+    );
     devices::update();
     let open_on = |want: Option<Option<String>>| {
         let until = Instant::now() + Duration::from_secs(10);
@@ -480,9 +481,10 @@ fn endpoints_map_to_wave_devices() {
 #[test]
 fn nan_volume_falls_back_to_unity_and_events_stay_bounded() {
     let room = format!("nan-vol-{}", std::process::id());
-    crate::sys::lock(&S)
-        .rooms
-        .insert(room.clone(), Room::new(false, false));
+    crate::sys::lock(&S).rooms.insert(
+        room.clone(),
+        Room::new(std::sync::Arc::from(socket(&room)), false, false),
+    );
     assert!(set_volume(&room, None, f32::NAN));
     assert!(set_volume(&room, Some(PeerId([1; 16])), f32::INFINITY));
     with_room(&room, |r| {
@@ -751,7 +753,7 @@ fn room_routing_filters_muting_blocking_and_peer_left() {
     let p1 = PeerId([1; 16]);
     let p2 = PeerId([2; 16]);
     let p3 = PeerId([3; 16]);
-    let mut r = Room::new(false, false);
+    let mut r = Room::new(std::sync::Arc::from(socket("t")), false, false);
     r.members.insert(p1);
     r.members.insert(p2);
     r.members.insert(p3);
@@ -797,9 +799,10 @@ fn room_routing_filters_muting_blocking_and_peer_left() {
 fn set_sending_volume_and_set_pan_sanitize_non_finite_and_clamp() {
     let room = format!("pan-vol-{}", std::process::id());
     let peer = PeerId([9; 16]);
-    crate::sys::lock(&S)
-        .rooms
-        .insert(room.clone(), Room::new(false, false));
+    crate::sys::lock(&S).rooms.insert(
+        room.clone(),
+        Room::new(std::sync::Arc::from(socket(&room)), false, false),
+    );
 
     assert!(set_sending_volume(&room, 0.0));
     with_room(&room, |r| assert_eq!(r.volume_in, 0.0));
@@ -825,9 +828,10 @@ fn mute_and_block_flush_queued_playback_buffers() {
     let room = format!("flush-test-{}", std::process::id());
     let p1 = PeerId([31; 16]);
     let p2 = PeerId([32; 16]);
-    crate::sys::lock(&S)
-        .rooms
-        .insert(room.clone(), Room::new(false, false));
+    crate::sys::lock(&S).rooms.insert(
+        room.clone(),
+        Room::new(std::sync::Arc::from(socket(&room)), false, false),
+    );
 
     // Muting a single peer flushes only that peer's queued audio.
     devices::seed_queue_for_test(&room, p1);

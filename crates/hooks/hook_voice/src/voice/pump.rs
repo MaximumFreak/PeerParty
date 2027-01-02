@@ -374,10 +374,10 @@ mod idle_wait_tests {
     fn flush_deferred_audio_preserves_fifo_order() {
         let mut st = State::default();
         let peer = PeerId([7; 16]);
-        let mut room = Room::new(false, false);
+        let sock: std::sync::Arc<str> = std::sync::Arc::from(socket("r"));
+        let mut room = Room::new(std::sync::Arc::clone(&sock), false, false);
         room.members.insert(peer);
         st.rooms.insert("r".to_string(), room);
-        let sock: std::sync::Arc<str> = std::sync::Arc::from(socket("r"));
         let mut deferred = vec![
             (
                 std::sync::Arc::clone(&sock),
