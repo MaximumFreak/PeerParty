@@ -158,6 +158,7 @@ fn test_conn(
         udp_v4: AtomicU64::new(0),
         udp_said: None,
         udp_ok: AtomicBool::new(false),
+        ping_wake: Condvar::new(),
         pings: AtomicU32::new(0),
         retired: AtomicBool::new(false),
         since: Instant::now(),

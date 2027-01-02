@@ -190,6 +190,9 @@ pub(super) fn handle_datagram_with<'a>(
                 }
             }
             if !conn.udp_ok.swap(true, Ordering::Release) {
+                let _tx = conn.tx.lock();
+                conn.ping_wake.notify_all();
+                drop(_tx);
                 match from {
                     Some(from) => sink.log(&format!(
                         "lan udp to {peer} works ({})",

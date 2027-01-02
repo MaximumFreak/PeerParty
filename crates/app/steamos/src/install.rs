@@ -60,6 +60,16 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+fn same_file_contents(src: &Path, dst: &Path) -> bool {
+    let (Ok(sm), Ok(dm)) = (fs::metadata(src), fs::metadata(dst)) else {
+        return false;
+    };
+    if !sm.is_file() || !dm.is_file() || sm.len() != dm.len() {
+        return false;
+    }
+    matches!((fs::read(src), fs::read(dst)), (Ok(sb), Ok(db)) if sb == db)
+}
+
 fn copy_atomic(src: &Path, dst: &Path, executable: bool) -> Result<(), SteamosError> {
     if same_file(src, dst) {
         return Ok(());
@@ -359,15 +369,6 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, SteamosError> {
         let _ = fs::remove_file(&desktop_tmp);
         SteamosError::io(&desktop_path, e)
     })?;
-    #[cfg(unix)]
-    {
-        let _ = std::process::Command::new("update-desktop-database")
-            .arg(&paths.apps_dir)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    }
 
     let mut profiles_updated = 0usize;
     let mut last_appid = None;
@@ -411,13 +412,25 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, SteamosError> {
             ];
             for (src_name, suffix) in art_map {
                 let src = paths.install_dir.join(src_name);
-                if src.is_file() {
-                    let _ = copy_atomic(&src, &grid_dir.join(format!("{appid}{suffix}")), false);
+                let dst = grid_dir.join(format!("{appid}{suffix}"));
+                if src.is_file() && !same_file_contents(&src, &dst) {
+                    let _ = copy_atomic(&src, &dst, false);
                 }
             }
             profiles_updated += 1;
             last_appid = Some(appid);
         }
+    }
+
+    drop(_guard);
+    #[cfg(unix)]
+    {
+        let _ = std::process::Command::new("update-desktop-database")
+            .arg(&paths.apps_dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
     }
 
     Ok(InstallReport {
