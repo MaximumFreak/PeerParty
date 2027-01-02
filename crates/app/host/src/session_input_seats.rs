@@ -9,6 +9,7 @@ impl InputRoutingState {
     /// Whether a mouse click on pane `i` may switch keyboard-and-mouse focus to it.
     /// When a player explicitly chose keyboard and mouse, clicking an explicit
     /// controller player's pane won't steal focus onto it (Ctrl+Alt+1-9 still can).
+    #[cfg(test)]
     pub(super) fn click_can_focus(&self, i: usize) -> bool {
         let has_kbm = self
             .profiles
@@ -313,56 +314,82 @@ impl InputRoutingState {
         let players = (0..n)
             .map(|k| {
                 let ports = self.seat_map.get(k).map(Vec::as_slice).unwrap_or(&[]);
-                let seated_ports: Vec<_> = ports
-                    .iter()
-                    .filter_map(|&flat| info.get(flat).and_then(Option::as_ref))
-                    .collect();
+                let mut seated_count = 0usize;
+                let mut first_seated = None;
+                for &flat in ports {
+                    if let Some(s) = info.get(flat).and_then(Option::as_ref) {
+                        if first_seated.is_none() {
+                            first_seated = Some(s);
+                        }
+                        seated_count += 1;
+                    }
+                }
                 let prof = self.profiles.get(k);
                 let detail = if instances.get(k).is_none_or(InstanceConn::is_gone) {
                     peerparty_rt::t!("overlay.seat_gone").to_string()
                 } else if prof.is_some_and(InstanceInputs::has_pinned_kbm) {
-                    let mut parts: Vec<String> = Vec::new();
+                    let mut detail = String::new();
+                    let mut push_part = |part: &str| {
+                        if !detail.is_empty() {
+                            detail.push_str(" + ");
+                        }
+                        detail.push_str(part);
+                    };
                     if let Some(p) = prof {
                         match p.keyboard {
-                            KbmDeviceBinding::Pinned(_) => parts.push("KB".into()),
-                            KbmDeviceBinding::Shared => parts.push("Shared KB".into()),
+                            KbmDeviceBinding::Pinned(_) => push_part("KB"),
+                            KbmDeviceBinding::Shared => push_part("Shared KB"),
                             KbmDeviceBinding::None => {}
                         }
                         match p.mouse {
-                            KbmDeviceBinding::Pinned(_) => parts.push("Mouse".into()),
-                            KbmDeviceBinding::Shared => parts.push("Shared Mouse".into()),
+                            KbmDeviceBinding::Pinned(_) => push_part("Mouse"),
+                            KbmDeviceBinding::Shared => push_part("Shared Mouse"),
                             KbmDeviceBinding::None => {}
                         }
                     }
-                    if !seated_ports.is_empty() {
-                        parts.push(format!(
-                            "{} pad{}",
-                            seated_ports.len(),
-                            if seated_ports.len() == 1 { "" } else { "s" }
-                        ));
+                    if seated_count > 0 {
+                        if !detail.is_empty() {
+                            detail.push_str(" + ");
+                        }
+                        let _ = std::fmt::Write::write_fmt(
+                            &mut detail,
+                            format_args!(
+                                "{seated_count} pad{}",
+                                if seated_count == 1 { "" } else { "s" }
+                            ),
+                        );
                     }
-                    if parts.is_empty() {
+                    if detail.is_empty() {
                         peerparty_rt::t!("overlay.seat_kbm").to_string()
                     } else {
-                        parts.join(" + ")
+                        detail
                     }
                 } else if ports.is_empty() {
                     peerparty_rt::t!("overlay.seat_kbm").to_string()
                 } else if ports.len() > 1 {
-                    if seated_ports.is_empty() {
+                    if seated_count == 0 {
                         format!("{} pad ports (waiting)", ports.len())
                     } else {
-                        let kinds: Vec<_> =
-                            seated_ports.iter().map(|s| style_word(s.style)).collect();
-                        format!(
-                            "{} / {} pads ({})",
-                            seated_ports.len(),
-                            ports.len(),
-                            kinds.join(", ")
-                        )
+                        let mut detail = String::new();
+                        let _ = std::fmt::Write::write_fmt(
+                            &mut detail,
+                            format_args!("{seated_count} / {} pads (", ports.len()),
+                        );
+                        let mut first = true;
+                        for &flat in ports {
+                            if let Some(s) = info.get(flat).and_then(Option::as_ref) {
+                                if !first {
+                                    detail.push_str(", ");
+                                }
+                                first = false;
+                                detail.push_str(style_word(s.style));
+                            }
+                        }
+                        detail.push(')');
+                        detail
                     }
                 } else {
-                    match seated_ports.first() {
+                    match first_seated {
                         Some(s) if s.here => {
                             peerparty_rt::t!("overlay.seat_pad", kind = style_word(s.style))
                         }
@@ -380,7 +407,7 @@ impl InputRoutingState {
                 ui::PlayerSeat {
                     detail,
                     can_swap: takes_pad(k) && pad_players > 1,
-                    can_free: takes_pad(k) && !seated_ports.is_empty(),
+                    can_free: takes_pad(k) && seated_count > 0,
                     can_add_pad,
                 }
             })
