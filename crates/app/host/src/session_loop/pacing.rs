@@ -358,6 +358,15 @@ pub(in super::super) fn tick_wait_at(
             None => cap,
         };
         wait.as_millis().clamp(1, 33) as u32
+    } else if host.shell.studio.active && !host.shell.studio.dirty && !host.overlay.any_open() {
+        // Settled standalone Layout Studio: halve idle polling to ~30 Hz while honoring
+        // any pending fixed-resolution settle notice timer.
+        let cap = Duration::from_millis(33);
+        let wait = match host.shell.studio.notice_due() {
+            Some(at) => at.saturating_duration_since(now).min(cap),
+            None => cap,
+        };
+        wait.as_millis().clamp(1, 33) as u32
     } else if open || host.overlay.panes.iter().any(|p| p.overlay.has_toasts()) {
         16
     } else if host.compositor.is_some() && in_front {
