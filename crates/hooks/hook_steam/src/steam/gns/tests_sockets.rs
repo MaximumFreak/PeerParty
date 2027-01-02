@@ -108,7 +108,7 @@ fn configure_lanes_and_send_messages_propagate_lane() {
 
     // Also verify multi-conn receive() preserves lane.
     assert_eq!(send(a, b"lane3", SEND_RELIABLE, 3).0, OK);
-    assert_eq!(receive(out.as_mut_ptr(), 4, |_, h| h == b), 1);
+    assert_eq!(receive(out.as_mut_ptr(), 4, |_| true, |_, h| h == b), 1);
     // SAFETY: `receive` populated `out[0]` with a valid owned `Message` pointer.
     let r2 = unsafe { &*out[0] };
     assert_eq!(r2.lane, 3);

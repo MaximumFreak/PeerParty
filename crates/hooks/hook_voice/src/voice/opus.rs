@@ -147,7 +147,6 @@ impl Opus {
                 &mut e.insert((shape, Box::new(d))).1
             }
         };
-        self.dec_pcm.clear();
         self.dec_pcm.resize(n * channels as usize, 0.0);
         // A decoder is someone else's code reading a stranger's bytes: if it ever
         // panics on one (it is written not to), that stays with this packet.
