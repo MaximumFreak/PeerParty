@@ -233,6 +233,7 @@ pub fn import_with_keys(
 }
 
 /// Lists the valid game registry key paths in `file` under `under`.
+#[cfg(test)]
 pub fn imported_keys(file: &Path, under: &str) -> Vec<String> {
     let Ok(text) = crate::read_to_string_bounded(file, crate::MAX_SCAN_FILE_BYTES) else {
         return Vec::new();
