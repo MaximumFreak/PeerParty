@@ -36,7 +36,8 @@ struct SidebarDevice<'a> {
 
 struct KbmSidebarArgs<'a> {
     kind: KbmKind,
-    devs: &'a [&'a KbmDeviceInfo],
+    devs: &'a [KbmDeviceInfo],
+    section_count: usize,
     count: usize,
     profiles: &'a [InstanceInputs],
     ptr: SidebarPointer,
@@ -92,20 +93,14 @@ impl ShellUi {
             cursor,
             pressed_now,
         };
-        let kbs: Vec<&KbmDeviceInfo> = view
-            .input
-            .kbm_devices
-            .iter()
-            .filter(|d| d.kind == KbmKind::Keyboard)
-            .collect();
-        let mice: Vec<&KbmDeviceInfo> = view
-            .input
-            .kbm_devices
-            .iter()
-            .filter(|d| d.kind == KbmKind::Mouse)
-            .collect();
-        let has_any_device =
-            !kbs.is_empty() || !mice.is_empty() || !view.input.pad_devices.is_empty();
+        let (mut kb_count, mut mouse_count) = (0usize, 0usize);
+        for d in &view.input.kbm_devices {
+            match d.kind {
+                KbmKind::Keyboard => kb_count += 1,
+                KbmKind::Mouse => mouse_count += 1,
+            }
+        }
+        let has_any_device = kb_count > 0 || mouse_count > 0 || !view.input.pad_devices.is_empty();
         self.inputs_tab.any_active = view.input.kbm_devices.iter().any(|d| d.active)
             || view.input.pad_devices.iter().any(|d| d.active)
             || view.session.players.iter().any(|p| p.pad_pressed);
@@ -135,7 +130,8 @@ impl ShellUi {
             ui,
             KbmSidebarArgs {
                 kind: KbmKind::Keyboard,
-                devs: &kbs,
+                devs: &view.input.kbm_devices,
+                section_count: kb_count,
                 count,
                 profiles: &profiles,
                 ptr,
@@ -149,7 +145,8 @@ impl ShellUi {
             ui,
             KbmSidebarArgs {
                 kind: KbmKind::Mouse,
-                devs: &mice,
+                devs: &view.input.kbm_devices,
+                section_count: mouse_count,
                 count,
                 profiles: &profiles,
                 ptr,
@@ -244,10 +241,11 @@ impl ShellUi {
                 }
                 if multi_mouse_in(profiles) {
                     let lbl = t!("input_stage.cursor_multi");
-                    let gal = ui.painter().layout_no_wrap(
-                        lbl.to_string(),
+                    let gal = peerparty_ui_kit::galley_cache::cached_no_wrap(
+                        ui.painter(),
+                        egui::Id::unique("shell-inputs-multi-cursor-badge"),
+                        lbl,
                         theme::strong(10.5),
-                        ACCENT_HI,
                     );
                     let (r, _) =
                         ui.allocate_exact_size(gal.size() + vec2(12.0, 8.0), Sense::hover());
@@ -321,13 +319,14 @@ impl ShellUi {
         let KbmSidebarArgs {
             kind,
             devs,
+            section_count,
             count,
             profiles,
             ptr,
         } = args;
         let (icon, title) = kbm_section_meta(kind);
-        draw_device_section_header(ui, Some(icon), title, Some(devs.len()));
-        if devs.is_empty() {
+        draw_device_section_header(ui, Some(icon), title, Some(section_count));
+        if section_count == 0 {
             ui.label(
                 RichText::new(t!("input_stage.none"))
                     .font(theme::font(11.5))
@@ -335,7 +334,7 @@ impl ShellUi {
             );
             return;
         }
-        for dev in devs {
+        for dev in devs.iter().filter(|d| d.kind == kind) {
             let sd = stage_device_for_kbm(dev);
             let sub = kbm_activity_sub_badge(dev);
             let item = SidebarDevice {
