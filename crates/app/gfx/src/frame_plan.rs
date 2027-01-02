@@ -381,14 +381,18 @@ pub fn plan_partial_composite(
     {
         return PartialPlan::Full;
     }
-    for (cur, old) in current.iter().zip(h.panes.iter()) {
+    let mut dirty_count = 0usize;
+    for (k, (cur, old)) in current.iter().zip(h.panes.iter()).enumerate() {
         if !cur.same_geometry_and_style(old) {
+            dirty_flags.fill(true);
             return PartialPlan::Full;
         }
-    }
-    for (k, (cur, old)) in current.iter().zip(h.panes.iter()).enumerate() {
+        let dirty = !cur.same_content(old);
         if let Some(flag) = dirty_flags.get_mut(k) {
-            *flag = !cur.same_content(old);
+            *flag = dirty;
+        }
+        if dirty {
+            dirty_count += 1;
         }
     }
     // If a lower-z pane is dirty and a higher-z pane overlaps it, redraw the higher-z
@@ -407,10 +411,10 @@ pub fn plan_partial_composite(
                 && let Some(flag) = dirty_flags.get_mut(b)
             {
                 *flag = true;
+                dirty_count += 1;
             }
         }
     }
-    let dirty_count = dirty_flags.iter().filter(|&&d| d).count();
     if dirty_count == 0 {
         return PartialPlan::SkipPass;
     }
