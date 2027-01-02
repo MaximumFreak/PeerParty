@@ -5,22 +5,52 @@
 use crate::util::crypto::Aes;
 use crate::util::crypto::sha1;
 
-/// Computes HMAC-SHA1 over `data` using `key`.
-pub fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
+/// Computes HMAC-SHA1 over the concatenation of `parts` using `key`.
+pub fn hmac_sha1_parts(key: &[u8], parts: &[&[u8]]) -> [u8; 20] {
     let mut k = [0u8; 64];
     if key.len() > 64 {
-        k[..20].copy_from_slice(&sha1(key));
+        if let Some(dst) = k.get_mut(..20) {
+            dst.copy_from_slice(&sha1(key));
+        }
     } else if let Some(dst) = k.get_mut(..key.len()) {
         dst.copy_from_slice(key);
     }
-    let mut inner = Vec::with_capacity(64 + data.len());
-    inner.extend(k.iter().map(|b| b ^ 0x36));
-    inner.extend_from_slice(data);
-    let ih = sha1(&inner);
-    let mut outer = Vec::with_capacity(84);
-    outer.extend(k.iter().map(|b| b ^ 0x5c));
-    outer.extend_from_slice(&ih);
+    let data_len: usize = parts.iter().map(|p| p.len()).sum();
+    let ih = if data_len <= 256 {
+        let mut inner = [0u8; 64 + 256];
+        for (dst, &b) in inner.iter_mut().zip(k.iter()) {
+            *dst = b ^ 0x36;
+        }
+        let mut off: usize = 64;
+        for part in parts {
+            let end = off.saturating_add(part.len());
+            if let Some(dst) = inner.get_mut(off..end) {
+                dst.copy_from_slice(part);
+            }
+            off = end;
+        }
+        sha1(inner.get(..off).unwrap_or_default())
+    } else {
+        let mut inner = Vec::with_capacity(64 + data_len);
+        inner.extend(k.iter().map(|b| b ^ 0x36));
+        for part in parts {
+            inner.extend_from_slice(part);
+        }
+        sha1(&inner)
+    };
+    let mut outer = [0u8; 84];
+    for (dst, &b) in outer.iter_mut().zip(k.iter()) {
+        *dst = b ^ 0x5c;
+    }
+    if let Some(dst) = outer.get_mut(64..84) {
+        dst.copy_from_slice(&ih);
+    }
     sha1(&outer)
+}
+
+/// Computes HMAC-SHA1 over `data` using `key`.
+pub fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
+    hmac_sha1_parts(key, &[data])
 }
 
 /// `len` bytes expanded from `secret` and `label`: HMAC-SHA1(secret, label || 1), then
