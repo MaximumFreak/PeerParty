@@ -442,37 +442,37 @@ pub fn collect_shortcut_targets(folders: &[PathBuf]) -> HashSet<String> {
 fn shortcut_roots() -> Vec<PathBuf> {
     use peerparty_sys::win_shell::{KnownFolder, known_folder_path};
     let mut candidates = Vec::new();
-    for folder in [
-        KnownFolder::Desktop,
-        KnownFolder::PublicDesktop,
-        KnownFolder::Programs,
-        KnownFolder::CommonPrograms,
-    ] {
-        if let Some(p) = known_folder_path(folder) {
-            candidates.push(p);
-        }
+    if let Some(p) = known_folder_path(KnownFolder::Desktop)
+        .or_else(|| std::env::var_os("USERPROFILE").map(|u| PathBuf::from(u).join("Desktop")))
+    {
+        candidates.push(p);
     }
-    if let Some(p) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
-        candidates.push(p.join("Desktop"));
+    if let Some(p) = known_folder_path(KnownFolder::PublicDesktop)
+        .or_else(|| std::env::var_os("PUBLIC").map(|u| PathBuf::from(u).join("Desktop")))
+    {
+        candidates.push(p);
     }
-    if let Some(p) = std::env::var_os("PUBLIC").map(PathBuf::from) {
-        candidates.push(p.join("Desktop"));
-    }
-    if let Some(p) = std::env::var_os("APPDATA").map(PathBuf::from) {
-        candidates.push(
-            p.join("Microsoft")
+    if let Some(p) = known_folder_path(KnownFolder::Programs).or_else(|| {
+        std::env::var_os("APPDATA").map(|u| {
+            PathBuf::from(u)
+                .join("Microsoft")
                 .join("Windows")
                 .join("Start Menu")
-                .join("Programs"),
-        );
+                .join("Programs")
+        })
+    }) {
+        candidates.push(p);
     }
-    if let Some(p) = std::env::var_os("PROGRAMDATA").map(PathBuf::from) {
-        candidates.push(
-            p.join("Microsoft")
+    if let Some(p) = known_folder_path(KnownFolder::CommonPrograms).or_else(|| {
+        std::env::var_os("PROGRAMDATA").map(|u| {
+            PathBuf::from(u)
+                .join("Microsoft")
                 .join("Windows")
                 .join("Start Menu")
-                .join("Programs"),
-        );
+                .join("Programs")
+        })
+    }) {
+        candidates.push(p);
     }
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -554,16 +554,17 @@ fn collect_windows_shortcuts(folders: &[PathBuf]) -> HashSet<String> {
             if ft.is_symlink() {
                 continue;
             }
-            let path = e.path();
             if ft.is_dir() {
                 if depth < MAX_LNK_DEPTH {
-                    stack.push((path, depth + 1));
+                    stack.push((e.path(), depth + 1));
                 }
-            } else if path
-                .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
+            } else if e
+                .file_name()
+                .as_encoded_bytes()
+                .last_chunk::<4>()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(b".lnk"))
             {
-                lnk_paths.push(path);
+                lnk_paths.push(e.path());
                 if lnk_paths.len() >= MAX_LNK_FILES {
                     break 'walk;
                 }

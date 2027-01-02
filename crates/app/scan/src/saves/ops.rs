@@ -176,8 +176,9 @@ impl GameSaves {
                 }
             }
             // Keys: each of the snapshot's under Software.
-            report.keys += reg::import(&reg_file, "Software\\", true)?;
-            for key in reg::imported_keys(&reg_file, "Software\\") {
+            let (imported_n, imported_keys) = reg::import_with_keys(&reg_file, "Software\\", true)?;
+            report.keys += imported_n;
+            for key in imported_keys {
                 if !known
                     .iter()
                     .any(|d| matches!(d, Discovered::Registry(k) if k.eq_ignore_ascii_case(&key)))

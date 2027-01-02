@@ -182,8 +182,18 @@ fn entries_under<'a>(
 /// Puts `file`'s keys under `under` (each replaced first when `replace`). The keys
 /// written.
 pub fn import(file: &Path, under: &str, replace: bool) -> Result<usize, SaveError> {
+    import_with_keys(file, under, replace).map(|(n, _)| n)
+}
+
+/// Puts `file`'s keys under `under` (each replaced first when `replace`) and returns
+/// `(keys_written, valid_game_registry_keys)` from a single read and parse pass.
+pub fn import_with_keys(
+    file: &Path,
+    under: &str,
+    replace: bool,
+) -> Result<(usize, Vec<String>), SaveError> {
     let Ok(text) = crate::read_to_string_bounded(file, crate::MAX_SCAN_FILE_BYTES) else {
-        return Ok(0);
+        return Ok((0, Vec::new()));
     };
     let all: serde_json::Value = serde_json::from_str(&text)
         .map_err(|e| SaveError::Io(format!("{}: {e}", file.display())))?;
@@ -192,27 +202,34 @@ pub fn import(file: &Path, under: &str, replace: bool) -> Result<usize, SaveErro
         expect(unused_mut, reason = "used only on Windows targets")
     )]
     let mut n = 0;
-    #[cfg(windows)]
+    let mut keys = Vec::new();
     for (path, tree) in entries_under(&all, under) {
-        // Only a game's own keys, never Windows' (a backup that names one is wrong).
-        const SAVES_PREFIX: &str = "software\\peerparty\\saves\\";
-        if layout::game_registry_key(&path).is_none()
-            && !path
-                .get(..SAVES_PREFIX.len())
-                .is_some_and(|p| p.eq_ignore_ascii_case(SAVES_PREFIX))
+        let is_game_key = layout::game_registry_key(&path).is_some();
+        #[cfg(windows)]
         {
-            continue;
+            // Only a game's own keys, never Windows' (a backup that names one is wrong).
+            const SAVES_PREFIX: &str = "software\\peerparty\\saves\\";
+            let allowed = is_game_key
+                || path
+                    .get(..SAVES_PREFIX.len())
+                    .is_some_and(|p| p.eq_ignore_ascii_case(SAVES_PREFIX));
+            if !allowed {
+                continue;
+            }
+            if replace {
+                delete(&path);
+            }
+            if let Some(key) = RegKey::create_hkcu(&path) {
+                n += load(&key, tree, 0);
+            }
         }
-        if replace {
-            delete(&path);
-        }
-        if let Some(key) = RegKey::create_hkcu(&path) {
-            n += load(&key, tree, 0);
+        #[cfg(not(windows))]
+        let _ = (tree, replace);
+        if is_game_key {
+            keys.push(path);
         }
     }
-    #[cfg(not(windows))]
-    let _ = (all, under, replace);
-    Ok(n)
+    Ok((n, keys))
 }
 
 /// Lists the valid game registry key paths in `file` under `under`.
