@@ -430,14 +430,10 @@ pub fn draw_toast_pill(
 
 const MAX_CONTROLS_GALLEY_CACHE: usize = 64;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct ControlsGalleyKey {
-    text_hash: u64,
-    text_len: usize,
+    text: String,
     font_bucket: u8,
-    ppp_bits: u32,
-    lang: &'static str,
-    font_gen: u64,
 }
 
 fn cached_control_galley(
@@ -447,43 +443,14 @@ fn cached_control_galley(
     font_bucket: u8,
     font: egui::FontId,
 ) -> std::sync::Arc<egui::Galley> {
-    use std::collections::HashMap;
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    text.hash(&mut hasher);
     let key = ControlsGalleyKey {
-        text_hash: hasher.finish(),
-        text_len: text.len(),
+        text: text.to_owned(),
         font_bucket,
-        ppp_bits: ctx.pixels_per_point().to_bits(),
-        lang: peerparty_rt::i18n::code(),
-        font_gen: theme::font_gen(),
     };
     let cache_id = egui::Id::unique("ui-kit-controls-galley-cache");
-    if let Some(hit) = ctx.data_mut(|d| {
-        d.get_temp_mut_or_insert_with::<HashMap<ControlsGalleyKey, std::sync::Arc<egui::Galley>>>(
-            cache_id,
-            HashMap::new,
-        )
-        .get(&key)
-        .cloned()
-    }) {
-        return hit;
-    }
-    let gal = painter.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
-    let cached = std::sync::Arc::clone(&gal);
-    ctx.data_mut(|d| {
-        let map = d
-            .get_temp_mut_or_insert_with::<HashMap<ControlsGalleyKey, std::sync::Arc<egui::Galley>>>(
-                cache_id,
-                HashMap::new,
-            );
-        if map.len() >= MAX_CONTROLS_GALLEY_CACHE {
-            map.clear();
-        }
-        map.insert(key, cached);
-    });
-    gal
+    crate::galley_cache::cached_map_entry(ctx, cache_id, MAX_CONTROLS_GALLEY_CACHE, key, || {
+        painter.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER)
+    })
 }
 
 #[cfg(test)]

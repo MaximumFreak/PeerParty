@@ -168,17 +168,100 @@ where
     galley
 }
 
+#[derive(Clone)]
+struct NoWrapKey {
+    text: String,
+    size_bits: u32,
+    family: egui::FontFamily,
+}
+
+trait NoWrapKeyRef {
+    fn key(&self) -> (&str, u32, &egui::FontFamily);
+}
+
+impl NoWrapKeyRef for NoWrapKey {
+    fn key(&self) -> (&str, u32, &egui::FontFamily) {
+        (&self.text, self.size_bits, &self.family)
+    }
+}
+
+impl NoWrapKeyRef for (&str, u32, &egui::FontFamily) {
+    fn key(&self) -> (&str, u32, &egui::FontFamily) {
+        *self
+    }
+}
+
+impl PartialEq for dyn NoWrapKeyRef + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl Eq for dyn NoWrapKeyRef + '_ {}
+
+impl Hash for dyn NoWrapKeyRef + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key().hash(state);
+    }
+}
+
+impl PartialEq for NoWrapKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl Eq for NoWrapKey {}
+
+impl Hash for NoWrapKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key().hash(state);
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn NoWrapKeyRef + 'a> for NoWrapKey {
+    fn borrow(&self) -> &(dyn NoWrapKeyRef + 'a) {
+        self
+    }
+}
+
 /// Cached unwrapped single-line galley stored in a bounded map under `cache_id`.
+/// Probes the map with a borrowed key so cache hits perform zero heap allocations.
 pub fn cached_no_wrap_map(
     painter: &egui::Painter,
     cache_id: egui::Id,
     text: &str,
     font: egui::FontId,
 ) -> Arc<egui::Galley> {
-    let key = (text.to_owned(), font.size.to_bits(), font.family.clone());
-    cached_map_entry(painter.ctx(), cache_id, DEFAULT_CACHE_CAP, key, || {
-        painter.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER)
-    })
+    let ctx = painter.ctx();
+    let env = GalleyEnv::current(ctx);
+    let probe: (&str, u32, &egui::FontFamily) = (text, font.size.to_bits(), &font.family);
+    if let Some(hit) = ctx.data_mut(|d| {
+        let map = d.get_temp_mut_or_insert_with(cache_id, || {
+            EnvMap::<NoWrapKey, Arc<egui::Galley>>::new(env)
+        });
+        map.reset_if_stale(env);
+        map.entries.get(&probe as &dyn NoWrapKeyRef).cloned()
+    }) {
+        return hit;
+    }
+    let key = NoWrapKey {
+        text: text.to_owned(),
+        size_bits: font.size.to_bits(),
+        family: font.family.clone(),
+    };
+    let galley = painter.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
+    ctx.data_mut(|d| {
+        let map = d.get_temp_mut_or_insert_with(cache_id, || {
+            EnvMap::<NoWrapKey, Arc<egui::Galley>>::new(env)
+        });
+        map.reset_if_stale(env);
+        if map.entries.len() >= DEFAULT_CACHE_CAP.max(1) {
+            map.entries.clear();
+        }
+        map.entries.insert(key, Arc::clone(&galley));
+    });
+    galley
 }
 
 /// Cached unwrapped single-line galley stored at a single `cache_id` slot.
