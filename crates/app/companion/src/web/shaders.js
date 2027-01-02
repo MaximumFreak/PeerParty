@@ -120,6 +120,13 @@ class WebGpuCasRenderer {
     };
     this.pipe2d = mkPipe(WGSL_CAS_SHADER);
     this.pipeExt = mkPipe(WGSL_EXT_CAS_SHADER);
+    this.extBindGroupLayout = this.pipeExt.getBindGroupLayout(0);
+    this._lastSrcW = 0;
+    this._lastSrcH = 0;
+    this._lastDstW = 0;
+    this._lastDstH = 0;
+    this._lastSharp = -1;
+    this._lastFit = '';
   }
 
   static async create(canvas, onDeviceLost) {
@@ -163,13 +170,30 @@ class WebGpuCasRenderer {
   }
 
   draw(source, srcW, srcH, sharpness, fitMode) {
-    const params = this.params;
-    computeUvRect(srcW, srcH, this.canvas.width, this.canvas.height, fitMode, params);
-    params[4] = 1 / Math.max(1, srcW);
-    params[5] = 1 / Math.max(1, srcH);
-    params[6] = sharpness;
-    params[7] = 0;
-    this.device.queue.writeBuffer(this.ubo, 0, params);
+    const dstW = this.canvas.width;
+    const dstH = this.canvas.height;
+    if (
+      srcW !== this._lastSrcW ||
+      srcH !== this._lastSrcH ||
+      dstW !== this._lastDstW ||
+      dstH !== this._lastDstH ||
+      sharpness !== this._lastSharp ||
+      fitMode !== this._lastFit
+    ) {
+      this._lastSrcW = srcW;
+      this._lastSrcH = srcH;
+      this._lastDstW = dstW;
+      this._lastDstH = dstH;
+      this._lastSharp = sharpness;
+      this._lastFit = fitMode;
+      const params = this.params;
+      computeUvRect(srcW, srcH, dstW, dstH, fitMode, params);
+      params[4] = 1 / Math.max(1, srcW);
+      params[5] = 1 / Math.max(1, srcH);
+      params[6] = sharpness;
+      params[7] = 0;
+      this.device.queue.writeBuffer(this.ubo, 0, params);
+    }
 
     let pipe = this.pipe2d;
     let bg = this.bindGroup;
@@ -180,7 +204,7 @@ class WebGpuCasRenderer {
         const ext = this.device.importExternalTexture({ source });
         pipe = this.pipeExt;
         bg = this.device.createBindGroup({
-          layout: this.pipeExt.getBindGroupLayout(0),
+          layout: this.extBindGroupLayout,
           entries: [
             { binding: 0, resource: this.sampler },
             { binding: 1, resource: ext },
@@ -291,6 +315,14 @@ class WebGl2CasRenderer {
     this.uSharp = gl.getUniformLocation(prog, 'uSharp');
     this.uv = new Float32Array(4);
     this.tex = gl.createTexture();
+    this.texW = 0;
+    this.texH = 0;
+    this._vpW = 0;
+    this._vpH = 0;
+    this._lastSrcW = 0;
+    this._lastSrcH = 0;
+    this._lastSharp = -1;
+    this._lastFit = '';
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -309,15 +341,39 @@ class WebGl2CasRenderer {
 
   draw(source, srcW, srcH, sharpness, fitMode) {
     const gl = this.gl;
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    const cw = this.canvas.width;
+    const ch = this.canvas.height;
+    const sizeChanged = cw !== this._vpW || ch !== this._vpH;
+    const srcChanged = srcW !== this._lastSrcW || srcH !== this._lastSrcH;
+    if (sizeChanged) {
+      this._vpW = cw;
+      this._vpH = ch;
+      gl.viewport(0, 0, cw, ch);
+    }
     gl.useProgram(this.prog);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-    const uv = computeUvRect(srcW, srcH, this.canvas.width, this.canvas.height, fitMode, this.uv);
-    gl.uniform4f(this.uUvRect, uv[0], uv[1], uv[2], uv[3]);
-    gl.uniform2f(this.uTexel, 1 / Math.max(1, srcW), 1 / Math.max(1, srcH));
-    gl.uniform1f(this.uSharp, sharpness);
+    if (srcW !== this.texW || srcH !== this.texH) {
+      this.texW = srcW;
+      this.texH = srcH;
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    } else {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    }
+    if (srcChanged || sizeChanged || fitMode !== this._lastFit) {
+      this._lastFit = fitMode;
+      const uv = computeUvRect(srcW, srcH, cw, ch, fitMode, this.uv);
+      gl.uniform4f(this.uUvRect, uv[0], uv[1], uv[2], uv[3]);
+    }
+    if (srcChanged) {
+      this._lastSrcW = srcW;
+      this._lastSrcH = srcH;
+      gl.uniform2f(this.uTexel, 1 / Math.max(1, srcW), 1 / Math.max(1, srcH));
+    }
+    if (sharpness !== this._lastSharp) {
+      this._lastSharp = sharpness;
+      gl.uniform1f(this.uSharp, sharpness);
+    }
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 }

@@ -136,8 +136,13 @@
   }
   detectedHz = await probeRefreshHz();
 
-  // Glass-to-glass telemetry history for VR frame-time graph
-  const history = [];
+  // Glass-to-glass telemetry history for VR frame-time graph (fixed ring buffers)
+  const HIST_LEN = 78;
+  const histEnc = new Float32Array(HIST_LEN);
+  const histNet = new Float32Array(HIST_LEN);
+  const histDec = new Float32Array(HIST_LEN);
+  const histRen = new Float32Array(HIST_LEN);
+  let histIdx = 0, histCount = 0;
   let rttUs = 0, prevRttUs = 0, jitterUs = 0, encUs = 0, decUs = 0, renUs = 0;
   let framesInSec = 0, lastFpsAt = performance.now(), curFps = 0;
   let bytesInSec = 0, curRxKbps = 0, droppedInWindow = 0;
@@ -401,8 +406,12 @@
       lastFpsAt = now;
       updateHud();
     }
-    history.push({ enc: encUs / 1000, net: (rttUs * 0.5) / 1000, dec: decUs / 1000, ren: renUs / 1000 });
-    if (history.length > 78) history.shift();
+    histEnc[histIdx] = encUs / 1000;
+    histNet[histIdx] = (rttUs * 0.5) / 1000;
+    histDec[histIdx] = decUs / 1000;
+    histRen[histIdx] = renUs / 1000;
+    histIdx = (histIdx + 1) % HIST_LEN;
+    if (histCount < HIST_LEN) histCount++;
     if (drawer.classList.contains('open')) drawGraph();
   }
 
@@ -410,13 +419,14 @@
     const w = graphCanvas.width, h = graphCanvas.height;
     gctx.clearRect(0, 0, w, h);
     const maxMs = 33.3;
-    const bw = w / 78;
+    const bw = w / HIST_LEN;
     // 16.6ms target line
     const y16 = h - (16.6 / maxMs) * h;
     gctx.strokeStyle = 'rgba(255,255,255,0.14)';
     gctx.beginPath(); gctx.moveTo(0, y16); gctx.lineTo(w, y16); gctx.stroke();
-    for (let i = 0; i < history.length; i++) {
-      const s = history[i];
+    const start = histCount === HIST_LEN ? histIdx : 0;
+    for (let i = 0; i < histCount; i++) {
+      const idx = (start + i) % HIST_LEN;
       let y = h;
       const drawSeg = (ms, col) => {
         const sh = Math.min(y, (ms / maxMs) * h);
@@ -425,10 +435,10 @@
         gctx.fillRect(i * bw, y - sh, Math.max(1.5, bw - 1), sh);
         y -= sh;
       };
-      drawSeg(s.enc, '#6366f1');
-      drawSeg(s.net, '#38bdf8');
-      drawSeg(s.dec, '#34d399');
-      drawSeg(s.ren, '#f59e0b');
+      drawSeg(histEnc[idx], '#6366f1');
+      drawSeg(histNet[idx], '#38bdf8');
+      drawSeg(histDec[idx], '#34d399');
+      drawSeg(histRen[idx], '#f59e0b');
     }
   }
 
