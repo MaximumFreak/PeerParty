@@ -14,7 +14,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::heroic::{self, Installed};
+use crate::heroic;
 use crate::scan::{Game, Source, acf_value, clean_name, steam_games};
 use peerparty_rt::os::linux::{home, xdg_dir};
 use peerparty_sys::linux_proton::{
@@ -270,22 +270,14 @@ fn heroic_games_folder(root: &Path, seen: &mut heroic::Seen, send: &dyn Fn(Game)
         }
         let exe = crate::mainexe::find(dir)?;
         let name = dir.file_name().unwrap_or_default().to_string_lossy();
-        Some((
-            canon,
-            Installed {
-                app_name: None,
-                title: clean_name(&name),
-                dir: dir.clone(),
-                exe: exe.to_string_lossy().into_owned(),
-            },
-        ))
+        Some((canon, clean_name(&name), dir.clone(), exe))
     });
     let mut seen_canon = std::collections::HashSet::with_capacity(candidates.len());
-    for (canon, inst) in candidates {
-        if !seen_canon.insert(canon) {
+    for (canon, title, dir, exe) in candidates {
+        if !seen_canon.insert(canon.clone()) {
             continue;
         }
-        heroic::emit_installed(inst, Source::Folder, None, None, seen, send);
+        heroic::emit_resolved(title, dir, Some(canon), exe, Source::Folder, seen, send);
     }
 }
 
@@ -316,8 +308,8 @@ fn lutris(send: &dyn Fn(Game)) {
         };
         let mut dir_files: Vec<PathBuf> = entries
             .flatten()
+            .filter(|e| e.file_name().as_encoded_bytes().ends_with(b".yml"))
             .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x == "yml"))
             .collect();
         dir_files.sort();
         files.extend(dir_files);
@@ -339,17 +331,12 @@ fn lutris(send: &dyn Fn(Game)) {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
         let dir = exe.parent().unwrap_or(Path::new("/")).to_path_buf();
-        Some(Installed {
-            app_name: None,
-            title: lutris_name(&stem),
-            dir,
-            exe: exe.to_string_lossy().into_owned(),
-        })
+        Some((lutris_name(&stem), dir, exe))
     });
     let mut seen = heroic::Seen::default();
-    for inst in found {
+    for (title, dir, exe) in found {
         // Lutris keeps no store of its own here: its games show among the folders'.
-        heroic::emit_installed(inst, Source::Folder, None, None, &mut seen, send);
+        heroic::emit_resolved(title, dir, None, exe, Source::Folder, &mut seen, send);
     }
 }
 

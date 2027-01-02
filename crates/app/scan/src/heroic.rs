@@ -38,10 +38,12 @@ impl Seen {
         crate::scan::has_path(&self.exes, exe)
     }
 
-    /// Records `exe` (and its canonical target, if available) as seen.
+    /// Records `exe` (and its canonical target, if different) as seen.
     pub fn record_exe(&mut self, exe: &Path) {
         self.exes.insert(key_of(exe));
-        if let Ok(real) = fs::canonicalize(exe) {
+        if let Ok(real) = fs::canonicalize(exe)
+            && real != exe
+        {
             self.exes.insert(key_of(&real));
         }
     }
@@ -49,8 +51,13 @@ impl Seen {
     /// Records `dir` (canonicalized when possible) as a seen game folder.
     pub fn record_dir(&mut self, dir: &Path) {
         let key = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        if self.dir_set.insert(key.clone()) {
-            self.dirs.push(key);
+        self.record_canon_dir(key);
+    }
+
+    /// Records an already-canonicalized game folder without calling `fs::canonicalize()`.
+    pub fn record_canon_dir(&mut self, canon: PathBuf) {
+        if self.dir_set.insert(canon.clone()) {
+            self.dirs.push(canon);
         }
     }
 
@@ -373,6 +380,39 @@ pub fn heroic_sideload_installed(text: &str) -> Vec<Installed> {
         .collect()
 }
 
+/// Sends a game whose `dir` (with optional pre-canonicalized `canon_dir`) and `exe`
+/// have already been resolved and verified on disk, avoiding redundant canonicalize
+/// and `is_file()` checks.
+pub fn emit_resolved(
+    title: String,
+    dir: PathBuf,
+    canon_dir: Option<PathBuf>,
+    exe: PathBuf,
+    source: Source,
+    seen: &mut Seen,
+    send: &dyn Fn(Game),
+) {
+    if seen.has_exe(&exe) {
+        return;
+    }
+    seen.record_exe(&exe);
+    if let Some(canon) = canon_dir {
+        seen.record_canon_dir(canon);
+    } else {
+        seen.record_dir(&dir);
+    }
+    let icon = dir.join("icon.png");
+    let art = (source == Source::Folder && icon.is_file()).then_some(icon);
+    send(Game {
+        name: title,
+        exe,
+        dir,
+        source,
+        cover: None,
+        art,
+    });
+}
+
 /// Sends an installed game whose executable exists on disk, preferring any
 /// `GamesConfig/<appName>.json` `targetExe` override, then the manifest executable,
 /// then `mainexe::find`.
@@ -393,21 +433,7 @@ pub fn emit_installed(
     else {
         return;
     };
-    if seen.has_exe(&exe) {
-        return;
-    }
-    seen.record_exe(&exe);
-    seen.record_dir(&g.dir);
-    let icon = g.dir.join("icon.png");
-    let art = (source == Source::Folder && icon.is_file()).then_some(icon);
-    send(Game {
-        name: g.title,
-        exe,
-        dir: g.dir,
-        source,
-        cover: None,
-        art,
-    });
+    emit_resolved(g.title, g.dir, None, exe, source, seen, send);
 }
 
 fn emit_batch(
@@ -430,25 +456,12 @@ fn emit_batch(
             .or_else(|| mainexe::find(&g.dir))?;
         Some((i, exe))
     });
+    let mut slots: Vec<Option<Installed>> = games.into_iter().map(Some).collect();
     for (i, exe) in resolved {
-        let Some(g) = games.get(i) else {
+        let Some(g) = slots.get_mut(i).and_then(Option::take) else {
             continue;
         };
-        if seen.has_exe(&exe) {
-            continue;
-        }
-        seen.record_exe(&exe);
-        seen.record_dir(&g.dir);
-        let icon = g.dir.join("icon.png");
-        let art = (source == Source::Folder && icon.is_file()).then_some(icon);
-        send(Game {
-            name: g.title.clone(),
-            exe,
-            dir: g.dir.clone(),
-            source,
-            cover: None,
-            art,
-        });
+        emit_resolved(g.title, g.dir, None, exe, source, seen, send);
     }
 }
 
@@ -483,7 +496,7 @@ pub fn scan_heroic_dir(
             .filter_map(|g| g.app_name.as_deref())
             .collect();
         if !needed.is_empty() {
-            let gog_titles = store_cache_titles_for(
+            let mut gog_titles = store_cache_titles_for(
                 &read_capped(&heroic_dir.join("store_cache/gog_library.json")),
                 &needed,
             );
@@ -491,10 +504,10 @@ pub fn scan_heroic_dir(
                 if let Some(title) = g
                     .app_name
                     .as_deref()
-                    .and_then(|id| gog_titles.get(id))
+                    .and_then(|id| gog_titles.remove(id))
                     .filter(|t| !t.is_empty())
                 {
-                    g.title.clone_from(title);
+                    g.title = title;
                 }
             }
         }
@@ -509,7 +522,7 @@ pub fn scan_heroic_dir(
             .filter_map(|g| g.app_name.as_deref())
             .collect();
         if !needed.is_empty() {
-            let nile_titles = store_cache_titles_for(
+            let mut nile_titles = store_cache_titles_for(
                 &read_capped(&heroic_dir.join("store_cache/nile_library.json")),
                 &needed,
             );
@@ -517,10 +530,10 @@ pub fn scan_heroic_dir(
                 if let Some(title) = g
                     .app_name
                     .as_deref()
-                    .and_then(|id| nile_titles.get(id))
+                    .and_then(|id| nile_titles.remove(id))
                     .filter(|t| !t.is_empty())
                 {
-                    g.title.clone_from(title);
+                    g.title = title;
                 }
             }
         }
