@@ -6,8 +6,7 @@ use std::sync::Arc;
 
 use super::LibraryState;
 use crate::backend::{CompatInfo, GameEntry as Game, GameSource as Source};
-use crate::desktop::file_uri;
-use crate::desktop::state::Category;
+use crate::desktop::{Category, file_uri};
 use peerparty_rt::store::{self, Settings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

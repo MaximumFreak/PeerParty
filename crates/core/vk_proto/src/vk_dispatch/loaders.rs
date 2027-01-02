@@ -13,6 +13,25 @@ pub unsafe fn as_void_fn(ptr: *const ()) -> PfnVkVoidFunction {
     Some(unsafe { std::mem::transmute::<*const (), unsafe extern "C" fn()>(ptr) })
 }
 
+/// Reinterprets a non-null Vulkan `PFN_vkVoidFunction` as a typed function pointer `T`.
+///
+/// # Safety
+/// `f` must be a valid non-null function pointer with exact ABI type `T`
+/// (`size_of::<T>() == size_of::<unsafe extern "C" fn()>()` and matching alignment).
+#[inline]
+pub unsafe fn cast_void_fn<T: Copy>(f: unsafe extern "C" fn()) -> T {
+    debug_assert_eq!(
+        std::mem::size_of::<T>(),
+        std::mem::size_of::<unsafe extern "C" fn()>()
+    );
+    debug_assert_eq!(
+        std::mem::align_of::<T>(),
+        std::mem::align_of::<unsafe extern "C" fn()>()
+    );
+    // SAFETY: Caller guarantees `f` has exact ABI type `T` with matching size and alignment.
+    unsafe { std::ptr::read((&raw const f).cast::<T>()) }
+}
+
 /// Converts a non-zero raw `vkGet*ProcAddr` address into a typed function pointer `T`.
 ///
 /// # Safety
@@ -21,12 +40,13 @@ pub unsafe fn as_void_fn(ptr: *const ()) -> PfnVkVoidFunction {
 #[inline]
 pub unsafe fn load_raw_proc_ptr<T: Copy>(pfn: raw::Pfn) -> Option<T> {
     debug_assert_eq!(std::mem::size_of::<T>(), std::mem::size_of::<raw::Pfn>());
+    debug_assert_eq!(std::mem::align_of::<T>(), std::mem::align_of::<raw::Pfn>());
     if pfn == 0 {
         None
     } else {
         let ptr: *const () = std::ptr::with_exposed_provenance(pfn);
         // SAFETY: Caller guarantees non-zero `pfn` is an exposed function pointer with exact ABI type `T`.
-        Some(unsafe { std::mem::transmute_copy(&ptr) })
+        Some(unsafe { std::ptr::read((&raw const ptr).cast::<T>()) })
     }
 }
 
@@ -40,7 +60,7 @@ pub unsafe fn load_raw_proc<T: Copy>(get: impl Fn(&CStr) -> raw::Pfn, name: &CSt
     unsafe { load_raw_proc_ptr(get(name)) }
 }
 
-/// Resolves an instance-level Vulkan entry point via `gipa` and transmutes it to `T`.
+/// Resolves an instance-level Vulkan entry point via `gipa` and casts it to `T`.
 ///
 /// # Safety
 /// `gipa` and `instance` must be valid for `vkGetInstanceProcAddr`, and the returned
@@ -54,10 +74,10 @@ pub unsafe fn load_instance_proc<T: Copy>(
     // SAFETY: Caller guarantees `gipa` and `instance` are valid for `vkGetInstanceProcAddr`.
     let f = unsafe { gipa(instance, name.as_ptr()) }?;
     // SAFETY: Caller guarantees the resolved Vulkan function pointer matches ABI type `T`.
-    Some(unsafe { std::mem::transmute_copy(&f) })
+    Some(unsafe { cast_void_fn(f) })
 }
 
-/// Resolves a device-level Vulkan entry point via `gdpa` and transmutes it to `T`.
+/// Resolves a device-level Vulkan entry point via `gdpa` and casts it to `T`.
 ///
 /// # Safety
 /// `gdpa` and `device` must be valid for `vkGetDeviceProcAddr`, and the returned
@@ -71,7 +91,7 @@ pub unsafe fn load_device_proc<T: Copy>(
     // SAFETY: Caller guarantees `gdpa` and `device` are valid for `vkGetDeviceProcAddr`.
     let f = unsafe { gdpa(device, name.as_ptr()) }?;
     // SAFETY: Caller guarantees the resolved Vulkan function pointer matches ABI type `T`.
-    Some(unsafe { std::mem::transmute_copy(&f) })
+    Some(unsafe { cast_void_fn(f) })
 }
 
 /// Core device-level Vulkan functions (`extern "system"`, compact `usize`/`u64` handles)

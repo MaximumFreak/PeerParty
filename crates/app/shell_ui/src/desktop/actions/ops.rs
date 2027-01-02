@@ -7,7 +7,8 @@ use std::time::{Duration, SystemTime};
 
 use crate::backend::GameSource;
 use crate::desktop::actions_helpers::{bat_file, bat_text};
-use crate::desktop::{App, PendingDiag, store};
+use crate::desktop::{App, PendingDiag};
+use peerparty_rt::store;
 use peerparty_rt::t;
 use peerparty_sys::firewall;
 

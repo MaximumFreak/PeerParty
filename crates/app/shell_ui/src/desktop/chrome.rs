@@ -4,11 +4,12 @@ use std::time::Duration;
 
 use eframe::egui::{self, Color32, Key, Margin, Rect, pos2, vec2};
 
-use crate::desktop::{DesktopState, SnackTone, input_stage};
+use crate::desktop::{DesktopState, input_stage};
 #[cfg(not(windows))]
 use crate::desktop::{couch_physical_size, couch_target_ppp, couch_zoom_for_native};
 use crate::idle_types::IdleShortcutResult;
 use crate::types::ShellTab;
+use crate::types::SnackTone;
 use peerparty_input::input_hub::KbmDeviceInfo;
 use peerparty_input::pad::{self, DeviceInfo};
 use peerparty_rt::t;

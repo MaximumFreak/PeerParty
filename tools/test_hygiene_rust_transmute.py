@@ -36,7 +36,19 @@ class TransmuteHygieneTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (src / "clean.rs").write_text(
-                "fn copy(x: &u32) -> i32 { unsafe { std::mem::transmute_copy(x) } }\n",
+                "fn ok(x: u32) -> i32 { x as i32 }\n"
+                "fn method(s: &S) { s.transmute(1); }\n"
+                "fn other_mod() { custom::transmute(1); }\n",
+                encoding="utf-8",
+            )
+            (src / "copy_and_bare.rs").write_text(
+                "use std::mem::{transmute, transmute_copy};\n"
+                "fn c1(x: &u32) -> i32 { unsafe { std::mem::transmute_copy(x) } }\n"
+                "fn c2(x: &u32) -> i32 { unsafe { mem::transmute_copy::<u32, i32>(x) } }\n"
+                "fn c3(x: u32) -> i32 { unsafe { transmute(x) } }\n"
+                "fn c4(x: u32) -> i32 { unsafe { transmute::<u32, i32>(x) } }\n"
+                "fn c5(x: &u32) -> i32 { unsafe { transmute_copy(x) } }\n"
+                "fn c6(x: &u32) -> i32 { unsafe { transmute_copy::<u32, i32>(x) } }\n",
                 encoding="utf-8",
             )
             bp = root / "tools" / "transmute_baseline.json"
@@ -54,18 +66,27 @@ class TransmuteHygieneTests(unittest.TestCase):
             self.assertEqual(hc.count_transmutes(src / "a.rs", rel="core/src/a.rs"), 2)
             self.assertEqual(hc.count_transmutes(src / "b.rs", rel="core/src/b.rs"), 1)
             self.assertEqual(hc.count_transmutes(src / "clean.rs", rel="core/src/clean.rs"), 0)
+            self.assertEqual(
+                hc.count_transmutes(src / "copy_and_bare.rs", rel="core/src/copy_and_bare.rs"),
+                6,
+            )
 
             errs = hc.check_transmutes(root, ["core"], baseline_path=bp)
             self.assertTrue(any("a.rs" in e and "grew past" in e for e in errs), errs)
             self.assertTrue(any("b.rs" in e and "not in" in e for e in errs), errs)
+            self.assertTrue(any("copy_and_bare.rs" in e and "not in" in e for e in errs), errs)
             self.assertTrue(any("clean.rs" in e and "remove it" in e for e in errs), errs)
             self.assertTrue(any("gone.rs" in e and "file missing" in e for e in errs), errs)
 
             written = hc.tighten_transmute_baseline(root, ["core"], baseline_path=bp)
-            self.assertEqual(written, 2)
+            self.assertEqual(written, 3)
             self.assertEqual(
                 json.loads(bp.read_text(encoding="utf-8")),
-                {"core/src/a.rs": 2, "core/src/b.rs": 1},
+                {
+                    "core/src/a.rs": 2,
+                    "core/src/b.rs": 1,
+                    "core/src/copy_and_bare.rs": 6,
+                },
             )
             self.assertEqual(hc.check_transmutes(root, ["core"], baseline_path=bp), [])
 

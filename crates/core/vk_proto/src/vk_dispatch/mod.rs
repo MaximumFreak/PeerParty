@@ -857,8 +857,8 @@ impl<const N: usize> FastQueueSubmitTable<N> {
 
 mod loaders;
 pub use loaders::{
-    RawDeviceCoreFns, RawGfxPipelineFns, VkCaptureDeviceFns, as_void_fn, load_device_proc,
-    load_instance_proc, load_raw_proc, load_raw_proc_ptr,
+    RawDeviceCoreFns, RawGfxPipelineFns, VkCaptureDeviceFns, as_void_fn, cast_void_fn,
+    load_device_proc, load_instance_proc, load_raw_proc, load_raw_proc_ptr,
 };
 
 #[cfg(test)]

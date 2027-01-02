@@ -436,11 +436,13 @@ def tighten_glob_reexports_baseline(
 
 
 TRANSMUTE_BASELINE_REL = "tools/transmute_baseline.json"
-TRANSMUTE_RE = re.compile(r"\bmem::transmute\b")
+TRANSMUTE_RE = re.compile(
+    r"\bmem::transmute(?:_copy)?\b|(?<!::)(?<!\.)\btransmute(?:_copy)?(?=\s*(?:::<[^>]*>)?\s*\()"
+)
 
 
 def count_transmutes(path: pathlib.Path, *, rel: str | None = None) -> int:
-    """Count production `mem::transmute` occurrences in a non-test Rust file."""
+    """Count production `mem::transmute`/`mem::transmute_copy` and bare `transmute`/`transmute_copy` calls."""
     rel_posix = rel if rel is not None else path.as_posix()
     if is_test_file(path, rel_posix):
         return 0
