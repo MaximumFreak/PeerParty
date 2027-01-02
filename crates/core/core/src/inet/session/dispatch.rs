@@ -117,8 +117,19 @@ pub(in crate::inet) fn on_packet_relayed_into(
             &mut cx,
             scratch.acts,
         ),
-        T_COOKIE => handle_cookie_packet(reg, from, d, now, &mut cx),
-        T_CONFIRM => handle_confirm_packet(sh, reg, from, d, now, &mut cx, scratch.acts),
+        T_COOKIE => handle_cookie_packet(reg, from, d, now, &mut cx, scratch.slots),
+        T_CONFIRM => handle_confirm_packet(
+            sh,
+            reg,
+            from,
+            d,
+            now,
+            &mut cx,
+            ConfirmScratch {
+                acts: scratch.acts,
+                slots: scratch.slots,
+            },
+        ),
         T_DATA => handle_data_packet(reg, from, d, now, &mut cx, scratch.acts),
         _ => {}
     }
@@ -227,7 +238,7 @@ fn handle_init_packet(ctx: InitPacketCtx<'_>, d: &mut [u8], cx: &mut Ctx<'_>, ac
     let slot = match existing {
         Some(slot) => slot,
         None => {
-            let Some(slot) = reg.admit_inbound(from, relay_token, now, acts) else {
+            let Some(slot) = reg.admit_inbound(from, relay_token, now, acts, slots) else {
                 return;
             };
             slot
@@ -262,6 +273,7 @@ fn handle_cookie_packet(
     d: &mut [u8],
     now: Instant,
     cx: &mut Ctx<'_>,
+    slots: &mut Vec<(SocketAddr, Arc<SessionSlot>)>,
 ) {
     // Our INIT was answered with a cookie: it goes in our INITs from now on.
     let Some(pkt) = parse_cookie(d, &cx.room_id) else {
@@ -270,7 +282,7 @@ fn handle_cookie_packet(
     let slot = match reg.get(from) {
         Some(slot) => slot,
         None => {
-            let Some((_, slot)) = reg.find_predicted_slot(&pkt.target, from) else {
+            let Some((_, slot)) = reg.find_predicted_slot(&pkt.target, from, slots) else {
                 return;
             };
             slot
@@ -280,6 +292,11 @@ fn handle_cookie_packet(
     s.on_cookie(&pkt.target, pkt.cookie, cx, now);
 }
 
+struct ConfirmScratch<'a> {
+    acts: &'a mut ActBuf,
+    slots: &'a mut Vec<(SocketAddr, Arc<SessionSlot>)>,
+}
+
 fn handle_confirm_packet(
     sh: &Arc<Shared>,
     reg: SessionRegistry<'_>,
@@ -287,15 +304,16 @@ fn handle_confirm_packet(
     d: &mut [u8],
     now: Instant,
     cx: &mut Ctx<'_>,
-    acts: &mut ActBuf,
+    scratch: ConfirmScratch<'_>,
 ) {
+    let ConfirmScratch { acts, slots } = scratch;
     let Some(hdr) = parse_confirm_header(d, &cx.room_id) else {
         return;
     };
     let (key_addr, slot) = match reg.get(from) {
         Some(slot) => (from, slot),
         None => {
-            let Some(matched) = reg.find_predicted_slot(&hdr.target, from) else {
+            let Some(matched) = reg.find_predicted_slot(&hdr.target, from, slots) else {
                 return;
             };
             matched

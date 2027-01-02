@@ -10,6 +10,8 @@ use crate::id::PeerId;
 pub(super) struct Board {
     dir: PathBuf,
     path: PathBuf,
+    me: PeerId,
+    game_tag: String,
     file: Option<std::fs::File>,
 }
 
@@ -22,11 +24,8 @@ impl Board {
         let dir = Self::dir();
         std::fs::create_dir_all(&dir).ok()?;
         // Per game too: one player can be in two games at once.
-        let path = dir.join(format!(
-            "{}.{}.peer",
-            cfg.me.hex(),
-            crate::id::game_tag(&cfg.game)
-        ));
+        let game_tag = crate::id::game_tag(&cfg.game);
+        let path = dir.join(format!("{}.{game_tag}.peer", cfg.me.hex()));
         // Others may read it; nobody may delete it while we run.
         let mut file = crate::sys::open_board(&path).ok()?;
         writeln!(
@@ -41,38 +40,26 @@ impl Board {
         Some(Board {
             dir,
             path,
+            me: cfg.me,
+            game_tag,
             file: Some(file),
         })
     }
 
     fn heard_path(&self, id: PeerId) -> PathBuf {
-        let tag = self
-            .path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .and_then(|s| s.split_once('.'))
-            .map_or("", |(_, t)| t);
-        self.dir.join(format!("{}.{tag}.heard", id.hex()))
+        self.dir
+            .join(format!("{}.{}.heard", id.hex(), self.game_tag))
     }
 
     /// Writes this copy's list of peers heard from other PCs (`<id>.heard`: one
     /// "id ip port" line each), for the other copies on this PC.
     pub(super) fn share_heard(&mut self, heard: &[(PeerId, IpAddr, u16)]) {
-        let path = self.heard_path(self.me());
+        let path = self.heard_path(self.me);
         if heard.is_empty() {
             let _ = std::fs::remove_file(&path);
         } else {
             let _ = write_atomic(&path, format_heard(heard).as_bytes());
         }
-    }
-
-    /// Our own id (the board file's name).
-    fn me(&self) -> PeerId {
-        self.path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .and_then(|s| PeerId::from_hex(s.split('.').next()?))
-            .unwrap_or(PeerId([0; 16]))
     }
 
     /// What the copies `others` (live ones, from `others`) heard from other PCs.
@@ -147,7 +134,7 @@ impl Drop for Board {
     fn drop(&mut self) {
         self.file.take();
         let _ = std::fs::remove_file(&self.path);
-        let _ = std::fs::remove_file(self.heard_path(self.me()));
+        let _ = std::fs::remove_file(self.heard_path(self.me));
     }
 }
 
