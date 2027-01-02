@@ -105,6 +105,31 @@ pub(super) fn parse_http(raw: &[u8]) -> Result<(u16, String), PortMapError> {
 
 const MAX_HTTP_HEADERS: usize = 16 << 10;
 
+enum BodyFraming {
+    Chunked,
+    ContentLength(usize),
+    UntilClose,
+}
+
+fn parse_framing(head: &str) -> BodyFraming {
+    if is_chunked(head) {
+        BodyFraming::Chunked
+    } else if let Some(n) = header(head, "content-length").and_then(|v| v.parse::<usize>().ok()) {
+        BodyFraming::ContentLength(n)
+    } else {
+        BodyFraming::UntilClose
+    }
+}
+
+fn framing_complete(raw: &[u8], hdr_end: usize, framing: &BodyFraming) -> bool {
+    let body = raw.get(hdr_end + 4..).unwrap_or(&[]);
+    match framing {
+        BodyFraming::Chunked => chunked_complete(body),
+        BodyFraming::ContentLength(n) => body.len() >= *n,
+        BodyFraming::UntilClose => false,
+    }
+}
+
 /// Whether a response has all its body (so we needn't wait for the close).
 pub(super) fn complete(raw: &[u8]) -> bool {
     let hdr_scan = raw.get(..MAX_HTTP_HEADERS).unwrap_or(raw);
@@ -112,14 +137,8 @@ pub(super) fn complete(raw: &[u8]) -> bool {
         return false;
     };
     let head = String::from_utf8_lossy(raw.get(..hdr_end).unwrap_or(&[]));
-    let body = raw.get(hdr_end + 4..).unwrap_or(&[]);
-    if is_chunked(&head) {
-        return chunked_complete(body);
-    }
-    if let Some(n) = header(&head, "content-length").and_then(|v| v.parse::<usize>().ok()) {
-        return body.len() >= n;
-    }
-    false
+    let framing = parse_framing(&head);
+    framing_complete(raw, hdr_end, &framing)
 }
 
 pub(super) fn http(
@@ -138,6 +157,7 @@ pub(super) fn http(
     s.write_all(req.as_bytes())?;
     let mut raw = Vec::new();
     let mut buf = [0u8; 8192];
+    let mut cached_hdr: Option<(usize, BodyFraming)> = None;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -153,7 +173,19 @@ pub(super) fn http(
                 if raw.len() > MAX_HTTP {
                     return Err(PortMapError::ReplyTooBig);
                 }
-                if complete(&raw) {
+                let (hdr_end, framing) = match &cached_hdr {
+                    Some(h) => h,
+                    None => {
+                        let hdr_scan = raw.get(..MAX_HTTP_HEADERS).unwrap_or(&raw);
+                        let Some(hdr_end) = super::chunked::find(hdr_scan, b"\r\n\r\n") else {
+                            continue;
+                        };
+                        let head = String::from_utf8_lossy(raw.get(..hdr_end).unwrap_or(&[]));
+                        let framing = parse_framing(&head);
+                        cached_hdr.insert((hdr_end, framing))
+                    }
+                };
+                if framing_complete(&raw, *hdr_end, framing) {
                     break;
                 }
             }

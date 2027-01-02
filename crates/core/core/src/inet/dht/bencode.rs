@@ -20,14 +20,7 @@ impl B {
     /// Appends the bencoded representation of `self` to `out`.
     pub fn encode(&self, out: &mut Vec<u8>) {
         match self {
-            B::Int(i) => {
-                out.push(b'i');
-                if *i < 0 {
-                    out.push(b'-');
-                }
-                push_u64(i.unsigned_abs(), out);
-                out.push(b'e');
-            }
+            B::Int(i) => push_int(*i, out),
             B::Bytes(b) => push_bytes(b, out),
             B::List(l) => {
                 out.push(b'l');
@@ -188,10 +181,64 @@ fn push_u64(mut n: u64, out: &mut Vec<u8>) {
     }
 }
 
+fn push_int(i: i64, out: &mut Vec<u8>) {
+    out.push(b'i');
+    if i < 0 {
+        out.push(b'-');
+    }
+    push_u64(i.unsigned_abs(), out);
+    out.push(b'e');
+}
+
 fn push_bytes(b: &[u8], out: &mut Vec<u8>) {
     push_u64(b.len() as u64, out);
     out.push(b':');
     out.extend_from_slice(b);
+}
+
+/// Encodes a read-only BEP 5 `get_peers` query directly into a pre-sized buffer without
+/// allocating an intermediate `BTreeMap`.
+pub(super) fn encode_get_peers_query(
+    id: &[u8; 20],
+    info_hash: &[u8; 20],
+    txn: &[u8; 2],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(80);
+    out.extend_from_slice(b"d1:ad2:id20:");
+    out.extend_from_slice(id);
+    out.extend_from_slice(b"9:info_hash20:");
+    out.extend_from_slice(info_hash);
+    out.extend_from_slice(b"e1:q9:get_peers2:roi1e1:t2:");
+    out.extend_from_slice(txn);
+    out.extend_from_slice(b"1:y1:qe");
+    out
+}
+
+/// Encodes a read-only BEP 5 `announce_peer` query directly into a pre-sized buffer
+/// without allocating an intermediate `BTreeMap`.
+pub(super) fn encode_announce_peer_query(
+    id: &[u8; 20],
+    implied_port: i64,
+    info_hash: &[u8; 20],
+    port: i64,
+    token: &[u8],
+    txn: &[u8; 2],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(128 + token.len());
+    out.extend_from_slice(b"d1:ad2:id20:");
+    out.extend_from_slice(id);
+    out.extend_from_slice(b"12:implied_port");
+    push_int(implied_port, &mut out);
+    out.extend_from_slice(b"9:info_hash20:");
+    out.extend_from_slice(info_hash);
+    out.extend_from_slice(b"4:port");
+    push_int(port, &mut out);
+    out.extend_from_slice(b"5:token");
+    push_bytes(token, &mut out);
+    out.extend_from_slice(b"e1:q13:announce_peer2:roi1e1:t2:");
+    out.extend_from_slice(txn);
+    out.extend_from_slice(b"1:y1:qe");
+    out
 }
 
 #[cfg(test)]

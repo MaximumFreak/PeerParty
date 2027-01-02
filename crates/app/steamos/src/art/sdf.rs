@@ -139,6 +139,10 @@ pub(super) fn draw_backdrop(buf: &mut [u8], w: u32, h: u32, focal_x: f32, focal_
     let r2 = min_dim * 0.70;
     let r3 = min_dim * 0.60;
     let rf = min_dim * 0.95;
+    let r1_sq = r1 * r1;
+    let r2_sq = r2 * r2;
+    let r3_sq = r3 * r3;
+    let rf_sq = rf * rf;
 
     for y in 0..h {
         let fy = y as f32;
@@ -156,37 +160,53 @@ pub(super) fn draw_backdrop(buf: &mut [u8], w: u32, h: u32, focal_x: f32, focal_
                 mix(38.0, 62.0, diag),
             ];
 
-            let d1 = (fx - c1.0).hypot(fy - c1.1) / r1;
-            if d1 < 1.0 {
+            let dx1 = fx - c1.0;
+            let dy1 = fy - c1.1;
+            let d1_sq = dx1 * dx1 + dy1 * dy1;
+            if d1_sq < r1_sq {
+                let d1 = d1_sq.sqrt() / r1;
                 let k = (1.0 - d1).powf(2.4) * 0.42;
                 col = mix3(col, [60.0, 215.0, 255.0], k);
             }
-            let d2 = (fx - c2.0).hypot(fy - c2.1) / r2;
-            if d2 < 1.0 {
+            let dx2 = fx - c2.0;
+            let dy2 = fy - c2.1;
+            let d2_sq = dx2 * dx2 + dy2 * dy2;
+            if d2_sq < r2_sq {
+                let d2 = d2_sq.sqrt() / r2;
                 let k = (1.0 - d2).powf(2.4) * 0.38;
                 col = mix3(col, [255.0, 78.0, 162.0], k);
             }
-            let d3 = (fx - c3.0).hypot(fy - c3.1) / r3;
-            if d3 < 1.0 {
+            let dx3 = fx - c3.0;
+            let dy3 = fy - c3.1;
+            let d3_sq = dx3 * dx3 + dy3 * dy3;
+            if d3_sq < r3_sq {
+                let d3 = d3_sq.sqrt() / r3;
                 let k = (1.0 - d3).powf(2.6) * 0.24;
                 col = mix3(col, [255.0, 204.0, 64.0], k);
             }
 
-            let dist_f = (fx - focal_x).hypot(fy - focal_y);
-            let df = dist_f / rf;
-            if df < 1.0 {
-                let ang = (fy - focal_y).atan2(fx - focal_x);
-                let ray = (0.5 + 0.5 * (ang * 6.0 - 0.5).cos()).powi(3);
-                let rk = (1.0 - df).powi(2) * ray * 0.08;
-                col = mix3(col, [190.0, 215.0, 255.0], rk);
-            }
-
-            let dx_line = (fx - focal_x).abs();
-            if dx_line < 1.5 || dy_line < 1.5 {
-                let fade = smoothstep(min_dim * 0.90, min_dim * 0.20, dist_f);
-                let line_a =
-                    smoothstep(1.5, 0.0, dx_line).max(smoothstep(1.5, 0.0, dy_line)) * 0.06 * fade;
-                col = mix3(col, [210.0, 225.0, 255.0], line_a);
+            let dx_f = fx - focal_x;
+            let dy_f = fy - focal_y;
+            let df_sq = dx_f * dx_f + dy_f * dy_f;
+            let dx_line = dx_f.abs();
+            let in_rf = df_sq < rf_sq;
+            let on_line = dx_line < 1.5 || dy_line < 1.5;
+            if in_rf || on_line {
+                let dist_f = df_sq.sqrt();
+                if in_rf {
+                    let df = dist_f / rf;
+                    let ang = dy_f.atan2(dx_f);
+                    let ray = (0.5 + 0.5 * (ang * 6.0 - 0.5).cos()).powi(3);
+                    let rk = (1.0 - df).powi(2) * ray * 0.08;
+                    col = mix3(col, [190.0, 215.0, 255.0], rk);
+                }
+                if on_line {
+                    let fade = smoothstep(min_dim * 0.90, min_dim * 0.20, dist_f);
+                    let line_a = smoothstep(1.5, 0.0, dx_line).max(smoothstep(1.5, 0.0, dy_line))
+                        * 0.06
+                        * fade;
+                    col = mix3(col, [210.0, 225.0, 255.0], line_a);
+                }
             }
 
             let vx = (nx - 0.5) * 2.0;
