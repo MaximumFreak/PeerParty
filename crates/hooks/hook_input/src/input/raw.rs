@@ -276,7 +276,8 @@ crate::sys::ffi::ffi_fn! {
             // SAFETY: Retry loop exhausted; forwards caller arguments to the real export.
             return unsafe { real.call(list, count, size) };
         };
-        let all: &mut [RawDevice] = if on_heap { &mut heap_buf } else { stack_buf.get_mut(..before).unwrap_or(&mut stack_buf) };
+        let n_slice = before.min(stack_buf.len());
+        let all: &mut [RawDevice] = if on_heap { &mut heap_buf } else { stack_buf.get_mut(..n_slice).unwrap_or(&mut []) };
         let standby_anchor = if device::needs_carrier_anchor(&snap) {
             let is_wine = crate::sys::wine::is_wine();
             let latched = device::standby_anchor();
