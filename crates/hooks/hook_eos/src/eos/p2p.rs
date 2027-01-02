@@ -96,7 +96,26 @@ fn socket_id(name: &str) -> abi::SocketId {
 }
 
 fn is_me(local: usize) -> bool {
-    lan().is_some_and(|l| ids::peer_of_puid(local) == Some(l.me()))
+    let Some(l) = lan() else {
+        return false;
+    };
+    if local == 0 {
+        return false;
+    }
+    let me = l.me();
+    thread_local! {
+        static LAST_ME: std::cell::Cell<Option<(peerparty_core::PeerId, usize)>> =
+            const { std::cell::Cell::new(None) };
+    }
+    if LAST_ME.with(|slot| slot.get() == Some((me, local))) {
+        return true;
+    }
+    if ids::peer_of_puid(local) == Some(me) {
+        LAST_ME.with(|slot| slot.set(Some((me, local))));
+        true
+    } else {
+        false
+    }
 }
 
 crate::sys::ffi::ffi_fn! {
