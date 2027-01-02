@@ -125,6 +125,48 @@ pub(crate) fn mono_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
 }
 
+/// Coalesces high-rate `"Moving"` and `"Scroll"` activity updates across a single
+/// Raw Input burst so `note_activity` runs at most once per unique device per burst.
+#[cfg(windows)]
+#[derive(Default)]
+pub(crate) struct BurstActivity {
+    moved: [u64; 8],
+    moved_len: usize,
+    scrolled: [u64; 8],
+    scrolled_len: usize,
+}
+
+#[cfg(windows)]
+impl BurstActivity {
+    fn push(buf: &mut [u64; 8], len: &mut usize, dev: u64, lbl: &str) {
+        if !buf.get(..*len).is_some_and(|s| s.contains(&dev)) {
+            if let Some(slot) = buf.get_mut(*len) {
+                *slot = dev;
+                *len += 1;
+            } else {
+                note_activity(dev, lbl);
+            }
+        }
+    }
+
+    pub(crate) fn note_move(&mut self, dev: u64) {
+        Self::push(&mut self.moved, &mut self.moved_len, dev, "Moving");
+    }
+
+    pub(crate) fn note_scroll(&mut self, dev: u64) {
+        Self::push(&mut self.scrolled, &mut self.scrolled_len, dev, "Scroll");
+    }
+
+    pub(crate) fn flush(&self) {
+        for &dev in self.moved.iter().take(self.moved_len) {
+            note_activity(dev, "Moving");
+        }
+        for &dev in self.scrolled.iter().take(self.scrolled_len) {
+            note_activity(dev, "Scroll");
+        }
+    }
+}
+
 pub(crate) fn note_activity(key: u64, label: &str) {
     if key == 0 {
         return;
