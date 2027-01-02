@@ -249,7 +249,32 @@ pub fn log_exit_for_slot(log_dir: &Path, exe: &Path, pid: u32, slot: Option<u32>
     log_exit_lines(log_dir, exe, pid, slot, &[line]);
 }
 
+fn extract_gap_from_line(line: &str) -> Option<String> {
+    if let Some((_, g)) = line.split_once("] gap: ") {
+        return Some(g.to_string());
+    }
+    if line.starts_with('{') {
+        let val: serde_json::Value = serde_json::from_str(line).ok()?;
+        let msg = val.get("msg").and_then(serde_json::Value::as_str)?;
+        if let Some(g) = msg.strip_prefix("gap: ") {
+            return Some(g.to_string());
+        }
+    }
+    None
+}
+
 fn log_exit_lines(log_dir: &Path, exe: &Path, pid: u32, slot: Option<u32>, lines: &[&str]) {
+    log_exit_lines_with_mode(log_dir, exe, pid, slot, lines, json_log_enabled());
+}
+
+fn log_exit_lines_with_mode(
+    log_dir: &Path,
+    exe: &Path,
+    pid: u32,
+    slot: Option<u32>,
+    lines: &[&str],
+    json: bool,
+) {
     use std::io::Write;
     let [year, month, day, hour, minute, second] = platform::local_time();
     let path = find_log_for_slot(log_dir, pid, slot).unwrap_or_else(|| {
@@ -283,8 +308,8 @@ fn log_exit_lines(log_dir: &Path, exe: &Path, pid: u32, slot: Option<u32>, lines
                 if let Some(s) = line.strip_suffix('\r') {
                     line = s;
                 }
-                if let Some((_, g)) = line.split_once("] gap: ") {
-                    out.push(g.to_string());
+                if let Some(g) = extract_gap_from_line(line) {
+                    out.push(g);
                 }
                 buf.clear();
             }
@@ -292,7 +317,6 @@ fn log_exit_lines(log_dir: &Path, exe: &Path, pid: u32, slot: Option<u32>, lines
         })
         .unwrap_or_default();
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
-        let json = json_log_enabled();
         for line in lines {
             let _ = f.write_all(format_log_line("peerparty", &clock, line, json).as_bytes());
         }

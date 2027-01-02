@@ -87,8 +87,9 @@ Keys handled by `apply_set` (`auto_accept`, `invites`, `overlay`, `voice`, `stea
   Device Flow.
 - `peerparty --pads`: list the controllers the overlay reads and their buttons.
 - `peerparty --firewall <game.exe>`, `peerparty --fix-firewall <game.exe> [--public]`,
-  `peerparty --remove-firewall`: check, allow (private/domain, or public too with
-  `--public`, as administrator), or remove Windows Firewall rules added by PeerParty.
+  `peerparty --remove-firewall`: check (exits `0` if allowed, `1` if blocked), allow
+  (private/domain, or public too with `--public`, as administrator), or remove Windows
+  Firewall rules added by PeerParty.
 - `peerparty --blocked | --block FINGERPRINT | --unblock FINGERPRINT|all`: manage
   public players you have blocked.
 - `peerparty --friends | --friend FINGERPRINT | --unfriend FINGERPRINT|all`: manage

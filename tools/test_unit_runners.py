@@ -244,7 +244,7 @@ class UnitRunnersTests(unittest.TestCase):
         )
 
     def test_unit_sh_missing_package_or_exclude_value_fails_fast(self) -> None:
-        for flag in ("-p", "--package", "--exclude", "--test-threads"):
+        for flag in ("-p", "--package", "--exclude", "--test-threads", "--manifest-path"):
             rc, calls = self._run_unit_sh([flag])
             self.assertEqual(rc, 2, f"expected exit 2 for dangling {flag}")
             self.assertEqual(calls, [], f"cargo should not run for dangling {flag}")
@@ -306,14 +306,18 @@ class UnitRunnersTests(unittest.TestCase):
     def test_unit_ps1_pwsh_dangling_test_threads_exits_two(self) -> None:
         pwsh = shutil.which("pwsh")
         assert pwsh is not None
-        proc = subprocess.run(
-            [pwsh, "-NoProfile", "-File", str(UNIT_PS1), "--test-threads"],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(proc.returncode, 2, proc.stderr)
-        self.assertIn("requires a thread count", proc.stderr)
+        for flag, expected in (
+            ("--test-threads", "requires a thread count"),
+            ("--manifest-path", "requires a path"),
+        ):
+            proc = subprocess.run(
+                [pwsh, "-NoProfile", "-File", str(UNIT_PS1), flag],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 2, f"{flag}: {proc.stderr}")
+            self.assertIn(expected, proc.stderr)
 
     def test_unit_sh_test_threads_nextest_passes_directly(self) -> None:
         rc, calls = self._run_unit_sh(["-p", "peerparty_core", "--test-threads", "4"])

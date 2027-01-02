@@ -27,6 +27,76 @@ fn log_exit_lines_writes_crash_detail_and_single_gap_summary() {
 }
 
 #[test]
+fn log_exit_lines_extracts_gaps_from_jsonl_and_unescapes_msg() -> std::io::Result<()> {
+    let dir = temp_test_dir("gap-jsonl")?;
+    let pid = 42425;
+    let existing = dir.join(format!("Example-20261214-010204-{pid}.log"));
+    let seed_gap_1 = format_log_line(
+        "hook",
+        "01:02:04",
+        "gap: example/call \"quoted\" C:\\path",
+        true,
+    );
+    let seed_gap_2 = format_log_line("hook", "01:02:04", "gap: other/op", true);
+    let seed_plain = "[0.100s t1] not a gap line\r\n";
+    let seed_malformed = "{\"ts_ms\":1,\"msg\":\"gap: broken\n";
+    fs::write(
+        &existing,
+        format!("{seed_gap_1}{seed_gap_2}{seed_plain}{seed_malformed}"),
+    )?;
+
+    let exe = Path::new("Example.exe");
+    log_exit_lines_with_mode(
+        &dir,
+        exe,
+        pid,
+        None,
+        &["game exited with exit code 0"],
+        true,
+    );
+
+    let text = fs::read_to_string(&existing)?;
+    let parsed: Vec<serde_json::Value> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let msgs: Vec<&str> = parsed.iter().filter_map(|v| v["msg"].as_str()).collect();
+    assert!(
+        msgs.contains(&"peerparty didn't answer 2 kind(s) of call this run:"),
+        "missing gap summary in {msgs:?}"
+    );
+    assert!(
+        msgs.iter()
+            .any(|m| m.starts_with("  gap: example/call \"quoted\"")),
+        "missing unescaped gap 1 in {msgs:?}"
+    );
+    assert!(
+        msgs.contains(&"  gap: other/op"),
+        "missing gap 2 in {msgs:?}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn extract_gap_from_line_handles_plain_and_jsonl() {
+    assert_eq!(
+        extract_gap_from_line("[0.250 t1] gap: steam/foo"),
+        Some("steam/foo".to_string())
+    );
+    assert_eq!(
+        extract_gap_from_line(r#"{"ts_ms":250,"tid":1,"level":"warn","msg":"gap: eos/\"bar\""}"#),
+        Some("eos/\"bar\"".to_string())
+    );
+    assert_eq!(
+        extract_gap_from_line(r#"{"ts_ms":250,"tid":1,"level":"info","msg":"ordinary"}"#),
+        None
+    );
+    assert_eq!(extract_gap_from_line("{\"ts_ms\":250,\"msg\":"), None);
+}
+
+#[test]
 fn panic_hook_guard_blocks_reentrancy_and_clears_on_unwind() {
     let mut outer_ran = false;
     let mut inner_ran = false;

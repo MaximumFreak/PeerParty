@@ -135,14 +135,18 @@ for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
         $cargoPassthroughArgs.Add($a)
     }
     elseif ($a -eq '--manifest-path') {
-        $hasTarget = $true
-        $hasManifestPath = $true
-        $restArgs.Add($a)
-        $cargoPassthroughArgs.Add($a)
         if ($i + 1 -lt $CargoArgs.Count) {
+            $hasTarget = $true
+            $hasManifestPath = $true
+            $restArgs.Add($a)
+            $cargoPassthroughArgs.Add($a)
             $restArgs.Add($CargoArgs[$i + 1])
             $cargoPassthroughArgs.Add($CargoArgs[$i + 1])
             $i++
+        }
+        else {
+            [Console]::Error.WriteLine("error: option '--manifest-path' requires a path")
+            exit 2
         }
     }
     elseif ($a -like '--manifest-path=*') {

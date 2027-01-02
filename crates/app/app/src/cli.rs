@@ -36,10 +36,10 @@ usage: peerparty [-h|--help] [-V|--version] [--room CODE] [--public] [--relay HO
            program it runs
          --set changes one setting for this run: name=Alex, voice=off, internet=off,
            overlay=off, auto_accept=on, ... (docs/usage/cli.md)
-         --player N plays alone as player N (1-16): that player's saves, name and
+         --player N plays alone as player N (1..=16): that player's saves, name and
            identity
          --instances N sets the instance count (1..=16; 1 is allowed for solo/testing,
-           split-screen uses 2-16; --layout has no effect with --instances 1)
+           split-screen uses 2..=16; --layout has no effect with --instances 1)
          --why prints structured exit reason lines to stderr
          --hosted marks the split-screen launch as hosted inside the unified shell
          -- ends option parsing before a <game.exe> path starting with '-'
@@ -48,7 +48,7 @@ usage: peerparty [-h|--help] [-V|--version] [--room CODE] [--public] [--relay HO
          (each player's saves for the game, and their backups)
        peerparty --copy-save FROM TO <game.exe> | --swap-saves A B <game.exe>
          | --reset-save N <game.exe> | --restore-save N BACKUP <game.exe>
-         (players 1-16; the one replaced is backed up first)
+         (players 1..=16; the one replaced is backed up first)
        peerparty --invite
          (invites every other player to the game in front)
        peerparty --new-room
@@ -63,7 +63,8 @@ usage: peerparty [-h|--help] [-V|--version] [--room CODE] [--public] [--relay HO
        peerparty --pads
          (lists the controllers the overlay reads, and their buttons)
        peerparty --firewall <game.exe>
-         (whether Windows Firewall lets other players connect to it)
+         (whether Windows Firewall lets other players connect to it;
+          exits 0 if allowed, 1 if blocked)
        peerparty --fix-firewall <game.exe> [--public]
          (as administrator: lets them, on private and domain networks, and public ones
           with --public)
@@ -150,10 +151,7 @@ pub(crate) const KNOWN_FLAGS: &[(&str, bool)] = &[
 ];
 
 /// A parsed command-line invocation.
-#[cfg_attr(
-    windows,
-    expect(clippy::large_enum_variant, reason = "parsed once per process startup")
-)]
+#[expect(clippy::large_enum_variant, reason = "parsed once per process startup")]
 pub enum Command {
     Help,
     Version,
@@ -183,6 +181,7 @@ pub enum Command {
     Launch {
         launch: Launch,
         why_lines: bool,
+        warnings: Vec<String>,
     },
 }
 
@@ -350,7 +349,7 @@ fn parse_player_str(flag: &str, raw: &str) -> Result<u32, CliError> {
     let max = peerparty_protocol::saves::MAX_PLAYERS;
     parse_u32_range(raw, 1, max).map(|n| n - 1).ok_or_else(|| {
         CliError(format!(
-            "invalid player {raw:?} for {flag} (expected 1 to {max})"
+            "invalid player {raw:?} for {flag} (expected 1..={max})"
         ))
     })
 }
@@ -541,7 +540,7 @@ fn parse_split_flag(
             let raw_n = take_value(flag, inline, args)?;
             let n = parse_u32_range(&raw_n, 1, SplitScreen::MAX_INSTANCES).ok_or_else(|| {
                 CliError(format!(
-                    "invalid --instances count {raw_n:?} (expected 1..={}; 1 for solo/testing, 2-{} for split-screen)",
+                    "invalid --instances count {raw_n:?} (expected 1..={}; 1 for solo/testing, 2..={} for split-screen)",
                     SplitScreen::MAX_INSTANCES,
                     SplitScreen::MAX_INSTANCES
                 ))
@@ -817,11 +816,14 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
             LayoutPreset::Grid2x2
         };
     }
+    let mut warnings = Vec::new();
     if let Some(split) = launch.split.as_ref()
         && let Some(name) = layout_name.as_deref()
         && split.instances == 1
     {
-        eprintln!("peerparty: note: --layout {name} has no effect with --instances 1");
+        warnings.push(format!(
+            "note: --layout {name} has no effect with --instances 1"
+        ));
     }
     if launch.player.is_some() && launch.split.is_some() {
         return Err(CliError(
@@ -830,7 +832,11 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
     }
     launch.first = PathBuf::from(args.next().ok_or_else(missing_exe)?);
     launch.args = args.collect();
-    Ok(Command::Launch { launch, why_lines })
+    Ok(Command::Launch {
+        launch,
+        why_lines,
+        warnings,
+    })
 }
 
 fn process_exit_code(code: u32) -> i32 {
@@ -851,21 +857,30 @@ pub fn execute(args: Vec<OsString>) -> ExitCode {
         }
     };
     match cmd {
-        Command::Launch { launch, why_lines } => match launch::start(launch) {
-            Ok(exited) => {
-                if why_lines && let Some((reason, value)) = exited.why() {
-                    eprintln!("{}", launch::why_line(reason, &value));
-                }
-                std::process::exit(process_exit_code(exited.code()));
+        Command::Launch {
+            launch,
+            why_lines,
+            warnings,
+        } => {
+            for w in warnings {
+                eprintln!("peerparty: {w}");
             }
-            Err(e) => {
-                eprintln!("peerparty: {e}");
-                if why_lines && let Some((reason, value)) = e.why() {
-                    eprintln!("{}", launch::why_line(reason, &value));
+            match launch::start(launch) {
+                Ok(exited) => {
+                    if why_lines && let Some((reason, value)) = exited.why() {
+                        eprintln!("{}", launch::why_line(reason, &value));
+                    }
+                    std::process::exit(process_exit_code(exited.code()));
                 }
-                ExitCode::from(1)
+                Err(e) => {
+                    eprintln!("peerparty: {e}");
+                    if why_lines && let Some((reason, value)) = e.why() {
+                        eprintln!("{}", launch::why_line(reason, &value));
+                    }
+                    ExitCode::from(1)
+                }
             }
-        },
+        }
         Command::ResumeHandoff => {
             #[cfg(unix)]
             {
@@ -896,10 +911,17 @@ pub fn execute(args: Vec<OsString>) -> ExitCode {
 pub fn run_launch_in_process(args: &[String]) -> Result<u32, CliError> {
     let os: Vec<OsString> = args.iter().map(OsString::from).collect();
     match parse(os)? {
-        Command::Launch { launch, .. } => match launch::start(launch) {
-            Ok(exited) => Ok(exited.code()),
-            Err(e) => Err(CliError(e.to_string())),
-        },
+        Command::Launch {
+            launch, warnings, ..
+        } => {
+            for w in warnings {
+                eprintln!("peerparty: {w}");
+            }
+            match launch::start(launch) {
+                Ok(exited) => Ok(exited.code()),
+                Err(e) => Err(CliError(e.to_string())),
+            }
+        }
         _ => Err(CliError("expected a game launch command".into())),
     }
 }

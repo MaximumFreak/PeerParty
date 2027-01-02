@@ -61,12 +61,12 @@ Each message is a single JSON object terminated by `\n` (or `\r\n`), tagged by `
 
 ## Logging Behavior & File Naming
 
-- **Hook log filename:** `<exe>-<yyyymmdd-hhmmss>-<pid>.log` in `PEERPARTY_LOG_DIR` (or `<dll_dir>/logs` if unset). Opened in append mode so launcher notes coexist with hook lines.
+- **Hook log filename:** `<exe>-<yyyymmdd-hhmmss>[-s<slot>]-<pid>.log` on Windows, or `<exe>-<unix_secs>[-s<slot>]-<pid>.log` on non-Windows (`hook_rt::log::format_log_name` / `open_in`), in `PEERPARTY_LOG_DIR` (or `<dll_dir>/logs` if unset). Split-screen runs include `-s<slot>` before `-<pid>.log`. Opened in append mode so launcher notes coexist with hook lines.
 - **Launch failure log:** `<exe>-<yyyymmdd-hhmmss>-peerparty.log` when a game fails to start before the hook loads.
 - **Shell/launcher log:** `peerparty-shell-<yyyymmdd-hhmmss>-<pid>.log` (created lazily on `shell_note`). Default retention prunes older `.log` files beyond `MAX_KEPT_LOGS` (`30`).
 - **Async queue:** Once `enable_async()` runs outside `DllMain`, game threads push `RawEntry` items into a bounded `mpsc::sync_channel` (`ASYNC_QUEUE_CAP = 2048`). Full-queue overflows increment `dropped` instead of blocking game threads and emit `[log] dropped <N> lines while the log writer was busy`.
 - **Size cap & tail-preserving rotation:** Each hook log rotates at `MAX_SEGMENT_BYTES = MAX_BYTES / 2` (128 MiB per segment, 256 MiB total budget). When the active segment fills, it is renamed to `<name>.prev.log` (replacing any older `.prev.log`) and a fresh `<name>.log` is opened with a rotation marker line so total disk usage stays bounded while always preserving the most recent tail lines (including final crash lines). If renaming fails, the active file is truncated before continuing.
-- **Structured JSONL mode (`PEERPARTY_LOG_JSON=1`):** Opt-in mode that emits newline-delimited JSON objects (`{"ts_ms":...,"tid":...,"level":...,"msg":...}` in hook logs, and `{"ts_ms":...,"source":...,"level":...,"msg":...}` in launcher/shell logs) with RFC 8259 string escaping and full `redact::log_line` redaction before emission.
+- **Structured JSONL mode (`PEERPARTY_LOG_JSON=1`):** Opt-in mode that emits newline-delimited JSON objects (`{"ts_ms":...,"tid":...,"level":...,"msg":...}` in hook logs, and `{"ts_ms":...,"tid":...,"source":...,"level":...,"msg":...}` in launcher/shell logs) with RFC 8259 string escaping and full `redact::log_line` redaction before emission.
 - **Redaction:** Hook and launcher log lines pass through `redact::log_line` before hitting disk (in both plain-text and JSONL modes).
 - **Panic hook:** `install_panic_hook()` writes panics synchronously (`line_sync`) with thread name, TID, and source location, guarding against re-entrancy and `Log::file` self-deadlock.
 - **Throttling:** `log_throttled!` (lock-free per-callsite `AtomicU64`) and `throttled` / `throttled_key` (16-shard FNV-1a table capped at `MAX_KEYS = 4096`) log the first `N` hits and then powers of two. One-shot keys are evicted before hot keys; if all slots are hot, the shard clears so new keys never starve.
@@ -79,5 +79,5 @@ Each message is a single JSON object terminated by `\n` (or `\r\n`), tagged by `
 | `throttled` | `hook_rt::log::throttled*` | High-frequency events emitted on first `N` hits and powers of two (search `throttled` or `[log] dropped`). |
 | `[peerparty HH:MM:SS]` | `rt::logging::note` / `log_exit_lines` | Launcher/host lines appended into a game's hook log (session events, exit code, crash detail, gap summary). |
 | `[shell HH:MM:SS]` | `rt::logging::shell_note` | Host/shell lifecycle lines in `peerparty-shell-*.log` (fatal signals log `[shell] fatal signal`). |
-| `[<secs>.<ms> t<tid>  ]` | `hook_rt::log::format_entry` | Standard hook log line prefix (elapsed seconds since open and Win32 thread ID). |
+| `[<secs>.<ms> t<tid>  ]` | `hook_rt::log::write_entry_into` / `format_entry_with_mode` | Standard hook log line prefix (elapsed seconds since open and thread ID). |
 | Per-layer tags | `crates/hooks/hook_*/` | SDK/subsystem prefixes such as `steam`, `eos`, `playfab`, `photon`, `voice`, `video`, `window`, `input`, `saves`. |

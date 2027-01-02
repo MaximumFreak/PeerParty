@@ -147,14 +147,17 @@ while [ "$i" -lt "$argc" ]; do
             cargo_passthrough_args+=("$a")
             ;;
         --manifest-path)
-            has_target=1
-            has_manifest_path=1
-            rest_args+=("$a")
-            cargo_passthrough_args+=("$a")
             if [ $((i + 1)) -lt "$argc" ]; then
+                has_target=1
+                has_manifest_path=1
+                rest_args+=("$a")
+                cargo_passthrough_args+=("$a")
                 i=$((i + 1))
                 rest_args+=("${args[$i]}")
                 cargo_passthrough_args+=("${args[$i]}")
+            else
+                echo "error: option '--manifest-path' requires a path" >&2
+                exit 2
             fi
             ;;
         --manifest-path=*)
