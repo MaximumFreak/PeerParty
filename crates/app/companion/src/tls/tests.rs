@@ -276,8 +276,7 @@ fn tls_reader_bounds_skipped_and_ccs_records_across_calls() {
     let mut reader = TlsReader {
         inner: io::Cursor::new(wire),
         cipher: s_dec,
-        read_buf: Vec::new(),
-        read_pos: 0,
+        read_state: TlsReadState::default(),
         key_update_requested: Arc::new(AtomicBool::new(false)),
         eof: false,
         counters: TlsReadCounters::default(),
@@ -311,8 +310,7 @@ fn tls_reader_bounds_skipped_and_ccs_records_across_calls() {
     let mut reader = TlsReader {
         inner: io::Cursor::new(ccs_wire),
         cipher: s_dec,
-        read_buf: Vec::new(),
-        read_pos: 0,
+        read_state: TlsReadState::default(),
         key_update_requested: Arc::new(AtomicBool::new(false)),
         eof: false,
         counters: TlsReadCounters::default(),
@@ -549,8 +547,7 @@ fn tls_reader_allows_many_key_updates_across_reads() {
     let mut reader = TlsReader {
         inner: io::Cursor::new(wire),
         cipher: s_dec,
-        read_buf: Vec::new(),
-        read_pos: 0,
+        read_state: TlsReadState::default(),
         key_update_requested: Arc::new(AtomicBool::new(false)),
         eof: false,
         counters: TlsReadCounters::default(),

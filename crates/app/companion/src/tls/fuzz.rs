@@ -5,8 +5,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use super::{
-    TlsReadCounters, TrafficCipher, fill_tls_read_buf, hkdf_expand_label, parse_client_hello,
-    read_encrypted_client_finished, read_plaintext_handshake,
+    TlsReadCounters, TlsReadState, TrafficCipher, fill_tls_read_buf, hkdf_expand_label,
+    parse_client_hello, read_encrypted_client_finished, read_plaintext_handshake,
 };
 
 /// Fuzz helper: parses a TLS 1.3 `ClientHello` handshake body.
@@ -44,16 +44,14 @@ pub fn fuzz_read_encrypted_client_finished(secret: &[u8; 32], data: &[u8]) -> io
 pub fn fuzz_fill_tls_read_buf(secret: &[u8; 32], data: &[u8]) -> io::Result<usize> {
     let mut cipher = TrafficCipher::from_secret(secret)?;
     let mut cursor = io::Cursor::new(data);
-    let mut read_buf = Vec::new();
-    let mut read_pos = 0usize;
+    let mut read_state = TlsReadState::default();
     let mut eof = false;
     let mut counters = TlsReadCounters::default();
     let key_update_requested = AtomicBool::new(false);
     fill_tls_read_buf(
         &mut cursor,
         &mut cipher,
-        &mut read_buf,
-        &mut read_pos,
+        &mut read_state,
         &mut eof,
         &mut counters,
         &key_update_requested,
