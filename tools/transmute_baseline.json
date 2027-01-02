@@ -119,7 +119,7 @@
   "crates/hooks/hook_video/src/video/vkcapture_worker.rs": 2,
   "crates/hooks/hook_video/src/video/vram.rs": 2,
   "crates/hooks/hook_video/src/video/vulkan/ffi.rs": 1,
-  "crates/hooks/hook_video/src/video/vulkan/hooks.rs": 3,
+  "crates/hooks/hook_video/src/video/vulkan/hooks.rs": 2,
   "crates/hooks/hook_video/src/video/vulkan/hooks_device.rs": 3,
   "crates/hooks/hook_video/src/video/vulkan/hooks_ext.rs": 10,
   "crates/hooks/hook_video/src/video/vulkan/hooks_present.rs": 1,
