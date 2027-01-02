@@ -65,6 +65,25 @@ pub(crate) fn device_card_tooltip(label: &str, badge: &str) -> String {
     }
 }
 
+fn draw_uppercase_header(ui: &mut egui::Ui, label: &str) {
+    if label.is_ascii() {
+        let mut buf = [0u8; 64];
+        if let Some(dst) = buf.get_mut(..label.len()) {
+            dst.copy_from_slice(label.as_bytes());
+            dst.make_ascii_uppercase();
+            if let Ok(s) = std::str::from_utf8(dst) {
+                ui.label(RichText::new(s).font(theme::strong(10.5)).color(TEXT3));
+                return;
+            }
+        }
+    }
+    ui.label(
+        RichText::new(label.to_uppercase())
+            .font(theme::strong(10.5))
+            .color(TEXT3),
+    );
+}
+
 /// Draws a compact uppercase section header with optional leading icon and count pill.
 pub(crate) fn draw_device_section_header(
     ui: &mut egui::Ui,
@@ -73,11 +92,7 @@ pub(crate) fn draw_device_section_header(
     count: Option<usize>,
 ) {
     if icon.is_none() && count.is_none() {
-        ui.label(
-            RichText::new(label.to_uppercase())
-                .font(theme::strong(10.5))
-                .color(TEXT3),
-        );
+        draw_uppercase_header(ui, label);
         ui.add_space(3.0);
         return;
     }
@@ -87,11 +102,7 @@ pub(crate) fn draw_device_section_header(
             let (ir, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
             ic.paint(ui.painter(), ir.center(), 12.5, TEXT3);
         }
-        ui.label(
-            RichText::new(label.to_uppercase())
-                .font(theme::strong(10.5))
-                .color(TEXT3),
-        );
+        draw_uppercase_header(ui, label);
         if let Some(n) = count {
             let ppp_bits = ui.ctx().pixels_per_point().to_bits();
             let font_gen = theme::font_gen();

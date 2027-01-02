@@ -141,7 +141,8 @@ pub fn pump(lan: &Lan) {
             let mut reply = false;
             let mut left = false;
             let mut pending_dec: Option<std::sync::Arc<Mutex<Opus>>> = None;
-            let mut decode_pcm = false;
+            let mut play_gains: Option<[f32; 2]> = None;
+            let mut play_frame: Option<Frame> = None;
             {
                 let mut s = crate::sys::lock(&S);
                 flush_deferred_audio(&mut s, &mut deferred_audio);
@@ -176,8 +177,20 @@ pub fn pump(lan: &Lan) {
                         } else if r.hears(p.peer) && !player_muted(p.peer) {
                             if kind == OPUS {
                                 pending_dec = Some(std::sync::Arc::clone(&r.opus_dec));
-                            } else {
-                                decode_pcm = true;
+                            } else if let Some(f) = decode_audio(&p.data) {
+                                if r.heard.insert(p.peer, Instant::now()).is_none() {
+                                    r.push_event(RoomEvent::Speaking(p.peer, true));
+                                }
+                                if r.device_out && !r.no_play.contains(&p.peer) {
+                                    let gain = r.volume_out
+                                        * r.peer_volume.get(&p.peer).copied().unwrap_or(1.0);
+                                    let [l, ri] =
+                                        pan_gains(r.peer_pan.get(&p.peer).copied().unwrap_or(0.0));
+                                    play_gains = Some([gain * l, gain * ri]);
+                                    play_frame = Some(f);
+                                } else {
+                                    r.push_event(RoomEvent::Audio(p.peer, f));
+                                }
                             }
                         }
                     }
@@ -190,34 +203,31 @@ pub fn pump(lan: &Lan) {
                     _ => {}
                 }
             }
-            let decoded = if let Some(dec_lock) = pending_dec {
-                let mut dec = crate::sys::lock(&dec_lock);
-                dec.decode(p.peer, &p.data)
-            } else if decode_pcm {
-                decode_audio(&p.data)
-            } else {
-                None
-            };
-            let mut play_gains: Option<[f32; 2]> = None;
-            let mut play_frame: Option<Frame> = None;
-            if let Some(f) = decoded {
-                let mut s = crate::sys::lock(&S);
-                if let Some(r) = s.rooms.get_mut(room)
-                    && r.members.contains(&p.peer)
-                    && r.hears(p.peer)
-                    && !player_muted(p.peer)
-                {
-                    if r.heard.insert(p.peer, Instant::now()).is_none() {
-                        r.push_event(RoomEvent::Speaking(p.peer, true));
-                    }
-                    if r.device_out && !r.no_play.contains(&p.peer) {
-                        let gain =
-                            r.volume_out * r.peer_volume.get(&p.peer).copied().unwrap_or(1.0);
-                        let [l, ri] = pan_gains(r.peer_pan.get(&p.peer).copied().unwrap_or(0.0));
-                        play_gains = Some([gain * l, gain * ri]);
-                        play_frame = Some(f);
-                    } else {
-                        r.push_event(RoomEvent::Audio(p.peer, f));
+            if let Some(dec_lock) = pending_dec {
+                let decoded = {
+                    let mut dec = crate::sys::lock(&dec_lock);
+                    dec.decode(p.peer, &p.data)
+                };
+                if let Some(f) = decoded {
+                    let mut s = crate::sys::lock(&S);
+                    if let Some(r) = s.rooms.get_mut(room)
+                        && r.members.contains(&p.peer)
+                        && r.hears(p.peer)
+                        && !player_muted(p.peer)
+                    {
+                        if r.heard.insert(p.peer, Instant::now()).is_none() {
+                            r.push_event(RoomEvent::Speaking(p.peer, true));
+                        }
+                        if r.device_out && !r.no_play.contains(&p.peer) {
+                            let gain =
+                                r.volume_out * r.peer_volume.get(&p.peer).copied().unwrap_or(1.0);
+                            let [l, ri] =
+                                pan_gains(r.peer_pan.get(&p.peer).copied().unwrap_or(0.0));
+                            play_gains = Some([gain * l, gain * ri]);
+                            play_frame = Some(f);
+                        } else {
+                            r.push_event(RoomEvent::Audio(p.peer, f));
+                        }
                     }
                 }
             }
