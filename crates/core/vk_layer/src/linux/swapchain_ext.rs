@@ -25,7 +25,7 @@ unsafe fn release_swapchain_images_impl(
             return vk::VK_ERROR_INITIALIZATION_FAILED;
         };
         let info = *p_release_info;
-        {
+        if state.has_virtual_swapchain.load(Ordering::Acquire) {
             let mut inner = state.inner.lock();
             if let Some(SwapchainEntry::Virtual(vsc)) = inner.swapchains.get_mut(&info.swapchain) {
                 if !info.p_image_indices.is_null() {
