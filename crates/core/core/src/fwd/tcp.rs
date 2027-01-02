@@ -209,8 +209,6 @@ pub(super) struct Tcp {
 impl Tcp {
     pub(super) fn enqueue(&self, data: Vec<u8>) -> bool {
         let len = data.len();
-        let out = self.out.lock();
-        let Some(tx) = out.as_ref() else { return true };
         if self
             .queued
             .fetch_add(len, Ordering::Relaxed)
@@ -218,10 +216,14 @@ impl Tcp {
             > RECV_QUEUE_MAX
         {
             self.queued.fetch_sub(len, Ordering::Relaxed);
-            drop(out);
             self.kill();
             return false;
         }
+        let out = self.out.lock();
+        let Some(tx) = out.as_ref() else {
+            self.queued.fetch_sub(len, Ordering::Relaxed);
+            return true;
+        };
         if tx.send(data).is_err() {
             self.queued.fetch_sub(len, Ordering::Relaxed);
         }

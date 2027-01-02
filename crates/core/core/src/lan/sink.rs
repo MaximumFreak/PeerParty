@@ -186,7 +186,11 @@ impl Inner {
                 // The peer moved too: the old connection is finished both ways.
                 slot.done = true;
                 slot.conn.retire();
+                let before_next = s.inbox.next;
                 s.release(self.me, conn.peer);
+                if s.inbox.waiting > 0 && s.inbox.next != before_next {
+                    self.inbox_arrived.notify_all();
+                }
             } else if current {
                 // The peer moved to a connection we haven't got yet (see `connected`).
                 p.moved_off = Some(conn.clone());
@@ -221,8 +225,11 @@ impl Inner {
                 }
             }
         }
-        let (dropped, over) = (s.inbox.dropped, s.inbox.over_share);
+        let (dropped, over, before_next) = (s.inbox.dropped, s.inbox.over_share, s.inbox.next);
         s.handle(self.me, conn.peer, msg, ordered);
+        if s.inbox.waiting > 0 && s.inbox.next != before_next {
+            self.inbox_arrived.notify_all();
+        }
         relay::drain(self, s);
         self.log_inbox_drops(
             conn.peer,
@@ -435,7 +442,7 @@ impl Inner {
                 }
             }
             if pushed && s.inbox.waiting > 0 {
-                s.inbox.arrived.notify_all();
+                self.inbox_arrived.notify_all();
             }
         }
         for (peer, socket, why) in drops {
@@ -549,7 +556,11 @@ impl Sink for Inner {
                     self.how(conn)
                 ));
                 if done {
+                    let before_next = s.inbox.next;
                     s.release(self.me, conn.peer);
+                    if s.inbox.waiting > 0 && s.inbox.next != before_next {
+                        self.inbox_arrived.notify_all();
+                    }
                 }
                 return true;
             }
@@ -653,7 +664,11 @@ impl Sink for Inner {
         {
             // An old connection closed: whatever it carried has arrived.
             slot.done = true;
+            let before_next = s.inbox.next;
             s.release(self.me, conn.peer);
+            if s.inbox.waiting > 0 && s.inbox.next != before_next {
+                self.inbox_arrived.notify_all();
+            }
             return;
         }
         if !Arc::ptr_eq(&p.conn, conn) {

@@ -66,7 +66,11 @@ impl Inner {
                 .as_secs_f32()
                 .ceil()
         ));
+        let before_next = s.inbox.next;
         s.release(self.me, peer);
+        if s.inbox.waiting > 0 && s.inbox.next != before_next {
+            self.inbox_arrived.notify_all();
+        }
         s.unawait(peer);
     }
 
@@ -227,7 +231,11 @@ impl Inner {
         for x in p.prior.iter_mut() {
             x.done = true;
         }
+        let before_next = s.inbox.next;
         s.release(self.me, peer);
+        if s.inbox.waiting > 0 && s.inbox.next != before_next {
+            self.inbox_arrived.notify_all();
+        }
     }
 }
 

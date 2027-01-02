@@ -74,6 +74,9 @@ struct Inner {
     /// Signalled (with `state`) when something a thread waiting on the state may want
     /// came: a relayed connection keyed, the engine's tick (`relay::pump`).
     wake: Condvar,
+    /// Signalled (with `state`) when a packet is pushed into `state.inbox` while at least
+    /// one thread is waiting in `Lan::wait_for_packet`.
+    inbox_arrived: Condvar,
     log: fn(&str),
     /// Mesh connections that run through an internet tunnel, by their far end's
     /// (loopback) address: who's there and how far we trust them. No internet address.
@@ -187,6 +190,7 @@ impl Lan {
                 },
             ),
             wake: Condvar::new(),
+            inbox_arrived: Condvar::new(),
             log: opts.log,
             tunnels: Mutex::new(HashMap::new()),
             public_voice: std::sync::atomic::AtomicBool::new(

@@ -258,10 +258,9 @@ pub(super) struct Inbox {
     pub(super) dropped: u64,
     /// Public players' packets dropped for going past their share, ever.
     pub(super) over_share: u64,
-    /// Threads in `Lan::wait_for_packet`, woken (`arrived`, with the state lock) by a
-    /// push; with none, a push signals nothing.
+    /// Threads in `Lan::wait_for_packet`, woken (`Inner::inbox_arrived`, with the state
+    /// lock) by a push; with none, a push signals nothing.
     pub(super) waiting: usize,
-    pub(super) arrived: Arc<Condvar>,
     /// Reusable scratch buffers for `take_batch_where` (always cleared on return).
     scratch_keys: Vec<(u8, Arc<str>)>,
     scratch_heap: BinaryHeap<Reverse<(u64, usize)>>,
@@ -272,9 +271,9 @@ impl Inbox {
         self.push_capped(p, INBOX_MAX_PACKETS, INBOX_MAX_BYTES);
     }
 
-    /// Pushes `p` without signalling `arrived` (caller signals once per batch).
+    /// Pushes `p` without signalling `Inner::inbox_arrived` (caller signals once per batch).
     pub(super) fn push_quiet(&mut self, p: Packet) {
-        self.push_capped_inner(p, INBOX_MAX_PACKETS, INBOX_MAX_BYTES, false);
+        self.push_capped_inner(p, INBOX_MAX_PACKETS, INBOX_MAX_BYTES);
     }
 
     /// Whether a public player has room for another packet of `data_len` bytes within
@@ -299,10 +298,10 @@ impl Inbox {
     }
 
     pub(super) fn push_capped(&mut self, p: Packet, max_n: usize, max_bytes: usize) {
-        self.push_capped_inner(p, max_n, max_bytes, true);
+        self.push_capped_inner(p, max_n, max_bytes);
     }
 
-    fn push_capped_inner(&mut self, p: Packet, max_n: usize, max_bytes: usize, notify: bool) {
+    fn push_capped_inner(&mut self, p: Packet, max_n: usize, max_bytes: usize) {
         self.bytes += p.data.len();
         self.len += 1;
         let e = self.per_peer.entry(p.peer).or_default();
@@ -315,9 +314,6 @@ impl Inbox {
         } else {
             self.queues
                 .insert((p.channel, Arc::clone(&p.socket)), VecDeque::from([(n, p)]));
-        }
-        if notify && self.waiting > 0 {
-            self.arrived.notify_all();
         }
         while self.len > max_n || (self.bytes > max_bytes && self.len > 1) {
             let Some(old) = self.take(None, |_| true) else {

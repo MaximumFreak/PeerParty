@@ -118,7 +118,11 @@ impl Lan {
                 "lan peer {id} didn't finish its old connection in {}s: retired it",
                 MOVE_WAIT.as_secs()
             ));
+            let before_next = s.inbox.next;
             s.release(self.inner.me, id);
+            if s.inbox.waiting > 0 && s.inbox.next != before_next {
+                self.inner.inbox_arrived.notify_all();
+            }
             if let Some(p) = s.peers.get_mut(&id) {
                 step_peer(
                     id,
@@ -201,7 +205,11 @@ impl Lan {
             .collect();
         for id in due {
             if let Some((from, state)) = s.settle_by_id(&id) {
+                let before_next = s.inbox.next;
                 s.handle(self.inner.me, from, state, true);
+                if s.inbox.waiting > 0 && s.inbox.next != before_next {
+                    self.inner.inbox_arrived.notify_all();
+                }
             }
         }
         let late: Vec<String> = s
