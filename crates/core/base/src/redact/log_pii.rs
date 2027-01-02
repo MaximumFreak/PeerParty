@@ -14,6 +14,8 @@ use super::patterns::{
 pub(super) struct LogPii {
     /// Exact home/profile roots to replace (longest first): `(needle, replacement)`.
     home_prefixes: Vec<(String, String)>,
+    /// True if any entry in `home_prefixes` lacks both `/` and `\` (custom non-path prefix).
+    has_non_sep_prefix: bool,
     /// Machine hostname / computer name to replace on word boundaries (longest first).
     hostnames: Vec<String>,
     /// OS login / profile folder names to replace on word boundaries (longest first).
@@ -129,8 +131,13 @@ impl LogPii {
             .collect();
         sort_dedup_ci(&mut usernames);
 
+        let has_non_sep_prefix = home_prefixes
+            .iter()
+            .any(|(needle, _)| !needle.as_bytes().iter().any(|&b| b == b'\\' || b == b'/'));
+
         Self {
             home_prefixes,
+            has_non_sep_prefix,
             hostnames,
             usernames,
         }
@@ -364,12 +371,15 @@ fn is_generic_hostname(h: &str) -> bool {
 
 pub(super) fn redact_log_line_with<'a>(s: &'a str, pii: &LogPii) -> Cow<'a, str> {
     let mut cur: Cow<'a, str> = Cow::Borrowed(s);
-    for (needle, repl) in &pii.home_prefixes {
-        if let Some(next) = replace_path_prefix(&cur, needle, repl) {
-            cur = Cow::Owned(next);
+    let has_sep = cur.as_bytes().iter().any(|&b| b == b'\\' || b == b'/');
+    if has_sep || pii.has_non_sep_prefix {
+        for (needle, repl) in &pii.home_prefixes {
+            if let Some(next) = replace_path_prefix(&cur, needle, repl) {
+                cur = Cow::Owned(next);
+            }
         }
     }
-    if let Some(next) = scrub_user_paths(&cur) {
+    if has_sep && let Some(next) = scrub_user_paths(&cur) {
         cur = Cow::Owned(next);
     }
     if let Some(next) = scrub_emails(&cur) {

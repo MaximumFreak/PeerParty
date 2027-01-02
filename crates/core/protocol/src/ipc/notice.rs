@@ -11,8 +11,16 @@ pub fn msg_type(v: &Json) -> Option<&str> {
     v.get("t").as_str()
 }
 
+fn clip_text(s: &str) -> String {
+    if s.len() <= MAX_TEXT {
+        s.to_owned()
+    } else {
+        s.chars().take(MAX_TEXT).collect()
+    }
+}
+
 pub(super) fn text(v: &Json, key: &str) -> Option<String> {
-    v.get_str(key).map(|s| s.chars().take(MAX_TEXT).collect())
+    v.get_str(key).map(clip_text)
 }
 
 fn texts(v: &Json, key: &str) -> Vec<String> {
@@ -21,7 +29,7 @@ fn texts(v: &Json, key: &str) -> Vec<String> {
         .iter()
         .filter_map(Json::as_str)
         .take(MAX_ITEMS)
-        .map(|s| s.chars().take(MAX_TEXT).collect())
+        .map(clip_text)
         .collect()
 }
 
