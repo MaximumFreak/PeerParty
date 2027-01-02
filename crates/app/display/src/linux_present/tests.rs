@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use super::*;
 
-use crate::x11::vsync_divisor_interval_for;
+use crate::x11::swapchain::vsync_divisor_interval_for;
 
 #[test]
 fn swapchain_recreate_preserves_acquire_suboptimal() {

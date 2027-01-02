@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use windows_sys::Win32::Foundation::{HANDLE, HWND};
 
 use super::d3d11::types::{ID3D11Device, ID3D11Texture2D};
-use super::{ComIid, ComInterface, ComPtr, Guid, finish_out};
+use super::{ComIid, ComInterface, ComPtr, Guid, finish_out, vcall};
 
 /// Win32 `LUID` (locally unique adapter identifier).
 #[repr(C)]
@@ -256,11 +256,13 @@ impl ComPtr<IDXGIFactory1> {
     pub fn enum_adapters(&self, index: u32) -> Option<ComPtr<IDXGIAdapter>> {
         let mut out = 0usize;
         // SAFETY: `self.ptr` is a valid `IDXGIFactory` whose vtable slot 7 is `EnumAdapters`, and all borrowed arguments/out-pointers stay valid for the call.
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
-                std::mem::transmute(self.vtable_slot(7));
-            f(self.as_raw(), index, &mut out)
-        };
+        let hr = vcall!(
+            self.as_raw(),
+            7,
+            fn(u32, *mut usize) -> i32,
+            index,
+            &mut out
+        );
         if hr < 0 {
             return None;
         }
@@ -281,11 +283,13 @@ impl IDXGIFactory1Ext for ComPtr<IDXGIFactory1> {
     fn enum_adapters1(&self, index: u32) -> Option<ComPtr<IDXGIAdapter1>> {
         let mut out = 0usize;
         // SAFETY: `self.ptr` is a valid `IDXGIFactory1` whose vtable slot 12 is `EnumAdapters1`, and all borrowed arguments/out-pointers stay valid for the call.
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
-                std::mem::transmute(self.vtable_slot(12));
-            f(self.as_raw(), index, &mut out)
-        };
+        let hr = vcall!(
+            self.as_raw(),
+            12,
+            fn(u32, *mut usize) -> i32,
+            index,
+            &mut out
+        );
         if hr < 0 {
             return None;
         }
@@ -299,25 +303,13 @@ impl IDXGIFactory1Ext for ComPtr<IDXGIFactory1> {
 impl ComPtr<IDXGIFactory2> {
     /// `IDXGIFactory::MakeWindowAssociation` (slot 8).
     #[inline]
-    #[expect(
-        clippy::not_unsafe_ptr_arg_deref,
-        reason = "HWND is an opaque Win32 handle, not a dereferenced pointer"
-    )]
     pub fn make_window_association(&self, hwnd: HWND, flags: u32) -> i32 {
         // SAFETY: `self.ptr` is a valid `IDXGIFactory` whose vtable slot 8 is `MakeWindowAssociation`, and all borrowed arguments/out-pointers stay valid for the call.
-        unsafe {
-            let f: unsafe extern "system" fn(usize, HWND, u32) -> i32 =
-                std::mem::transmute(self.vtable_slot(8));
-            f(self.as_raw(), hwnd, flags)
-        }
+        vcall!(self.as_raw(), 8, fn(HWND, u32) -> i32, hwnd, flags)
     }
 
     /// `IDXGIFactory2::CreateSwapChainForHwnd` (slot 15).
     #[inline]
-    #[expect(
-        clippy::not_unsafe_ptr_arg_deref,
-        reason = "HWND is an opaque Win32 handle, not a dereferenced pointer"
-    )]
     pub fn create_swap_chain_for_hwnd(
         &self,
         device: &ComPtr<ID3D11Device>,
@@ -326,44 +318,33 @@ impl ComPtr<IDXGIFactory2> {
     ) -> Result<ComPtr<IDXGISwapChain1>, i32> {
         let mut out = 0usize;
         // SAFETY: `self.ptr` is a valid `IDXGIFactory2` whose vtable slot 15 is `CreateSwapChainForHwnd`, and all borrowed arguments/out-pointers stay valid for the call.
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(
-                usize,
-                usize,
-                HWND,
-                *const u32,
-                usize,
-                usize,
-                *mut usize,
-            ) -> i32 = std::mem::transmute(self.vtable_slot(15));
-            f(
-                self.as_raw(),
-                device.as_raw(),
-                hwnd,
-                desc.as_ptr(),
-                0,
-                0,
-                &mut out,
-            )
-        };
+        let hr = vcall!(
+            self.as_raw(),
+            15,
+            fn(usize, HWND, *const u32, usize, usize, *mut usize) -> i32,
+            device.as_raw(),
+            hwnd,
+            desc.as_ptr(),
+            0,
+            0,
+            &mut out,
+        );
         // SAFETY: On success, `IDXGIFactory2::CreateSwapChainForHwnd` writes an owned COM pointer to `out`.
         unsafe { finish_out(hr, out) }
     }
 
     /// `IDXGIFactory2::GetSharedResourceAdapterLuid` (slot 17).
     #[inline]
-    #[expect(
-        clippy::not_unsafe_ptr_arg_deref,
-        reason = "HANDLE is an opaque Win32 handle, not a dereferenced pointer"
-    )]
     pub fn get_shared_resource_adapter_luid(&self, handle: HANDLE) -> Option<Luid> {
         let mut l = Luid { low: 0, high: 0 };
         // SAFETY: `self.ptr` is a valid `IDXGIFactory2` whose vtable slot 17 is `GetSharedResourceAdapterLuid`, and all borrowed arguments/out-pointers stay valid for the call.
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, HANDLE, *mut Luid) -> i32 =
-                std::mem::transmute(self.vtable_slot(17));
-            f(self.as_raw(), handle, &mut l)
-        };
+        let hr = vcall!(
+            self.as_raw(),
+            17,
+            fn(HANDLE, *mut Luid) -> i32,
+            handle,
+            &mut l
+        );
         (hr >= 0).then_some(l)
     }
 
@@ -376,11 +357,15 @@ impl ComPtr<IDXGIFactory2> {
     ) -> Result<ComPtr<IDXGISwapChain1>, i32> {
         let mut out = 0usize;
         // SAFETY: `self.ptr` is a valid `IDXGIFactory2` whose vtable slot 24 is `CreateSwapChainForComposition`, and all borrowed arguments/out-pointers stay valid for the call.
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, usize, *const u32, usize, *mut usize) -> i32 =
-                std::mem::transmute(self.vtable_slot(24));
-            f(self.as_raw(), device.as_raw(), desc.as_ptr(), 0, &mut out)
-        };
+        let hr = vcall!(
+            self.as_raw(),
+            24,
+            fn(usize, *const u32, usize, *mut usize) -> i32,
+            device.as_raw(),
+            desc.as_ptr(),
+            0,
+            &mut out,
+        );
         // SAFETY: On success, `IDXGIFactory2::CreateSwapChainForComposition` writes an owned COM pointer to `out`.
         unsafe { finish_out(hr, out) }
     }
@@ -392,11 +377,14 @@ impl ComPtr<IDXGIFactory4> {
     pub fn enum_adapter_by_luid(&self, luid: Luid) -> Option<ComPtr<IDXGIAdapter>> {
         let mut out = 0usize;
         // SAFETY: `self.ptr` is a valid `IDXGIFactory4` whose vtable slot 26 is `EnumAdapterByLuid`, and all borrowed arguments/out-pointers stay valid for the call.
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, Luid, *const Guid, *mut usize) -> i32 =
-                std::mem::transmute(self.vtable_slot(26));
-            f(self.as_raw(), luid, &IDXGIAdapter::IID, &mut out)
-        };
+        let hr = vcall!(
+            self.as_raw(),
+            26,
+            fn(Luid, *const Guid, *mut usize) -> i32,
+            luid,
+            &IDXGIAdapter::IID,
+            &mut out,
+        );
         if hr < 0 {
             return None;
         }
@@ -411,11 +399,14 @@ impl ComPtr<IDXGIFactory5> {
     pub fn check_feature_support_u32(&self, feature: u32) -> Option<u32> {
         let mut val = 0u32;
         // SAFETY: `self.ptr` is a valid `IDXGIFactory5` whose vtable slot 28 is `CheckFeatureSupport`, and all borrowed arguments/out-pointers stay valid for the call.
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, u32, *mut u32, u32) -> i32 =
-                std::mem::transmute(self.vtable_slot(28));
-            f(self.as_raw(), feature, &mut val, 4)
-        };
+        let hr = vcall!(
+            self.as_raw(),
+            28,
+            fn(u32, *mut u32, u32) -> i32,
+            feature,
+            &mut val,
+            4
+        );
         (hr >= 0).then_some(val)
     }
 }
@@ -429,11 +420,7 @@ impl ComPtr<IDXGIAdapter> {
         // SAFETY: This `#[repr(C)]` Win32 descriptor struct is plain-old-data where zero bits are valid.
         let mut d: AdapterDesc = unsafe { std::mem::zeroed() };
         // SAFETY: `self.ptr` is a valid `IDXGIAdapter` whose vtable slot 8 is `GetDesc`, and all borrowed arguments/out-pointers stay valid for the call.
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, *mut AdapterDesc) -> i32 =
-                std::mem::transmute(self.vtable_slot(8));
-            f(self.as_raw(), &mut d)
-        };
+        let hr = vcall!(self.as_raw(), 8, fn(*mut AdapterDesc) -> i32, &mut d);
         if hr < 0 {
             return Err(hr);
         }
@@ -447,11 +434,13 @@ impl ComPtr<IDXGIAdapter1> {
     pub fn enum_outputs(&self, index: u32) -> Option<ComPtr<IDXGIOutput>> {
         let mut out = 0usize;
         // SAFETY: `self.ptr` is a valid `IDXGIAdapter` whose vtable slot 7 is `EnumOutputs`, and all borrowed arguments/out-pointers stay valid for the call.
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
-                std::mem::transmute(self.vtable_slot(7));
-            f(self.as_raw(), index, &mut out)
-        };
+        let hr = vcall!(
+            self.as_raw(),
+            7,
+            fn(u32, *mut usize) -> i32,
+            index,
+            &mut out
+        );
         if hr < 0 {
             return None;
         }
@@ -465,11 +454,7 @@ impl ComPtr<IDXGIAdapter1> {
         // SAFETY: This `#[repr(C)]` Win32 descriptor struct is plain-old-data where zero bits are valid.
         let mut d: AdapterDesc1 = unsafe { std::mem::zeroed() };
         // SAFETY: `self.ptr` is a valid `IDXGIAdapter1` whose vtable slot 10 is `GetDesc1`, and all borrowed arguments/out-pointers stay valid for the call.
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, *mut AdapterDesc1) -> i32 =
-                std::mem::transmute(self.vtable_slot(10));
-            f(self.as_raw(), &mut d)
-        };
+        let hr = vcall!(self.as_raw(), 10, fn(*mut AdapterDesc1) -> i32, &mut d);
         if hr < 0 {
             return Err(hr);
         }
@@ -496,11 +481,7 @@ impl ComPtr<IDXGIOutput6> {
         // SAFETY: This `#[repr(C)]` Win32 descriptor struct is plain-old-data where zero bits are valid.
         let mut d: OutputDesc1 = unsafe { std::mem::zeroed() };
         // SAFETY: `self.ptr` is a valid `IDXGIOutput6` whose vtable slot 27 is `GetDesc1`, and all borrowed arguments/out-pointers stay valid for the call.
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, *mut OutputDesc1) -> i32 =
-                std::mem::transmute(self.vtable_slot(27));
-            f(self.as_raw(), &mut d)
-        };
+        let hr = vcall!(self.as_raw(), 27, fn(*mut OutputDesc1) -> i32, &mut d);
         if hr < 0 {
             return Err(hr);
         }
@@ -515,11 +496,7 @@ impl ComPtr<IDXGISwapChain1> {
     #[inline]
     pub fn present(&self, sync_interval: u32, flags: u32) -> i32 {
         // SAFETY: `self.ptr` is a valid `IDXGISwapChain` whose vtable slot 8 is `Present`, and all borrowed arguments/out-pointers stay valid for the call.
-        unsafe {
-            let f: unsafe extern "system" fn(usize, u32, u32) -> i32 =
-                std::mem::transmute(self.vtable_slot(8));
-            f(self.as_raw(), sync_interval, flags)
-        }
+        vcall!(self.as_raw(), 8, fn(u32, u32) -> i32, sync_interval, flags)
     }
 
     /// `IDXGISwapChain::GetBuffer` (slot 9) for `ID3D11Texture2D`.
@@ -527,11 +504,14 @@ impl ComPtr<IDXGISwapChain1> {
     pub fn get_buffer(&self, buffer: u32) -> Result<ComPtr<ID3D11Texture2D>, i32> {
         let mut out = 0usize;
         // SAFETY: `self.ptr` is a valid `IDXGISwapChain` whose vtable slot 9 is `GetBuffer`, and all borrowed arguments/out-pointers stay valid for the call.
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, u32, *const Guid, *mut usize) -> i32 =
-                std::mem::transmute(self.vtable_slot(9));
-            f(self.as_raw(), buffer, &ID3D11Texture2D::IID, &mut out)
-        };
+        let hr = vcall!(
+            self.as_raw(),
+            9,
+            fn(u32, *const Guid, *mut usize) -> i32,
+            buffer,
+            &ID3D11Texture2D::IID,
+            &mut out,
+        );
         // SAFETY: On success, `IDXGISwapChain::GetBuffer` writes an owned COM pointer to `out`.
         unsafe { finish_out(hr, out) }
     }
@@ -547,18 +527,16 @@ impl ComPtr<IDXGISwapChain1> {
         swap_chain_flags: u32,
     ) -> i32 {
         // SAFETY: `self.ptr` is a valid `IDXGISwapChain` whose vtable slot 13 is `ResizeBuffers`, and all borrowed arguments/out-pointers stay valid for the call.
-        unsafe {
-            let f: unsafe extern "system" fn(usize, u32, u32, u32, u32, u32) -> i32 =
-                std::mem::transmute(self.vtable_slot(13));
-            f(
-                self.as_raw(),
-                buffer_count,
-                width,
-                height,
-                new_format,
-                swap_chain_flags,
-            )
-        }
+        vcall!(
+            self.as_raw(),
+            13,
+            fn(u32, u32, u32, u32, u32) -> i32,
+            buffer_count,
+            width,
+            height,
+            new_format,
+            swap_chain_flags,
+        )
     }
 }
 
@@ -567,22 +545,14 @@ impl ComPtr<IDXGISwapChain2> {
     #[inline]
     pub fn set_maximum_frame_latency(&self, max_latency: u32) -> i32 {
         // SAFETY: `self.ptr` is a valid `IDXGISwapChain2` whose vtable slot 31 is `SetMaximumFrameLatency`, and all borrowed arguments/out-pointers stay valid for the call.
-        unsafe {
-            let f: unsafe extern "system" fn(usize, u32) -> i32 =
-                std::mem::transmute(self.vtable_slot(31));
-            f(self.as_raw(), max_latency)
-        }
+        vcall!(self.as_raw(), 31, fn(u32) -> i32, max_latency)
     }
 
     /// `IDXGISwapChain2::GetFrameLatencyWaitableObject` (slot 33).
     #[inline]
     pub fn frame_latency_waitable_object(&self) -> HANDLE {
         // SAFETY: `self.ptr` is a valid `IDXGISwapChain2` whose vtable slot 33 is `GetFrameLatencyWaitableObject`, and all borrowed arguments/out-pointers stay valid for the call.
-        unsafe {
-            let f: unsafe extern "system" fn(usize) -> HANDLE =
-                std::mem::transmute(self.vtable_slot(33));
-            f(self.as_raw())
-        }
+        vcall!(self.as_raw(), 33, fn() -> HANDLE)
     }
 }
 
@@ -591,10 +561,6 @@ impl ComPtr<IDXGISwapChain3> {
     #[inline]
     pub fn set_color_space1(&self, space: u32) -> i32 {
         // SAFETY: `self.ptr` is a valid `IDXGISwapChain3` whose vtable slot 38 is `SetColorSpace1`, and all borrowed arguments/out-pointers stay valid for the call.
-        unsafe {
-            let f: unsafe extern "system" fn(usize, u32) -> i32 =
-                std::mem::transmute(self.vtable_slot(38));
-            f(self.as_raw(), space)
-        }
+        vcall!(self.as_raw(), 38, fn(u32) -> i32, space)
     }
 }

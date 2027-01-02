@@ -114,6 +114,15 @@ pub(crate) static SCHANNEL: &[&SchannelService] = &[
             bp.write_text(json.dumps({"crates/demo": [["parent", "parent::a"]]}), encoding="utf-8")
             grow_errs = wc.check_parent_child_cycles(root, ["crates/demo"], baseline_path=bp)
             self.assertTrue(any("grew" in e or "exceeds" in e for e in grow_errs), grow_errs)
+            self.assertTrue(any("multi-module tangle" in e for e in grow_errs), grow_errs)
+
+            # A brand-new 3-member SCC must be reported distinctly as a multi-module tangle.
+            bp.write_text("{}", encoding="utf-8")
+            new_tangle_errs = wc.check_parent_child_cycles(root, ["crates/demo"], baseline_path=bp)
+            self.assertTrue(
+                any("new multi-module tangle (3 members)" in e for e in new_tangle_errs),
+                new_tangle_errs,
+            )
 
             # Exact 3-member SCC passes.
             bp.write_text(

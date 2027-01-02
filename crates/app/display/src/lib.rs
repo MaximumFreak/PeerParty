@@ -13,11 +13,14 @@ pub mod desktop;
 pub mod lifecycle;
 #[cfg(unix)]
 pub mod linux_present;
+#[cfg(unix)]
+pub(crate) mod linux_shared;
 pub mod rect;
 #[cfg(unix)]
 pub mod unix;
 pub mod wayland;
 pub mod wayland_curtain;
+pub mod wayland_focus;
 #[cfg(unix)]
 pub mod wayland_outputs;
 #[cfg(windows)]

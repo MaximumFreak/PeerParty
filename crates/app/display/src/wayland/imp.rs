@@ -16,11 +16,11 @@ use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel};
 use super::dispatch::{WlState, select_live_target_output_index, sync_wayland_scale};
 use super::{physical_to_logical_pos, wayland_sync_bucket};
 use crate::linux_present;
-use crate::x11::{
-    Shared, Swap, SwapFns, WaylandWindowGuard, apply_pending_bounds_update,
-    demote_xwayland_game_windows, drop_swap, lock, make_swap_for, minimize_steam_windows,
-    present_mode_name, sync_swap_extent,
-};
+use crate::linux_shared::{Shared, apply_pending_bounds_update, sync_swap_extent};
+use crate::x11::common::lock;
+use crate::x11::focus::WaylandWindowGuard;
+use crate::x11::gamescope::{demote_xwayland_game_windows, minimize_steam_windows};
+use crate::x11::swapchain::{Swap, SwapFns, drop_swap, make_swap_for, present_mode_name};
 use peerparty_gfx::vkblit::{Blitter, vkfn};
 use peerparty_rt::display::MonitorBounds;
 use peerparty_rt::linux_display::{scale_to_dpi, wayland_fractional_scale};

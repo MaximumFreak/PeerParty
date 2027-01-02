@@ -29,12 +29,11 @@ use peerparty_rt::display::MonitorBounds;
 #[cfg(unix)]
 mod dispatch;
 #[cfg(unix)]
-mod imp;
+pub(crate) mod imp;
 #[cfg(test)]
 mod tests;
 
-#[cfg(unix)]
-pub(crate) use imp::run;
+pub use crate::wayland_focus::{wayland_effective_focus, wayland_focus_mask_update};
 
 /// Linux `input-event-codes.h` primary (left) mouse button code.
 pub const BTN_LEFT: u32 = 0x110;
@@ -138,22 +137,6 @@ pub fn swapchain_scale_120(
 /// Wayland Vulkan swapchain (`0` = unsynced `IMMEDIATE`/`MAILBOX`, `>=1` = synced `MAILBOX`).
 fn wayland_sync_bucket(sync_interval: u8) -> u8 {
     u8::from(sync_interval != 0)
-}
-
-/// Pure update helper for the per-monitor Wayland keyboard focus bitmask.
-pub fn wayland_focus_mask_update(mask: u64, monitor: usize, entered: bool) -> u64 {
-    let bit = 1u64 << monitor.min(63);
-    if entered { mask | bit } else { mask & !bit }
-}
-
-/// Pure decision predicate for whether PeerParty remains logically foreground when all
-/// native Wayland surfaces report `wl_keyboard::Leave` (`focus_mask == 0`).
-pub fn wayland_effective_focus(
-    focus_mask: u64,
-    xwayland_session_focused: bool,
-    couch_fullscreen: bool,
-) -> bool {
-    focus_mask != 0 || xwayland_session_focused || couch_fullscreen
 }
 
 /// Converts Wayland surface-local logical pointer coordinates to physical swapchain pixels.

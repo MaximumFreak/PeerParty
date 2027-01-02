@@ -234,7 +234,7 @@ impl WakePipe {
         Some(WakePipe { read_fd, write_fd })
     }
 
-    pub(super) fn wake(&self) {
+    pub(crate) fn wake(&self) {
         let b: u8 = 1;
         // SAFETY: `self.write_fd` is owned by `self` and `b` is valid for a 1-byte read.
         unsafe {

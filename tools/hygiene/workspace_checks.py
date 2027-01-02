@@ -563,13 +563,15 @@ def _ratchet_module_cycles(
         max_actual_size = max((len(s) for s in sccs), default=0)
         if allowed and max_actual_size > max_allowed_size:
             largest = next(s for s in sorted(sccs) if len(s) == max_actual_size)
+            tangle_note = "; multi-module tangle" if max_actual_size >= 3 else ""
             errors.append(
                 f"{crate}: max {label} SCC size grew from {max_allowed_size} to "
-                f"{max_actual_size} ({' <-> '.join(largest)}; baseline {baseline_rel})"
+                f"{max_actual_size} ({' <-> '.join(largest)}{tangle_note}; baseline {baseline_rel})"
             )
         for scc in sorted(sccs - allowed):
             scc_set = frozenset(scc)
             grown_from = [base_scc for base_scc, base_set in allowed_sets if base_set < scc_set]
+            scc_kind = f"multi-module tangle ({len(scc)} members)" if len(scc) >= 3 else label
             if grown_from:
                 base_scc = grown_from[0]
                 max_note = (
@@ -579,12 +581,12 @@ def _ratchet_module_cycles(
                 )
                 errors.append(
                     f"{crate}: baselined {label} grew from {len(base_scc)} to {len(scc)} members "
-                    f"({' <-> '.join(scc)}; baseline {' <-> '.join(base_scc)} in {baseline_rel}"
-                    f"{max_note})"
+                    f"({scc_kind}: {' <-> '.join(scc)}; baseline {' <-> '.join(base_scc)} in "
+                    f"{baseline_rel}{max_note})"
                 )
             else:
                 errors.append(
-                    f"{crate}: new {label} {' <-> '.join(scc)}{count_note} (not in {baseline_rel})"
+                    f"{crate}: new {scc_kind} {' <-> '.join(scc)}{count_note} (not in {baseline_rel})"
                 )
     for crate, allowed in sorted(baseline.items()):
         found = actual.get(crate, set())
