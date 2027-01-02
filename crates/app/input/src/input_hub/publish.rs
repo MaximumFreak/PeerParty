@@ -138,7 +138,19 @@ impl InputHub {
         open: &[bool],
         pads_held: &[bool],
     ) {
-        if !instances.iter().any(|i| i.has_input_block()) {
+        let any_eligible = instances.iter_mut().enumerate().any(|(idx, inst)| {
+            !inst.is_gone()
+                && !open.get(idx).copied().unwrap_or(false)
+                && !pads_held.get(idx).copied().unwrap_or(false)
+                && profiles
+                    .get(idx)
+                    .is_some_and(|p| p.mode != InstanceInputMode::WatchOnly)
+                && inst
+                    .input_block_mut()
+                    .and_then(|b| b.last)
+                    .is_some_and(|s| s.mode == InputMode::Virtual)
+        });
+        if !any_eligible {
             return;
         }
         self.refresh_pad_scratch();
