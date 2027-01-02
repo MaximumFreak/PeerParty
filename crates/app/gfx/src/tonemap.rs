@@ -16,34 +16,34 @@ const ENCODE_STEPS: usize = 16384;
 
 struct Tables {
     /// A 10-bit PQ code value's linear light, 1.0 being `HDR_WHITE_NITS`.
-    pq: Vec<f32>,
+    pq: [f32; 1024],
     /// Linear light (`0..=1`, `ENCODE_STEPS` steps) to its sRGB-encoded byte.
-    encode: Vec<u8>,
+    encode: [u8; ENCODE_STEPS],
 }
 
 fn tables() -> &'static Tables {
-    static T: OnceLock<Tables> = OnceLock::new();
+    static T: OnceLock<Box<Tables>> = OnceLock::new();
     T.get_or_init(|| {
-        let pq = (0..1024)
-            .map(|c| {
-                let e = (c as f32 / 1023.0).powf(1.0 / 78.84375);
-                let y = ((e - 0.835_937_5).max(0.0) / (18.851_563 - 18.6875 * e))
-                    .powf(1.0 / 0.159_301_76);
-                10000.0 * y / HDR_WHITE_NITS
-            })
-            .collect();
-        let encode = (0..ENCODE_STEPS)
-            .map(|i| {
-                let c = i as f32 / (ENCODE_STEPS - 1) as f32;
-                let e = if c <= 0.003_130_8 {
-                    c * 12.92
-                } else {
-                    1.055 * c.powf(1.0 / 2.4) - 0.055
-                };
-                (e * 255.0 + 0.5).clamp(0.0, 255.0) as u8
-            })
-            .collect();
-        Tables { pq, encode }
+        let mut tables = Box::new(Tables {
+            pq: [0.0; 1024],
+            encode: [0; ENCODE_STEPS],
+        });
+        for (c, out) in tables.pq.iter_mut().enumerate() {
+            let e = (c as f32 / 1023.0).powf(1.0 / 78.84375);
+            let y =
+                ((e - 0.835_937_5).max(0.0) / (18.851_563 - 18.6875 * e)).powf(1.0 / 0.159_301_76);
+            *out = 10000.0 * y / HDR_WHITE_NITS;
+        }
+        for (i, out) in tables.encode.iter_mut().enumerate() {
+            let c = i as f32 / (ENCODE_STEPS - 1) as f32;
+            let e = if c <= 0.003_130_8 {
+                c * 12.92
+            } else {
+                1.055 * c.powf(1.0 / 2.4) - 0.055
+            };
+            *out = (e * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+        }
+        tables
     })
 }
 
