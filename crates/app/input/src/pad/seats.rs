@@ -503,7 +503,14 @@ impl Pads {
         //        pairs). When fewer gamepads than seats exist (`M < N`), seats are marked
         //        `tentative` so typing on KB/M first migrates the untouched pad to the next
         //        open seat without a misleading boot toast.
-        if !self.open.is_empty() && self.scanned() {
+        let has_empty_open = !self.open.is_empty()
+            && self.scanned()
+            && (0..self.seats.len()).any(|k| {
+                self.open.get(k) == Some(&Open::Yes)
+                    && self.pins.get(k).is_none_or(Option::is_none)
+                    && self.seats.get(k).is_some_and(Option::is_none)
+            });
+        if has_empty_open {
             let has_builtin_deck = live.iter().any(|l| is_steam_deck_builtin(&l.name));
             let has_physical_hid = live
                 .iter()
@@ -537,7 +544,9 @@ impl Pads {
                                 .any(|k| k.id.same(&l.id) && k.twin_of.is_some())
                     })
                     .collect();
-                unseated.sort_by_key(|l| boot_seat_priority(&l.name));
+                if unseated.len() > 1 {
+                    unseated.sort_by_key(|l| boot_seat_priority(&l.name));
+                }
                 if !unseated.is_empty() && unseated.len() <= empty_explicit.len() {
                     let count = unseated.len();
                     for (seat_idx, l) in empty_explicit.into_iter().zip(unseated) {
@@ -582,7 +591,9 @@ impl Pads {
                                 .any(|k| k.id.same(&l.id) && k.twin_of.is_some())
                     })
                     .collect();
-                unseated.sort_by_key(|l| boot_seat_priority(&l.name));
+                if unseated.len() > 1 {
+                    unseated.sort_by_key(|l| boot_seat_priority(&l.name));
+                }
                 let has_xinput = unseated
                     .iter()
                     .any(|l| matches!(l.id, Seat::XInput(_) | Seat::Wgi(_)));

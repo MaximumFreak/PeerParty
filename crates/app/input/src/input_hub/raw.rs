@@ -273,8 +273,7 @@ pub(crate) mod raw_win {
         out
     }
 
-    pub(crate) fn resolve_key(st: &mut ThreadState, hdev: isize) -> u64 {
-        let cur_gen = DEVICE_CACHE_GEN.load(Ordering::Acquire);
+    pub(crate) fn resolve_key(st: &mut ThreadState, hdev: isize, cur_gen: u64) -> u64 {
         if st.dev_gen != cur_gen {
             st.dev_gen = cur_gen;
             st.dev_keys.clear();
@@ -730,8 +729,10 @@ pub(crate) mod raw_win {
             }
             refresh_routing(&mut st);
 
+            let cur_gen = DEVICE_CACHE_GEN.load(Ordering::Acquire);
+            let mut burst_act = crate::input_hub::direct::BurstActivity::default();
             for raw in raw_burst.drain(..) {
-                let device = resolve_key(&mut st, raw.header.hDevice as isize);
+                let device = resolve_key(&mut st, raw.header.hDevice as isize, cur_gen);
                 match raw.header.dwType {
                     RIM_TYPEKEYBOARD => {
                         // SAFETY: `dwType == RIM_TYPEKEYBOARD` guarantees `data.keyboard` is active.
@@ -776,8 +777,8 @@ pub(crate) mod raw_win {
                                     RawEvent::Buttons { down, .. } if down != 0 => {
                                         note_activity(device, mouse_button_label(down));
                                     }
-                                    RawEvent::Motion { .. } => note_activity(device, "Moving"),
-                                    RawEvent::Wheel { .. } => note_activity(device, "Scroll"),
+                                    RawEvent::Motion { .. } => burst_act.note_move(device),
+                                    RawEvent::Wheel { .. } => burst_act.note_scroll(device),
                                     _ => {}
                                 }
                             }
@@ -797,6 +798,7 @@ pub(crate) mod raw_win {
                     _ => {}
                 }
             }
+            burst_act.flush();
 
             // Signal each distinct target compositor once per burst before locking `raw_kbm`.
             for wake in wake_burst.drain(..) {
