@@ -7,37 +7,44 @@ use std::path::Path;
 /// not the end of another name (`xName="..."`, `foo-Name="..."`, `ns:Name="..."`)
 /// and not inside another attribute's quoted value.
 pub fn attr(tag: &str, name: &str) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
+    let bytes = tag.as_bytes();
+    let name_bytes = name.as_bytes();
     let mut i = 0;
-    let mut quote: Option<char> = None;
-    while i < tag.len() {
-        let ch = tag[i..].chars().next()?;
+    let mut quote: Option<u8> = None;
+    while let Some(&b) = bytes.get(i) {
         if let Some(q) = quote {
-            if ch == q {
+            if b == q {
                 quote = None;
             }
-            i += ch.len_utf8();
+            i += 1;
             continue;
         }
-        if ch == '"' || ch == '\'' {
-            quote = Some(ch);
-            i += ch.len_utf8();
+        if b == b'"' || b == b'\'' {
+            quote = Some(b);
+            i += 1;
             continue;
         }
-        if tag[i..].starts_with(name) {
-            let before_ok = !tag[..i]
-                .chars()
-                .next_back()
+        if bytes.get(i..).is_some_and(|s| s.starts_with(name_bytes)) {
+            let before_ok = !tag
+                .get(..i)
+                .and_then(|s| s.chars().next_back())
                 .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'));
-            let after = &tag[i + name.len()..];
+            let after_eq = i + name_bytes.len();
             if before_ok
-                && let Some(after_eq) = after.strip_prefix('=')
-                && let Some(q) = after_eq.chars().next().filter(|&c| c == '"' || c == '\'')
+                && bytes.get(after_eq) == Some(&b'=')
+                && let Some(&q) = bytes
+                    .get(after_eq + 1)
+                    .filter(|&&c| c == b'"' || c == b'\'')
             {
-                let rest = &after_eq[1..];
-                return rest.find(q).map(|end| rest[..end].to_string());
+                let val_start = after_eq + 2;
+                let end = bytes.get(val_start..)?.iter().position(|&c| c == q)?;
+                return tag.get(val_start..val_start + end).map(str::to_owned);
             }
         }
-        i += ch.len_utf8();
+        i += 1;
     }
     None
 }
