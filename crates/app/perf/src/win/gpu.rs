@@ -104,6 +104,8 @@ pub struct PlatformGpuSampler {
     /// Cached per-PID GPU % and dedicated VRAM (MiB) from the most recent sample.
     proc_gpu_pct: HashMap<u32, f32>,
     proc_vram_mib: HashMap<u32, u32>,
+    /// Cached `PROCESS_QUERY_INFORMATION` handles keyed by PID (stored as `usize` to keep `Send`).
+    proc_handles: HashMap<u32, usize>,
     /// PIDs for which we already logged a per-process D3DKMT query error (avoid spamming logs).
     logged_proc_err: HashSet<u32>,
 }
@@ -123,7 +125,17 @@ impl Default for PlatformGpuSampler {
             prev_proc_nodes: HashMap::new(),
             proc_gpu_pct: HashMap::new(),
             proc_vram_mib: HashMap::new(),
+            proc_handles: HashMap::new(),
             logged_proc_err: HashSet::new(),
+        }
+    }
+}
+
+impl Drop for PlatformGpuSampler {
+    fn drop(&mut self) {
+        for (_, raw) in self.proc_handles.drain() {
+            // SAFETY: every cached entry is a live owned handle returned by `OpenProcess`.
+            unsafe { CloseHandle(raw as HANDLE) };
         }
     }
 }
@@ -196,6 +208,15 @@ impl PlatformGpuSampler {
         self.proc_vram_mib.clear();
         self.prev_proc_nodes.retain(|pid, _| pids.contains(pid));
         self.logged_proc_err.retain(|pid| pids.contains(pid));
+        self.proc_handles.retain(|pid, raw| {
+            if pids.contains(pid) {
+                true
+            } else {
+                // SAFETY: `raw` is a live owned handle returned by `OpenProcess`.
+                unsafe { CloseHandle(*raw as HANDLE) };
+                false
+            }
+        });
 
         let mut out = GpuSystemSample {
             gpu_name: self.gpu_name.clone(),
@@ -302,19 +323,25 @@ impl PlatformGpuSampler {
             if pid == 0 {
                 continue;
             }
-            // `dxgkrnl!DxgkQueryStatistics` requires `PROCESS_QUERY_INFORMATION` (0x0400);
-            // passing `PROCESS_QUERY_LIMITED_INFORMATION` (0x1000) returns `STATUS_INVALID_PARAMETER` (0xC000000D).
-            // SAFETY: `OpenProcess` takes plain integer flags and returns NULL on failure.
-            let h = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid) };
-            if h.is_null() {
-                if self.logged_proc_err.insert(pid) {
-                    peerparty_rt::logging::shell_note(&format!(
-                        "perf: OpenProcess(PROCESS_QUERY_INFORMATION) failed for pid {pid} (err={})",
-                        std::io::Error::last_os_error()
-                    ));
+            let h = if let Some(&raw) = self.proc_handles.get(&pid) {
+                raw as HANDLE
+            } else {
+                // `dxgkrnl!DxgkQueryStatistics` requires `PROCESS_QUERY_INFORMATION` (0x0400);
+                // passing `PROCESS_QUERY_LIMITED_INFORMATION` (0x1000) returns `STATUS_INVALID_PARAMETER` (0xC000000D).
+                // SAFETY: `OpenProcess` takes plain integer flags and returns NULL on failure.
+                let h = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid) };
+                if h.is_null() {
+                    if self.logged_proc_err.insert(pid) {
+                        peerparty_rt::logging::shell_note(&format!(
+                            "perf: OpenProcess(PROCESS_QUERY_INFORMATION) failed for pid {pid} (err={})",
+                            std::io::Error::last_os_error()
+                        ));
+                    }
+                    continue;
                 }
-                continue;
-            }
+                self.proc_handles.insert(pid, h as usize);
+                h
+            };
             // 4a. Per-process dedicated local VRAM via WDDM 2.1 PROCESS_SEGMENT_GROUP (fallback: PROCESS_SEGMENT sum).
             let mut sgq = D3dkmtQueryStatistics::new(
                 QS_PROCESS_SEGMENT_GROUP,
@@ -350,9 +377,9 @@ impl PlatformGpuSampler {
             }
 
             // 4b. Per-process GPU % across engine nodes.
+            let mut any_node_ok = false;
             if n_nodes > 0 {
                 let mut p_nodes = [0u64; MAX_TRACKED_NODES as usize];
-                let mut any_node_ok = false;
                 let mut first_node_err = 0i32;
                 if let Some(p_slice) = p_nodes.get_mut(..n_nodes) {
                     let mut pnq = D3dkmtQueryStatistics::new(QS_PROCESS_NODE, self.luid, h, 0);
@@ -396,8 +423,13 @@ impl PlatformGpuSampler {
                     ));
                 }
             }
-            // SAFETY: `h` is a valid owned handle returned by `OpenProcess` above.
-            unsafe { CloseHandle(h) };
+            if !vram_ok
+                && !any_node_ok
+                && let Some(raw) = self.proc_handles.remove(&pid)
+            {
+                // SAFETY: `raw` is a live owned handle removed from `self.proc_handles`.
+                unsafe { CloseHandle(raw as HANDLE) };
+            }
         }
 
         out
