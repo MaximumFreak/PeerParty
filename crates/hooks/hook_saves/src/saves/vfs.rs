@@ -444,20 +444,33 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
         };
     }
     let sandbox = layout::sandbox_path(&st.fs, Zone::GameDir, rel);
-    let key = rel.to_lowercase();
+    let mut key_buf = [0u8; 512];
+    let key_stack = if rel.len() <= key_buf.len() && rel.is_ascii() {
+        for (dst, src) in key_buf.iter_mut().zip(rel.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        key_buf
+            .get(..rel.len())
+            .and_then(|b| std::str::from_utf8(b).ok())
+    } else {
+        None
+    };
+    let key_owned = key_stack.is_none().then(|| rel.to_lowercase());
+    let key: &str = key_stack.or(key_owned.as_deref()).unwrap_or("");
+    let to_key = || key_owned.clone().unwrap_or_else(|| key.to_owned());
     let strict = layout::strict_in_game_dir(rel)
         || (VFS.noted_game_dir_any.load(Ordering::Acquire)
-            && VFS.noted_game_dir.read().contains(&key));
-    let own = VFS.own_any.load(Ordering::Acquire) && VFS.own.read().contains(&key);
-    let deleted = VFS.whiteouts_any.load(Ordering::Acquire) && VFS.whiteouts.read().contains(&key);
+            && VFS.noted_game_dir.read().contains(key));
+    let own = VFS.own_any.load(Ordering::Acquire) && VFS.own.read().contains(key);
+    let deleted = VFS.whiteouts_any.load(Ordering::Acquire) && VFS.whiteouts.read().contains(key);
     let to = || Route::To(as_game_path(&sandbox));
     let mine = |st: &State| {
         {
             let mut o = VFS.own.write();
             if o.len() < MAX_OWN_ENTRIES {
-                o.insert(key.clone());
+                o.insert(to_key());
                 VFS.own_any.store(true, Ordering::Release);
-            } else if !o.contains(&key) {
+            } else if !o.contains(key) {
                 crate::log_throttled!(8, |_| {
                     log!(
                         "gap: saves: player {}'s game-dir ownership table reached {MAX_OWN_ENTRIES} entries; not tracking {key}",
@@ -468,7 +481,7 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
         }
         let removed = {
             let mut w = VFS.whiteouts.write();
-            let removed = w.remove(&key);
+            let removed = w.remove(key);
             if removed {
                 VFS.whiteouts_any.store(!w.is_empty(), Ordering::Release);
             }
@@ -491,10 +504,10 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
                 mine(st);
                 return to();
             }
-            let _copying = lock_copy(&key);
-            let own_now = VFS.own_any.load(Ordering::Acquire) && VFS.own.read().contains(&key);
+            let _copying = lock_copy(key);
+            let own_now = VFS.own_any.load(Ordering::Acquire) && VFS.own.read().contains(key);
             let deleted_now =
-                VFS.whiteouts_any.load(Ordering::Acquire) && VFS.whiteouts.read().contains(&key);
+                VFS.whiteouts_any.load(Ordering::Acquire) && VFS.whiteouts.read().contains(key);
             if own_now || deleted_now {
                 if matches!(intent, Intent::MoveFrom | Intent::WriteExisting)
                     && !own_now
@@ -574,20 +587,20 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
             let there = Path::new(real).exists();
             if own {
                 let mut o = VFS.own.write();
-                o.remove(&key);
+                o.remove(key);
                 VFS.own_any.store(!o.is_empty(), Ordering::Release);
             }
             if there && !strict {
                 let inserted = {
                     let mut w = VFS.whiteouts.write();
                     if w.len() < MAX_WHITEOUTS_ENTRIES {
-                        let inserted = w.insert(key.clone());
+                        let inserted = w.insert(to_key());
                         if inserted {
                             VFS.whiteouts_any.store(true, Ordering::Release);
                         }
                         inserted
                     } else {
-                        if !w.contains(&key) {
+                        if !w.contains(key) {
                             crate::log_throttled!(8, |_| {
                                 log!(
                                     "gap: saves: player {}'s whiteout table reached {MAX_WHITEOUTS_ENTRIES} entries; not tracking {key}",
