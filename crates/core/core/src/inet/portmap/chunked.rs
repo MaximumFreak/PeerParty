@@ -17,7 +17,7 @@ fn parse_chunk_size(hdr: &[u8]) -> Option<usize> {
 
 /// Decodes a `Transfer-Encoding: chunked` body (stopping cleanly on truncation or bad input).
 pub(super) fn dechunk(mut b: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(b.len());
     while let Some(i) = find(b, b"\r\n") {
         let Some((hdr, rest)) = b.split_at_checked(i) else {
             break;
