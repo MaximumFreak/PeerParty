@@ -408,14 +408,15 @@ impl Drop for Silence {
 }
 
 /// The DSP, running: read it every few milliseconds.
+///
+/// Intentionally `!Send` and `!Sync` (thread-affine to the COM apartment that called
+/// [`Capture::open`]): `Buffer` holds a raw vtable pointer, so all creation, `read()`,
+/// and `Drop` calls stay on the single dedicated capture thread (`devices::loops::capture_loop`).
 pub struct Capture {
     dmo: usize,
     buf: Box<Buffer>,
     silence: Option<Silence>,
 }
-
-// SAFETY: `Capture` owns its COM pointers and buffer exclusively and only uses them from `&mut self` (and `Drop`).
-unsafe impl Send for Capture {}
 
 impl Capture {
     /// Starts the DSP on microphone `mic` and speakers `speakers` (endpoint ids). None

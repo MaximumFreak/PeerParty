@@ -176,6 +176,10 @@ const W: usize = size_of::<usize>();
 /// Upper bound on slots copied from a callback subclass's vtable; copying stops earlier
 /// as soon as a slot past `CCallbackBase`'s three isn't an executable code pointer.
 const MAX_SLOTS: usize = 256;
+/// Upper bound on a `CCallbackBase` callback struct size returned by `GetCallbackSizeBytes`.
+/// Real Steamworks callback structs are far smaller; capping at 64 KiB prevents a corrupt
+/// return value from scanning up to 1 MiB of heap memory.
+const MAX_CALLBACK_BYTES: usize = 64 * 1024;
 
 /// Whether registered callback objects get the swapping vtable: in a game started through PeerParty, unless
 /// the game keeps steam_api's SteamID (`steamlan::own_id_on`: `steamid` mode official,
@@ -273,12 +277,24 @@ fn copy_vtable(vtable: usize) -> Option<usize> {
 }
 
 /// The class's own vtable, behind PeerParty's copy in `this`.
-unsafe fn original(this: usize) -> usize {
-    // SAFETY: Caller guarantees `this` points to an object wrapped by `copy_vtable`.
-    unsafe {
-        let copy = *(this as *const usize);
-        *((copy - 2 * W) as *const usize)
+///
+/// Note: `wrap()` inserts cloned vtables into `STATE.ours` before installing them, while
+/// unit tests invoke `run`/`run_result` directly on a `copy_vtable` result before adding
+/// it to `STATE.ours`, so this helper validates pointer readability and bounds directly.
+unsafe fn original(this: usize) -> Option<usize> {
+    if this == 0 || !readable(this, W) {
+        return None;
     }
+    // SAFETY: `readable(this, W)` verified the vtable pointer word is readable.
+    let copy = unsafe { *(this as *const usize) };
+    let orig_slot = copy.checked_sub(2 * W)?;
+    if !readable(orig_slot, W) {
+        return None;
+    }
+    // SAFETY: `copy` was installed by `copy_vtable` with the original vtable stored at
+    // `copy - 2 * W`, and `orig_slot` was verified readable above.
+    let orig = unsafe { *(orig_slot as *const usize) };
+    (orig != 0 && readable(orig, 3 * W)).then_some(orig)
 }
 
 /// Returns `obj`'s original `CCallbackBase` vtable, unwrapping PeerParty's `steamown`
@@ -289,30 +305,44 @@ unsafe fn original(this: usize) -> usize {
 /// # Safety
 /// `obj` must point to a live `CCallbackBase` with a readable vtable pointer.
 pub unsafe fn original_vtable(obj: usize) -> usize {
-    // SAFETY: Caller guarantees `obj` has a readable vtable pointer.
+    if obj == 0 || !readable(obj, W) {
+        return 0;
+    }
+    // SAFETY: `readable(obj, W)` verified the vtable pointer word is readable.
     let vt = unsafe { *(obj as *const usize) };
-    if vt != 0 && crate::sys::lock(&STATE.ours).contains(&vt) {
-        // SAFETY: `vt` is in `STATE.ours`, so it was allocated by `copy_vtable` with the original vtable at `vt - 2 * W`.
-        unsafe { *((vt - 2 * W) as *const usize) }
+    if vt != 0
+        && crate::sys::lock(&STATE.ours).contains(&vt)
+        && let Some(orig_slot) = vt.checked_sub(2 * W)
+        && readable(orig_slot, W)
+    {
+        // SAFETY: `vt` is in `STATE.ours`, so it was allocated by `copy_vtable` with the
+        // original vtable at `vt - 2 * W`, and `orig_slot` was verified readable above.
+        unsafe { *(orig_slot as *const usize) }
     } else {
         vt
     }
 }
 
-/// `GetCallbackSizeBytes`, slot 2.
+/// `GetCallbackSizeBytes`, slot 2, capped at [`MAX_CALLBACK_BYTES`].
 unsafe fn param_size(this: usize, vtable: usize) -> usize {
     // SAFETY: `vtable` is a valid `CCallbackBase` vtable with slot 2 readable.
     let f = unsafe { *((vtable + 2 * W) as *const usize) };
-    crate::steam::abi::call_vmethod!(f, this, fn() -> i32).max(0) as usize
+    let size = crate::steam::abi::call_vmethod!(f, this, fn() -> i32);
+    if size < 0 {
+        return 0;
+    }
+    (size as usize).min(MAX_CALLBACK_BYTES)
 }
 
 vmethod! {
     /// `Run(void* param)`.
     fn run(this: usize, param: *mut u8) {
         // SAFETY: `this` is a wrapped `CCallbackBase` object.
-        let vtable = unsafe { original(this) };
+        let Some(vtable) = (unsafe { original(this) }) else {
+            return;
+        };
         if pair().is_some() {
-            // SAFETY: `param` points to `param_size(this, vtable)` bytes; `rewrite_raw` checks writability.
+            // SAFETY: `param` points to `param_size(this, vtable)` bytes (capped at `MAX_CALLBACK_BYTES`); `rewrite_raw` checks writability.
             unsafe { rewrite_raw(param, param_size(this, vtable)) };
         }
         // SAFETY: `vtable` is the original `CCallbackBase` vtable with slot 1 readable.
@@ -325,9 +355,11 @@ vmethod! {
     /// `Run(void* param, bool io_failure, SteamAPICall_t call)`.
     fn run_result(this: usize, param: *mut u8, failed: bool, call: u64) {
         // SAFETY: `this` is a wrapped `CCallbackBase` object.
-        let vtable = unsafe { original(this) };
+        let Some(vtable) = (unsafe { original(this) }) else {
+            return;
+        };
         if pair().is_some() && !failed {
-            // SAFETY: `param` points to `param_size(this, vtable)` bytes; `rewrite_raw` checks writability.
+            // SAFETY: `param` points to `param_size(this, vtable)` bytes (capped at `MAX_CALLBACK_BYTES`); `rewrite_raw` checks writability.
             unsafe { rewrite_raw(param, param_size(this, vtable)) };
         }
         // SAFETY: `vtable` is the original `CCallbackBase` vtable with slot 0 readable.

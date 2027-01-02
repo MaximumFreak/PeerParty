@@ -238,6 +238,26 @@ fn might_match_prefilters_reject_null_and_low_pointers_and_allow_relative() {
         assert!(might_match_w(rel_w.as_ptr()));
         assert!(might_match_a(c"saves\\slot1.dat".as_ptr().cast()));
     }
+    // Exercise the heap-spill path beyond the 512-element stack buffer.
+    let long_rel_a = format!("{}\0", "a".repeat(700));
+    let long_rel_w: Vec<u16> = long_rel_a.encode_utf16().collect();
+    // SAFETY: `long_rel_w` and `long_rel_a` are live NUL-terminated buffers.
+    unsafe {
+        assert!(might_match_w(long_rel_w.as_ptr()));
+        assert!(might_match_a(long_rel_a.as_ptr()));
+    }
+}
+
+#[test]
+fn sources_of_handles_non_ascii_paths_without_panicking() {
+    let pairs = vec![pair("76561202255233024", "76561198000000001", false, false)];
+    let got = sources_of(r"C:\Users\José\日本語\76561202255233024\slot.sav", &pairs);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, r"C:\Users\José\日本語\76561202255233024");
+    assert_eq!(got[0].1, r"C:\Users\José\日本語\76561198000000001");
+    // Empty needle must terminate cleanly instead of looping forever.
+    let empty_needle = vec![pair("", "abc", false, false)];
+    let _ = sources_of(r"C:\Users\José\save.dat", &empty_needle);
 }
 
 #[test]
