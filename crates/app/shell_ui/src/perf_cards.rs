@@ -26,115 +26,223 @@ pub(super) const RENDER_SCALE_PRESETS: [(u8, &str); 7] = [
     (33, "33%"),
 ];
 
+struct PerfCardStrCache {
+    gpu_temp: Option<(i32, String)>,
+    gpu_power: Option<(i32, String)>,
+    cpu_pct: Option<(i32, String)>,
+    vram: Option<(u32, u32, String)>,
+    ram: Option<(u32, u32, String)>,
+    auto_scale: Option<(&'static str, u8, String)>,
+}
+
+impl PerfCardStrCache {
+    const fn new() -> Self {
+        Self {
+            gpu_temp: None,
+            gpu_power: None,
+            cpu_pct: None,
+            vram: None,
+            ram: None,
+            auto_scale: None,
+        }
+    }
+}
+
+thread_local! {
+    static PERF_SYS_HDR: std::cell::RefCell<Option<(&'static str, u32, u32, String)>> =
+        const { std::cell::RefCell::new(None) };
+    static PERF_CARD_STRS: std::cell::RefCell<PerfCardStrCache> =
+        const { std::cell::RefCell::new(PerfCardStrCache::new()) };
+}
+
+fn with_cached_i32<R>(
+    slot: &mut Option<(i32, String)>,
+    key: i32,
+    make: impl FnOnce() -> String,
+    f: impl FnOnce(&str) -> R,
+) -> R {
+    let hit = matches!(slot.as_ref(), Some((k, _)) if *k == key);
+    if !hit {
+        *slot = Some((key, make()));
+    }
+    f(slot.as_ref().map_or("", |(_, s)| s.as_str()))
+}
+
+fn with_cached_pair<R>(
+    slot: &mut Option<(u32, u32, String)>,
+    a: u32,
+    b: u32,
+    make: impl FnOnce() -> String,
+    f: impl FnOnce(&str) -> R,
+) -> R {
+    let hit = matches!(slot.as_ref(), Some((ka, kb, _)) if *ka == a && *kb == b);
+    if !hit {
+        *slot = Some((a, b, make()));
+    }
+    f(slot.as_ref().map_or("", |(_, _, s)| s.as_str()))
+}
+
 pub(super) fn draw_perf_system_card(ui: &mut egui::Ui, perf: &PerfSnapshot) {
     let sys = &perf.system;
     ui.push_id("perf-system", |ui| {
-        let sys_hdr = t!(
-            "shell.sys_header",
-            cores = sys.logical_cores,
-            hz = sys.target_hz
-        );
-        shell_chrome::section_card(ui, Some(&sys_hdr), Some(Icon::Bolt), |ui| {
-            if !sys.gpu_name.is_empty() || sys.gpu_temp_c.is_some() || sys.gpu_power_w.is_some() {
-                ui.horizontal_wrapped(|ui| {
-                    if !sys.gpu_name.is_empty() {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&sys.gpu_name)
-                                    .font(theme::font(11.0))
-                                    .color(TEXT3),
-                            )
-                            .truncate(),
+        let lang = peerparty_rt::i18n::code();
+        PERF_SYS_HDR.with(|cell| {
+            {
+                let mut slot = cell.borrow_mut();
+                let hit = matches!(
+                    slot.as_ref(),
+                    Some((l, cores, hz, _))
+                        if *l == lang && *cores == sys.logical_cores && *hz == sys.target_hz
+                );
+                if !hit {
+                    *slot = Some((
+                        lang,
+                        sys.logical_cores,
+                        sys.target_hz,
+                        t!(
+                            "shell.sys_header",
+                            cores = sys.logical_cores,
+                            hz = sys.target_hz
+                        ),
+                    ));
+                }
+            }
+            let slot_ref = cell.borrow();
+            let sys_hdr = slot_ref.as_ref().map_or("", |(_, _, _, s)| s.as_str());
+            shell_chrome::section_card(ui, Some(sys_hdr), Some(Icon::Bolt), |ui| {
+                if !sys.gpu_name.is_empty() || sys.gpu_temp_c.is_some() || sys.gpu_power_w.is_some()
+                {
+                    ui.horizontal_wrapped(|ui| {
+                        if !sys.gpu_name.is_empty() {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&sys.gpu_name)
+                                        .font(theme::font(11.0))
+                                        .color(TEXT3),
+                                )
+                                .truncate(),
+                            );
+                        }
+                        if let Some(tc) = sys.gpu_temp_c {
+                            let tc_col = if tc >= 85.0 { WARN } else { TEXT2 };
+                            let tc_key = tc.round_ties_even() as i32;
+                            PERF_CARD_STRS.with(|c| {
+                                with_cached_i32(
+                                    &mut c.borrow_mut().gpu_temp,
+                                    tc_key,
+                                    || format!("{tc:.0}°C"),
+                                    |lbl| mini_badge(ui, lbl, tc_col),
+                                );
+                            });
+                        }
+                        if let Some(pw) = sys.gpu_power_w {
+                            let pw_key = pw.round_ties_even() as i32;
+                            PERF_CARD_STRS.with(|c| {
+                                with_cached_i32(
+                                    &mut c.borrow_mut().gpu_power,
+                                    pw_key,
+                                    || format!("{pw:.0}W"),
+                                    |lbl| mini_badge(ui, lbl, TEXT2),
+                                );
+                            });
+                        }
+                    });
+                    ui.add_space(2.0);
+                }
+                // System CPU %
+                let cpu_frac = (sys.cpu_pct / 100.0).clamp(0.0, 1.0);
+                let cpu_col = if sys.cpu_pct >= 92.0 {
+                    BAD
+                } else if sys.cpu_pct >= 80.0 {
+                    WARN
+                } else {
+                    COL_CPU
+                };
+                let cpu_key = sys.cpu_pct.round_ties_even() as i32;
+                PERF_CARD_STRS.with(|c| {
+                    with_cached_i32(
+                        &mut c.borrow_mut().cpu_pct,
+                        cpu_key,
+                        || format!("{:.0}%", sys.cpu_pct),
+                        |lbl| {
+                            shell_chrome::meter_bar(
+                                ui,
+                                t!("shell.sys_cpu"),
+                                lbl,
+                                cpu_frac,
+                                cpu_col,
+                            );
+                        },
+                    );
+                });
+
+                // System GPU %
+                match sys.gpu_pct {
+                    Some(gp) => {
+                        let gpu_frac = (gp / 100.0).clamp(0.0, 1.0);
+                        let gpu_col = if gp >= 96.0 {
+                            BAD
+                        } else if gp >= 85.0 {
+                            WARN
+                        } else {
+                            COL_GPU
+                        };
+                        shell_chrome::meter_bar(
+                            ui,
+                            t!("shell.sys_gpu"),
+                            perf_hud::fmt_gpu_pct(gp).trim(),
+                            gpu_frac,
+                            gpu_col,
                         );
                     }
-                    if let Some(tc) = sys.gpu_temp_c {
-                        let tc_col = if tc >= 85.0 { WARN } else { TEXT2 };
-                        mini_badge(ui, &format!("{tc:.0}°C"), tc_col);
+                    None => {
+                        shell_chrome::meter_bar(ui, t!("shell.sys_gpu"), "—", 0.0, TEXT3);
                     }
-                    if let Some(pw) = sys.gpu_power_w {
-                        mini_badge(ui, &format!("{pw:.0}W"), TEXT2);
-                    }
-                });
-                ui.add_space(2.0);
-            }
-            // System CPU %
-            let cpu_frac = (sys.cpu_pct / 100.0).clamp(0.0, 1.0);
-            let cpu_col = if sys.cpu_pct >= 92.0 {
-                BAD
-            } else if sys.cpu_pct >= 80.0 {
-                WARN
-            } else {
-                COL_CPU
-            };
-            shell_chrome::meter_bar(
-                ui,
-                t!("shell.sys_cpu"),
-                &format!("{:.0}%", sys.cpu_pct),
-                cpu_frac,
-                cpu_col,
-            );
+                }
 
-            // System GPU %
-            match sys.gpu_pct {
-                Some(gp) => {
-                    let gpu_frac = (gp / 100.0).clamp(0.0, 1.0);
-                    let gpu_col = if gp >= 96.0 {
+                // System GPU VRAM
+                if sys.vram_budget_mib > 0 {
+                    let frac =
+                        (sys.vram_used_mib as f32 / sys.vram_budget_mib as f32).clamp(0.0, 1.0);
+                    let col = if frac > 0.92 {
                         BAD
-                    } else if gp >= 85.0 {
+                    } else if frac > 0.82 {
                         WARN
                     } else {
-                        COL_GPU
+                        COL_VRAM
                     };
-                    shell_chrome::meter_bar(
-                        ui,
-                        t!("shell.sys_gpu"),
-                        perf_hud::fmt_gpu_pct(gp).trim(),
-                        gpu_frac,
-                        gpu_col,
-                    );
+                    PERF_CARD_STRS.with(|c| {
+                        with_cached_pair(
+                            &mut c.borrow_mut().vram,
+                            sys.vram_used_mib,
+                            sys.vram_budget_mib,
+                            || format!("{} / {} MiB", sys.vram_used_mib, sys.vram_budget_mib),
+                            |lbl| shell_chrome::meter_bar(ui, t!("shell.gpu_vram"), lbl, frac, col),
+                        );
+                    });
                 }
-                None => {
-                    shell_chrome::meter_bar(ui, t!("shell.sys_gpu"), "—", 0.0, TEXT3);
+
+                // System RAM
+                if sys.ram_total_mib > 0 {
+                    let frac = (sys.ram_used_mib as f32 / sys.ram_total_mib as f32).clamp(0.0, 1.0);
+                    let col = if frac > 0.92 {
+                        BAD
+                    } else if frac > 0.82 {
+                        WARN
+                    } else {
+                        ACCENT_HI
+                    };
+                    PERF_CARD_STRS.with(|c| {
+                        with_cached_pair(
+                            &mut c.borrow_mut().ram,
+                            sys.ram_used_mib,
+                            sys.ram_total_mib,
+                            || format!("{} / {} MiB", sys.ram_used_mib, sys.ram_total_mib),
+                            |lbl| shell_chrome::meter_bar(ui, t!("shell.sys_ram"), lbl, frac, col),
+                        );
+                    });
                 }
-            }
-
-            // System GPU VRAM
-            if sys.vram_budget_mib > 0 {
-                let frac = (sys.vram_used_mib as f32 / sys.vram_budget_mib as f32).clamp(0.0, 1.0);
-                let col = if frac > 0.92 {
-                    BAD
-                } else if frac > 0.82 {
-                    WARN
-                } else {
-                    COL_VRAM
-                };
-                shell_chrome::meter_bar(
-                    ui,
-                    t!("shell.gpu_vram"),
-                    &format!("{} / {} MiB", sys.vram_used_mib, sys.vram_budget_mib),
-                    frac,
-                    col,
-                );
-            }
-
-            // System RAM
-            if sys.ram_total_mib > 0 {
-                let frac = (sys.ram_used_mib as f32 / sys.ram_total_mib as f32).clamp(0.0, 1.0);
-                let col = if frac > 0.92 {
-                    BAD
-                } else if frac > 0.82 {
-                    WARN
-                } else {
-                    ACCENT_HI
-                };
-                shell_chrome::meter_bar(
-                    ui,
-                    t!("shell.sys_ram"),
-                    &format!("{} / {} MiB", sys.ram_used_mib, sys.ram_total_mib),
-                    frac,
-                    col,
-                );
-            }
+            });
         });
     });
 }
@@ -163,8 +271,24 @@ pub(super) fn draw_perf_player_tune_controls(
                 } else {
                     view.perf.render_scale
                 };
-            let auto_lbl = format!("{} ({}%)", t!("shell.fps_auto"), eff_global);
-            if shell_chrome::pill_button(ui, &auto_lbl, scale_ov.is_none()) {
+            let lang = peerparty_rt::i18n::code();
+            let clicked_auto = PERF_CARD_STRS.with(|cell| {
+                let mut cache = cell.borrow_mut();
+                let hit = matches!(
+                    cache.auto_scale.as_ref(),
+                    Some((l, pct, _)) if *l == lang && *pct == eff_global
+                );
+                if !hit {
+                    cache.auto_scale = Some((
+                        lang,
+                        eff_global,
+                        format!("{} ({}%)", t!("shell.fps_auto"), eff_global),
+                    ));
+                }
+                let lbl = cache.auto_scale.as_ref().map_or("", |(_, _, s)| s.as_str());
+                shell_chrome::pill_button(ui, lbl, scale_ov.is_none())
+            });
+            if clicked_auto {
                 actions.push(ShellAction::SetPaneRenderScale {
                     index: c.index,
                     scale: None,

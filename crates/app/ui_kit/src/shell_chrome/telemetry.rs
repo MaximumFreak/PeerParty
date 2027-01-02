@@ -129,31 +129,8 @@ pub fn sparkline(
         Stroke::new(1.0, Color32::from_white_alpha(20)),
     );
 
-    let mut pts = Vec::with_capacity(n);
-    for (i, &fps) in samples.iter().enumerate() {
-        let fps = if fps.is_finite() { fps } else { 0.0 };
-        let x = inner.left() + i as f32 * dx;
-        let y = (inner.bottom() - (fps / y_max).clamp(0.0, 1.0) * inner.height())
-            .clamp(inner.top(), inner.bottom());
-        pts.push(pos2(x, y));
-    }
-
-    // Translucent area fill rendered as a single indexed mesh (2*n verts, 6*(n-1) indices).
-    let fill_col = color.gamma_multiply(0.18);
-    let mut mesh = egui::Mesh::default();
-    mesh.vertices.reserve(n * 2);
-    mesh.indices.reserve((n - 1) * 6);
-    let base_y = inner.bottom();
-    for (i, &pt) in pts.iter().enumerate() {
-        let v = (i * 2) as u32;
-        mesh.colored_vertex(pt, fill_col);
-        mesh.colored_vertex(pos2(pt.x, base_y), fill_col);
-        if i + 1 < n {
-            mesh.add_triangle(v, v + 2, v + 3);
-            mesh.add_triangle(v, v + 3, v + 1);
-        }
-    }
-    p.add(egui::Shape::mesh(mesh));
+    let geom = cached_sparkline_geom(ui.ctx(), resp.id, inner, samples, target, y_max, color);
+    p.add(egui::Shape::mesh(std::sync::Arc::clone(&geom.fill_mesh)));
     let hover_idx = resp
         .hover_pos()
         .filter(|pos| rect.contains(*pos))
@@ -171,9 +148,12 @@ pub fn sparkline(
             n - 1 - ago
         })
     });
-    let inspect_pt = inspect_idx.and_then(|idx| pts.get(idx).copied());
-    let last_pt = pts.last().copied();
-    p.add(egui::epaint::PathShape::line(pts, Stroke::new(1.6, color)));
+    let inspect_pt = inspect_idx.and_then(|idx| geom.line_pts.get(idx).copied());
+    let last_pt = geom.line_pts.last().copied();
+    p.add(egui::epaint::PathShape::line(
+        geom.line_pts.clone(),
+        Stroke::new(1.6, color),
+    ));
 
     let dot_color_for = |fps: f32| {
         if fps < target * 0.65 {
@@ -353,6 +333,106 @@ fn paint_sparkline_tooltip(tip: SparklineTooltip<'_>) {
         );
         tp.galley(tr.center() - gal.size() * 0.5, gal, TEXT);
     }
+}
+
+struct SparkGeom {
+    fill_mesh: std::sync::Arc<egui::Mesh>,
+    line_pts: Vec<egui::Pos2>,
+}
+
+struct CachedSparkGeom {
+    inner_bits: [u32; 4],
+    sample_count: usize,
+    target_bits: u32,
+    color: Color32,
+    samples_hash: u64,
+    geom: std::sync::Arc<SparkGeom>,
+}
+
+fn hash_spark_samples(samples: &[f32]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    samples.len().hash(&mut h);
+    for &v in samples {
+        let bits = if v.is_finite() { v.to_bits() } else { 0 };
+        bits.hash(&mut h);
+    }
+    h.finish()
+}
+
+fn cached_sparkline_geom(
+    ctx: &egui::Context,
+    id: egui::Id,
+    inner: Rect,
+    samples: &[f32],
+    target: f32,
+    y_max: f32,
+    color: Color32,
+) -> std::sync::Arc<SparkGeom> {
+    let inner_bits = [
+        inner.min.x.to_bits(),
+        inner.min.y.to_bits(),
+        inner.max.x.to_bits(),
+        inner.max.y.to_bits(),
+    ];
+    let sample_count = samples.len();
+    let target_bits = target.to_bits();
+    let samples_hash = hash_spark_samples(samples);
+    let cache_id = id.with("spark-geom");
+    if let Some(hit) = ctx.data(|d| d.get_temp::<std::sync::Arc<CachedSparkGeom>>(cache_id))
+        && hit.inner_bits == inner_bits
+        && hit.sample_count == sample_count
+        && hit.target_bits == target_bits
+        && hit.color == color
+        && hit.samples_hash == samples_hash
+    {
+        return std::sync::Arc::clone(&hit.geom);
+    }
+
+    let dx = inner.width() / (sample_count.saturating_sub(1).max(1) as f32);
+    let mut pts = Vec::with_capacity(sample_count);
+    for (i, &fps) in samples.iter().enumerate() {
+        let fps = if fps.is_finite() { fps } else { 0.0 };
+        let x = inner.left() + i as f32 * dx;
+        let y = (inner.bottom() - (fps / y_max).clamp(0.0, 1.0) * inner.height())
+            .clamp(inner.top(), inner.bottom());
+        pts.push(pos2(x, y));
+    }
+
+    // Translucent area fill rendered as a single indexed mesh (2*n verts, 6*(n-1) indices).
+    let fill_col = color.gamma_multiply(0.18);
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve(sample_count * 2);
+    mesh.indices.reserve((sample_count - 1) * 6);
+    let base_y = inner.bottom();
+    for (i, &pt) in pts.iter().enumerate() {
+        let v = (i * 2) as u32;
+        mesh.colored_vertex(pt, fill_col);
+        mesh.colored_vertex(pos2(pt.x, base_y), fill_col);
+        if i + 1 < sample_count {
+            mesh.add_triangle(v, v + 2, v + 3);
+            mesh.add_triangle(v, v + 3, v + 1);
+        }
+    }
+
+    let geom = std::sync::Arc::new(SparkGeom {
+        fill_mesh: std::sync::Arc::new(mesh),
+        line_pts: pts,
+    });
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            cache_id,
+            std::sync::Arc::new(CachedSparkGeom {
+                inner_bits,
+                sample_count,
+                target_bits,
+                color,
+                samples_hash,
+                geom: std::sync::Arc::clone(&geom),
+            }),
+        );
+    });
+    geom
 }
 
 struct CachedSparkStat {

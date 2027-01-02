@@ -134,6 +134,18 @@ pub(super) fn hand_out(m: OutgoingMessage) -> *mut Message {
     Box::into_raw(o) as *mut Message
 }
 
+#[inline]
+fn cached_steam_id(last: &mut Option<(PeerId, u64)>, peer: PeerId) -> u64 {
+    if let Some((prev, id)) = *last
+        && prev == peer
+    {
+        return id;
+    }
+    let id = steam_id(peer);
+    *last = Some((peer, id));
+    id
+}
+
 /// # Safety
 /// Caller must ensure `out` is non-null with capacity greater than `*n`.
 unsafe fn emit_message(out: *mut *mut Message, n: &mut i32, m: OutgoingMessage) {
@@ -221,12 +233,13 @@ pub(super) fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
         c.received += pkts.len() as i64;
         (base, c.user_data, c.remote_id)
     };
+    let mut last_peer: Option<(PeerId, u64)> = None;
     for p in pkts {
         num += 1;
         let from = if remote != 0 {
             remote
         } else {
-            steam_id(p.peer)
+            cached_steam_id(&mut last_peer, p.peer)
         };
         let lane = u16::from(p.channel);
         let flags = if p.ordered { SEND_RELIABLE } else { 0 };
@@ -354,6 +367,7 @@ pub(super) fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u3
             meta.push(Some((h, c.received, c.user_data, c.remote_id)));
         }
     }
+    let mut last_peer: Option<(PeerId, u64)> = None;
     for (p, m) in pkts.into_iter().zip(meta) {
         let Some((h, num, user, remote)) = m else {
             continue;
@@ -361,7 +375,7 @@ pub(super) fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u3
         let from = if remote != 0 {
             remote
         } else {
-            steam_id(p.peer)
+            cached_steam_id(&mut last_peer, p.peer)
         };
         let lane = u16::from(p.channel);
         let flags = if p.ordered { SEND_RELIABLE } else { 0 };
@@ -506,15 +520,17 @@ vtable_group! {
                 return 0;
             }
             let mut n = 0;
+            let mut last_peer: Option<(PeerId, u64)> = None;
             for mut p in pkts {
                 crate::steam::lan::ids_in(p.peer, &mut p.data);
                 let flags = if p.ordered { SEND_RELIABLE } else { 0 };
+                let from = cached_steam_id(&mut last_peer, p.peer);
                 // SAFETY: Caller guarantees non-null `out` holds at least `max` pointers, and `n < max`.
                 unsafe {
                     *out.add(n as usize) = hand_out(OutgoingMessage {
                         data: p.data,
                         conn: 0,
-                        peer: steam_id(p.peer),
+                        peer: from,
                         channel,
                         number: 0,
                         user: 0,
