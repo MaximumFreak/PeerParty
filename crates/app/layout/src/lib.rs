@@ -28,6 +28,8 @@ mod types;
 pub use draw::EmbeddedDrawArgs;
 pub use geometry::{move_pane_to_monitor, slot_monitor};
 pub use studio::LayoutStudio;
+pub(crate) use studio::fill_fixed_res_panes;
+#[cfg(test)]
 pub(crate) use studio::fixed_res_panes;
 pub use types::{
     PLAYER_COLORS, PlayerInfo, StudioAction, StudioInfo, StudioPad, StudioSync, player_accent_rgba,

@@ -181,11 +181,13 @@ impl LayoutStudio {
             mon_count,
         )
         .filter(|f| *f != self.slots);
-        let fixed_res = fixed_res_panes(
+        let mut fixed_res = std::mem::take(&mut self.scratch_fixed_res);
+        fill_fixed_res_panes(
             &self.slots,
             info,
             active_mon,
             self.drag.is_none() && self.notice_due.is_none(),
+            &mut fixed_res,
         );
         let style = self.pad.style;
         let pad_browse = self.pad.using_pad && self.pad.mode == PadMode::Browse;
@@ -218,13 +220,13 @@ impl LayoutStudio {
 
         // 2. Per-pane control pills on the active monitor (avoiding overlap with top toolbar).
         let active_mon = self.active_monitor.min(mon_count - 1);
-        let mut order: Vec<usize> = (0..count)
-            .filter(|&i| {
-                self.slots
-                    .get(i)
-                    .is_some_and(|s| slot_monitor(s, mon_count) == active_mon)
-            })
-            .collect();
+        let mut order = std::mem::take(&mut self.scratch_order);
+        order.clear();
+        order.extend((0..count).filter(|&i| {
+            self.slots
+                .get(i)
+                .is_some_and(|s| slot_monitor(s, mon_count) == active_mon)
+        }));
         order.sort_by_key(|&i| (self.slots.get(i).map_or(0, |s| s.z), i));
 
         self.draw_pane_pills(
@@ -297,6 +299,8 @@ impl LayoutStudio {
         self.scratch_pictures = pictures;
         self.scratch_shown = shown;
         self.scratch_ui_blocked = ui_blocked;
+        self.scratch_order = order;
+        self.scratch_fixed_res = fixed_res;
     }
 
     fn draw_top_toolbar(
@@ -374,8 +378,28 @@ impl LayoutStudio {
                             if pad_browse && !embedded {
                                 inline_glyph(ui, Glyph::Lb, style);
                             }
-                            for (label, preset, tip) in preset_list(count, mon_count) {
-                                let is_cur = preset.to_slots_for(count, mon_count) == self.slots;
+                            let presets = preset_list(count, mon_count);
+                            if self.last_preset_dims != (count, mon_count)
+                                || self.last_preset_slots != self.slots
+                            {
+                                self.last_preset_dims = (count, mon_count);
+                                self.last_preset_slots.clone_from(&self.slots);
+                                let mut mask = 0u32;
+                                for (idx, (_, preset, _)) in presets.iter().enumerate() {
+                                    if idx < 32
+                                        && preset.to_slots_for(count, mon_count) == self.slots
+                                    {
+                                        mask |= 1u32 << idx;
+                                    }
+                                }
+                                self.last_preset_mask = mask;
+                            }
+                            for (idx, (label, preset, tip)) in presets.into_iter().enumerate() {
+                                let is_cur = if idx < 32 {
+                                    (self.last_preset_mask & (1u32 << idx)) != 0
+                                } else {
+                                    preset.to_slots_for(count, mon_count) == self.slots
+                                };
                                 let focused = matches!(
                                     toolbar_focus,
                                     Some(ToolbarItem::Preset(p)) if *p == preset

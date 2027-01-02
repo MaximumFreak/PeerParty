@@ -248,7 +248,13 @@ impl LayoutStudio {
         // crisp vector arrow cursor directly in `egui` on top of all studio widgets.
         self.dirty = false;
         self.gpu_pointer_shown = want_pointer;
-        self.last_info = Some(info.clone());
+        if self.last_info.as_ref() != Some(info) {
+            if let Some(prev) = self.last_info.as_mut() {
+                prev.clone_from(info);
+            } else {
+                self.last_info = Some(info.clone());
+            }
+        }
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
             time: Some(time),
@@ -323,7 +329,13 @@ impl LayoutStudio {
 
         if self.dirty {
             self.dirty = false;
-            self.last_info = Some(info.clone());
+            if self.last_info.as_ref() != Some(info) {
+                if let Some(prev) = self.last_info.as_mut() {
+                    prev.clone_from(info);
+                } else {
+                    self.last_info = Some(info.clone());
+                }
+            }
             let raw = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
                 time: Some(time),
@@ -364,8 +376,8 @@ impl LayoutStudio {
         if !rects.is_empty() {
             #[cfg(unix)]
             {
-                self.overlay_rgba = Self::build_overlay_rgba(&self.render.canvas);
-                self.overlay_dirty = self.overlay_rgba.is_some();
+                self.overlay_dirty =
+                    Self::build_overlay_rgba(&self.render.canvas, &mut self.overlay_rgba);
             }
             if self.window.is_none() {
                 self.window = window::Layered::new();
