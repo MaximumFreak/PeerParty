@@ -138,22 +138,7 @@ impl InputHub {
         open: &[bool],
         pads_held: &[bool],
     ) {
-        let any_eligible = instances.iter_mut().enumerate().any(|(idx, inst)| {
-            !inst.is_gone()
-                && !open.get(idx).copied().unwrap_or(false)
-                && !pads_held.get(idx).copied().unwrap_or(false)
-                && profiles
-                    .get(idx)
-                    .is_some_and(|p| p.mode != InstanceInputMode::WatchOnly)
-                && inst
-                    .input_block_mut()
-                    .and_then(|b| b.last)
-                    .is_some_and(|s| s.mode == InputMode::Virtual)
-        });
-        if !any_eligible {
-            return;
-        }
-        self.refresh_pad_scratch();
+        let mut refreshed = false;
         for (idx, inst) in instances.iter_mut().enumerate() {
             if inst.is_gone()
                 || open.get(idx).copied().unwrap_or(false)
@@ -173,6 +158,10 @@ impl InputHub {
             let Some(mut s) = block.last.filter(|s| s.mode == InputMode::Virtual) else {
                 continue;
             };
+            if !refreshed {
+                self.refresh_pad_scratch();
+                refreshed = true;
+            }
             let flat_seats = seat_map.get(idx).map(Vec::as_slice).unwrap_or(&[]);
             let mut pads =
                 [VirtualPad::default(); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE];
