@@ -173,7 +173,7 @@ impl CompositorWindow {
             instances,
             target_mons,
             layout_sizes,
-            shown: &shown,
+            shown,
             slots: &self.slots,
             cached_panes: &self.cached_panes,
         };
