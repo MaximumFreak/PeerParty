@@ -372,9 +372,14 @@ impl OverlayRenderer {
         self.toast_canvas.clear(egui::Color32::TRANSPARENT);
         self.toast_textures
             .draw(&mut self.toast_canvas, &prims, out_ppp, (x0, y0));
-        let mut bgra = Vec::with_capacity(self.toast_canvas.px.len() * 4);
-        for &px in &self.toast_canvas.px {
-            bgra.extend_from_slice(&px.to_le_bytes());
+        let mut bgra = vec![0u8; self.toast_canvas.px.len() * 4];
+        for (dst, &px) in bgra
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(&self.toast_canvas.px)
+        {
+            *dst = px.to_le_bytes();
         }
         self.toast_key = Some(key);
         Some(Some(std::sync::Arc::new(super::gpu::PaneToast {
