@@ -64,7 +64,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CopyIcon, DestroyIcon, GetClientRect, HICON, IDC_ARROW, LoadCursorW, PostMessageW,
 };
 
-use super::{Policy, arm_detour, module, policy, proc_addr, shm};
+use super::{arm_detour, module, proc_addr, shm};
 use crate::log;
 use crate::sys::detour::DetourSlot;
 use crate::sys::win::LastErrorGuard;
@@ -484,6 +484,12 @@ pub(super) fn now(mouse: &VirtualMouse, pane: &PaneProjection) -> (i32, i32) {
     } else {
         None
     };
+    if let Some(pos) = live
+        && !STATE.recentering.load(Ordering::Relaxed)
+        && !STATE.locked.load(Ordering::Relaxed)
+    {
+        return pos;
+    }
     let mut guard = crate::sys::lock(&STATE.own);
     let (mut pos, expired) = position_with_mouse(mouse, live, &mut guard, Instant::now());
     let use_virtual = mouse.virtual_cursor && live.is_none() && !guard.recentering;
