@@ -234,8 +234,8 @@ impl AtomicPaceState {
         let now = now_us();
         let target = prev.saturating_add(interval);
         if now < target {
+            let mut cur = now;
             loop {
-                let cur = now_us();
                 if cur >= target {
                     break;
                 }
@@ -254,6 +254,7 @@ impl AtomicPaceState {
                         .store(h.presents.load(Ordering::Acquire), Ordering::Release);
                     return;
                 }
+                cur = now_us();
             }
         }
         let done = now_us();
