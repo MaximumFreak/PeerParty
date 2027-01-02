@@ -897,28 +897,35 @@ pub(super) fn mft_process_output(
     if hr < 0 {
         return ProcessOutResult::Fault;
     }
-    let sample = if mft_provides {
-        mft_sample.as_ref()
+    let owned_contig: Option<RawCom>;
+    let contig: &RawCom = if mft_provides {
+        let Some(sample) = mft_sample.as_ref() else {
+            return ProcessOutResult::NeedMoreInput;
+        };
+        type ContigFn = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32;
+        let mut contig_raw: *mut c_void = ptr::null_mut();
+        // SAFETY: Slot 41 of `IMFSample` is `ConvertToContiguousBuffer`.
+        let contig_hr = unsafe {
+            let f: ContigFn = std::mem::transmute::<usize, ContigFn>(
+                sample.vtable_slot(SLOT_IMFSAMPLE_CONVERT_TO_CONTIGUOUS_BUFFER),
+            );
+            f(sample.as_ptr(), &mut contig_raw)
+        };
+        if contig_hr < 0 || contig_raw.is_null() {
+            return ProcessOutResult::NeedMoreInput;
+        }
+        owned_contig = Some(RawCom(contig_raw));
+        let Some(c) = owned_contig.as_ref() else {
+            return ProcessOutResult::NeedMoreInput;
+        };
+        c
     } else {
-        out_sample_cache.as_ref().map(|(s, _, _)| s)
+        // Caller-owned output sample already holds a single contiguous `IMFMediaBuffer`.
+        let Some((_, mem, _)) = out_sample_cache.as_ref() else {
+            return ProcessOutResult::NeedMoreInput;
+        };
+        mem
     };
-    let Some(sample) = sample else {
-        return ProcessOutResult::NeedMoreInput;
-    };
-
-    type ContigFn = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32;
-    let mut contig_raw: *mut c_void = ptr::null_mut();
-    // SAFETY: Slot 41 of `IMFSample` is `ConvertToContiguousBuffer`.
-    let contig_hr = unsafe {
-        let f: ContigFn = std::mem::transmute::<usize, ContigFn>(
-            sample.vtable_slot(SLOT_IMFSAMPLE_CONVERT_TO_CONTIGUOUS_BUFFER),
-        );
-        f(sample.as_ptr(), &mut contig_raw)
-    };
-    if contig_hr < 0 || contig_raw.is_null() {
-        return ProcessOutResult::NeedMoreInput;
-    }
-    let contig = RawCom(contig_raw);
     type LockFn = unsafe extern "system" fn(*mut c_void, *mut *mut u8, *mut u32, *mut u32) -> i32;
     type UnlockFn = unsafe extern "system" fn(*mut c_void) -> i32;
     let mut data_ptr: *mut u8 = ptr::null_mut();
