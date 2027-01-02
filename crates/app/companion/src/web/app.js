@@ -18,6 +18,14 @@
   const capChips = document.getElementById('capChips');
   const graphCanvas = document.getElementById('graph');
   const gctx = graphCanvas.getContext('2d');
+  const textEncoder = new TextEncoder();
+  const textDecoder = new TextDecoder();
+  const totalLatencyEl = document.getElementById('totalLatency');
+  const legEncEl = document.getElementById('legEnc');
+  const legNetEl = document.getElementById('legNet');
+  const legDecEl = document.getElementById('legDec');
+  const legRenEl = document.getElementById('legRen');
+  const pipelineInfoEl = document.getElementById('pipelineInfo');
 
   // Parse token from URL fragment (#t=...) or query (?t=...) and strip from browser history
   const hashParams = new URLSearchParams((location.hash || '').replace(/^#/, ''));
@@ -142,7 +150,7 @@
   const histNet = new Float32Array(HIST_LEN);
   const histDec = new Float32Array(HIST_LEN);
   const histRen = new Float32Array(HIST_LEN);
-  let histIdx = 0, histCount = 0;
+  let histIdx = 0, histCount = 0, lastGraphAt = 0;
   let rttUs = 0, prevRttUs = 0, jitterUs = 0, encUs = 0, decUs = 0, renUs = 0;
   let framesInSec = 0, lastFpsAt = performance.now(), curFps = 0;
   let bytesInSec = 0, curRxKbps = 0, droppedInWindow = 0;
@@ -210,7 +218,7 @@
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(bytes);
   }
   function sendJson(tag, obj) {
-    const raw = new TextEncoder().encode(JSON.stringify(obj));
+    const raw = textEncoder.encode(JSON.stringify(obj));
     const buf = new Uint8Array(1 + raw.length);
     buf[0] = tag; buf.set(raw, 1);
     sendBinary(buf);
@@ -339,7 +347,7 @@
   const tileYs = [];
   const tileWs = [];
   const tileHs = [];
-  async function handleTilePacket(u8, w, h) {
+  async function handleTilePacket(u8, dv, baseOff, w, h) {
     if (tileBusy) { droppedInWindow++; return; }
     tileBusy = true;
     const tDec = performance.now();
@@ -348,23 +356,24 @@
         tileCanvas.width = w; tileCanvas.height = h;
       }
       virtualW = w; virtualH = h;
-      const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-      const count = dv.getUint16(0, true);
-      let off = 2;
+      const endOff = baseOff + u8.byteLength;
+      if (baseOff + 2 > endOff) return;
+      const count = dv.getUint16(baseOff, true);
+      let off = baseOff + 2;
       tileJobs.length = 0;
       tileXs.length = 0;
       tileYs.length = 0;
       tileWs.length = 0;
       tileHs.length = 0;
-      for (let i = 0; i < count && off + 12 <= u8.byteLength; i++) {
+      for (let i = 0; i < count && off + 12 <= endOff; i++) {
         const tx = dv.getUint16(off, true);
         const ty = dv.getUint16(off + 2, true);
         const tw = dv.getUint16(off + 4, true);
         const th = dv.getUint16(off + 6, true);
         const len = dv.getUint32(off + 8, true);
         off += 12;
-        if (off + len > u8.byteLength) break;
-        const slice = u8.subarray(off, off + len);
+        if (off + len > endOff) break;
+        const slice = u8.subarray(off - baseOff, off - baseOff + len);
         off += len;
         tileXs.push(tx);
         tileYs.push(ty);
@@ -412,10 +421,11 @@
     histRen[histIdx] = renUs / 1000;
     histIdx = (histIdx + 1) % HIST_LEN;
     if (histCount < HIST_LEN) histCount++;
-    if (drawer.classList.contains('open')) drawGraph();
+    if (drawer.classList.contains('open') && now - lastGraphAt >= 80) drawGraph();
   }
 
   function drawGraph() {
+    lastGraphAt = performance.now();
     const w = graphCanvas.width, h = graphCanvas.height;
     gctx.clearRect(0, 0, w, h);
     const maxMs = 33.3;
@@ -446,12 +456,12 @@
     const totalMs = (encUs + rttUs * 0.5 + decUs + renUs) / 1000;
     const mbps = (curRxKbps / 1000).toFixed(1);
     pillText.textContent = `${totalMs.toFixed(1)} ms · ${Math.round(curFps)} fps · ${mbps} Mbps`;
-    document.getElementById('totalLatency').textContent = `${totalMs.toFixed(1)} ms total`;
-    document.getElementById('legEnc').textContent = `Enc ${(encUs / 1000).toFixed(1)}ms`;
-    document.getElementById('legNet').textContent = `Net ${(rttUs * 0.5 / 1000).toFixed(1)}ms`;
-    document.getElementById('legDec').textContent = `Dec ${(decUs / 1000).toFixed(1)}ms`;
-    document.getElementById('legRen').textContent = `Ren ${(renUs / 1000).toFixed(1)}ms`;
-    document.getElementById('pipelineInfo').textContent =
+    totalLatencyEl.textContent = `${totalMs.toFixed(1)} ms total`;
+    legEncEl.textContent = `Enc ${(encUs / 1000).toFixed(1)}ms`;
+    legNetEl.textContent = `Net ${(rttUs * 0.5 / 1000).toFixed(1)}ms`;
+    legDecEl.textContent = `Dec ${(decUs / 1000).toFixed(1)}ms`;
+    legRenEl.textContent = `Ren ${(renUs / 1000).toFixed(1)}ms`;
+    pipelineInfoEl.textContent =
       `${renderer?.name || '2D'} · ${activeCodecLabel} · ${virtualW}×${virtualH}${encoderName ? ' · ' + encoderName : ''}`;
   }
 
@@ -480,7 +490,7 @@
     }
     if (tag === 0x08) {
       try {
-        const st = JSON.parse(new TextDecoder().decode(u8.subarray(1)));
+        const st = JSON.parse(textDecoder.decode(u8.subarray(1)));
         if (st.game_title) document.getElementById('gameTitle').textContent = st.game_title;
         if (st.codec) activeCodecLabel = st.codec;
         if (st.encoder) encoderName = st.encoder;
@@ -511,7 +521,7 @@
       expectedSeq = seq;
 
       if (tag === 0x03) {
-        handleTilePacket(payload, w, h);
+        handleTilePacket(payload, dv, 22, w, h);
       } else if (tag === 0x04) {
         feedMse(payload, (flags & 2) !== 0);
       } else if (tag === 0x01 || tag === 0x02) {
