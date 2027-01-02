@@ -398,6 +398,8 @@ pub struct Pads {
     hid_meta_gen: u64,
     hid_meta_sig: u64,
     hid_meta: Vec<(Seat, u64, u64)>,
+    /// Last `input_seq()` observed when refreshing `hid_states` under per-device locks.
+    hid_input_seq: u64,
     /// Last-poll HID state snapshot parallel to `hid_meta`.
     hid_states: Vec<HidSnap>,
     /// O(1) lookup from device path / non-zero serial to first index in `hid_meta`.
@@ -525,6 +527,7 @@ impl Pads {
             hid_gen: Arc::new(AtomicU64::new(0)),
             hid_meta_gen: u64::MAX,
             hid_meta_sig: 0,
+            hid_input_seq: u64::MAX,
             hid_meta: Vec::new(),
             hid_states: Vec::new(),
             hid_path_idx: HashMap::new(),
@@ -930,5 +933,26 @@ impl Drop for Pads {
         self.threads.stop.store(true, Ordering::Release);
         self.scanner.stop(STOP_WAIT);
         self.threads.stop_all(STOP_WAIT);
+    }
+}
+
+/// Shared keys cannot identify a device, so both fall back to the virtual pad.
+fn unique_keys(mut readings: &mut [Option<Reading>]) {
+    while let Some((first, rest)) = readings.split_first_mut() {
+        if let Some(key) = first.as_ref().map(|r| r.hid_key).filter(|&k| k != 0) {
+            let mut dup = false;
+            for slot in rest.iter_mut() {
+                if let Some(r) = slot.as_mut()
+                    && r.hid_key == key
+                {
+                    r.hid_key = 0;
+                    dup = true;
+                }
+            }
+            if dup && let Some(r) = first.as_mut() {
+                r.hid_key = 0;
+            }
+        }
+        readings = rest;
     }
 }

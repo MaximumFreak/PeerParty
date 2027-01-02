@@ -176,9 +176,22 @@ pub fn evdev_has_mouse() -> bool {
 }
 
 fn dispatch_events(events: &[RawEvent], record_activity: bool) {
-    let mut cleared_kbs: Vec<u64> = Vec::new();
-    let mut mouse_batch: Vec<RawEvent> = Vec::new();
-    dispatch_events_with_scratch(events, record_activity, &mut cleared_kbs, &mut mouse_batch);
+    thread_local! {
+        static CLEARED_KBS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+        static MOUSE_BATCH: std::cell::RefCell<Vec<RawEvent>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    CLEARED_KBS.with(|cleared| {
+        MOUSE_BATCH.with(|mouse| {
+            let mut cleared_kbs = cleared.borrow_mut();
+            let mut mouse_batch = mouse.borrow_mut();
+            dispatch_events_with_scratch(
+                events,
+                record_activity,
+                &mut cleared_kbs,
+                &mut mouse_batch,
+            );
+        });
+    });
 }
 
 fn dispatch_events_with_scratch(

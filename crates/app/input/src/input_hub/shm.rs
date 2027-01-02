@@ -369,6 +369,11 @@ impl InputBlock {
         self.remote_kb = kb;
     }
 
+    /// Returns the last remote overlay `(mouse, keyboard)` active flags set on this block.
+    pub fn remote_kbm(&self) -> (bool, bool) {
+        (self.remote_mouse, self.remote_kb)
+    }
+
     /// Publishes `s`, unless it's the one published last. Updates lock-free `FastMouseBlock`,
     /// `FastKeyboardBlock`, and `MultiPadsBlock` alongside `InputHeader` (only bumping each
     /// sub-block when its own slice actually changed to keep seqlock contention at zero).
