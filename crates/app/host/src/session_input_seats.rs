@@ -556,14 +556,14 @@ impl InputRoutingState {
         .unwrap_or(focus)
     }
 
-    /// Flat controller seats belonging to running panes hosted on `target_mon`.
-    pub(super) fn seats_on_monitor(
+    /// Visits flat controller seats belonging to running panes hosted on `target_mon`.
+    pub(super) fn for_each_seat_on_monitor(
         &self,
         target_mon: usize,
         instances: &[InstanceConn],
         compositor: Option<&CompositorWindow>,
-    ) -> Vec<usize> {
-        let mut seats = Vec::new();
+        mut f: impl FnMut(usize),
+    ) {
         for (i, inst) in instances.iter().enumerate() {
             if inst.is_gone() {
                 continue;
@@ -573,13 +573,14 @@ impl InputRoutingState {
                 continue;
             }
             if let Some(ports) = self.seat_map.get(i) {
-                seats.extend_from_slice(ports);
+                for &seat in ports {
+                    f(seat);
+                }
             } else if let InputAssignment::Controller { index } = inst.spec.input_assignment
                 && let Ok(k) = usize::try_from(index)
             {
-                seats.push(k);
+                f(k);
             }
         }
-        seats
     }
 }

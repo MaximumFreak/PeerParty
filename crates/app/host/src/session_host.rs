@@ -59,6 +59,8 @@ impl SessionHost {
                 pending_after_close: Vec::new(),
                 external_view_gen: 0,
                 last_fast_sig: 0,
+                studio_players: Vec::new(),
+                studio_pictures: Vec::new(),
             },
             perf: PerfState {
                 monitor: perf::BackgroundPerfMonitor::default(),

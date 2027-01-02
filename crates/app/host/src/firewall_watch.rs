@@ -9,9 +9,13 @@ use std::time::{Duration, Instant};
 
 use peerparty_sys::firewall;
 
-/// How often the firewall is checked while the game runs (it's quick: the rules are
+/// How often the firewall is checked while unverified or blocked (it's quick: the rules are
 /// read from the registry).
 const FIREWALL_EVERY: Duration = Duration::from_secs(20);
+
+/// Re-check interval after a clean healthy assessment so we don't spawn a new
+/// `peerparty-fw-check` OS thread every 20 s during active gameplay.
+const FIREWALL_HEALTHY_EVERY: Duration = Duration::from_secs(120);
 
 /// What a check or a fix came to.
 pub enum FirewallEvent {
@@ -36,6 +40,8 @@ pub struct FirewallWatcher {
     fw_checked: Option<Instant>,
     /// What the last check found, so each new block toasts once.
     fw_blocked: bool,
+    /// True after a clean healthy assessment to enable the longer backoff interval.
+    fw_healthy: bool,
     /// A fix under way: what to say when it's done, and whether it worked.
     fixing: Option<Receiver<(String, bool)>>,
     /// The players on our network we couldn't reach at the last state.
@@ -50,6 +56,7 @@ impl FirewallWatcher {
             fw_rx: None,
             fw_checked: None,
             fw_blocked: false,
+            fw_healthy: false,
             fixing: None,
             unreachable: 0,
         }
@@ -65,6 +72,7 @@ impl FirewallWatcher {
         self.fw_rx = None;
         self.fw_checked = None;
         self.fw_blocked = false;
+        self.fw_healthy = false;
     }
 
     /// A fix is under way.
@@ -81,6 +89,7 @@ impl FirewallWatcher {
                 Ok((message, ok)) => {
                     self.fixing = None;
                     self.fw_checked = None;
+                    self.fw_healthy = false;
                     return Some(FirewallEvent::Fixed { message, ok });
                 }
                 Err(TryRecvError::Empty) => return None,
@@ -93,6 +102,7 @@ impl FirewallWatcher {
                     self.fw_rx = None;
                     let newly_blocked = verdict.blocked() && !self.fw_blocked;
                     self.fw_blocked = verdict.blocked();
+                    self.fw_healthy = !self.fw_blocked;
                     return Some(FirewallEvent::Checked {
                         verdict,
                         newly_blocked,
@@ -102,12 +112,12 @@ impl FirewallWatcher {
                 Err(_) => self.fw_rx = None,
             }
         }
-        if self.packaged
-            || !engine
-            || self
-                .fw_checked
-                .is_some_and(|t| t.elapsed() < FIREWALL_EVERY)
-        {
+        let interval = if self.fw_healthy {
+            FIREWALL_HEALTHY_EVERY
+        } else {
+            FIREWALL_EVERY
+        };
+        if self.packaged || !engine || self.fw_checked.is_some_and(|t| t.elapsed() < interval) {
             return None;
         }
         self.fw_checked = Some(Instant::now());
