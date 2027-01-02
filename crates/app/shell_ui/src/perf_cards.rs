@@ -165,7 +165,7 @@ pub(super) fn draw_perf_system_card(ui: &mut egui::Ui, perf: &PerfSnapshot) {
                         cpu_key,
                         || format!("{:.0}%", sys.cpu_pct),
                         |lbl| {
-                            shell_chrome::meter_bar(ui, t!("shell.sys_cpu"), lbl, cpu_frac, cpu_col)
+                            shell_chrome::meter_bar(ui, t!("shell.sys_cpu"), lbl, cpu_frac, cpu_col);
                         },
                     );
                 });
