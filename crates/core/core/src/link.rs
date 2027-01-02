@@ -70,13 +70,18 @@ struct GapState {
     last_asked: Option<Instant>,
 }
 
+struct KeptEntry {
+    size: usize,
+    item: Kept,
+}
+
 pub(crate) struct Link {
     /// The peer's process session, from its `Msg::Session` (0 until it says).
     pub session: u64,
     /// Counted messages we sent it.
     sent: u64,
     /// The last of those it hasn't acknowledged, oldest first.
-    kept: VecDeque<Kept>,
+    kept: VecDeque<KeptEntry>,
     kept_bytes: usize,
     /// How far we have every counted message it sent (its numbers 1..=recv).
     recv: u64,
@@ -141,8 +146,9 @@ impl Link {
 
     fn push_kept(&mut self, item: Kept, away: bool) {
         self.sent += 1;
-        self.kept_bytes += size(&item);
-        self.kept.push_back(item);
+        let sz = size(&item);
+        self.kept_bytes += sz;
+        self.kept.push_back(KeptEntry { size: sz, item });
         if away {
             self.overfull |= self.kept_bytes > KEEP_MAX;
             return;
@@ -151,7 +157,7 @@ impl Link {
             let Some(old) = self.kept.pop_front() else {
                 break;
             };
-            self.kept_bytes -= size(&old);
+            self.kept_bytes -= old.size;
         }
     }
 
@@ -267,9 +273,8 @@ impl Link {
         let first = self.standing().first;
         self.kept
             .iter()
-            .cloned()
             .enumerate()
-            .map(|(i, m)| (first + i as u64, m))
+            .map(|(i, e)| (first + i as u64, e.item.clone()))
             .collect()
     }
 
@@ -296,7 +301,7 @@ impl Link {
             let Some(old) = self.kept.pop_front() else {
                 break;
             };
-            self.kept_bytes -= size(&old);
+            self.kept_bytes -= old.size;
             first += 1;
         }
     }
@@ -331,7 +336,7 @@ impl Link {
             let Some(old) = self.kept.pop_front() else {
                 break;
             };
-            self.kept_bytes -= size(&old);
+            self.kept_bytes -= old.size;
         }
         out
     }

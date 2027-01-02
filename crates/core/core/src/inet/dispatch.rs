@@ -27,33 +27,22 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
         crate::sys::recv_batch_nonblocking(&sh.sock, rest_bufs, 1, &mut batch);
         let now = Instant::now();
 
-        let mut has_relay = false;
+        let mut relay_addr: Option<Option<SocketAddr>> = None;
         let mut has_session_pkt = false;
-        for &(idx, len, _) in &batch {
+        for &(idx, len, from) in &batch {
             let Some(d) = bufs.get(idx).and_then(|b| b.get(..len)) else {
                 continue;
             };
             if is_tunnel_pkt(d) {
                 has_session_pkt = true;
             } else if relay::is_relay(d) {
-                has_relay = true;
-            }
-        }
-        let relay_addr = if has_relay { sh.relay_addr() } else { None };
-        if !has_session_pkt && relay_addr.is_some() {
-            for &(idx, len, from) in &batch {
-                let Some(d) = bufs.get(idx).and_then(|b| b.get(..len)) else {
-                    continue;
-                };
-                if relay_addr == Some(from)
-                    && relay::is_relay(d)
-                    && d.get(3) == Some(&relay::OP_FORWARD)
-                {
+                let ra = *relay_addr.get_or_insert_with(|| sh.relay_addr());
+                if ra == Some(from) && d.get(3) == Some(&relay::OP_FORWARD) {
                     has_session_pkt = true;
-                    break;
                 }
             }
         }
+        let relay_addr = relay_addr.flatten();
 
         if has_session_pkt {
             for &(idx, len, from) in &batch {
