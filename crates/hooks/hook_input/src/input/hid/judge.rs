@@ -46,25 +46,48 @@ pub fn devices_changed() {
 /// A fresh CreateFile returned handle `h`: drop any stale entry from an earlier closed
 /// handle that happened to share the same numeric value.
 pub(in crate::input) fn reopened(h: usize) {
-    let _ = handle_cache_remove(h);
-    STATE.verdict_cache.epoch.fetch_add(1, Ordering::AcqRel);
-    {
+    let mut touched = handle_cache_remove(h).is_some();
+    if STATE.gone_any.load(Ordering::Acquire) {
         let mut g = lock_state(&STATE.gone, "input.hid.gone");
+        let before = g.len();
         g.retain(|k| *k != h);
+        touched |= g.len() != before;
         STATE.gone_any.store(!g.is_empty(), Ordering::Release);
     }
-    {
+    if STATE.known_any.load(Ordering::Acquire) {
         let mut k = lock_state(&STATE.known, "input.hid.known");
+        let before = k.len();
         k.retain(|(handle, _)| *handle != h);
+        touched |= k.len() != before;
         STATE.known_any.store(!k.is_empty(), Ordering::Release);
     }
-    lock_state(&STATE.last_read, "input.hid.last_read").retain(|(k, _)| *k != h);
-    lock_state(&STATE.held, "input.hid.held").retain(|(k, _)| *k != h);
-    lock_state(&STATE.standby_rest, "input.hid.standby_rest").retain(|(k, _)| *k != h);
+    {
+        let mut last = lock_state(&STATE.last_read, "input.hid.last_read");
+        let before = last.len();
+        last.retain(|(k, _)| *k != h);
+        touched |= last.len() != before;
+    }
+    {
+        let mut held = lock_state(&STATE.held, "input.hid.held");
+        let before = held.len();
+        held.retain(|(k, _)| *k != h);
+        touched |= held.len() != before;
+    }
+    {
+        let mut rest = lock_state(&STATE.standby_rest, "input.hid.standby_rest");
+        let before = rest.len();
+        rest.retain(|(k, _)| *k != h);
+        touched |= rest.len() != before;
+    }
     if STATE.pending_any.load(Ordering::Acquire) {
         let mut p = lock_state(&STATE.pending, "input.hid.pending");
+        let before = p.len();
         p.retain(|(_, k, _, _)| *k != h);
+        touched |= p.len() != before;
         STATE.pending_any.store(!p.is_empty(), Ordering::Release);
+    }
+    if touched || verdict_cache_has_handle_or_writer(h) {
+        STATE.verdict_cache.epoch.fetch_add(1, Ordering::AcqRel);
     }
 }
 
