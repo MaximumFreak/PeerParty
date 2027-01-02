@@ -127,7 +127,7 @@ fn commit_wayland_focus_if_current(
         return None;
     }
     let live_mask = WAYLAND_FOCUSED_MASK.load(Ordering::Acquire);
-    let next_focused = crate::wayland::wayland_effective_focus(live_mask, xw_session, couch);
+    let next_focused = crate::wayland_focus::wayland_effective_focus(live_mask, xw_session, couch);
     let prev_focused = PEER_FOCUSED.swap(next_focused, Ordering::AcqRel);
     Some((live_mask, prev_focused, next_focused))
 }
@@ -143,10 +143,12 @@ pub fn set_wayland_focus(monitor: usize, entered: bool) -> bool {
         } else {
             WAYLAND_FOCUSED_MASK.fetch_and(!bit, Ordering::AcqRel)
         };
-        let next_mask = crate::wayland::wayland_focus_mask_update(prev_mask, monitor, entered);
+        let next_mask =
+            crate::wayland_focus::wayland_focus_mask_update(prev_mask, monitor, entered);
         let seq = WAYLAND_FOCUS_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
         if next_mask != 0 || WAYLAND_WINDOWS.load(Ordering::Acquire) == 0 {
-            let next_focused = crate::wayland::wayland_effective_focus(next_mask, false, false);
+            let next_focused =
+                crate::wayland_focus::wayland_effective_focus(next_mask, false, false);
             let prev_focused = PEER_FOCUSED.swap(next_focused, Ordering::AcqRel);
             drop(_focus_guard);
             if next_mask != prev_mask || next_focused != prev_focused {

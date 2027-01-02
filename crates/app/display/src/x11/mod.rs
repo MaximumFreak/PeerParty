@@ -7,14 +7,14 @@
 //! via XWayland cleanly alongside Proton games. libX11 and libvulkan are loaded dynamically
 //! at run time.
 
-mod common;
+pub(crate) mod common;
 mod event_loop;
 mod ffi;
-mod focus;
-mod gamescope;
+pub(crate) mod focus;
+pub(crate) mod gamescope;
 mod gamescope_types;
-mod input;
-mod swapchain;
+pub(crate) mod input;
+pub(crate) mod swapchain;
 #[cfg(test)]
 mod tests;
 
@@ -27,43 +27,26 @@ use std::time::{Duration, Instant};
 
 use peerparty_protocol::session::PaneRect;
 
-use peerparty_gfx::dmabuf::{DmabufHostCaps, DmabufReceiver};
-use peerparty_gfx::gpu_egui::{EguiLayer, EguiTextureCache, TexturesDelta};
+use peerparty_gfx::dmabuf::DmabufReceiver;
+use peerparty_gfx::gpu_egui::{EguiLayer, TexturesDelta};
 use peerparty_gfx::ring::{PixelFrames, RingBlock};
 use peerparty_gfx::vkblit::OverlayPixels;
 use peerparty_rt::display::MonitorBounds;
 
-pub(super) use focus::{
-    WaylandWindowGuard, set_wayland_focus, should_hide_x11_cursor, wayland_any_focused,
+pub(super) use crate::linux_shared::{
+    OverlayStageState, Shared, ToastState, Want, apply_pending_bounds_update, sync_swap_extent,
+};
+#[cfg(test)]
+pub(super) use crate::linux_shared::{
+    effective_egui_layer, effective_overlay, should_detach_old_ring,
 };
 pub use focus::{peer_focused, set_session_pids};
 pub use gamescope::gamescope_steam_overlay_active;
-pub(super) use gamescope::{demote_xwayland_game_windows, pane_became_live};
 pub use gamescope::{minimize_steam_windows, set_gamescope_app_focus};
 use input::WakePipe;
-pub(super) use input::push_forwarded;
 pub use input::{ForwardedInput, discard_input_for_monitor, drain_input};
-pub(super) use swapchain::{
-    OUT_OF_DATE, PresentInfo, SUBOPTIMAL, Swap, SwapFns, VK_PRESENT_MODE_MAILBOX_KHR, drop_swap,
-    make_swap_for, present_mode_name, vsync_divisor_interval_for,
-};
 
 pub(super) use common::lock;
-
-/// Syncs `shared.bounds` and `shared.resized` to the realized Vulkan swapchain extent after
-/// an `OUT_OF_DATE` or `SUBOPTIMAL` rebuild so `CompositorWindow::tick()` recalculates pane
-/// and overlay dimensions without waiting for a separate `ConfigureNotify`.
-pub(super) fn sync_swap_extent(shared: &Shared, size: (u32, u32)) -> bool {
-    let mut bnd = lock(&shared.bounds);
-    if bnd.width != size.0 || bnd.height != size.1 {
-        bnd.width = size.0;
-        bnd.height = size.1;
-        drop(bnd);
-        shared.resized.store(true, Ordering::Release);
-        return true;
-    }
-    false
-}
 
 /// Syncs `shared.bounds.(x, y)` and flags `shared.resized` when the window's root-relative
 /// origin changes (covering both synthetic ICCCM and unreparented XWayland `ConfigureNotify`).
@@ -81,117 +64,6 @@ fn update_bounds_origin(shared: &Shared, x: i32, y: i32) -> bool {
     false
 }
 
-/// Whether replacing `old` with `new` should clear `FLAG_COMPOSITOR_LIVE` and stop reading
-/// `old.ring`. Never detaches rings owned by another monitor (`old_preview`) or live host
-/// rings temporarily hidden while previewing another monitor (`new_preview`).
-pub(super) fn should_detach_old_ring(
-    old_preview: bool,
-    new_preview: bool,
-    same_frames: bool,
-    new_has_frames: bool,
-) -> bool {
-    !old_preview && !new_preview && !same_frames && !new_has_frames
-}
-
-/// A pane the window draws: where, its UV crop, Z-order, clockwise 90° rotation, and the copy's frames and ring.
-#[derive(Clone)]
-pub(super) struct Want {
-    pub(super) dest: PaneRect,
-    pub(super) uv: [f32; 4],
-    pub(super) z: u8,
-    pub(super) rotation: u8,
-    pub(super) ring: Option<Arc<RingBlock>>,
-    pub(super) frames: Option<Arc<PixelFrames>>,
-    pub(super) dmabuf: Option<Arc<DmabufReceiver>>,
-    /// True when borrowing another monitor's pane for cross-monitor Live Stage preview:
-    /// never mutates ring ownership flags (`FLAG_COMPOSITOR_LIVE`/`FLAG_HIDDEN`/`stop_reading`/`presented`).
-    pub(super) preview: bool,
-}
-
-/// Maximum queued `egui` texture deltas before dropping the oldest entry so a stalled
-/// render thread cannot grow memory unboundedly.
-pub(super) const MAX_PENDING_DELTAS: usize = 64;
-
-#[derive(Default)]
-pub(super) struct EguiOverlayState {
-    pub(super) rev: u64,
-    pub(super) layer: Option<Arc<EguiLayer>>,
-    pub(super) deltas: Vec<TexturesDelta>,
-}
-
-impl EguiOverlayState {
-    pub(super) fn push_delta(&mut self, delta: TexturesDelta) {
-        if delta.is_empty() {
-            return;
-        }
-        if self.deltas.len() >= MAX_PENDING_DELTAS {
-            let drop_count = self.deltas.len() - MAX_PENDING_DELTAS + 1;
-            self.deltas.drain(0..drop_count);
-        }
-        self.deltas.push(delta);
-    }
-}
-
-#[derive(Default)]
-pub(super) struct OverlayStageState {
-    pub(super) overlay: (u64, Option<Arc<OverlayPixels>>),
-    pub(super) egui_overlay: EguiOverlayState,
-    pub(super) stage: StageState,
-}
-
-#[derive(Default)]
-pub(super) struct ToastState {
-    pub(super) toast: (u64, Option<Arc<OverlayPixels>>),
-    pub(super) egui_toast: EguiOverlayState,
-}
-
-pub(super) struct Shared {
-    pub(super) want_rev: AtomicU64,
-    pub(super) want: Mutex<(u64, Vec<Want>)>,
-    pub(super) live: Mutex<Vec<bool>>,
-    pub(super) overlay_stage_rev: AtomicU64,
-    pub(super) overlay_stage: Mutex<OverlayStageState>,
-    pub(super) toast_state_rev: AtomicU64,
-    pub(super) toast_state: Mutex<ToastState>,
-    pub(super) supports_gpu_egui: AtomicBool,
-    pub(super) host_dmabuf_caps: Mutex<Option<DmabufHostCaps>>,
-    pub(super) bounds: Mutex<MonitorBounds>,
-    pub(super) origin_x: AtomicI32,
-    pub(super) origin_y: AtomicI32,
-    pub(super) pending_bounds: Mutex<Option<MonitorBounds>>,
-    pub(super) pending_warp: Mutex<Option<(i32, i32)>>,
-    pub(super) xid: AtomicU64,
-    /// Live Wayland `wp_fractional_scale_v1` numerator in 120ths (`0` = X11/unknown).
-    pub(super) live_scale_120: AtomicU32,
-    pub(super) click: Mutex<Option<(i32, i32)>>,
-    pub(super) session_any_visible: AtomicBool,
-    pub(super) hide_cursor: AtomicBool,
-    pub(super) idle_hide_cursor: AtomicBool,
-    pub(super) sync_interval: AtomicU8,
-    pub(super) upscale: AtomicBool,
-    pub(super) refresh_hz: AtomicU32,
-    pub(super) resized: AtomicBool,
-    pub(super) close: AtomicBool,
-    pub(super) quit: AtomicBool,
-    pub(super) wake: Option<WakePipe>,
-}
-
-impl Shared {
-    pub(super) fn cached_origin(&self) -> (i32, i32) {
-        (
-            self.origin_x.load(Ordering::Acquire),
-            self.origin_y.load(Ordering::Acquire),
-        )
-    }
-
-    fn wake(&self) {
-        if let Some(w) = &self.wake {
-            w.wake();
-        }
-    }
-}
-
-pub(super) type StageState = (u64, Option<((u32, u32), [f32; 4])>);
 type SurfaceEntry = (Option<Arc<RingBlock>>, Option<Arc<PixelFrames>>, bool);
 
 /// The window and its drawing thread.
@@ -254,7 +126,7 @@ impl LinuxWindow {
             if let Ok(thread) = std::thread::Builder::new()
                 .name("peerparty-wayland".into())
                 .spawn(move || {
-                    super::wayland::run(
+                    super::wayland::imp::run(
                         &s,
                         monitor,
                         bounds,
@@ -848,33 +720,6 @@ fn set_shared_toast_pixels(shared: &Shared, toast: Option<Arc<OverlayPixels>>) -
     true
 }
 
-/// Resolves the active RGBA overlay layer for Vulkan compositing: a full UI overlay
-/// (`ShellUi`, `LayoutStudio`, or Compact Overlay) always takes precedence over the
-/// lightweight corner-toast fallback.
-pub(super) fn effective_overlay<'a>(
-    overlay: Option<&'a OverlayPixels>,
-    toast: Option<&'a OverlayPixels>,
-) -> Option<&'a OverlayPixels> {
-    overlay.or(toast)
-}
-
-/// Resolves the active native GPU `egui` layer for Vulkan compositing: a full UI overlay
-/// (`ShellUi`, `LayoutStudio`, or Compact Overlay — GPU or CPU fallback) always takes
-/// precedence over the lightweight GPU Performance HUD / corner-toast layer.
-pub(super) fn effective_egui_layer<'a>(
-    overlay: Option<(&'a EguiLayer, u64, &'a EguiTextureCache)>,
-    overlay_pixels_active: bool,
-    toast: Option<(&'a EguiLayer, u64, &'a EguiTextureCache)>,
-) -> Option<(&'a EguiLayer, u64, &'a EguiTextureCache)> {
-    if overlay.is_some() {
-        overlay
-    } else if overlay_pixels_active {
-        None
-    } else {
-        toast
-    }
-}
-
 /// Whether a `pending_bounds` update changes window geometry (`x`, `y`, `width`, `height`)
 /// and therefore needs an X11 `XMoveResizeWindow` + EWMH fullscreen cycle, rather than a
 /// DPI-only update that can be applied in place without flickering.
@@ -882,27 +727,4 @@ fn pending_bounds_moves_window(cur: MonitorBounds, next: MonitorBounds) -> bool 
     let nw = next.width.max(1);
     let nh = next.height.max(1);
     next.x != cur.x || next.y != cur.y || nw != cur.width || nh != cur.height
-}
-
-/// Applies non-extent fields of a `pending_bounds` update (`dpi`, plus `x`/`y` when moved)
-/// without overwriting `(width, height)` before the WM processes the resize and delivers
-/// `ConfigureNotify` or `VK_ERROR_OUT_OF_DATE_KHR`.
-pub(super) fn apply_pending_bounds_update(
-    shared: &Shared,
-    next: MonitorBounds,
-    geom_changed: bool,
-) {
-    let mut bnd = lock(&shared.bounds);
-    let origin_changed = geom_changed && (bnd.x != next.x || bnd.y != next.y);
-    if geom_changed {
-        bnd.x = next.x;
-        bnd.y = next.y;
-        shared.origin_x.store(next.x, Ordering::Release);
-        shared.origin_y.store(next.y, Ordering::Release);
-    }
-    bnd.dpi = next.dpi;
-    drop(bnd);
-    if origin_changed {
-        shared.resized.store(true, Ordering::Release);
-    }
 }

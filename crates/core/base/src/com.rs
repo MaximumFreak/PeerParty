@@ -53,11 +53,15 @@ pub(crate) unsafe fn create_shared_handle_at<T: ComInterface>(
 ) -> Result<*mut c_void, i32> {
     let mut handle: *mut c_void = std::ptr::null_mut();
     // SAFETY: Caller guarantees `obj` is valid and `slot` matches `CreateSharedHandle`.
-    let hr = unsafe {
-        let f: unsafe extern "system" fn(usize, usize, u32, usize, *mut *mut c_void) -> i32 =
-            std::mem::transmute(obj.vtable_slot(slot));
-        f(obj.as_raw(), 0, access, 0, &mut handle)
-    };
+    let hr = vcall!(
+        obj.as_raw(),
+        slot,
+        fn(usize, u32, usize, *mut *mut c_void) -> i32,
+        0,
+        access,
+        0,
+        &mut handle,
+    );
     if hr < 0 {
         return Err(hr);
     }
@@ -97,14 +101,6 @@ pub const IID_UNKNOWN: Guid = Guid(0, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
 /// entries, slot `$slot` must match the declared `extern "system"` function signature,
 /// and all caller-supplied arguments must satisfy that method's contract.
 #[macro_export]
-#[expect(
-    clippy::allow_attributes,
-    reason = "macro emits caller-supplied COM vtable call"
-)]
-#[allow(
-    clippy::macro_metavars_in_unsafe,
-    reason = "macro emits caller-supplied COM vtable call"
-)]
 macro_rules! vcall {
     ($obj:expr, $slot:expr, fn($($t:ty),* $(,)?) -> $r:ty $(, $a:expr)* $(,)?) => {{
         let obj: usize = $obj;
@@ -112,9 +108,64 @@ macro_rules! vcall {
         let obj_ptr = std::ptr::with_exposed_provenance::<*const usize>(obj);
         // SAFETY: Caller guarantees `obj` is a valid COM object whose vtable slot `slot`
         // matches the supplied `extern "system"` signature.
-        let f: unsafe extern "system" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(*(*obj_ptr).add(slot)) };
-        // SAFETY: Invokes the COM vtable slot validated above with caller-supplied arguments.
-        unsafe { f(obj $(, $a)*) }
+        let f: unsafe extern "system" fn(usize $(, $t)*) -> $r = unsafe {
+            std::mem::transmute(*(*obj_ptr).add(slot))
+        };
+        $crate::vcall!(@invoke f, obj, ($($a,)*))
+    }};
+    (@invoke $f:ident, $obj:ident, ()) => {{
+        // SAFETY: Invokes the COM vtable slot validated above.
+        unsafe { $f($obj) }
+    }};
+    (@invoke $f:ident, $obj:ident, ($a0:expr,)) => {{
+        let a0 = $a0;
+        // SAFETY: Invokes the COM vtable slot validated above.
+        unsafe { $f($obj, a0) }
+    }};
+    (@invoke $f:ident, $obj:ident, ($a0:expr, $a1:expr,)) => {{
+        let (a0, a1) = ($a0, $a1);
+        // SAFETY: Invokes the COM vtable slot validated above.
+        unsafe { $f($obj, a0, a1) }
+    }};
+    (@invoke $f:ident, $obj:ident, ($a0:expr, $a1:expr, $a2:expr,)) => {{
+        let (a0, a1, a2) = ($a0, $a1, $a2);
+        // SAFETY: Invokes the COM vtable slot validated above.
+        unsafe { $f($obj, a0, a1, a2) }
+    }};
+    (@invoke $f:ident, $obj:ident, ($a0:expr, $a1:expr, $a2:expr, $a3:expr,)) => {{
+        let (a0, a1, a2, a3) = ($a0, $a1, $a2, $a3);
+        // SAFETY: Invokes the COM vtable slot validated above.
+        unsafe { $f($obj, a0, a1, a2, a3) }
+    }};
+    (@invoke $f:ident, $obj:ident, ($a0:expr, $a1:expr, $a2:expr, $a3:expr, $a4:expr,)) => {{
+        let (a0, a1, a2, a3, a4) = ($a0, $a1, $a2, $a3, $a4);
+        // SAFETY: Invokes the COM vtable slot validated above.
+        unsafe { $f($obj, a0, a1, a2, a3, a4) }
+    }};
+    (@invoke $f:ident, $obj:ident, ($a0:expr, $a1:expr, $a2:expr, $a3:expr, $a4:expr, $a5:expr,)) => {{
+        let (a0, a1, a2, a3, a4, a5) = ($a0, $a1, $a2, $a3, $a4, $a5);
+        // SAFETY: Invokes the COM vtable slot validated above.
+        unsafe { $f($obj, a0, a1, a2, a3, a4, a5) }
+    }};
+    (@invoke $f:ident, $obj:ident, ($a0:expr, $a1:expr, $a2:expr, $a3:expr, $a4:expr, $a5:expr, $a6:expr,)) => {{
+        let (a0, a1, a2, a3, a4, a5, a6) = ($a0, $a1, $a2, $a3, $a4, $a5, $a6);
+        // SAFETY: Invokes the COM vtable slot validated above.
+        unsafe { $f($obj, a0, a1, a2, a3, a4, a5, a6) }
+    }};
+    (@invoke $f:ident, $obj:ident, ($a0:expr, $a1:expr, $a2:expr, $a3:expr, $a4:expr, $a5:expr, $a6:expr, $a7:expr,)) => {{
+        let (a0, a1, a2, a3, a4, a5, a6, a7) = ($a0, $a1, $a2, $a3, $a4, $a5, $a6, $a7);
+        // SAFETY: Invokes the COM vtable slot validated above.
+        unsafe { $f($obj, a0, a1, a2, a3, a4, a5, a6, a7) }
+    }};
+    (@invoke $f:ident, $obj:ident, ($a0:expr, $a1:expr, $a2:expr, $a3:expr, $a4:expr, $a5:expr, $a6:expr, $a7:expr, $a8:expr,)) => {{
+        let (a0, a1, a2, a3, a4, a5, a6, a7, a8) = ($a0, $a1, $a2, $a3, $a4, $a5, $a6, $a7, $a8);
+        // SAFETY: Invokes the COM vtable slot validated above.
+        unsafe { $f($obj, a0, a1, a2, a3, a4, a5, a6, a7, a8) }
+    }};
+    (@invoke $f:ident, $obj:ident, ($a0:expr, $a1:expr, $a2:expr, $a3:expr, $a4:expr, $a5:expr, $a6:expr, $a7:expr, $a8:expr, $a9:expr,)) => {{
+        let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9) = ($a0, $a1, $a2, $a3, $a4, $a5, $a6, $a7, $a8, $a9);
+        // SAFETY: Invokes the COM vtable slot validated above.
+        unsafe { $f($obj, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9) }
     }};
 }
 pub use crate::vcall;
@@ -225,6 +276,7 @@ impl<T: ComInterface> ComPtr<T> {
     ///
     /// # Safety
     /// `slot` must be a valid index into the COM interface's vtable for `T`.
+    #[cfg(windows)]
     #[inline]
     unsafe fn vtable_slot(&self, slot: usize) -> usize {
         let obj = self.ptr.as_ptr() as *const *const usize;
@@ -238,11 +290,7 @@ impl<T: ComInterface> ComPtr<T> {
     fn add_ref(&self) -> u32 {
         // SAFETY: `self.ptr` is a valid `IUnknown`-derived COM pointer whose vtable slot 1
         // has the standard `AddRef` signature.
-        unsafe {
-            let f: unsafe extern "system" fn(usize) -> u32 =
-                std::mem::transmute(self.vtable_slot(1));
-            f(self.as_raw())
-        }
+        vcall!(self.as_raw(), 1, fn() -> u32)
     }
 
     /// Calls `IUnknown::QueryInterface` (vtable slot 0) for interface `U`.
@@ -251,11 +299,13 @@ impl<T: ComInterface> ComPtr<T> {
         let mut out = 0usize;
         // SAFETY: `self.ptr` is a valid `IUnknown`-derived COM pointer whose vtable slot 0
         // matches `QueryInterface`; `U::IID` and `out` are valid for the duration of the call.
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, *const Guid, *mut usize) -> i32 =
-                std::mem::transmute(self.vtable_slot(0));
-            f(self.as_raw(), &U::IID, &mut out)
-        };
+        let hr = vcall!(
+            self.as_raw(),
+            0,
+            fn(*const Guid, *mut usize) -> i32,
+            &U::IID,
+            &mut out,
+        );
         if hr < 0 {
             return None;
         }
@@ -280,11 +330,7 @@ impl<T: ComInterface> Drop for ComPtr<T> {
     fn drop(&mut self) {
         // SAFETY: `self.ptr` is a valid owned `IUnknown`-derived COM pointer whose vtable
         // slot 2 has the standard `Release` signature; this runs once on drop.
-        unsafe {
-            let f: unsafe extern "system" fn(usize) -> u32 =
-                std::mem::transmute(self.vtable_slot(2));
-            f(self.as_raw());
-        }
+        let _ = vcall!(self.as_raw(), 2, fn() -> u32);
     }
 }
 

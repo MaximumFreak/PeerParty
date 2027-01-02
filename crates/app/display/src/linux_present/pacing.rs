@@ -6,7 +6,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::x11::{Swap, VK_PRESENT_MODE_MAILBOX_KHR, vsync_divisor_interval_for};
+use crate::x11::swapchain::{Swap, VK_PRESENT_MODE_MAILBOX_KHR, vsync_divisor_interval_for};
 
 /// Result of polling all panes' DMA-BUF and shared-memory frame sources for one loop pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
