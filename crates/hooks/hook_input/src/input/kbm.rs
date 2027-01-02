@@ -383,23 +383,22 @@ fn mask_keyboard_state_hotkeys(buf: &mut [u8], shift_down: impl FnOnce() -> bool
     if !has_overlay_hotkeys() || buf.len() < 256 {
         return;
     }
-    let any_hotkey_down = buf
-        .iter()
-        .zip(&GLOBALS.overlay_hotkeys.claimed)
-        .any(|(&b, c)| (b & 0x80) != 0 && c.load(Ordering::Relaxed));
-    if !any_hotkey_down {
-        return;
-    }
-    let shift_pressed = (buf.get(0x10).copied().unwrap_or(0)
+    let mut shift_pressed = (buf.get(0x10).copied().unwrap_or(0)
         | buf.get(0xA0).copied().unwrap_or(0)
         | buf.get(0xA1).copied().unwrap_or(0))
         & 0x80
         != 0;
-    if shift_pressed || shift_down() {
-        for (slot, c) in buf.iter_mut().zip(&GLOBALS.overlay_hotkeys.claimed) {
-            if c.load(Ordering::Relaxed) {
-                *slot &= !0x80;
+    let mut shift_down = Some(shift_down);
+    for (slot, c) in buf.iter_mut().zip(&GLOBALS.overlay_hotkeys.claimed) {
+        if (*slot & 0x80) != 0 && c.load(Ordering::Relaxed) {
+            if !shift_pressed {
+                if shift_down.take().is_some_and(|f| f()) {
+                    shift_pressed = true;
+                } else {
+                    return;
+                }
             }
+            *slot &= !0x80;
         }
     }
 }
