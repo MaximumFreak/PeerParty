@@ -234,6 +234,8 @@ fn parses_utility_commands() {
     assert!(matches!(parse(args(&["-h"])), Ok(Command::Help)));
     assert!(matches!(parse(args(&["--help"])), Ok(Command::Help)));
     assert!(matches!(parse(args(&["/?"])), Ok(Command::Help)));
+    assert!(matches!(parse(args(&["-V"])), Ok(Command::Version)));
+    assert!(matches!(parse(args(&["--version"])), Ok(Command::Version)));
     assert!(matches!(parse(args(&["--new-room"])), Ok(Command::NewRoom)));
     assert!(
         matches!(parse(args(&["--relay-server"])), Ok(Command::RelayServer(ref b)) if b == "0.0.0.0:3479")
@@ -338,7 +340,7 @@ fn guards_relay_server_optional_bind_arg() {
         Ok(_) => panic!("expected error for trailing arg after --relay-server"),
     };
     assert!(
-        err.contains("--relay-server [HOST:PORT]"),
+        err.contains("--relay-server [IP:PORT (e.g. 0.0.0.0:3479)]"),
         "unexpected --relay-server error: {err}"
     );
     let err = match parse(args(&["--relay-server", "--unknown"])) {
@@ -346,7 +348,7 @@ fn guards_relay_server_optional_bind_arg() {
         Ok(_) => panic!("expected error for unknown flag after --relay-server"),
     };
     assert!(
-        err.contains("--relay-server [HOST:PORT]"),
+        err.contains("--relay-server [IP:PORT (e.g. 0.0.0.0:3479)]"),
         "unexpected --relay-server error: {err}"
     );
 }
@@ -756,4 +758,49 @@ fn trims_whitespace_in_numeric_range_flags() {
         panic!("expected Launch for --player");
     };
     assert_eq!(solo.player, Some(1));
+}
+
+#[test]
+fn parses_version_flag_and_formats_output() {
+    assert!(matches!(parse(args(&["-V"])), Ok(Command::Version)));
+    assert!(matches!(parse(args(&["--version"])), Ok(Command::Version)));
+    assert!(matches!(
+        parse(args(&["--version", "--help"])),
+        Ok(Command::Help)
+    ));
+    assert!(matches!(parse(args(&["-V", "-h"])), Ok(Command::Help)));
+
+    let err = match parse(args(&["--version=1"])) {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("expected error for inline value on --version"),
+    };
+    assert!(err.contains("does not take a value"), "unexpected: {err}");
+
+    let err = match parse(args(&["-V", "extra"])) {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("expected error for extra arg after -V"),
+    };
+    assert!(err.contains("-V"), "unexpected: {err}");
+
+    let err = match parse(args(&["--version", "extra"])) {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("expected error for extra arg after --version"),
+    };
+    assert!(err.contains("--version"), "unexpected: {err}");
+
+    assert_eq!(
+        format_version("1.5.4", "abcdef1234567890"),
+        "peerparty 1.5.4 (abcdef1)"
+    );
+    assert_eq!(format_version("1.5.4", "abc"), "peerparty 1.5.4 (abc)");
+    assert_eq!(format_version("1.5.4", ""), "peerparty 1.5.4");
+}
+
+#[test]
+fn missing_game_exe_returns_concise_error() {
+    let err = match parse(args(&[])) {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("expected missing <game.exe> error"),
+    };
+    assert_eq!(err, "missing <game.exe> (use --help for usage)");
 }

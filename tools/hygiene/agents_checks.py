@@ -58,10 +58,17 @@ def _iter_doc_commands(text: str) -> list[tuple[int, str]]:
 
 def _agent_doc_paths(root: pathlib.Path) -> list[pathlib.Path]:
     paths = [
-        p
-        for name in ("AGENTS.md", "CONTRIBUTING.md", "README.md", "docs/testing.md")
-        if (p := root / name).is_file()
+        p for name in ("AGENTS.md", "CONTRIBUTING.md", "README.md") if (p := root / name).is_file()
     ]
+    docs_dir = root / "docs"
+    if docs_dir.is_dir():
+        adr_dir = docs_dir / "adr"
+        for p in sorted(docs_dir.rglob("*.md")):
+            if not p.is_file():
+                continue
+            if adr_dir in p.parents:
+                continue
+            paths.append(p)
     paths.extend(sorted(p for p in root.glob("crates/*/*/AGENTS.md") if p.is_file()))
     return paths
 
