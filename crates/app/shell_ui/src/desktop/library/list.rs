@@ -1,6 +1,5 @@
 //! Library compact list view and row painting.
 
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
@@ -32,25 +31,6 @@ struct ListRowCtx {
     uniform_pad_pill_w: f32,
 }
 
-#[derive(Clone)]
-struct CachedRowGalleys {
-    name_hash: u64,
-    path_hash: u64,
-    name_len: usize,
-    path_len: usize,
-    text_w_bits: u32,
-    ppp_bits: u32,
-    lang: &'static str,
-    name: Arc<egui::Galley>,
-    path: Arc<egui::Galley>,
-}
-
-fn hash_str(s: &str) -> u64 {
-    let mut h = DefaultHasher::new();
-    s.hash(&mut h);
-    h.finish()
-}
-
 fn cached_row_galleys(
     ui: &egui::Ui,
     p: &egui::Painter,
@@ -59,45 +39,38 @@ fn cached_row_galleys(
     exe_display: &str,
     text_w: f32,
 ) -> (Arc<egui::Galley>, Arc<egui::Galley>) {
-    let name_hash = hash_str(name);
-    let path_hash = hash_str(exe_display);
-    let name_len = name.len();
-    let path_len = exe_display.len();
+    let ctx = ui.ctx();
     let text_w_bits = text_w.to_bits();
-    let ppp_bits = ui.ctx().pixels_per_point().to_bits();
-    let lang = peerparty_rt::i18n::code();
-    let cache_id = row_id.with("row-galleys");
-    if let Some(c) = ui.ctx().data(|d| d.get_temp::<CachedRowGalleys>(cache_id))
-        && c.name_hash == name_hash
-        && c.path_hash == path_hash
-        && c.name_len == name_len
-        && c.path_len == path_len
-        && c.text_w_bits == text_w_bits
-        && c.ppp_bits == ppp_bits
-        && c.lang == lang
-    {
-        return (c.name, c.path);
-    }
-    let mut name_job =
-        egui::text::LayoutJob::simple_singleline(name.to_owned(), theme::strong(14.5), TEXT);
-    name_job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
-    let name_gal = p.layout_job(name_job);
-    let mut path_job =
-        egui::text::LayoutJob::simple_singleline(exe_display.to_owned(), theme::font(11.5), TEXT3);
-    path_job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
-    let path_gal = p.layout_job(path_job);
-    let entry = CachedRowGalleys {
-        name_hash,
-        path_hash,
-        name_len,
-        path_len,
+    let name_gal = peerparty_ui_kit::galley_cache::cached_single_galley(
+        ctx,
+        row_id.with("row-name-galley"),
         text_w_bits,
-        ppp_bits,
-        lang,
-        name: Arc::clone(&name_gal),
-        path: Arc::clone(&path_gal),
-    };
-    ui.ctx().data_mut(|d| d.insert_temp(cache_id, entry));
+        name,
+        || {
+            let mut job = egui::text::LayoutJob::simple_singleline(
+                name.to_owned(),
+                theme::strong(14.5),
+                TEXT,
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+            p.layout_job(job)
+        },
+    );
+    let path_gal = peerparty_ui_kit::galley_cache::cached_single_galley(
+        ctx,
+        row_id.with("row-path-galley"),
+        text_w_bits,
+        exe_display,
+        || {
+            let mut job = egui::text::LayoutJob::simple_singleline(
+                exe_display.to_owned(),
+                theme::font(11.5),
+                TEXT3,
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+            p.layout_job(job)
+        },
+    );
     (name_gal, path_gal)
 }
 
