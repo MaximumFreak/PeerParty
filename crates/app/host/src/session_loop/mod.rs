@@ -327,7 +327,8 @@ impl SessionHost {
         for i in 0..self.overlay.panes.len() {
             self.scratch.open.push(self.pane_blocked_by_ui(i));
         }
-        self.fill_pads_held(self.in_front());
+        let front = !self.shell.ui.single_copy() || self.in_front();
+        self.fill_pads_held(front);
         let remote_ov = self
             .companion
             .remote_overlay(self.compositor.as_ref(), &self.instances);
