@@ -67,7 +67,12 @@ impl Server {
         if self.route_fusion_protocol(&gk, me, code, data_ref, &mut targets) {
             return;
         }
-        let data = data_ref.cloned();
+        let mut req_params = req.params;
+        let data = req_params
+            .iter()
+            .position(|(k, _)| *k == key::DATA)
+            .map(|i| req_params.swap_remove(i).1)
+            .filter(|d| !d.is_null());
         let Some(g) = self.games.get_mut(&gk) else {
             return;
         };
@@ -80,7 +85,7 @@ impl Server {
                 group,
                 receivers,
                 channel,
-                params: &req.params,
+                params: &req_params,
                 targets: &targets,
                 data: &data,
             },

@@ -200,6 +200,17 @@ pub(crate) struct InputsTabState {
     pub(crate) any_active: bool,
 }
 
+/// Cached per-pane formatted telemetry strings for the Performance tab.
+#[derive(Default)]
+pub(crate) struct PerfPaneTextCache {
+    pub(crate) fps_key: (bool, i32, i32, &'static str),
+    pub(crate) fps_str: String,
+    pub(crate) line1_key: (i32, Option<i32>, Option<u32>, i32, u32),
+    pub(crate) line1: String,
+    pub(crate) line2_key: (u32, String, (u32, u32), u8, u8, i32),
+    pub(crate) line2: String,
+}
+
 /// Selection and drawer state for the Performance tab.
 pub(crate) struct PerfTabState {
     pub(crate) sparkline_focused: bool,
@@ -209,6 +220,8 @@ pub(crate) struct PerfTabState {
     pub(crate) graph_frametime: bool,
     /// Open Performance Notices drawer state (frozen notice list + applied fixes).
     pub(crate) notices: Option<PerfNoticesDrawer>,
+    /// Per-pane cached telemetry text strings keyed by rounded metrics.
+    pub(crate) pane_texts: Vec<PerfPaneTextCache>,
 }
 
 /// Seconds a recently blocked player remains undoable in the Players tab banner.

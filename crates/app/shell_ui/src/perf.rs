@@ -15,6 +15,114 @@ use peerparty_ui_kit::shell_chrome;
 use peerparty_ui_kit::theme::{self, ACCENT_HI, BAD, FIELD, GOOD, R_MD, TEXT, TEXT2, TEXT3, WARN};
 use peerparty_ui_kit::widgets;
 
+const PLAYER_LABELS: [&str; 8] = ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8"];
+
+fn update_pane_text_cache(pane_texts: &mut Vec<crate::state::PerfPaneTextCache>, c: &CopyPerf) {
+    if pane_texts.len() <= c.index {
+        pane_texts.resize_with(c.index + 1, Default::default);
+    }
+    let lang = peerparty_rt::i18n::code();
+    let fps_key = (
+        c.gone,
+        if c.fps >= 0.5 {
+            (c.fps.round() as i32).max(0)
+        } else {
+            -1
+        },
+        (c.frame_ms * 10.0).round() as i32,
+        lang,
+    );
+    let line1_key = (
+        if c.fps_1pct_low >= 0.5 {
+            c.fps_1pct_low.round() as i32
+        } else {
+            -1
+        },
+        c.gpu_pct.map(|g| (g * 10.0).round() as i32),
+        c.vram_mib,
+        (c.cpu_pct * 10.0).round() as i32,
+        c.threads,
+    );
+    let jitter_key = if c.pacing_jitter_ms >= 0.1 {
+        (c.pacing_jitter_ms * 10.0).round() as i32
+    } else {
+        0
+    };
+    let Some(cache) = pane_texts.get_mut(c.index) else {
+        return;
+    };
+    use std::fmt::Write as _;
+    if cache.fps_key != fps_key || cache.fps_str.is_empty() {
+        cache.fps_key = fps_key;
+        cache.fps_str.clear();
+        if c.gone {
+            cache.fps_str.push_str(t!("shell.closed"));
+        } else if c.fps >= 0.5 {
+            let _ = write!(cache.fps_str, "{:.0} FPS ({:.1} ms)", c.fps, c.frame_ms);
+        } else {
+            cache.fps_str.push_str(t!("studio.starting"));
+        }
+    }
+    if c.gone {
+        return;
+    }
+    if cache.line1_key != line1_key || cache.line1.is_empty() {
+        cache.line1_key = line1_key;
+        cache.line1.clear();
+        if c.fps_1pct_low >= 0.5 {
+            let _ = write!(cache.line1, "1% Low {:.0}", c.fps_1pct_low);
+        }
+        if let Some(gp) = c.gpu_pct {
+            if !cache.line1.is_empty() {
+                cache.line1.push_str(" · ");
+            }
+            let _ = write!(cache.line1, "GPU {}", perf_hud::fmt_gpu_pct(gp).trim());
+        }
+        if let Some(vram) = c.vram_mib {
+            if !cache.line1.is_empty() {
+                cache.line1.push_str(" · ");
+            }
+            let _ = write!(cache.line1, "VRAM {vram} MiB");
+        }
+        if !cache.line1.is_empty() {
+            cache.line1.push_str(" · ");
+        }
+        let _ = write!(cache.line1, "CPU {:.1}% ({}T)", c.cpu_pct, c.threads);
+    }
+    let line2_changed = cache.line2_key.0 != c.ram_mib
+        || cache.line2_key.1 != c.api
+        || cache.line2_key.2 != c.viewport
+        || cache.line2_key.3 != c.render_scale
+        || cache.line2_key.4 != c.monitor
+        || cache.line2_key.5 != jitter_key
+        || cache.line2.is_empty();
+    if line2_changed {
+        cache.line2_key.0 = c.ram_mib;
+        if cache.line2_key.1 != c.api {
+            cache.line2_key.1.clone_from(&c.api);
+        }
+        cache.line2_key.2 = c.viewport;
+        cache.line2_key.3 = c.render_scale;
+        cache.line2_key.4 = c.monitor;
+        cache.line2_key.5 = jitter_key;
+        cache.line2.clear();
+        let _ = write!(cache.line2, "RAM {} MiB", c.ram_mib);
+        if !c.api.is_empty() {
+            cache.line2.push_str(" · ");
+            for ch in c.api.chars().flat_map(char::to_uppercase) {
+                cache.line2.push(ch);
+            }
+        }
+        if c.viewport.0 > 0 {
+            let _ = write!(cache.line2, " · {}×{}", c.viewport.0, c.viewport.1);
+        }
+        let _ = write!(cache.line2, " · {}% · M{}", c.render_scale, c.monitor + 1);
+        if c.pacing_jitter_ms >= 0.1 {
+            let _ = write!(cache.line2, " · ±{:.1}ms", c.pacing_jitter_ms);
+        }
+    }
+}
+
 impl ShellUi {
     pub(super) fn draw_performance_panel(
         &mut self,
@@ -385,6 +493,27 @@ impl ShellUi {
                 .flatten();
             let has_custom = scale_ov.is_some() || pane_cap.is_some();
 
+            update_pane_text_cache(&mut self.perf_tab.pane_texts, c);
+            let cached_texts = self.perf_tab.pane_texts.get(c.index);
+            let fps_str = cached_texts.map_or("", |t| t.fps_str.as_str());
+            let line1_str = cached_texts.map_or("", |t| t.line1.as_str());
+            let line2_str = cached_texts.map_or("", |t| t.line2.as_str());
+            let fps_col = if c.gone {
+                TEXT3
+            } else if c.fps >= 0.5 {
+                if c.fps < target_fps * 0.65 {
+                    BAD
+                } else if c.fps < target_fps * 0.85 {
+                    WARN
+                } else if c.fps >= target_fps * 0.90 {
+                    GOOD
+                } else {
+                    TEXT
+                }
+            } else {
+                ACCENT_HI
+            };
+
             let card_stroke = if selected {
                 Stroke::new(1.2, col.gamma_multiply(0.85))
             } else {
@@ -424,27 +553,15 @@ impl ShellUi {
                             }
                         },
                         |ui| {
-                            ui.label(
-                                RichText::new(format!("P{}", c.index + 1))
-                                    .font(theme::strong(12.5))
-                                    .color(col),
-                            );
-                            let (fps_str, fps_col) = if c.gone {
-                                (t!("shell.closed").to_string(), TEXT3)
-                            } else if c.fps >= 0.5 {
-                                let fc = if c.fps < target_fps * 0.65 {
-                                    BAD
-                                } else if c.fps < target_fps * 0.85 {
-                                    WARN
-                                } else if c.fps >= target_fps * 0.90 {
-                                    GOOD
-                                } else {
-                                    TEXT
-                                };
-                                (format!("{:.0} FPS ({:.1} ms)", c.fps, c.frame_ms), fc)
+                            if let Some(&lbl) = PLAYER_LABELS.get(c.index) {
+                                ui.label(RichText::new(lbl).font(theme::strong(12.5)).color(col));
                             } else {
-                                (t!("studio.starting").to_string(), ACCENT_HI)
-                            };
+                                ui.label(
+                                    RichText::new(format!("P{}", c.index + 1))
+                                        .font(theme::strong(12.5))
+                                        .color(col),
+                                );
+                            }
                             ui.label(
                                 RichText::new(fps_str)
                                     .font(theme::strong(12.0))
@@ -484,52 +601,18 @@ impl ShellUi {
                         ui.add_space(3.0);
 
                         // Rich 2-line RTSS telemetry strip: 1% Low, GPU %, VRAM, CPU %, Threads, RAM, API, Viewport, Scale.
-                        use std::fmt::Write as _;
-                        let mut line1 = String::with_capacity(64);
-                        if c.fps_1pct_low >= 0.5 {
-                            let _ = write!(line1, "1% Low {:.0}", c.fps_1pct_low);
-                        }
-                        if let Some(gp) = c.gpu_pct {
-                            if !line1.is_empty() {
-                                line1.push_str(" · ");
-                            }
-                            let _ = write!(line1, "GPU {}", perf_hud::fmt_gpu_pct(gp).trim());
-                        }
-                        if let Some(vram) = c.vram_mib {
-                            if !line1.is_empty() {
-                                line1.push_str(" · ");
-                            }
-                            let _ = write!(line1, "VRAM {vram} MiB");
-                        }
-                        if !line1.is_empty() {
-                            line1.push_str(" · ");
-                        }
-                        let _ = write!(line1, "CPU {:.1}% ({}T)", c.cpu_pct, c.threads);
                         ui.add(
                             egui::Label::new(
-                                RichText::new(line1).font(theme::font(11.0)).color(TEXT),
+                                RichText::new(line1_str).font(theme::font(11.0)).color(TEXT),
                             )
                             .truncate(),
                         );
 
-                        let mut line2 = String::with_capacity(64);
-                        let _ = write!(line2, "RAM {} MiB", c.ram_mib);
-                        if !c.api.is_empty() {
-                            line2.push_str(" · ");
-                            for ch in c.api.chars().flat_map(char::to_uppercase) {
-                                line2.push(ch);
-                            }
-                        }
-                        if c.viewport.0 > 0 {
-                            let _ = write!(line2, " · {}×{}", c.viewport.0, c.viewport.1);
-                        }
-                        let _ = write!(line2, " · {}% · M{}", c.render_scale, c.monitor + 1);
-                        if c.pacing_jitter_ms >= 0.1 {
-                            let _ = write!(line2, " · ±{:.1}ms", c.pacing_jitter_ms);
-                        }
                         ui.add(
                             egui::Label::new(
-                                RichText::new(line2).font(theme::font(10.5)).color(TEXT2),
+                                RichText::new(line2_str)
+                                    .font(theme::font(10.5))
+                                    .color(TEXT2),
                             )
                             .truncate(),
                         );

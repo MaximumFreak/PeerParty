@@ -95,6 +95,7 @@ impl<S> ShellUi<S> {
                 selected_pane: None,
                 graph_frametime: false,
                 notices: None,
+                pane_texts: Vec::new(),
             },
             gamebar_tip: false,
             inputs_tab: InputsTabState {
