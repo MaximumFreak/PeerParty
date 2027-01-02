@@ -182,8 +182,17 @@ impl<T> Mutex<T> {
         let g = match self.inner.try_lock() {
             Ok(g) => g,
             Err(TryLockError::Poisoned(p)) => {
-                super::primitives::record_poison_recovery(Some(self.name));
-                p.into_inner()
+                if let Some(count) = super::primitives::record_poison_report_count() {
+                    drop(p);
+                    super::primitives::emit_poison_recovery(Some(self.name), count);
+                    match self.inner.try_lock() {
+                        Ok(g2) => g2,
+                        Err(TryLockError::Poisoned(p2)) => p2.into_inner(),
+                        Err(TryLockError::WouldBlock) => return None,
+                    }
+                } else {
+                    p.into_inner()
+                }
             }
             Err(TryLockError::WouldBlock) => return None,
         };
