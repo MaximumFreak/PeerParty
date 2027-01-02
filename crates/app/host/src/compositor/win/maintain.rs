@@ -184,6 +184,7 @@ impl HostWindow {
         if minimized {
             return;
         }
+        let now = Instant::now();
         // SAFETY: `GetForegroundWindow` takes no arguments and may return null.
         let fg_hwnd = unsafe { GetForegroundWindow() };
         let fg = fg_hwnd as usize;
@@ -191,9 +192,9 @@ impl HostWindow {
         self.last_fg = fg;
         let periodic_z = self
             .zorder_checked_at
-            .is_none_or(|t| t.elapsed() >= Duration::from_millis(250));
+            .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(250));
         if periodic_z {
-            self.zorder_checked_at = Some(Instant::now());
+            self.zorder_checked_at = Some(now);
         }
         let peer_front = is_peer_compositor(fg);
         for i in 0..self.shown.len() {
@@ -216,7 +217,9 @@ impl HostWindow {
                     force_thumb = true;
                 }
             }
-            if !force_thumb && !s.grace_retried && s.adopted_at.elapsed() >= Duration::from_secs(1)
+            if !force_thumb
+                && !s.grace_retried
+                && now.saturating_duration_since(s.adopted_at) >= Duration::from_secs(1)
             {
                 let hidden = checked_hidden.unwrap_or_else(|| {
                     // SAFETY: `IsIconic` and `IsWindowVisible` safely accept any HWND.
@@ -248,8 +251,9 @@ impl HostWindow {
                     }
                 }
             }
-            let check_zorder =
-                fg_changed || periodic_z || s.adopted_at.elapsed() < Duration::from_secs(3);
+            let check_zorder = fg_changed
+                || periodic_z
+                || now.saturating_duration_since(s.adopted_at) < Duration::from_secs(3);
             keep_behind(self.hwnd, src, bounds, fg as HWND, check_zorder);
             let display_pane = s.display_pane;
             let vp = instances
