@@ -27,7 +27,7 @@ use super::{
 };
 use crate::id::PeerId;
 use crate::inet::dgram_wire::{SEND_QUEUE_MAX, unreliable_datagram};
-use crate::sync::Mutex;
+use crate::sync::{Condvar, Mutex};
 use crate::sys::keepalive;
 use crate::wire::{MAX_FRAME, Msg};
 
@@ -165,6 +165,7 @@ fn a_peer_that_stops_reading_is_cut() {
         udp_v4: AtomicU64::new(0),
         udp_said: None,
         udp_ok: AtomicBool::new(false),
+        ping_wake: Condvar::new(),
         pings: AtomicU32::new(0),
         retired: AtomicBool::new(false),
         since: Instant::now(),
@@ -554,6 +555,7 @@ fn direct_tunnel_ignores_os_udp_datagrams() {
         udp_v4: AtomicU64::new(0),
         udp_said: None,
         udp_ok: AtomicBool::new(false),
+        ping_wake: Condvar::new(),
         pings: AtomicU32::new(0),
         retired: AtomicBool::new(false),
         since: Instant::now(),

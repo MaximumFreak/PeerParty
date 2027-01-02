@@ -582,19 +582,56 @@ impl Session {
             None => cx.me.encode(),
         };
         let ad_len = hdr.len() + cx.room_id.len() + self.eph.blob.len() + peer.len();
-        let mut p = Vec::with_capacity(ad_len + body.len() + 16);
-        p.extend_from_slice(&hdr);
-        p.extend_from_slice(&cx.room_id);
-        p.extend_from_slice(&self.eph.blob);
-        p.extend_from_slice(peer);
-        p.extend_from_slice(&body);
-        if keys
-            .seal_in_place(crypto::CONFIRM_COUNTER, &mut p, ad_len)
-            .is_none()
-        {
-            return;
+        let plain_len = body.len();
+        let total = ad_len + plain_len + 16;
+        let mut stack = [0u8; 2048];
+        if total <= stack.len() {
+            let mut pos = 0usize;
+            let mut ok = true;
+            for part in [
+                hdr.as_slice(),
+                cx.room_id.as_slice(),
+                self.eph.blob.as_slice(),
+                peer,
+                body.as_slice(),
+            ] {
+                let end = pos.saturating_add(part.len());
+                if let Some(dst) = stack.get_mut(pos..end) {
+                    dst.copy_from_slice(part);
+                    pos = end;
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                return;
+            }
+            let Some(n) =
+                keys.seal_in_place_slice(crypto::CONFIRM_COUNTER, &mut stack, ad_len, plain_len)
+            else {
+                return;
+            };
+            if let Some(pkt) = stack.get(..n) {
+                cx.send_session(self.addr, self.relay_token, pkt);
+            }
+        } else {
+            let p = &mut self.tx_scratch;
+            p.clear();
+            p.reserve(total);
+            p.extend_from_slice(&hdr);
+            p.extend_from_slice(&cx.room_id);
+            p.extend_from_slice(&self.eph.blob);
+            p.extend_from_slice(peer);
+            p.extend_from_slice(&body);
+            if keys
+                .seal_in_place(crypto::CONFIRM_COUNTER, p, ad_len)
+                .is_none()
+            {
+                return;
+            }
+            cx.send_session(self.addr, self.relay_token, p);
         }
-        cx.send_session(self.addr, self.relay_token, &p);
         self.last_confirm = Some(now);
     }
 

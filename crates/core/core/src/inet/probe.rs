@@ -158,8 +158,22 @@ pub fn probe(stun_servers: &[String], bootstrap: &[String]) -> io::Result<Probe>
     let mut buf = vec![0u8; 65536];
     // STUN.
     let mut tx: HashMap<[u8; 12], (String, SocketAddr)> = HashMap::new();
-    for name in stun_servers {
-        let addrs = resolve(std::slice::from_ref(name));
+    let resolved: Vec<(&String, Vec<SocketAddr>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = stun_servers
+            .iter()
+            .map(|name| {
+                (
+                    name,
+                    scope.spawn(move || resolve(std::slice::from_ref(name))),
+                )
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|(name, handle)| (name, handle.join().unwrap_or_default()))
+            .collect()
+    });
+    for (name, addrs) in resolved {
         match addrs.first() {
             Some(&s) => {
                 let txid = crypto::random_array::<12>();

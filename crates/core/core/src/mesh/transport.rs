@@ -12,6 +12,7 @@ use super::framing::{read_frame_into, read_frame_max, run_writer, write_frame};
 use super::sink::Sink;
 use super::types::{Config, PeerSeq, TransportHandle, WireFrame};
 use crate::id::PeerId;
+use crate::sync::Condvar;
 use crate::sys::keepalive;
 use crate::wire::{Msg, VERSION};
 
@@ -245,6 +246,7 @@ pub(super) fn handshake(
         udp_v4: AtomicU64::new(pack_udp_v4(os_udp)),
         udp_said: os_udp,
         udp_ok: AtomicBool::new(false),
+        ping_wake: Condvar::new(),
         pings: AtomicU32::new(0),
         retired: AtomicBool::new(false),
         since: Instant::now(),
@@ -303,7 +305,10 @@ fn spawn_conn_threads(
             .name("peerparty-ping".into())
             .spawn(move || {
                 let mut wait = Duration::from_millis(500);
-                while !conn_ping.udp_ok.load(Ordering::Relaxed) && conn_ping.tx.lock().is_some() {
+                loop {
+                    if conn_ping.udp_ok.load(Ordering::Relaxed) || conn_ping.tx.lock().is_none() {
+                        break;
+                    }
                     let attempt = conn_ping.pings.fetch_add(1, Ordering::Relaxed);
                     conn_ping.ping();
                     let sleep_for = initial_ping_delay(attempt).unwrap_or_else(|| {
@@ -316,7 +321,11 @@ fn spawn_conn_threads(
                         };
                         cur
                     });
-                    thread::sleep(sleep_for);
+                    let guard = conn_ping.tx.lock();
+                    if conn_ping.udp_ok.load(Ordering::Acquire) || guard.is_none() {
+                        break;
+                    }
+                    let _guard = conn_ping.ping_wake.wait_timeout(guard, sleep_for);
                 }
             })
         {

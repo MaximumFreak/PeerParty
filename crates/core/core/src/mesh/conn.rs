@@ -71,6 +71,8 @@ pub struct Conn {
     pub(super) udp_said: Option<SocketAddr>,
     /// The peer answered a ping: datagrams reach it.
     pub(super) udp_ok: AtomicBool,
+    /// Wakes `peerparty-ping` when `udp_ok` flips true or `tx` is cleared.
+    pub(super) ping_wake: Condvar,
     pub(super) pings: AtomicU32,
     /// Lost a tie-break to another connection to the same peer (see `retire`).
     pub(super) retired: AtomicBool,
@@ -341,6 +343,7 @@ impl Conn {
 
     pub fn close(&self) {
         self.tx.lock().take();
+        self.ping_wake.notify_all();
         self.stream.shutdown();
     }
 
@@ -350,6 +353,7 @@ impl Conn {
         self.send(&Msg::Bye);
         self.ending.store(true, Ordering::Release);
         self.tx.lock().take();
+        self.ping_wake.notify_all();
     }
 
     /// Takes a connection that lost a tie-break out of service gently: nothing new is
@@ -363,6 +367,7 @@ impl Conn {
             return;
         }
         self.tx.lock().take();
+        self.ping_wake.notify_all();
         Reaper::cut_later(self.clone(), Instant::now() + RETIRE_GRACE);
     }
 
@@ -400,6 +405,7 @@ impl Conn {
             udp_v4: AtomicU64::new(0),
             udp_said: None,
             udp_ok: AtomicBool::new(false),
+            ping_wake: Condvar::new(),
             pings: AtomicU32::new(0),
             retired: AtomicBool::new(false),
             since: Instant::now(),
