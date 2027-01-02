@@ -209,16 +209,12 @@ fn perf_worker_loop(shared: Arc<WorkerShared>) {
             }
         };
 
-        let snap = Arc::new(
-            monitor
-                .sample_unthrottled(
-                    &req.instances,
-                    req.target_hz,
-                    &req.monitor_hz,
-                    req.diag,
-                    req.mode,
-                )
-                .clone(),
+        let snap = monitor.sample_unthrottled(
+            &req.instances,
+            req.target_hz,
+            &req.monitor_hz,
+            req.diag,
+            req.mode,
         );
 
         let mut latest = lock_unpoisoned(&shared.latest);
