@@ -422,7 +422,7 @@ struct TileRegion<'a> {
 }
 
 #[inline]
-fn sample_row8_420<const BGRA: bool>(
+fn sample_row8_420<const BGRA: bool, const SECOND_ROW: bool>(
     row32: &[u8],
     y_out: &mut [i32; 8],
     cb_out: &mut [i32],
@@ -453,8 +453,13 @@ fn sample_row8_420<const BGRA: bool>(
         let cb1 = (-11_056 * r1 - 21_712 * g1 + 32_768 * b1 + 32_768) >> 16;
         let cr0 = (32_768 * r0 - 27_440 * g0 - 5_328 * b0 + 32_768) >> 16;
         let cr1 = (32_768 * r1 - 27_440 * g1 - 5_328 * b1 + 32_768) >> 16;
-        *cb_s += cb0 + cb1;
-        *cr_s += cr0 + cr1;
+        if SECOND_ROW {
+            *cb_s = (*cb_s + cb0 + cb1) >> 2;
+            *cr_s = (*cr_s + cr0 + cr1) >> 2;
+        } else {
+            *cb_s = cb0 + cb1;
+            *cr_s = cr0 + cr1;
+        }
     }
 }
 
@@ -467,10 +472,9 @@ fn sample_mcu_420_interior<const BGRA: bool>(
     cb_block: &mut [i32; 64],
     cr_block: &mut [i32; 64],
 ) {
-    let (mut cb_sum, mut cr_sum) = ([0i32; 64], [0i32; 64]);
     let [y_tl, y_tr, y_bl, y_br] = y_mcu;
-    let (cb_top, cb_bot) = cb_sum.split_at_mut(32);
-    let (cr_top, cr_bot) = cr_sum.split_at_mut(32);
+    let (cb_top, cb_bot) = cb_block.split_at_mut(32);
+    let (cr_top, cr_bot) = cr_block.split_at_mut(32);
     let row_base = base_y * stride + base_x * 4;
     let halves = [
         (0usize, y_tl, y_tr, cb_top, cr_top),
@@ -485,6 +489,8 @@ fn sample_mcu_420_interior<const BGRA: bool>(
             let (Some(cb_row), Some(cr_row)) = (cb_rows.next(), cr_rows.next()) else {
                 break;
             };
+            let (cb_l, cb_r) = cb_row.split_at_mut(4);
+            let (cr_l, cr_r) = cr_row.split_at_mut(4);
             for sub in 0..2 {
                 let dy = y_off + pair * 2 + sub;
                 let off = row_base + dy * stride;
@@ -495,20 +501,15 @@ fn sample_mcu_420_interior<const BGRA: bool>(
                     return;
                 };
                 let (left_px, right_px) = row_slice.split_at(32);
-                let (cb_l, cb_r) = cb_row.split_at_mut(4);
-                let (cr_l, cr_r) = cr_row.split_at_mut(4);
-                sample_row8_420::<BGRA>(left_px, yl_row, cb_l, cr_l);
-                sample_row8_420::<BGRA>(right_px, yr_row, cb_r, cr_r);
+                if sub == 0 {
+                    sample_row8_420::<BGRA, false>(left_px, yl_row, cb_l, cr_l);
+                    sample_row8_420::<BGRA, false>(right_px, yr_row, cb_r, cr_r);
+                } else {
+                    sample_row8_420::<BGRA, true>(left_px, yl_row, cb_l, cr_l);
+                    sample_row8_420::<BGRA, true>(right_px, yr_row, cb_r, cr_r);
+                }
             }
         }
-    }
-    for ((cb_out, cr_out), (&cb_s, &cr_s)) in cb_block
-        .iter_mut()
-        .zip(cr_block.iter_mut())
-        .zip(cb_sum.iter().zip(cr_sum.iter()))
-    {
-        *cb_out = cb_s >> 2;
-        *cr_out = cr_s >> 2;
     }
 }
 

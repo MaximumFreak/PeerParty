@@ -170,6 +170,41 @@ fn parse_request_headers(header_bytes: &[u8]) -> io::Result<HttpRequest> {
     })
 }
 
+fn write_all_vectored<W: Write>(stream: &mut W, a: &[u8], b: &[u8]) -> io::Result<()> {
+    let mut off_a = 0usize;
+    let mut off_b = 0usize;
+    while off_a < a.len() || off_b < b.len() {
+        let slice_a = a.get(off_a..).unwrap_or(&[]);
+        let slice_b = b.get(off_b..).unwrap_or(&[]);
+        let res = if slice_a.is_empty() {
+            stream.write(slice_b)
+        } else if slice_b.is_empty() {
+            stream.write(slice_a)
+        } else {
+            stream.write_vectored(&[IoSlice::new(slice_a), IoSlice::new(slice_b)])
+        };
+        let n = match res {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write whole HTTP response",
+                ));
+            }
+            Ok(n) => n,
+            Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let rem_a = slice_a.len();
+        if n <= rem_a {
+            off_a += n;
+        } else {
+            off_a = a.len();
+            off_b += n - rem_a;
+        }
+    }
+    Ok(())
+}
+
 /// Sends an HTTP/1.1 response with optional `Content-Encoding: gzip` and security headers.
 pub fn write_response<W: Write>(
     stream: &mut W,
@@ -193,30 +228,7 @@ pub fn write_response<W: Write>(
          Connection: close\r\n\r\n",
         body.len()
     );
-    let mut h = hdr.as_bytes();
-    let mut b = body;
-    while !h.is_empty() || !b.is_empty() {
-        let bufs = [IoSlice::new(h), IoSlice::new(b)];
-        match stream.write_vectored(&bufs) {
-            Ok(0) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "failed to write whole HTTP response",
-                ));
-            }
-            Ok(n) => {
-                if n < h.len() {
-                    h = h.get(n..).unwrap_or_default();
-                } else {
-                    let rem = n - h.len();
-                    h = &[];
-                    b = b.get(rem..).unwrap_or_default();
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        }
-    }
+    write_all_vectored(stream, hdr.as_bytes(), body)?;
     stream.flush()
 }
 
@@ -625,5 +637,72 @@ mod tests {
         assert!(accepts("x-gzip"));
         assert!(accepts("gzip;q=0, x-gzip;q=0.5"));
         assert!(accepts("br, x-gzip; q=0.001"));
+    }
+
+    #[test]
+    fn write_response_coalesces_header_and_body_via_write_vectored() {
+        struct RecordingWriter {
+            out: Vec<u8>,
+            vectored_calls: usize,
+            write_calls: usize,
+            max_chunk: usize,
+        }
+
+        impl Write for RecordingWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.write_calls += 1;
+                let n = buf.len().min(self.max_chunk);
+                if let Some(chunk) = buf.get(..n) {
+                    self.out.extend_from_slice(chunk);
+                }
+                Ok(n)
+            }
+
+            fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+                self.vectored_calls += 1;
+                let mut left = self.max_chunk;
+                let mut total = 0usize;
+                for s in bufs {
+                    if left == 0 {
+                        break;
+                    }
+                    let n = s.len().min(left);
+                    if let Some(chunk) = s.get(..n) {
+                        self.out.extend_from_slice(chunk);
+                    }
+                    total += n;
+                    left -= n;
+                }
+                Ok(total)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut single = RecordingWriter {
+            out: Vec::new(),
+            vectored_calls: 0,
+            write_calls: 0,
+            max_chunk: usize::MAX,
+        };
+        let res = write_response(&mut single, "200 OK", "text/plain", b"hello", false);
+        assert!(res.is_ok());
+        assert_eq!(single.vectored_calls, 1);
+        assert_eq!(single.write_calls, 0);
+        assert!(single.out.ends_with(b"\r\n\r\nhello"));
+
+        let mut partial = RecordingWriter {
+            out: Vec::new(),
+            vectored_calls: 0,
+            write_calls: 0,
+            max_chunk: 7,
+        };
+        let res = write_response(&mut partial, "200 OK", "text/plain", b"hello world", true);
+        assert!(res.is_ok());
+        assert!(partial.vectored_calls >= 1);
+        assert!(partial.out.ends_with(b"\r\n\r\nhello world"));
+        assert!(String::from_utf8_lossy(&partial.out).contains("Content-Encoding: gzip\r\n"));
     }
 }
