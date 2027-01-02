@@ -782,6 +782,71 @@ class HygieneDocsTests(unittest.TestCase):
                 errs,
             )
 
+    def test_check_cli_doc_parity_bidirectional_stale_and_draw(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "docs" / "usage").mkdir(parents=True)
+            (root / "crates" / "core" / "protocol" / "src").mkdir(parents=True)
+            child_env_rs = root / "crates" / "app" / "app" / "src" / "launch" / "child_env.rs"
+            child_env_rs.parent.mkdir(parents=True)
+            (root / "crates" / "core" / "protocol" / "src" / "env.rs").write_text(
+                'pub const MODE_ALPHA: &str = "PEERPARTY_MODE_ALPHA";\n',
+                encoding="utf-8",
+            )
+            (root / "crates" / "core" / "protocol" / "src" / "catalog.rs").write_text(
+                'pub const LAYERS: &[LayerEntry] = &[\n    service("alpha"),\n];\n',
+                encoding="utf-8",
+            )
+            (root / "crates" / "app" / "app" / "src" / "cli.rs").write_text(
+                "pub(crate) const KNOWN_FLAGS: &[(&str, bool)] = &[\n"
+                '    ("-h", true),\n'
+                '    ("--help", true),\n'
+                "];\n",
+                encoding="utf-8",
+            )
+            child_env_rs.write_text(
+                "pub fn apply_set(p: &mut Prefs, k: &str, v: &str) -> Result<(), String> {\n"
+                "    match k {\n"
+                '        "name" => p.name = v.to_string(),\n'
+                '        "draw" => {\n'
+                "            let mode = v.trim().to_ascii_lowercase();\n"
+                "            match mode.as_str() {\n"
+                '                "auto" | "window" | "ingame" => p.draw = mode,\n'
+                "                _ => return Err(String::new()),\n"
+                "            }\n"
+                "        }\n"
+                "        _ => {}\n"
+                "    }\n"
+                "    Ok(())\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            cli_md = root / "docs" / "usage" / "cli.md"
+            cli_md.write_text(
+                "```\n"
+                "peerparty [-h|--help] [--stale-flag]\n"
+                "```\n\n"
+                "| `--set` key | Values & effect |\n"
+                "|---|---|\n"
+                "| `name` | Player name |\n"
+                "| `old_key` | removed |\n"
+                "| `draw` | `window\\|ingame\\|bogus` |\n\n"
+                "- `PEERPARTY_MODE_<SERVICE>` — `ALPHA`, `OLDMODE`.\n"
+                "- `PEERPARTY_SKIP=` — `alpha`, `oldlayer`.\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_cli_doc_parity(root)
+            self.assertTrue(any("stale" in e and "OLDMODE" in e for e in errs), errs)
+            self.assertTrue(any("stale" in e and "oldlayer" in e for e in errs), errs)
+            self.assertTrue(any("stale" in e and "--stale-flag" in e for e in errs), errs)
+            self.assertTrue(any("stale" in e and "old_key" in e for e in errs), errs)
+            self.assertTrue(
+                any("`draw`" in e and "missing" in e and "auto" in e for e in errs), errs
+            )
+            self.assertTrue(
+                any("`draw`" in e and "stale" in e and "bogus" in e for e in errs), errs
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

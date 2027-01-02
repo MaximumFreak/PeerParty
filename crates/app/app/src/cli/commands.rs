@@ -196,7 +196,7 @@ pub(super) fn net_test() -> Result<u32, CliError> {
 pub(super) fn relay_server(bind: &str) -> Result<u32, CliError> {
     let addr: std::net::SocketAddr = bind.parse().map_err(|_| {
         CliError(format!(
-            "invalid bind address {bind:?} (expected host:port, e.g. 0.0.0.0:3479)"
+            "invalid bind address {bind:?} (expected IP:PORT, e.g. 0.0.0.0:3479)"
         ))
     })?;
     let mut srv = peerparty_core::inet::RelayServer::bind(addr)
@@ -208,4 +208,119 @@ pub(super) fn relay_server(bind: &str) -> Result<u32, CliError> {
     let stop = std::sync::atomic::AtomicBool::new(false);
     srv.run(&stop);
     Ok(0)
+}
+
+/// Formatted version string printed by `-V` / `--version`.
+pub(crate) fn format_version(pkg_ver: &str, sha: &str) -> String {
+    let sha = sha.trim();
+    if let Some(short) = sha.get(..7) {
+        format!("peerparty {pkg_ver} ({short})")
+    } else if !sha.is_empty() {
+        format!("peerparty {pkg_ver} ({sha})")
+    } else {
+        format!("peerparty {pkg_ver}")
+    }
+}
+
+pub(super) fn run_utility(cmd: super::Command) -> Result<u32, crate::launch::LaunchError> {
+    use super::{Command, USAGE, backend};
+    use crate::launch::LaunchError;
+    use peerparty_host as host;
+    use peerparty_sys::firewall;
+    match cmd {
+        Command::Launch { .. } | Command::ResumeHandoff => Err(LaunchError::Other(
+            "command must be handled directly in cli::execute".into(),
+        )),
+        Command::Help => {
+            println!("{USAGE}");
+            Ok(0)
+        }
+        Command::Version => {
+            println!(
+                "{}",
+                format_version(env!("CARGO_PKG_VERSION"), env!("PEERPARTY_BUILD_SHA"))
+            );
+            Ok(0)
+        }
+        Command::NewRoom => {
+            let code = peerparty_core::inet::RoomCode::generate();
+            println!("{code}");
+            eprintln!(
+                "peerparty: a new room code. Give it to the friends you play with (privately: anyone with it can join), and start the game with --room {code}, or put it in the launcher's Settings."
+            );
+            Ok(0)
+        }
+        Command::NetTest => net_test().map_err(|e| LaunchError::Other(e.0)),
+        Command::RelayServer(bind) => relay_server(&bind).map_err(|e| LaunchError::Other(e.0)),
+        Command::UploadLogs => crate::log_upload::run_cli().map_err(|e| LaunchError::Other(e.0)),
+        Command::BlockList { what, arg } => {
+            block_list(&what, arg).map_err(|e| LaunchError::Other(e.0))
+        }
+        Command::Invite => {
+            #[cfg(unix)]
+            let Ok(taken) = backend::signal_invite(false);
+            #[cfg(windows)]
+            let taken =
+                backend::signal_invite(false).map_err(|e| LaunchError::Other(e.to_string()))?;
+            if taken {
+                eprintln!("peerparty: the game in front is inviting every player on your network");
+                Ok(0)
+            } else {
+                Err(LaunchError::Other("no game took the invite: it goes to a game started through peerparty whose window is in front".into()))
+            }
+        }
+        Command::Firewall(exe) => {
+            let exe = std::path::absolute(&exe).unwrap_or(exe);
+            let v = firewall::Checker::default().verdict(&exe);
+            match (v.warning(), v.note()) {
+                (Some(w), _) => eprintln!(
+                    "peerparty: {w} ({} rule(s): peerparty --fix-firewall \"{}\" to fix)",
+                    v.blocks.len(),
+                    v.exe
+                ),
+                (None, Some(n)) => eprintln!("peerparty: {n}"),
+                (None, None) => eprintln!(
+                    "peerparty: Windows Firewall lets other players connect to {}",
+                    v.exe
+                ),
+            }
+            Ok(if v.blocked() { 1 } else { 0 })
+        }
+        Command::FixFirewall {
+            exe,
+            public,
+            report,
+        } => {
+            let exe = std::path::absolute(&exe).unwrap_or(exe);
+            match firewall::fix(&exe, public) {
+                Ok(msg) => {
+                    eprintln!("peerparty: {msg}");
+                    Ok(0)
+                }
+                Err(e) => {
+                    if let Some(pipe) = report {
+                        firewall::report(&pipe, &e.to_string());
+                    }
+                    Err(LaunchError::Other(format!(
+                        "the firewall change failed: {e}"
+                    )))
+                }
+            }
+        }
+        Command::RemoveFirewall => match firewall::remove_all() {
+            Ok(msg) => {
+                eprintln!("peerparty: {msg}");
+                Ok(0)
+            }
+            Err(e) => Err(LaunchError::Other(format!(
+                "removing the firewall rules failed (run it as administrator): {e}"
+            ))),
+        },
+        Command::Pads => {
+            host::print_pads(30);
+            Ok(0)
+        }
+        Command::Attach(rest) => backend::attach(&rest),
+        Command::Saves { op, game } => save_command(op, &game).map_err(|e| LaunchError::Other(e.0)),
+    }
 }

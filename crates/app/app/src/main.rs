@@ -65,7 +65,11 @@ fn main() -> ExitCode {
     if args.is_empty() || restarted("--updated") || restarted("--moved") {
         return match ui::run(!args.is_empty(), restarted("--moved")) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::from(1),
+            Err(err) => {
+                backend::attach_console();
+                eprintln!("peerparty: failed to start launcher window: {err}");
+                ExitCode::from(1)
+            }
         };
     }
     backend::attach_console();
