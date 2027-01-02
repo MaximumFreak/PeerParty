@@ -442,12 +442,15 @@ pub fn steam_games(steam: &Path, libs: &[PathBuf], send: &dyn Fn(Game)) {
         .into_iter()
         .flatten()
         .flatten()
-        .map(|e| {
-            let is_file = e
-                .file_type()
-                .ok()
-                .and_then(|ft| (!ft.is_symlink()).then(|| ft.is_file()));
-            (e.file_name(), is_file)
+        .filter_map(|e| {
+            let name = e.file_name();
+            let b = name.as_encoded_bytes();
+            let keep = b.ends_with(b"_library_600x900.jpg") || b.ends_with(b"_header.jpg");
+            if !keep && (b.is_empty() || !b.iter().all(u8::is_ascii_digit)) {
+                return None;
+            }
+            let f = e.file_type().ok().filter(|f| !f.is_symlink());
+            Some((name, f.map(|f| f.is_file())))
         })
         .collect();
     for game in par_filter_map(&manifests, |(lib, path)| {
