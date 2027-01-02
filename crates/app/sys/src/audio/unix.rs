@@ -134,11 +134,21 @@ pub(super) fn run_cmd_with_timeout(
     }
 }
 
-/// Reads `/proc/<pid>/stat` field 22 (`starttime`) to guard against PID/PGID reuse.
-fn proc_starttime(pid: u32) -> Option<u64> {
+/// Reads `/proc/<pid>/stat` fields `(ppid, pgrp, starttime)`.
+fn proc_stat_fields(pid: u32) -> Option<(u32, u32, u64)> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let (_, after_comm) = stat.rsplit_once(')')?;
-    after_comm.split_whitespace().nth(19)?.parse::<u64>().ok()
+    let mut fields = after_comm.split_whitespace();
+    // fields: 0=state, 1=ppid, 2=pgrp, ..., 19=starttime (field 22)
+    let ppid = fields.nth(1)?.parse::<u32>().ok()?;
+    let pgrp = fields.next()?.parse::<u32>().ok()?;
+    let starttime = fields.nth(16)?.parse::<u64>().ok()?;
+    Some((ppid, pgrp, starttime))
+}
+
+/// Reads `/proc/<pid>/stat` field 22 (`starttime`) to guard against PID/PGID reuse.
+fn proc_starttime(pid: u32) -> Option<u64> {
+    proc_stat_fields(pid).map(|(_, _, st)| st)
 }
 
 pub(in crate::audio) struct UnixAudioRouter {
@@ -388,7 +398,7 @@ impl UnixAudioRouter {
         // and against PID reuse via `/proc/<pid>/stat` starttime.
         let old_start = proc_starttime(old);
         let new_start = proc_starttime(new);
-        let same_linux_tree = process_tree_and_pgid(old).contains(&new)
+        let same_linux_tree = in_same_process_tree(old, new)
             && old_start.is_some()
             && proc_starttime(old) == old_start
             && new_start.is_some_and(|ns| old_start.is_some_and(|os| ns >= os));
@@ -699,6 +709,7 @@ fn subscribe_loop(
         {
             let mut g = state.0.lock();
             g.subscribe_alive = false;
+            state.1.notify_all();
             if g.stop {
                 return;
             }
@@ -725,8 +736,11 @@ fn worker_loop(state: Arc<(Mutex<SharedState>, Condvar)>) {
                 return;
             }
             if !g.dirty_sinks && !g.dirty_streams {
-                let (ng, _) = cv.wait_timeout(g, Duration::from_secs(2));
-                g = ng;
+                g = if g.subscribe_alive {
+                    cv.wait(g)
+                } else {
+                    cv.wait_timeout(g, Duration::from_secs(2)).0
+                };
                 if g.stop {
                     return;
                 }
@@ -819,6 +833,36 @@ fn format_poll_signature(snap: &LiveAudioSnapshot) -> String {
         sig.push_str(r.sink_name.as_deref().unwrap_or(""));
     }
     sig
+}
+
+/// Direct fast-path check for whether `candidate` is `root_pid`, a descendant of
+/// `root_pid`, or shares process group `root_pid` (with `starttime >= root_start`
+/// guard against PID/PGID reuse), without scanning `/proc` or allocating a `HashSet`.
+pub(super) fn in_same_process_tree(root_pid: u32, candidate: u32) -> bool {
+    if root_pid == 0 || candidate == 0 {
+        return false;
+    }
+    if candidate == root_pid {
+        return true;
+    }
+    let root_start = proc_starttime(root_pid);
+    let mut cur = candidate;
+    for _ in 0..64 {
+        let Some((ppid, pgrp, start)) = proc_stat_fields(cur) else {
+            return false;
+        };
+        if pgrp == root_pid && root_start.is_none_or(|rs| start >= rs) {
+            return true;
+        }
+        if ppid == root_pid {
+            return root_start.is_none_or(|rs| start >= rs);
+        }
+        if ppid <= 1 || ppid == cur {
+            return false;
+        }
+        cur = ppid;
+    }
+    false
 }
 
 /// Collects `root_pid`, every descendant in `/proc/<pid>/task/*/children`, and every

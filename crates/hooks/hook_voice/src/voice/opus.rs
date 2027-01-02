@@ -16,11 +16,16 @@ pub struct Opus {
 /// 2.5, 5, 10, 20, 40 or 60 ms.
 pub(super) const OPUS_RATES: [u32; 5] = [8_000, 12_000, 16_000, 24_000, 48_000];
 
+#[cfg(test)]
 pub(super) fn opus_takes(f: &Frame) -> Option<usize> {
-    if !(1..=2).contains(&f.channels) || !f.samples.len().is_multiple_of(f.channels as usize) {
+    opus_takes_samples(f.rate, f.channels, &f.samples)
+}
+
+pub(super) fn opus_takes_samples(rate: u32, channels: u32, samples: &[i16]) -> Option<usize> {
+    if !(1..=2).contains(&channels) || !samples.len().is_multiple_of(channels as usize) {
         return None;
     }
-    opus_length(f.rate, f.samples.len() / f.channels as usize)
+    opus_length(rate, samples.len() / channels as usize)
 }
 
 /// `n` samples a channel, when Opus has a frame that long at `rate`.
@@ -67,17 +72,28 @@ impl Opus {
     }
 
     /// Encodes a frame as an OPUS message into `self.enc_buf`, returning a borrowed slice.
+    #[cfg(test)]
     pub(super) fn encode_slice(&mut self, f: &Frame) -> Option<&[u8]> {
-        let n = opus_takes(f)?;
-        let shape = (f.rate, f.channels);
+        self.encode_slice_samples(f.rate, f.channels, &f.samples)
+    }
+
+    /// Encodes borrowed PCM samples as an OPUS message into `self.enc_buf`, returning a borrowed slice.
+    pub(super) fn encode_slice_samples(
+        &mut self,
+        rate: u32,
+        channels: u32,
+        samples: &[i16],
+    ) -> Option<&[u8]> {
+        let n = opus_takes_samples(rate, channels, samples)?;
+        let shape = (rate, channels);
         if self.enc.as_ref().is_none_or(|(s, _)| *s != shape) {
             let mut e = rusty_opus::OpusEncoder::new(
-                f.rate as i32,
-                f.channels as usize,
+                rate as i32,
+                channels as usize,
                 rusty_opus::Application::Voip,
             )
             .ok()?;
-            e.bitrate_bps = opus_bitrate(f.rate, f.channels);
+            e.bitrate_bps = opus_bitrate(rate, channels);
             self.enc = Some((shape, Box::new(e)));
         }
         let (_, e) = self.enc.as_mut()?;
@@ -88,10 +104,10 @@ impl Opus {
             *tag = OPUS;
         }
         if let Some(dst) = self.enc_buf.get_mut(1..5) {
-            dst.copy_from_slice(&f.rate.to_le_bytes());
+            dst.copy_from_slice(&rate.to_le_bytes());
         }
         if let Some(ch) = self.enc_buf.get_mut(5) {
-            *ch = f.channels as u8;
+            *ch = channels as u8;
         }
         if let Some(dst) = self.enc_buf.get_mut(6..8) {
             dst.copy_from_slice(&(n as u16).to_le_bytes());
@@ -99,7 +115,7 @@ impl Opus {
         const INV_I16_SCALE: f32 = 1.0 / 32768.0;
         self.enc_pcm.clear();
         self.enc_pcm
-            .extend(f.samples.iter().map(|&s| f32::from(s) * INV_I16_SCALE));
+            .extend(samples.iter().map(|&s| f32::from(s) * INV_I16_SCALE));
         let enc_dst = self.enc_buf.get_mut(8..)?;
         let Ok(len) = e.encode(&self.enc_pcm, n, enc_dst) else {
             self.enc = None;
@@ -112,6 +128,22 @@ impl Opus {
     /// no such frame of, no packet at all, a packet that won't decode) is dropped; a
     /// decoder that failed starts over with the next packet.
     pub fn decode(&mut self, from: PeerId, b: &[u8]) -> Option<Frame> {
+        let mut samples = Vec::new();
+        let (rate, channels) = self.decode_into(from, b, &mut samples)?;
+        Some(Frame {
+            rate,
+            channels,
+            samples,
+        })
+    }
+
+    /// Decodes a speaker's OPUS message directly into `out`, returning `(rate, channels)`.
+    pub fn decode_into(
+        &mut self,
+        from: PeerId,
+        b: &[u8],
+        out: &mut Vec<i16>,
+    ) -> Option<(u32, u32)> {
         // An empty packet would be a lost one to the decoder (it would make one up).
         let (&[tag, r0, r1, r2, r3, ch_u8, n0, n1], payload) = b.split_first_chunk::<8>()?;
         if payload.is_empty() || tag != OPUS {
@@ -156,16 +188,13 @@ impl Opus {
         }));
         match got {
             Ok(Ok(got)) if got == n => {
-                let samples = self
-                    .dec_pcm
-                    .iter()
-                    .map(|s| (s * 32768.0).clamp(-32768.0, 32767.0) as i16)
-                    .collect();
-                Some(Frame {
-                    rate,
-                    channels,
-                    samples,
-                })
+                out.clear();
+                out.extend(
+                    self.dec_pcm
+                        .iter()
+                        .map(|s| (s * 32768.0).clamp(-32768.0, 32767.0) as i16),
+                );
+                Some((rate, channels))
             }
             Ok(_) => None,
             Err(_) => {
@@ -343,12 +372,17 @@ pub fn to_stereo(f: &Frame) -> Vec<[i16; 2]> {
     out
 }
 
+#[cfg(test)]
 pub(super) fn encode_audio(f: &Frame) -> Vec<u8> {
-    let mut out = Vec::with_capacity(6 + f.samples.len() * 2);
+    encode_audio_samples(f.rate, f.channels, &f.samples)
+}
+
+pub(super) fn encode_audio_samples(rate: u32, channels: u32, samples: &[i16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(6 + samples.len() * 2);
     out.push(AUDIO);
-    out.extend_from_slice(&f.rate.to_le_bytes());
-    out.push(f.channels as u8);
-    for s in &f.samples {
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.push(channels as u8);
+    for s in samples {
         out.extend_from_slice(&s.to_le_bytes());
     }
     out
@@ -424,27 +458,31 @@ pub fn resample(f: &Frame, rate: u32) -> Vec<i16> {
     resample_mono_q32(&mono, f.rate, rate)
 }
 
+#[cfg(windows)]
+thread_local! {
+    static MIC_ROOMS: std::cell::Cell<Vec<String>> =
+        const { std::cell::Cell::new(Vec::new()) };
+}
+
 /// The microphone's frame, sent to every room PeerParty does the devices for.
 #[cfg(windows)]
 pub(super) fn from_microphone(samples: &[i16]) {
     let Some(lan) = crate::net::lan() else { return };
-    let rooms: Vec<String> = crate::sys::lock(&S)
-        .rooms
-        .iter()
-        .filter(|(_, r)| r.device_in && r.sending)
-        .map(|(k, _)| k.clone())
-        .collect();
-    if rooms.is_empty() {
-        return;
+    let mut rooms = MIC_ROOMS.with(std::cell::Cell::take);
+    rooms.clear();
+    {
+        let s = crate::sys::lock(&S);
+        for (k, r) in &s.rooms {
+            if r.device_in && r.sending {
+                rooms.push(k.clone());
+            }
+        }
     }
-    let f = Frame {
-        rate: DEVICE_RATE,
-        channels: 1,
-        samples: samples.to_vec(),
-    };
-    for room in rooms {
-        send_audio(lan, &room, &f);
+    for room in &rooms {
+        super::controls::send_audio_samples(lan, room, DEVICE_RATE, 1, samples);
     }
+    rooms.clear();
+    MIC_ROOMS.with(|c| c.set(rooms));
 }
 
 /// Whether a 20 ms frame carries voice: its level against a fixed floor, held open for
