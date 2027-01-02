@@ -136,6 +136,27 @@ pub fn to_bgra_y_flip(
     to_bgra_inner::<true>(format, color_space, src, stride, w, h, dst);
 }
 
+fn for_each_row<const Y_FLIP: bool>(
+    src: &[u8],
+    dst: &mut [u8],
+    stride: usize,
+    row: usize,
+    h: usize,
+    src_row_len: usize,
+    mut f: impl FnMut(&[u8], &mut [u8]),
+) {
+    for y in 0..h {
+        let dst_y = if Y_FLIP { h - 1 - y } else { y };
+        let Some(s_row) = src.get(y * stride..).and_then(|s| s.get(..src_row_len)) else {
+            return;
+        };
+        let Some(d) = dst.get_mut(dst_y * row..(dst_y + 1) * row) else {
+            return;
+        };
+        f(s_row, d);
+    }
+}
+
 fn to_bgra_inner<const Y_FLIP: bool>(
     format: u32,
     color_space: u32,
@@ -150,21 +171,10 @@ fn to_bgra_inner<const Y_FLIP: bool>(
     if dst.len() < row * h {
         return;
     }
-    let t = tables();
-    for y in 0..h {
-        let dst_y = if Y_FLIP { h - 1 - y } else { y };
-        let Some(s) = src.get(y * stride..) else {
-            return;
-        };
-        let Some(d) = dst.get_mut(dst_y * row..(dst_y + 1) * row) else {
-            return;
-        };
-        match format {
-            87 | 91 | 88 | 93 => {
-                let Some(s_row) = s.get(..row) else {
-                    return;
-                };
-                // Word-wise OR of 0xFF00_0000 so LLVM auto-vectorizes the alpha-force pass.
+    match format {
+        87 | 91 | 88 | 93 => {
+            // Word-wise OR of 0xFF00_0000 so LLVM auto-vectorizes the alpha-force pass.
+            for_each_row::<Y_FLIP>(src, dst, stride, row, h, row, |s_row, d| {
                 for (o, i) in d
                     .as_chunks_mut::<4>()
                     .0
@@ -174,11 +184,10 @@ fn to_bgra_inner<const Y_FLIP: bool>(
                     let px = u32::from_le_bytes(*i) | 0xFF00_0000;
                     *o = px.to_le_bytes();
                 }
-            }
-            28 | 29 => {
-                let Some(s_row) = s.get(..row) else {
-                    return;
-                };
+            });
+        }
+        28 | 29 => {
+            for_each_row::<Y_FLIP>(src, dst, stride, row, h, row, |s_row, d| {
                 for (o, i) in d
                     .as_chunks_mut::<4>()
                     .0
@@ -192,49 +201,50 @@ fn to_bgra_inner<const Y_FLIP: bool>(
                         | 0xFF00_0000;
                     *o = bgra.to_le_bytes();
                 }
-            }
-            24 => {
-                let Some(s_row) = s.get(..row) else {
-                    return;
-                };
-                if color_space == COLOR_SPACE_HDR10 {
-                    for (o, i) in d
-                        .as_chunks_mut::<4>()
-                        .0
-                        .iter_mut()
-                        .zip(s_row.as_chunks::<4>().0)
-                    {
-                        let v = u32::from_le_bytes(*i);
-                        let (r, g, b) = (
-                            (v & 0x3ff) as usize,
-                            ((v >> 10) & 0x3ff) as usize,
-                            ((v >> 20) & 0x3ff) as usize,
-                        );
-                        let pq = |idx: usize| t.pq.get(idx).copied().unwrap_or(0.0);
-                        *o = encode(t, from_2020([pq(r), pq(g), pq(b)]));
-                    }
-                } else {
-                    for (o, i) in d
-                        .as_chunks_mut::<4>()
-                        .0
-                        .iter_mut()
-                        .zip(s_row.as_chunks::<4>().0)
-                    {
-                        let v = u32::from_le_bytes(*i);
-                        let (r, g, b) = (
-                            (v & 0x3ff) as usize,
-                            ((v >> 10) & 0x3ff) as usize,
-                            ((v >> 20) & 0x3ff) as usize,
-                        );
-                        *o = [(b >> 2) as u8, (g >> 2) as u8, (r >> 2) as u8, 255];
-                    }
+            });
+        }
+        24 if color_space == COLOR_SPACE_HDR10 => {
+            let t = tables();
+            for_each_row::<Y_FLIP>(src, dst, stride, row, h, row, |s_row, d| {
+                for (o, i) in d
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(s_row.as_chunks::<4>().0)
+                {
+                    let v = u32::from_le_bytes(*i);
+                    let (r, g, b) = (
+                        (v & 0x3ff) as usize,
+                        ((v >> 10) & 0x3ff) as usize,
+                        ((v >> 20) & 0x3ff) as usize,
+                    );
+                    let pq = |idx: usize| t.pq.get(idx).copied().unwrap_or(0.0);
+                    *o = encode(t, from_2020([pq(r), pq(g), pq(b)]));
                 }
-            }
-            10 => {
-                let Some(s_row) = s.get(..w * 8) else {
-                    return;
-                };
-                let k = 80.0 / HDR_WHITE_NITS;
+            });
+        }
+        24 => {
+            for_each_row::<Y_FLIP>(src, dst, stride, row, h, row, |s_row, d| {
+                for (o, i) in d
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(s_row.as_chunks::<4>().0)
+                {
+                    let v = u32::from_le_bytes(*i);
+                    let (r, g, b) = (
+                        (v & 0x3ff) as usize,
+                        ((v >> 10) & 0x3ff) as usize,
+                        ((v >> 20) & 0x3ff) as usize,
+                    );
+                    *o = [(b >> 2) as u8, (g >> 2) as u8, (r >> 2) as u8, 255];
+                }
+            });
+        }
+        10 => {
+            let t = tables();
+            let k = 80.0 / HDR_WHITE_NITS;
+            for_each_row::<Y_FLIP>(src, dst, stride, row, h, w * 8, |s_row, d| {
                 for (o, i) in d
                     .as_chunks_mut::<4>()
                     .0
@@ -251,9 +261,9 @@ fn to_bgra_inner<const Y_FLIP: bool>(
                         ],
                     );
                 }
-            }
-            _ => return,
+            });
         }
+        _ => {}
     }
 }
 
