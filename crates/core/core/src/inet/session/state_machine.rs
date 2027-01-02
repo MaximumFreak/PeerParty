@@ -741,23 +741,23 @@ impl Session {
         if self.tx_out.is_empty() {
             return;
         }
+        let Some(keys) = self.handshake.keys() else {
+            return;
+        };
         const AD: usize = HEAD + 8;
         let mut pkt = [0u8; AD + MAX_PLAIN + 16];
         let mut plain_len = 0usize;
-        let (stream, tx_out, handshake, tx_state, last_tx) = (
+        let (stream, tx_out, tx_state, last_tx, tx_scratch) = (
             &self.stream,
             &self.tx_out,
-            &self.handshake,
             &self.tx_state,
             &mut self.last_tx,
+            &mut self.tx_scratch,
         );
         let path = self.path;
         let addr = self.addr;
-        let relay_token = self.relay_token;
+        let relay_tok = (path == addr).then_some(self.relay_token).flatten();
         let mut seal_and_send_pkt = |cx: &mut Ctx, buf: &mut [u8], len: usize| {
-            let Some(keys) = handshake.keys() else {
-                return;
-            };
             let c = tx_state.next_counter();
             let Some(h) = buf.get_mut(..HEAD) else {
                 return;
@@ -770,7 +770,6 @@ impl Session {
             let Some(n) = keys.seal_in_place_slice(c, buf, AD, len) else {
                 return;
             };
-            let relay_tok = (path == addr).then_some(relay_token).flatten();
             if let Some(out) = buf.get(..n) {
                 cx.send_session(path, relay_tok, out);
             }
@@ -800,14 +799,15 @@ impl Session {
                 let Some((seq, data)) = seg_data else {
                     continue;
                 };
-                let mut f = Vec::with_capacity(AD + frame_len + 16);
-                f.resize(AD, 0);
-                f.push(F_SEG);
-                f.extend_from_slice(&seq.to_le_bytes());
-                f.extend_from_slice(&(data.len() as u16).to_le_bytes());
-                f.extend_from_slice(data);
-                f.resize(AD + frame_len + 16, 0);
-                seal_and_send_pkt(cx, &mut f, frame_len);
+                tx_scratch.clear();
+                tx_scratch.reserve(AD + frame_len + 16);
+                tx_scratch.resize(AD, 0);
+                tx_scratch.push(F_SEG);
+                tx_scratch.extend_from_slice(&seq.to_le_bytes());
+                tx_scratch.extend_from_slice(&(data.len() as u16).to_le_bytes());
+                tx_scratch.extend_from_slice(data);
+                tx_scratch.resize(AD + frame_len + 16, 0);
+                seal_and_send_pkt(cx, tx_scratch, frame_len);
                 continue;
             }
             let Some(dst) = pkt.get_mut(AD + plain_len..AD + plain_len + frame_len) else {
