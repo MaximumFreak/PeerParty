@@ -79,7 +79,7 @@ pub(crate) fn shell_pad(
         has_seated: false,
     };
     routing.for_each_seat_on_monitor(target_mon, instances, compositor, |seat| {
-        seats.push(seat, seat_info);
+        seats.push(seat, &seat_info);
     });
     let mut buttons = 0u32;
     for (i, inst) in instances.iter().enumerate() {
@@ -102,14 +102,14 @@ pub(crate) fn shell_pad(
         if let Some(ports) = routing.seat_map.get(inv) {
             for &seat in ports {
                 if !seats.contains(seat) {
-                    seats.push(seat, seat_info);
+                    seats.push(seat, &seat_info);
                 }
             }
         } else if let InputAssignment::Controller { index } = inv_inst.spec.input_assignment
             && let Ok(k) = usize::try_from(index)
             && !seats.contains(k)
         {
-            seats.push(k, seat_info);
+            seats.push(k, &seat_info);
         }
     }
     let has_seated = seats.has_seated;
