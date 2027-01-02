@@ -266,6 +266,19 @@ impl Pads {
             .collect()
     }
 
+    /// Lock-free style lookup for seat `k`, matching [`Self::seat_info`] without cloning names
+    /// or locking `hid`.
+    pub fn seat_style(&self, k: usize) -> Option<Style> {
+        let s = self.seats.get(k)?.as_ref()?;
+        self.known.iter().find(|c| c.id.same(s)).map(|c| c.style)
+    }
+
+    /// Whether seat `k` holds a known, non-tentative controller, matching [`Self::seat_info`]
+    /// without cloning names or locking `hid`.
+    pub fn is_seat_confirmed(&self, k: usize) -> bool {
+        self.seat_style(k).is_some() && !self.is_tentative(k)
+    }
+
     /// Canonical `DevicePin::to_token()` for whatever controller currently holds `flat_seat`.
     pub fn seat_pin_token(&self, flat_seat: usize) -> Option<String> {
         let s = self.seats.get(flat_seat)?.as_ref()?;

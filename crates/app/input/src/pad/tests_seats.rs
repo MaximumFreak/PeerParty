@@ -570,3 +570,34 @@ fn swap_swaps_explicit_pads_alongside_seats_and_pins() {
         vec![Some(DevicePin::XInput(1)), Some(DevicePin::XInput(0))]
     );
 }
+
+#[test]
+fn seat_style_and_is_seat_confirmed_match_seat_info() {
+    let (_g, mut pads) = fake_session();
+    pads.scanned.store(true, Ordering::Release);
+    pads.set_open(vec![Open::Yes, Open::Yes, Open::Yes]);
+    set_x(0, 0);
+    set_x(1, 0);
+    poll(&mut pads);
+
+    // Seat 0 confirmed, seat 1 tentative, seat 2 empty, seat 3 unknown controller.
+    pads.seats = vec![
+        Some(Seat::XInput(0)),
+        Some(Seat::XInput(1)),
+        None,
+        Some(Seat::XInput(99)),
+    ];
+    pads.tentative = vec![false, true, false, false];
+    let info = pads.seat_info();
+    for k in 0..=4 {
+        let expected_style = info.get(k).and_then(|s| s.as_ref()).map(|s| s.style);
+        let expected_confirmed = info.get(k).is_some_and(Option::is_some) && !pads.is_tentative(k);
+        assert_eq!(pads.seat_style(k), expected_style);
+        assert_eq!(pads.is_seat_confirmed(k), expected_confirmed);
+    }
+    assert!(pads.is_seat_confirmed(0));
+    assert!(!pads.is_seat_confirmed(1));
+    assert!(!pads.is_seat_confirmed(2));
+    assert!(!pads.is_seat_confirmed(3));
+    assert!(!pads.is_seat_confirmed(4));
+}
