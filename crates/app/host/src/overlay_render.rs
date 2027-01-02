@@ -188,6 +188,23 @@ impl OverlayRenderer {
         }
     }
 
+    fn toast_key_matches(
+        &self,
+        overlay: &mut Overlay,
+        rect: (i32, i32, i32, i32),
+        size: (u32, u32),
+        ppp: u32,
+        target: ToastTarget,
+    ) -> bool {
+        self.toast_key.as_ref().is_some_and(|key| {
+            key.rect == rect
+                && key.size == size
+                && key.ppp == ppp
+                && key.target == target
+                && overlay.toasts_match(&key.toasts)
+        })
+    }
+
     fn layout_toasts(
         &mut self,
         overlay: &mut Overlay,
@@ -255,16 +272,18 @@ impl OverlayRenderer {
         } else {
             ToastTarget::Window
         };
-        let key = ToastKey {
-            toasts: overlay.toast_list(),
-            rect: (r.left, r.top, r.right, r.bottom),
-            size,
-            ppp: (ppp * 1000.0) as u32,
-            target,
-        };
-        if self.toast_key.as_ref() == Some(&key) {
+        let rect = (r.left, r.top, r.right, r.bottom);
+        let ppp_key = (ppp * 1000.0) as u32;
+        if self.toast_key_matches(overlay, rect, size, ppp_key, target) {
             return;
         }
+        let key = ToastKey {
+            toasts: overlay.toast_list(),
+            rect,
+            size,
+            ppp: ppp_key,
+            target,
+        };
         let Some((prims, out_ppp, x0, y0, cw, ch)) =
             self.layout_toasts(overlay, w, h, ppp, time, false)
         else {
@@ -331,16 +350,18 @@ impl OverlayRenderer {
         }
         let (w, h) = (pane.0 as f32, pane.1 as f32);
         let ppp = scale_for(h, overlay_scale);
-        let key = ToastKey {
-            toasts: overlay.toast_list(),
-            rect: (0, 0, pane.0 as i32, pane.1 as i32),
-            size: pane,
-            ppp: (ppp * 1000.0) as u32,
-            target: ToastTarget::Compositor,
-        };
-        if self.toast_key.as_ref() == Some(&key) {
+        let rect = (0, 0, pane.0 as i32, pane.1 as i32);
+        let ppp_key = (ppp * 1000.0) as u32;
+        if self.toast_key_matches(overlay, rect, pane, ppp_key, ToastTarget::Compositor) {
             return None;
         }
+        let key = ToastKey {
+            toasts: overlay.toast_list(),
+            rect,
+            size: pane,
+            ppp: ppp_key,
+            target: ToastTarget::Compositor,
+        };
         let Some((prims, out_ppp, x0, y0, cw, ch)) =
             self.layout_toasts(overlay, w, h, ppp, time, false)
         else {
@@ -384,23 +405,31 @@ impl OverlayRenderer {
             self.toast_key = None;
             return None;
         }
+        let (w, h) = (width as f32, height as f32);
+        let ppp = scale_for(h, overlay_scale);
+        let rect = (0, 0, width as i32, height as i32);
+        let ppp_key = (ppp * 1000.0) as u32;
+        if self.toast_key_matches(
+            overlay,
+            rect,
+            (width, height),
+            ppp_key,
+            ToastTarget::PaneCanvas,
+        ) {
+            return Some((self.toast_origin.0, self.toast_origin.1, &self.toast_canvas));
+        }
         let toasts = overlay.toast_list();
         if toasts.is_empty() {
             self.toast_key = None;
             return None;
         }
-        let (w, h) = (width as f32, height as f32);
-        let ppp = scale_for(h, overlay_scale);
         let key = ToastKey {
             toasts,
-            rect: (0, 0, width as i32, height as i32),
+            rect,
             size: (width, height),
-            ppp: (ppp * 1000.0) as u32,
+            ppp: ppp_key,
             target: ToastTarget::PaneCanvas,
         };
-        if self.toast_key.as_ref() == Some(&key) {
-            return Some((self.toast_origin.0, self.toast_origin.1, &self.toast_canvas));
-        }
         self.fonts();
         let Some((prims, out_ppp, x0, y0, cw, ch)) =
             self.layout_toasts(overlay, w, h, ppp, time, true)

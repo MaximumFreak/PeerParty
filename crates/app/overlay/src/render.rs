@@ -228,6 +228,22 @@ impl Overlay {
             .map(|t| (t.title.clone(), t.detail.clone()))
             .collect()
     }
+
+    /// Prunes expired notifications and returns `true` when the active list matches
+    /// `cached` in order without allocating.
+    pub fn toasts_match(&mut self, cached: &[(String, String)]) -> bool {
+        if self.toasts.is_empty() {
+            self.next_toast_expire = None;
+            return cached.is_empty();
+        }
+        self.prune_toasts_at(Instant::now());
+        self.toasts.len() == cached.len()
+            && self
+                .toasts
+                .iter()
+                .zip(cached.iter())
+                .all(|(t, (title, detail))| t.title == *title && t.detail == *detail)
+    }
 }
 
 /// Where the panel goes on a screen (both in points).

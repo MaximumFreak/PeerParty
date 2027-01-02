@@ -144,7 +144,8 @@ impl CompositorWindow {
         if self.pane_owner.len() < instances.len() {
             self.pane_owner.resize(instances.len(), None);
         }
-        let shown = self.display_panes();
+        let zoomed_shown = self.zoomed.then(|| self.display_panes());
+        let shown: &[PaneRect] = zoomed_shown.as_deref().unwrap_or(&self.panes);
         let any_visible = shown.iter().any(|p| p.width > 0 && p.height > 0);
         for (i, &mon) in target_mons.iter().enumerate() {
             let owner = self.pane_owner.get(i).copied().flatten();
@@ -172,7 +173,7 @@ impl CompositorWindow {
             instances,
             target_mons,
             layout_sizes,
-            shown: &shown,
+            shown,
             slots: &self.slots,
             cached_panes: &self.cached_panes,
         };
