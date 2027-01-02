@@ -548,8 +548,9 @@ impl LayoutStudio {
                             Axis::Vertical => egui::CursorIcon::ResizeHorizontal,
                             Axis::Horizontal => egui::CursorIcon::ResizeVertical,
                         })
-                    } else if let Some((_, edges)) = hit_pane_edges_on(
-                        &shown_slots(&self.slots, shown),
+                    } else if let Some((_, edges)) = hit_pane_edges_on_shown(
+                        &self.slots,
+                        shown,
                         active_mon,
                         mon_count,
                         local_cursor,
@@ -574,8 +575,9 @@ impl LayoutStudio {
                     start_slots: self.slots.clone(),
                 });
                 self.dirty = true;
-            } else if let Some((pane, edges)) = hit_pane_edges_on(
-                &shown_slots(&self.slots, shown),
+            } else if let Some((pane, edges)) = hit_pane_edges_on_shown(
+                &self.slots,
+                shown,
                 active_mon,
                 mon_count,
                 local_cursor,
@@ -617,55 +619,51 @@ impl LayoutStudio {
             }
         }
 
-        if self.kbm.pointer_down {
+        if self.kbm.pointer_down
+            && let Some(mut drag) = self.drag.take()
+        {
             let mut preview_changed = false;
-            match self.drag.clone() {
-                Some(DragMode::Divider {
+            match &mut drag {
+                DragMode::Divider {
                     divider,
                     start_slots,
-                }) => {
+                } => {
                     let mut next = apply_divider_drag(
-                        &start_slots,
-                        &divider,
+                        start_slots,
+                        divider,
                         local_cursor,
                         canvas_size,
                         snap_on,
                     );
-                    relock_divider(
-                        &start_slots,
-                        &mut next,
-                        &divider,
-                        &info.pictures,
-                        info.screen,
-                    );
+                    relock_divider(start_slots, &mut next, divider, &info.pictures, info.screen);
                     if next != self.slots {
                         self.slots = next;
                         preview_changed = true;
                     }
                 }
-                Some(DragMode::Resize {
+                DragMode::Resize {
                     pane,
                     edges,
                     start_rect,
                     anchor,
                     aspect,
-                }) if local_cursor != anchor => {
+                } if local_cursor != *anchor => {
                     let mut next_rect = apply_resize_drag(
                         &self.slots,
                         ResizeDragArgs {
-                            pane,
-                            start: start_rect,
-                            edges,
-                            delta: local_cursor - anchor,
+                            pane: *pane,
+                            start: *start_rect,
+                            edges: *edges,
+                            delta: local_cursor - *anchor,
                             screen: canvas_size,
                             snap: snap_on,
                             mon_count,
                         },
                     );
-                    if let Some(a) = aspect {
-                        next_rect = keep_aspect(start_rect, next_rect, edges, a, info.screen);
+                    if let Some(a) = *aspect {
+                        next_rect = keep_aspect(*start_rect, next_rect, *edges, a, info.screen);
                     }
-                    if let Some(slot) = self.slots.get_mut(pane)
+                    if let Some(slot) = self.slots.get_mut(*pane)
                         && next_rect != slot.rect
                     {
                         slot.rect = next_rect;
@@ -674,40 +672,35 @@ impl LayoutStudio {
                         preview_changed = true;
                     }
                 }
-                Some(DragMode::Move {
+                DragMode::Move {
                     pane,
                     start_rect,
                     anchor,
+                    swap_target,
                     pane_rect,
                     ..
-                }) if local_cursor != anchor => {
+                } if local_cursor != *anchor => {
                     let next_rect = apply_move_drag(
                         &self.slots,
-                        pane,
-                        start_rect,
-                        local_cursor - anchor,
+                        *pane,
+                        *start_rect,
+                        local_cursor - *anchor,
                         canvas_size,
                         snap_on,
                         mon_count,
                     );
-                    if let Some(slot) = self.slots.get_mut(pane) {
-                        slot.keep_picture |= start_rect != pane_rect;
+                    if let Some(slot) = self.slots.get_mut(*pane) {
+                        slot.keep_picture |= *start_rect != *pane_rect;
                     }
-                    let swap_target = find_swap_target(
+                    *swap_target = find_swap_target(
                         &self.slots,
-                        pane,
-                        start_rect,
+                        *pane,
+                        *start_rect,
                         local_cursor,
                         canvas_size,
                         mon_count,
                     );
-                    if let Some(DragMode::Move {
-                        swap_target: st, ..
-                    }) = self.drag.as_mut()
-                    {
-                        *st = swap_target;
-                    }
-                    if let Some(slot) = self.slots.get_mut(pane)
+                    if let Some(slot) = self.slots.get_mut(*pane)
                         && next_rect != slot.rect
                     {
                         slot.rect = next_rect;
@@ -716,6 +709,7 @@ impl LayoutStudio {
                 }
                 _ => {}
             }
+            self.drag = Some(drag);
             if preview_changed {
                 actions.push(StudioAction::Preview(self.slots.clone()));
                 self.dirty = true;

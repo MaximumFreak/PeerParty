@@ -221,23 +221,27 @@ pub(crate) fn apply_divider_drag(
     next
 }
 
-pub(crate) fn hit_pane_edges_on(
+pub(crate) fn hit_pane_edges_on_shown(
     slots: &[PaneSlot],
+    shown: &[NormRect],
     monitor: usize,
     mon_count: usize,
     pt: Pos2,
     screen: Vec2,
 ) -> Option<(usize, Edges)> {
+    let rect_of = |i: usize, s: &PaneSlot| shown.get(i).copied().unwrap_or(s.rect);
     let i = slots
         .iter()
         .enumerate()
-        .filter(|(_, s)| {
+        .filter(|(i, s)| {
             slot_monitor(s, mon_count) == monitor
-                && norm_to_egui(s.rect, screen).expand(6.0).contains(pt)
+                && norm_to_egui(rect_of(*i, s), screen)
+                    .expand(6.0)
+                    .contains(pt)
         })
         .max_by_key(|&(i, s)| (s.z, i))
         .map(|(i, _)| i)?;
-    let r = norm_to_egui(slots.get(i)?.rect, screen);
+    let r = norm_to_egui(rect_of(i, slots.get(i)?), screen);
     let edge_m = 12.0;
     let corner_m = 20.0;
     let mut e = Edges {
@@ -257,6 +261,17 @@ pub(crate) fn hit_pane_edges_on(
         (e.right, e.bottom) = (true, true);
     }
     Some((i, e))
+}
+
+#[cfg(test)]
+pub(crate) fn hit_pane_edges_on(
+    slots: &[PaneSlot],
+    monitor: usize,
+    mon_count: usize,
+    pt: Pos2,
+    screen: Vec2,
+) -> Option<(usize, Edges)> {
+    hit_pane_edges_on_shown(slots, &[], monitor, mon_count, pt, screen)
 }
 
 pub(crate) fn peer_edges(
