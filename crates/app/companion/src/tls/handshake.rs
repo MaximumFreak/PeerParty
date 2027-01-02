@@ -157,6 +157,7 @@ pub(super) fn read_encrypted_client_finished<R: Read>(
     set_timeout: &mut impl FnMut(&R, Duration),
 ) -> io::Result<Vec<u8>> {
     let mut hs_buf = Vec::new();
+    let mut payload = Vec::new();
     let mut ccs_count = 0usize;
     let mut skipped_count = 0usize;
     loop {
@@ -175,7 +176,7 @@ pub(super) fn read_encrypted_client_finished<R: Read>(
                 "client handshake record too large",
             ));
         }
-        let mut payload = vec![0u8; len];
+        payload.resize(len, 0);
         read_exact_with_deadline(r, &mut payload, deadline, set_timeout)?;
         if hdr[0] == REC_CHANGE_CIPHER_SPEC {
             ccs_count += 1;

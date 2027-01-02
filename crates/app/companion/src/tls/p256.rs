@@ -555,28 +555,32 @@ fn hmac_sha256_parts(key: &[u8; 32], parts: &[&[u8]]) -> [u8; 32] {
     out
 }
 
-fn der_unsigned_int(be: &[u8; 32]) -> Vec<u8> {
+fn der_int_slice(be: &[u8; 32]) -> (&[u8], bool) {
     let first_nz = be.iter().position(|&b| b != 0).unwrap_or(31);
     let slice = be.get(first_nz..).unwrap_or(be.as_slice());
     let need_pad = slice.first().is_some_and(|&b| (b & 0x80) != 0);
-    let mut out = Vec::with_capacity(2 + slice.len() + usize::from(need_pad));
+    (slice, need_pad)
+}
+
+fn push_der_int(out: &mut Vec<u8>, slice: &[u8], need_pad: bool) {
     out.push(0x02);
     out.push((slice.len() + usize::from(need_pad)) as u8);
     if need_pad {
         out.push(0x00);
     }
     out.extend_from_slice(slice);
-    out
 }
 
 fn encode_der_sig(r: &[u8; 32], s: &[u8; 32]) -> Vec<u8> {
-    let r_der = der_unsigned_int(r);
-    let s_der = der_unsigned_int(s);
-    let mut out = Vec::with_capacity(2 + r_der.len() + s_der.len());
+    let (r_slice, r_pad) = der_int_slice(r);
+    let (s_slice, s_pad) = der_int_slice(s);
+    let r_len = 2 + r_slice.len() + usize::from(r_pad);
+    let s_len = 2 + s_slice.len() + usize::from(s_pad);
+    let mut out = Vec::with_capacity(2 + r_len + s_len);
     out.push(0x30);
-    out.push((r_der.len() + s_der.len()) as u8);
-    out.extend_from_slice(&r_der);
-    out.extend_from_slice(&s_der);
+    out.push((r_len + s_len) as u8);
+    push_der_int(&mut out, r_slice, r_pad);
+    push_der_int(&mut out, s_slice, s_pad);
     out
 }
 
