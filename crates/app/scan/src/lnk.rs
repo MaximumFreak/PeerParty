@@ -5,7 +5,6 @@
 //! COM `IShellLinkW`, avoiding apartment state on background scan threads and keeping the
 //! parser testable on synthetic buffers.
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 #[cfg(any(windows, test))]
 use std::fs;
@@ -334,34 +333,38 @@ pub fn target_from_file(lnk_path: &Path) -> Option<PathBuf> {
 /// `\\?\` verbatim prefix, normalizes separators to `\`, resolves `.` and `..` lexically,
 /// and folds ASCII/Unicode case to lowercase.
 pub fn norm_path(path: &Path) -> String {
-    let cow = path.to_string_lossy();
-    let owned: Cow<'_, str> = if cow.contains('/') {
-        Cow::Owned(cow.replace('/', "\\"))
+    let raw_in = path.to_string_lossy();
+    let bytes = raw_in.as_bytes();
+    let is_sep = |b: &u8| *b == b'\\' || *b == b'/';
+    let has_verbatim = bytes.len() >= 4
+        && bytes.get(..2).is_some_and(|p| p.iter().all(is_sep))
+        && bytes.get(2) == Some(&b'?')
+        && bytes.get(3).is_some_and(is_sep);
+    let (is_unc, raw) = if has_verbatim {
+        let rest = raw_in.get(4..).unwrap_or_default();
+        let rest_b = rest.as_bytes();
+        if rest_b.len() >= 4
+            && rest_b
+                .get(..3)
+                .is_some_and(|p| p.eq_ignore_ascii_case(b"UNC"))
+            && rest_b.get(3).is_some_and(is_sep)
+        {
+            (true, rest.get(4..).unwrap_or_default())
+        } else {
+            (false, rest)
+        }
     } else {
-        cow
+        let unc = bytes.get(..2).is_some_and(|p| p.iter().all(is_sep));
+        (unc, raw_in.as_ref())
     };
-    let raw_unc: String;
-    let raw: &str = if owned
-        .as_bytes()
-        .get(..8)
-        .is_some_and(|p| p.eq_ignore_ascii_case(br"\\?\UNC\"))
-    {
-        raw_unc = format!(r"\\{}", owned.get(8..).unwrap_or_default());
-        &raw_unc
-    } else if let Some(rest) = owned.strip_prefix(r"\\?\") {
-        rest
-    } else {
-        &owned
-    };
-    let is_unc = raw.starts_with(r"\\");
     let mut parts: Vec<&str> = Vec::new();
     let trimmed = if is_unc {
-        raw.trim_start_matches('\\')
+        raw.trim_start_matches(['\\', '/'])
     } else {
         raw
     };
     let mut drive: Option<&str> = None;
-    for (i, seg) in trimmed.split('\\').enumerate() {
+    for (i, seg) in trimmed.split(['\\', '/']).enumerate() {
         if i == 0 && !is_unc && matches!(seg.as_bytes(), [d, b':'] if d.is_ascii_alphabetic()) {
             drive = Some(seg);
             continue;
@@ -378,18 +381,29 @@ pub fn norm_path(path: &Path) -> String {
             other => parts.push(other),
         }
     }
-    let joined = if is_unc {
-        format!(r"\\{}", parts.join("\\"))
-    } else if let Some(d) = drive {
-        if parts.is_empty() {
-            format!("{d}\\")
+    let push_lower = |out: &mut String, s: &str| {
+        if s.is_ascii() {
+            out.extend(s.bytes().map(|b| b.to_ascii_lowercase() as char));
         } else {
-            format!("{d}\\{}", parts.join("\\"))
+            for ch in s.chars() {
+                out.extend(ch.to_lowercase());
+            }
         }
-    } else {
-        parts.join("\\")
     };
-    joined.to_lowercase()
+    let mut out = String::with_capacity(raw.len());
+    if is_unc {
+        out.push_str(r"\\");
+    } else if let Some(d) = drive {
+        push_lower(&mut out, d);
+        out.push('\\');
+    }
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            out.push('\\');
+        }
+        push_lower(&mut out, part);
+    }
+    out
 }
 
 #[cfg(any(windows, test))]
@@ -794,6 +808,15 @@ mod tests {
         assert_eq!(
             norm_path(Path::new(r"\\?\unc\Server\Share\Game\Play.exe")),
             r"\\server\share\game\play.exe"
+        );
+        assert_eq!(
+            norm_path(Path::new(r"\\?\UNC\Server\Share\..\..\Other/App.EXE")),
+            r"\\server\share\other\app.exe"
+        );
+        assert_eq!(norm_path(Path::new(r"C:\")), r"c:\");
+        assert_eq!(
+            norm_path(Path::new("C:/Apps/./Sub/../Bin/Run.exe")),
+            r"c:\apps\bin\run.exe"
         );
         assert_eq!(
             join_base_suffix(r"C:\Games\".to_string(), Some(r"\Run.exe".to_string())),
