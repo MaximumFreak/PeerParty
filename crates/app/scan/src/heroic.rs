@@ -29,7 +29,7 @@ pub struct Installed {
 pub struct Seen {
     exes: HashSet<String>,
     dir_set: HashSet<PathBuf>,
-    dirs: Vec<PathBuf>,
+    ancestors: HashSet<PathBuf>,
 }
 
 impl Seen {
@@ -57,20 +57,23 @@ impl Seen {
     /// Records an already-canonicalized game folder without calling `fs::canonicalize()`.
     pub fn record_canon_dir(&mut self, canon: PathBuf) {
         if self.dir_set.insert(canon.clone()) {
-            self.dirs.push(canon);
+            for anc in canon.ancestors().skip(1) {
+                if !self.ancestors.insert(anc.to_path_buf()) {
+                    break;
+                }
+            }
         }
     }
 
     /// Returns `true` if the already-canonicalized path `canon` or any subdirectory
     /// beneath it was already recorded, without calling `fs::canonicalize()`.
     pub fn has_canon_dir_or_child(&self, canon: &Path) -> bool {
-        !self.dirs.is_empty()
-            && (self.dir_set.contains(canon) || self.dirs.iter().any(|d| d.starts_with(canon)))
+        self.dir_set.contains(canon) || self.ancestors.contains(canon)
     }
 
     /// Returns `true` if `dir` or any subdirectory beneath it was already recorded.
     pub fn has_dir_or_child(&self, dir: &Path) -> bool {
-        if self.dirs.is_empty() {
+        if self.dir_set.is_empty() {
             return false;
         }
         if self.has_canon_dir_or_child(dir) {
@@ -924,7 +927,7 @@ mod tests {
         assert!(!seen.has_dir_or_child(&child));
         seen.record_dir(&child);
         seen.record_dir(&child);
-        assert_eq!(seen.dirs.len(), 1);
+        assert_eq!(seen.dir_set.len(), 1);
         assert!(seen.has_dir_or_child(&child));
         assert!(seen.has_dir_or_child(&parent));
         assert!(!seen.has_dir_or_child(&other));
