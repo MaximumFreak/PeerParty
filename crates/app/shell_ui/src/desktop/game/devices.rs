@@ -769,13 +769,16 @@ fn resolve_device_display(
             }
         },
         SlotInput::Custom(ref prof) => {
-            let chips = input_stage::profile_chips(prof, &o.split_input_names, snap.pads, snap.kbm);
-            let icon = chips.first().map_or(Icon::Sliders, |c| c.0);
-            let label = chips
-                .into_iter()
-                .map(|c| c.1)
-                .collect::<Vec<_>>()
-                .join(" + ");
+            let mut chips =
+                input_stage::profile_chips(prof, &o.split_input_names, snap.pads, snap.kbm)
+                    .into_iter();
+            let (icon, mut label) = chips
+                .next()
+                .map_or((Icon::Sliders, String::new()), |c| (c.0, c.1));
+            for chip in chips {
+                label.push_str(" + ");
+                label.push_str(&chip.1);
+            }
             (Some(icon), None, label, String::new(), false)
         }
     };
