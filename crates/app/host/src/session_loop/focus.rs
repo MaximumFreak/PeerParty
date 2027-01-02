@@ -200,18 +200,13 @@ pub(in super::super) fn fill_pane_styles(
         out.resize(pane_count, last);
         return;
     }
-    let seats = pads.seat_info();
     out.reserve(pane_count);
     for i in 0..pane_count {
         let style = routing
             .seat_map
             .get(i)
-            .and_then(|ports| {
-                ports
-                    .iter()
-                    .find_map(|&flat| seats.get(flat).and_then(|s| s.as_ref()))
-            })
-            .map_or(last, |s| s.style);
+            .and_then(|ports| ports.iter().find_map(|&flat| pads.seat_style(flat)))
+            .unwrap_or(last);
         out.push(style);
     }
 }

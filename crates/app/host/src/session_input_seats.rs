@@ -242,12 +242,11 @@ impl InputRoutingState {
             self.kbm_seen.count = 0;
             self.kbm_seen.key_count = 0;
         }
-        let info = input.pads().seat_info();
-        let has_confirmed_pad = self.seat_map.get(f).is_some_and(|ports| {
-            ports
-                .iter()
-                .any(|&s| info.get(s).is_some_and(Option::is_some) && !input.pads().is_tentative(s))
-        });
+        let pads = input.pads();
+        let has_confirmed_pad = self
+            .seat_map
+            .get(f)
+            .is_some_and(|ports| ports.iter().any(|&s| pads.is_seat_confirmed(s)));
         if has_confirmed_pad {
             return;
         }
