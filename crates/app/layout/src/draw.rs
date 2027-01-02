@@ -25,6 +25,57 @@ pub(super) struct CanvasDrawArgs<'a> {
     embedded: bool,
 }
 
+#[derive(Clone)]
+struct ActivePresetCache {
+    count: usize,
+    mon_count: usize,
+    slots: Vec<PaneSlot>,
+    matched_mask: u64,
+}
+
+fn matched_presets_mask(
+    ctx: &egui::Context,
+    count: usize,
+    mon_count: usize,
+    slots: &[PaneSlot],
+    presets: &[(&'static str, LayoutPreset, Option<&'static str>)],
+) -> u64 {
+    let id = egui::Id::unique("studio-active-presets");
+    if let Some(mask) = ctx.data(|d| {
+        d.get_temp::<ActivePresetCache>(id)
+            .filter(|c| c.count == count && c.mon_count == mon_count && c.slots.as_slice() == slots)
+            .map(|c| c.matched_mask)
+    }) {
+        return mask;
+    }
+    let mut mask = 0u64;
+    for (idx, (_, preset, _)) in presets.iter().enumerate() {
+        if idx < 64 && preset.to_slots_for(count, mon_count).as_slice() == slots {
+            mask |= 1u64 << idx;
+        }
+    }
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            id,
+            ActivePresetCache {
+                count,
+                mon_count,
+                slots: slots.to_vec(),
+                matched_mask: mask,
+            },
+        );
+    });
+    mask
+}
+
+fn format_monitor_label(buf: &mut [u8; 24], display_index: usize, count: usize) -> &str {
+    use std::io::Write;
+    let mut cursor = std::io::Cursor::new(buf.as_mut_slice());
+    let _ = write!(cursor, "M{display_index} ({count})");
+    let n = cursor.position() as usize;
+    std::str::from_utf8(buf.get(..n).unwrap_or_default()).unwrap_or("")
+}
+
 struct ToolbarArgs<'a> {
     screen: Vec2,
     bar_y: f32,
@@ -355,7 +406,8 @@ impl LayoutStudio {
                                         .iter()
                                         .filter(|s| slot_monitor(s, mon_count) == m)
                                         .count();
-                                    let lbl = format!("M{} ({n_here})", m + 1);
+                                    let mut lbl_buf = [0u8; 24];
+                                    let lbl = format_monitor_label(&mut lbl_buf, m + 1, n_here);
                                     let focused = toolbar_focus == Some(&ToolbarItem::Monitor(m));
                                     if pill_button_ex(
                                         ui,
@@ -363,7 +415,7 @@ impl LayoutStudio {
                                             active: m == active_mon,
                                             pad_focused: focused,
                                             tip: Some(t!("studio.tip_monitor")),
-                                            ..PillButton::new(&lbl, style)
+                                            ..PillButton::new(lbl, style)
                                         },
                                     ) {
                                         self.set_active_monitor(m, mon_count);
@@ -374,8 +426,20 @@ impl LayoutStudio {
                             if pad_browse && !embedded {
                                 inline_glyph(ui, Glyph::Lb, style);
                             }
-                            for (label, preset, tip) in preset_list(count, mon_count) {
-                                let is_cur = preset.to_slots_for(count, mon_count) == self.slots;
+                            let presets = preset_list(count, mon_count);
+                            let active_mask = matched_presets_mask(
+                                ui.ctx(),
+                                count,
+                                mon_count,
+                                &self.slots,
+                                &presets,
+                            );
+                            for (idx, (label, preset, tip)) in presets.into_iter().enumerate() {
+                                let is_cur = if idx < 64 {
+                                    (active_mask & (1u64 << idx)) != 0
+                                } else {
+                                    preset.to_slots_for(count, mon_count) == self.slots
+                                };
                                 let focused = matches!(
                                     toolbar_focus,
                                     Some(ToolbarItem::Preset(p)) if *p == preset
