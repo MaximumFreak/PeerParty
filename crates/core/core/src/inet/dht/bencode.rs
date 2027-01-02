@@ -92,23 +92,82 @@ pub(super) fn bytes(b: &[u8]) -> B {
     B::Bytes(b.to_vec())
 }
 
+fn parse_i64(d: &[u8]) -> Option<(i64, &[u8])> {
+    let rest = d.get(1..)?;
+    let (neg, digits) = match rest.strip_prefix(b"-") {
+        Some(r) => (true, r),
+        None => (false, rest),
+    };
+    let (&first, tail) = digits.split_first()?;
+    if !first.is_ascii_digit() {
+        return None;
+    }
+    if first == b'0' {
+        if neg || tail.first() != Some(&b'e') {
+            return None;
+        }
+        return Some((0, tail.get(1..)?));
+    }
+    let max_mag = if neg {
+        (i64::MAX as u64) + 1
+    } else {
+        i64::MAX as u64
+    };
+    let mut val = u64::from(first - b'0');
+    for (i, &b) in tail.iter().enumerate() {
+        if b == b'e' {
+            let num = if neg {
+                if val == (i64::MAX as u64) + 1 {
+                    i64::MIN
+                } else {
+                    -(val as i64)
+                }
+            } else {
+                val as i64
+            };
+            return Some((num, tail.get(i + 1..)?));
+        }
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        val = val.checked_mul(10)?.checked_add(u64::from(b - b'0'))?;
+        if val > max_mag {
+            return None;
+        }
+    }
+    None
+}
+
+fn parse_bytes(d: &[u8]) -> Option<(&[u8], &[u8])> {
+    let mut len: usize = 0;
+    let mut saw_digit = false;
+    for (i, &b) in d.iter().enumerate() {
+        if b == b':' {
+            if !saw_digit {
+                return None;
+            }
+            // A huge length must not wrap around (found by the fuzz tests).
+            let start = i.checked_add(1)?;
+            let end = start.checked_add(len)?;
+            return Some((d.get(start..end)?, d.get(end..)?));
+        }
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        saw_digit = true;
+        len = len.checked_mul(10)?.checked_add(usize::from(b - b'0'))?;
+    }
+    None
+}
+
 fn parse(d: &[u8], depth: usize) -> Option<(B, &[u8])> {
     if depth > 32 {
         return None;
     }
     match *d.first()? {
         b'i' => {
-            let end = d.iter().position(|&c| c == b'e')?;
-            let s = std::str::from_utf8(d.get(1..end)?).ok()?;
-            if s.is_empty()
-                || s == "-0"
-                || s.starts_with('+')
-                || s.starts_with("-0")
-                || (s.starts_with('0') && s.len() > 1)
-            {
-                return None;
-            }
-            Some((B::Int(s.parse().ok()?), d.get(end + 1..)?))
+            let (v, rest) = parse_i64(d)?;
+            Some((B::Int(v), rest))
         }
         b'l' => {
             let mut rest = d.get(1..)?;
@@ -129,21 +188,18 @@ fn parse(d: &[u8], depth: usize) -> Option<(B, &[u8])> {
                 if rest.first() == Some(&b'e') {
                     return Some((B::Dict(m), rest.get(1..)?));
                 }
-                let (B::Bytes(k), r) = parse(rest, depth + 1)? else {
+                if depth + 1 > 32 {
                     return None;
-                };
+                }
+                let (k, r) = parse_bytes(rest)?;
                 let (v, r) = parse(r, depth + 1)?;
-                m.insert(k, v);
+                m.insert(k.to_vec(), v);
                 rest = r;
             }
         }
         b'0'..=b'9' => {
-            let colon = d.iter().position(|&c| c == b':')?;
-            let len: usize = std::str::from_utf8(d.get(..colon)?).ok()?.parse().ok()?;
-            // A huge length must not wrap around (found by the fuzz tests).
-            let end = colon.checked_add(1)?.checked_add(len)?;
-            let body = d.get(colon + 1..end)?;
-            Some((B::Bytes(body.to_vec()), d.get(end..)?))
+            let (body, rest) = parse_bytes(d)?;
+            Some((B::Bytes(body.to_vec()), rest))
         }
         _ => None,
     }
@@ -159,10 +215,9 @@ pub fn compact(addr: &[u8]) -> Option<SocketAddr> {
 
 /// Encodes an IPv4 socket address in BEP 5's 6-byte compact form.
 pub fn to_compact(addr: SocketAddrV4) -> [u8; 6] {
-    let mut c = [0u8; 6];
-    c[..4].copy_from_slice(&addr.ip().octets());
-    c[4..].copy_from_slice(&addr.port().to_be_bytes());
-    c
+    let [a0, a1, a2, a3] = addr.ip().octets();
+    let [p0, p1] = addr.port().to_be_bytes();
+    [a0, a1, a2, a3, p0, p1]
 }
 
 /// Whether a DHT packet: a bencoded dictionary.
