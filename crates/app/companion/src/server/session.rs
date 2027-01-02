@@ -244,6 +244,7 @@ pub(super) fn run_ws_session(
 ) {
     let SessionCtx {
         stop,
+        connected,
         shared,
         shared_rev,
         input,
@@ -310,6 +311,7 @@ pub(super) fn run_ws_session(
             false
         } else {
             g.status.connected = true;
+            connected.store(true, Ordering::Release);
             g.status.device_name = device_name.clone();
             g.status.viewport = (cur_w, cur_h);
             g.status.refresh_hz = cur_hz;
@@ -328,7 +330,7 @@ pub(super) fn run_ws_session(
     if !admitted {
         let _ = conn.get_ref().shutdown(Shutdown::Both);
         input.clear_all();
-        finish_session(&shared, None, &source_ack_cv, my_gen);
+        finish_session(&shared, &connected, None, &source_ack_cv, my_gen);
         return;
     }
 
@@ -337,7 +339,7 @@ pub(super) fn run_ws_session(
     // immediately rather than risking a half-written WebSocket frame or TLS 1.3 record.
     let Ok((reader, mut writer)) = conn.into_split() else {
         input.clear_all();
-        finish_session(&shared, None, &source_ack_cv, my_gen);
+        finish_session(&shared, &connected, None, &source_ack_cv, my_gen);
         return;
     };
     let _ = reader.get_ref().set_read_timeout(None);
@@ -372,7 +374,7 @@ pub(super) fn run_ws_session(
     if !send_server_state(&mut writer, &st) {
         let _ = writer.get_ref().shutdown(Shutdown::Both);
         input.clear_all();
-        finish_session(&shared, None, &source_ack_cv, my_gen);
+        finish_session(&shared, &connected, None, &source_ack_cv, my_gen);
         return;
     }
 
@@ -391,7 +393,7 @@ pub(super) fn run_ws_session(
     ) else {
         let _ = writer.get_ref().shutdown(Shutdown::Both);
         input.clear_all();
-        finish_session(&shared, None, &source_ack_cv, my_gen);
+        finish_session(&shared, &connected, None, &source_ack_cv, my_gen);
         return;
     };
 
@@ -462,7 +464,13 @@ pub(super) fn run_ws_session(
     let _ = writer.get_ref().shutdown(Shutdown::Both);
     let _ = rx_thread.join();
     input.clear_all();
-    finish_session(&shared, Some(&source_ack), &source_ack_cv, my_gen);
+    finish_session(
+        &shared,
+        &connected,
+        Some(&source_ack),
+        &source_ack_cv,
+        my_gen,
+    );
 }
 
 fn send_server_state(writer: &mut MaybeTlsWriter, st: &SessionLoopState) -> bool {
@@ -859,6 +867,7 @@ fn pump_video_frame(
 
 fn finish_session(
     shared: &Arc<Mutex<SharedState>>,
+    connected: &AtomicBool,
     source_ack: Option<&AtomicU64>,
     source_ack_cv: &Condvar,
     my_gen: u64,
@@ -870,6 +879,7 @@ fn finish_session(
     if g.disconnect_gen == my_gen {
         g.active_sock = None;
         g.status.connected = false;
+        connected.store(false, Ordering::Release);
         g.status.device_name.clear();
         g.status.client_renderer.clear();
         g.status.codec = ActiveCodec::Idle;

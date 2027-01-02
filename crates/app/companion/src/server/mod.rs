@@ -152,6 +152,7 @@ fn push_event_into(events: &mut Vec<CompanionEvent>, event: CompanionEvent) {
 #[derive(Clone)]
 pub(super) struct SessionCtx {
     pub(super) stop: Arc<AtomicBool>,
+    pub(super) connected: Arc<AtomicBool>,
     pub(super) shared: Arc<Mutex<SharedState>>,
     pub(super) shared_rev: Arc<AtomicU64>,
     pub(super) input: Arc<CompanionInputState>,
@@ -165,6 +166,7 @@ pub(super) struct SessionCtx {
 pub struct CompanionServer {
     port: u16,
     stop: Arc<AtomicBool>,
+    connected: Arc<AtomicBool>,
     shared: Arc<Mutex<SharedState>>,
     shared_rev: Arc<AtomicU64>,
     input: Arc<CompanionInputState>,
@@ -217,6 +219,7 @@ impl CompanionServer {
 
         let input = Arc::new(CompanionInputState::new(config.input_enabled));
         let stop = Arc::new(AtomicBool::new(false));
+        let connected = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(Mutex::new(SharedState {
             config,
             status,
@@ -239,6 +242,7 @@ impl CompanionServer {
 
         let ctx = SessionCtx {
             stop: Arc::clone(&stop),
+            connected: Arc::clone(&connected),
             shared: Arc::clone(&shared),
             shared_rev: Arc::clone(&shared_rev),
             input: Arc::clone(&input),
@@ -256,6 +260,7 @@ impl CompanionServer {
         Ok(Self {
             port,
             stop,
+            connected,
             shared,
             shared_rev,
             input,
@@ -275,15 +280,11 @@ impl CompanionServer {
         st
     }
 
-    /// Returns whether a companion device is currently connected without cloning the full
-    /// [`CompanionStatus`] payload (avoids `String` clones and the extra input lock on the
-    /// 2 Hz telemetry refresh tick).
-    ///
-    /// Note: `status.connected` is mutated exclusively inside `server/session.rs` (left
-    /// untouched here to avoid conflicting with open PR #2781); upgrading this to a
-    /// lock-free `AtomicBool` can follow once #2781 merges.
+    /// Returns whether a companion device is currently connected without locking `shared`
+    /// or cloning the full [`CompanionStatus`] payload (avoids `String` clones and the
+    /// extra input lock on the 2 Hz telemetry refresh tick).
     pub fn is_connected(&self) -> bool {
-        self.shared.lock().status.connected
+        self.connected.load(Ordering::Acquire)
     }
 
     /// Returns a handle to the thread-safe remote input bridge for `SessionHost`.
@@ -749,7 +750,7 @@ mod tests {
     }
 
     #[test]
-    fn is_connected_reflects_shared_status_without_cloning() {
+    fn is_connected_reflects_atomic_mirror_without_locking_shared() {
         let cfg = CompanionConfig {
             port: 0,
             game_title: "IsConnected Test".into(),
@@ -757,9 +758,12 @@ mod tests {
         };
         let srv = CompanionServer::start(cfg).expect("start server");
         assert!(!srv.is_connected());
-        srv.shared.lock().status.connected = true;
+        srv.connected.store(true, Ordering::Release);
         assert!(srv.is_connected());
-        srv.shared.lock().status.connected = false;
+        // Verify lock-free read does not depend on `shared`.
+        let _held = srv.shared.lock();
+        assert!(srv.is_connected());
+        srv.connected.store(false, Ordering::Release);
         assert!(!srv.is_connected());
     }
 
