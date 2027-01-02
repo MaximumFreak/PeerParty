@@ -517,7 +517,9 @@ impl Server {
                         .min_by(|a, b| f.compare(&|c| a.1.sql_prop(c), &|c| b.1.sql_prop(c))),
                     0 => pick_max_first_tie(&found, |(_, g)| g.actors.len()),
                     2 if !found.is_empty() => {
-                        let b = random_bytes(1).first().copied().unwrap_or(0);
+                        let mut b = [0u8; 1];
+                        peerparty_core::crypto::random(&mut b);
+                        let [b] = b;
                         let i = b as usize % found.len();
                         found.get(i)
                     }

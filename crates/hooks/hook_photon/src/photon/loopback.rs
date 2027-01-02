@@ -45,8 +45,9 @@ impl Client {
         let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         sock.set_read_timeout(Some(Duration::from_millis(20)))
             .unwrap();
-        let challenge =
-            u32::from_le_bytes(crate::util::crypto::random_bytes(4).try_into().unwrap());
+        let mut challenge_bytes = [0u8; 4];
+        peerparty_core::crypto::random(&mut challenge_bytes);
+        let challenge = u32::from_le_bytes(challenge_bytes);
         let mut c = Client {
             name,
             sock,

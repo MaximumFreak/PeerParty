@@ -247,10 +247,7 @@ impl Server {
             let mut lines = Vec::new();
             let unique = || {
                 let mut id = [0u8; 8];
-                let bytes = random_bytes(id.len());
-                for (dst, src) in id.iter_mut().zip(bytes.iter()) {
-                    *dst = *src;
-                }
+                peerparty_core::crypto::random(&mut id);
                 id[7] |= 1;
                 id
             };

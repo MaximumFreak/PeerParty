@@ -17,7 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
-use crate::util::crypto::{Aes, random_bytes};
+use crate::util::crypto::Aes;
 
 mod wire;
 pub use wire::{CONTROL, Cmd, Header, build, build_encrypted, parse, parse_encrypted};
@@ -335,11 +335,7 @@ impl Peer {
     fn build_datagram(&self, hdr: &Header, cmds: &[Cmd]) -> Vec<u8> {
         if let Some(crypto) = &self.datagram_crypto {
             let mut iv = [0u8; IV_LEN];
-            let r = random_bytes(IV_LEN);
-            let n = r.len().min(IV_LEN);
-            if let (Some(dst), Some(src)) = (iv.get_mut(..n), r.get(..n)) {
-                dst.copy_from_slice(src);
-            }
+            peerparty_core::crypto::random(&mut iv);
             build_encrypted(hdr, cmds, &crypto.aes, &crypto.hmac_key, &iv)
         } else {
             build(hdr, cmds)
