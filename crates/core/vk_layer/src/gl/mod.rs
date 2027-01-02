@@ -332,7 +332,7 @@ pub(crate) fn classify_sync_fd_export(vk_result: i32, fd: i32) -> SyncRelayOutco
 }
 
 /// Picks the first free capture slot index starting at `seq` (round-robin).
-#[cfg(any(target_os = "linux", test))]
+#[cfg(test)]
 pub(super) fn select_free_slot(seq: u32, ready: &[bool]) -> Option<usize> {
     peerparty_vk_proto::vk_swapchain::pick_round_robin_slot(ready.len(), seq as usize, |i| {
         ready.get(i).copied().unwrap_or(false)

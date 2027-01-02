@@ -91,46 +91,42 @@ unsafe fn drain_host_messages(
     vk_alloc: Option<&Mutex<GlxVkAllocator>>,
 ) -> bool {
     let mut rejected_current = false;
-    let recv_res = {
-        let ctx_cell = std::cell::RefCell::new(&mut *contexts);
-        client.try_recv_messages(
-            |rel| {
-                if let Ok(mut ctxs) = ctx_cell.try_borrow_mut() {
-                    for ctx_entry in ctxs.values_mut() {
-                        if let Some(cap) = ctx_entry.capture.as_mut()
-                            && rel.generation == cap.generation
-                            && let Some(slot) = cap.slots.get_mut(usize::from(rel.slot))
-                        {
-                            slot.host_busy = false;
-                        }
+    let recv_res = client.try_recv_events(|ev| match ev {
+        crate::ipc::DmabufEvent::Release(rel) => {
+            for ctx_entry in contexts.values_mut() {
+                if let Some(cap) = ctx_entry.capture.as_mut()
+                    && rel.generation == cap.generation
+                {
+                    if let Some(slot) = cap.slots.get_mut(usize::from(rel.slot)) {
+                        slot.host_busy = false;
                     }
+                    break;
                 }
-            },
-            |rej| {
-                if let Ok(mut ctxs) = ctx_cell.try_borrow_mut() {
-                    for (&key, ctx_entry) in ctxs.iter_mut() {
-                        let matched_dims = ctx_entry
-                            .capture
-                            .as_ref()
-                            .filter(|c| c.generation == rej.generation)
-                            .map(|c| (c.width, c.height));
-                        if let Some(cap_dims) = matched_dims {
-                            apply_surface_reject(
-                                cap_dims,
-                                rej.force_linear,
-                                &mut ctx_entry.force_linear,
-                                &mut ctx_entry.failed_dims,
-                                &mut ctx_entry.pending_linear_rebuild,
-                            );
-                            if key == current_ctx {
-                                rejected_current = true;
-                            }
-                        }
+            }
+        }
+        crate::ipc::DmabufEvent::SurfaceReject(rej) => {
+            for (&key, ctx_entry) in contexts.iter_mut() {
+                let matched_dims = ctx_entry
+                    .capture
+                    .as_ref()
+                    .filter(|c| c.generation == rej.generation)
+                    .map(|c| (c.width, c.height));
+                if let Some(cap_dims) = matched_dims {
+                    apply_surface_reject(
+                        cap_dims,
+                        rej.force_linear,
+                        &mut ctx_entry.force_linear,
+                        &mut ctx_entry.failed_dims,
+                        &mut ctx_entry.pending_linear_rebuild,
+                    );
+                    if key == current_ctx {
+                        rejected_current = true;
                     }
+                    break;
                 }
-            },
-        )
-    };
+            }
+        }
+    });
     if recv_res.is_err() {
         return false;
     }
@@ -603,15 +599,16 @@ pub(in crate::gl::imp) unsafe fn capture_current_frame(
         Err(res) => return res,
     };
 
-    let mut ready = [false; SLOTS];
     let count = cap.slots.len().min(SLOTS);
-    for (i, r) in ready.iter_mut().take(count).enumerate() {
-        *r = cap.is_slot_ready(&gl, i);
-    }
-    let Some(slot_idx) = ready
-        .get(..count)
-        .and_then(|r| select_free_slot(cap.seq, r))
-    else {
+    let slot_idx = if count > 0 {
+        let start = (cap.seq as usize) % count;
+        (0..count)
+            .map(|offset| (start + offset) % count)
+            .find(|&idx| cap.is_slot_ready(&gl, idx))
+    } else {
+        None
+    };
+    let Some(slot_idx) = slot_idx else {
         reset_swap_skip(entry, size);
         return GlCaptureResult {
             pace_ring: client.pace_ring(),
