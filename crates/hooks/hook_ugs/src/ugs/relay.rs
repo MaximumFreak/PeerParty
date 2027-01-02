@@ -153,6 +153,14 @@ pub fn bind_hmac(key: &[u8], bind: &[u8]) -> Option<[u8; 32]> {
     Some(crate::util::crypto::hmac_sha256(key, &m))
 }
 
+fn format_addr_stack(addr: SocketAddr, buf: &mut [u8; 64]) -> &[u8] {
+    use std::io::Write as _;
+    let mut cursor = std::io::Cursor::new(buf.as_mut_slice());
+    let _ = write!(cursor, "{addr}");
+    let n = cursor.position() as usize;
+    buf.get(..n).unwrap_or_default()
+}
+
 fn id_at(pkt: &[u8], at: usize) -> Option<AllocId> {
     pkt.get(at..at + 16)?.try_into().ok()
 }
@@ -360,28 +368,35 @@ impl Server {
                 self.cookie_secret = random_bytes(32);
             }
             let mut reconnected = false;
+            let may_be_hello = pkt.first() != Some(&dtls::CT_APP) && pkt.get(3..5) == Some(&[0, 0]);
             if let Some(s) = self.tls.get_mut(&from) {
                 // Any new ClientHello on an existing session must prove it came from
                 // `from` (echo our cookie) before it may replace the session; a
                 // ClientHello without a cookie gets a HelloVerifyRequest without
                 // touching the live session, and malformed ones are ignored in `s.recv`.
-                match dtls::check_hello(&self.cookie_secret, from.to_string().as_bytes(), pkt) {
-                    dtls::Hello::Verify(hvr) => return vec![(from, hvr)],
-                    dtls::Hello::Verified if !s.is_own_hello(pkt) => {
-                        log!("ugs relay: DTLS reconnect from {from}");
-                        *s = dtls::Session::new(now);
-                        reconnected = true;
+                if may_be_hello {
+                    let mut addr_buf = [0u8; 64];
+                    let peer = format_addr_stack(from, &mut addr_buf);
+                    match dtls::check_hello(&self.cookie_secret, peer, pkt) {
+                        dtls::Hello::Verify(hvr) => return vec![(from, hvr)],
+                        dtls::Hello::Verified if !s.is_own_hello(pkt) => {
+                            log!("ugs relay: DTLS reconnect from {from}");
+                            *s = dtls::Session::new(now);
+                            reconnected = true;
+                        }
+                        dtls::Hello::Verified if s.is_open() => return out,
+                        dtls::Hello::Verified | dtls::Hello::Other => {}
                     }
-                    dtls::Hello::Verified if s.is_open() => return out,
-                    dtls::Hello::Verified | dtls::Hello::Other => {}
                 }
             } else {
-                if self.tls.len() >= MAX_TLS {
+                if !may_be_hello || self.tls.len() >= MAX_TLS {
                     return out;
                 }
                 // Nothing is kept for an address until it has echoed its cookie, so
                 // datagrams from made-up addresses use up nothing.
-                match dtls::check_hello(&self.cookie_secret, from.to_string().as_bytes(), pkt) {
+                let mut addr_buf = [0u8; 64];
+                let peer = format_addr_stack(from, &mut addr_buf);
+                match dtls::check_hello(&self.cookie_secret, peer, pkt) {
                     dtls::Hello::Verify(hvr) => return vec![(from, hvr)],
                     dtls::Hello::Other => return out,
                     dtls::Hello::Verified => {}

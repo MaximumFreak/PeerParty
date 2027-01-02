@@ -332,12 +332,10 @@ pub fn open(keys: &Keys, msg: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let mac_off = msg.len() - 8;
-    let mut signed = Vec::with_capacity(4 + mac_off);
-    signed.extend_from_slice(&(msg.len() as i32).to_le_bytes());
-    signed.extend_from_slice(msg.get(..mac_off)?);
-    let expected = crypto::hmac_sha1(&keys.hmac, &signed);
+    let len_bytes = (msg.len() as i32).to_le_bytes();
+    let expected = crypto::hmac_sha1_parts(&keys.hmac, &[&len_bytes, msg.get(..mac_off)?]);
     let mut diff = 0u8;
-    for (a, b) in msg.get(mac_off..)?.iter().zip(&expected[..8]) {
+    for (a, b) in msg.get(mac_off..)?.iter().zip(expected.get(..8)?) {
         diff |= a ^ b;
     }
     if diff != 0 {

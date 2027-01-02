@@ -15,6 +15,8 @@ use peerparty_ui_kit::theme::{
 use peerparty_ui_kit::widgets;
 use peerparty_ui_kit::{icons::Icon, shell_chrome};
 
+const PLAYER_LABELS: [&str; 8] = ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8"];
+
 pub(super) fn photon_room_label(l: &peerparty_rt::game_state::LobbyInfo) -> String {
     if l.max > 0 {
         t!(
@@ -209,11 +211,15 @@ impl ShellUi {
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
-                ui.label(
-                    RichText::new(format!("P{}", row.pl.index + 1))
-                        .font(theme::strong(12.5))
-                        .color(row.col),
-                );
+                if let Some(&lbl) = PLAYER_LABELS.get(row.pl.index) {
+                    ui.label(RichText::new(lbl).font(theme::strong(12.5)).color(row.col));
+                } else {
+                    ui.label(
+                        RichText::new(format!("P{}", row.pl.index + 1))
+                            .font(theme::strong(12.5))
+                            .color(row.col),
+                    );
+                }
                 let name: Cow<'_, str> = if row.pl.gone {
                     Cow::Owned(t!("shell.player_closed", name = row.pl.name))
                 } else {

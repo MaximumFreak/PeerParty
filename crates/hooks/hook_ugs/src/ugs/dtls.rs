@@ -36,7 +36,7 @@ pub(super) use crate::util::crypto::ct_eq;
 const CT_CCS: u8 = 20;
 const CT_ALERT: u8 = 21;
 const CT_HANDSHAKE: u8 = 22;
-const CT_APP: u8 = 23;
+pub(super) const CT_APP: u8 = 23;
 
 const HS_CLIENT_HELLO: u8 = 1;
 const HS_SERVER_HELLO: u8 = 2;
@@ -90,12 +90,28 @@ fn cookie(secret: &[u8], peer: &[u8], random: &[u8; 32]) -> [u8; COOKIE_LEN] {
 /// The cookie exchange (RFC 6347 4.2.1), statelessly: `peer` is the sender's address
 /// (any stable bytes), `secret` the relay's.
 pub fn check_hello(secret: &[u8], peer: &[u8], d: &[u8]) -> Hello {
-    let Some(&(kind, _, seq, frag)) = records(d).first() else {
+    let Some(hdr) = d.get(..13) else {
         return Hello::Other;
     };
+    let (Some(&kind), Some(seq_bytes), Some(len_bytes)) =
+        (hdr.first(), hdr.get(3..11), hdr.get(11..13))
+    else {
+        return Hello::Other;
+    };
+    let (Ok(seq_bytes), Ok(len_bytes)) = (
+        <[u8; 8]>::try_from(seq_bytes),
+        <[u8; 2]>::try_from(len_bytes),
+    ) else {
+        return Hello::Other;
+    };
+    let seq = u64::from_be_bytes(seq_bytes);
     if kind != CT_HANDSHAKE || seq >> 48 != 0 {
         return Hello::Other;
     }
+    let len = u16::from_be_bytes(len_bytes) as usize;
+    let Some(frag) = d.get(13..13usize.saturating_add(len)) else {
+        return Hello::Other;
+    };
     let Some(&(t, msg_seq, body, _)) = handshake_msgs(frag).as_ref().and_then(|m| m.first()) else {
         return Hello::Other;
     };

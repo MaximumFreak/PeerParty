@@ -66,38 +66,34 @@ fn paint_vector_basic(icon: Icon, ctx: VectorIconCtx<'_>) -> bool {
             p.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
         }
         Icon::Check => {
-            let pts = vec![
-                c + vec2(-s * 0.9, s * 0.05),
-                c + vec2(-s * 0.25, s * 0.72),
-                c + vec2(s * 0.95, -s * 0.68),
-            ];
-            p.add(egui::Shape::line(pts, st));
+            let a = c + vec2(-s * 0.9, s * 0.05);
+            let b = c + vec2(-s * 0.25, s * 0.72);
+            let d = c + vec2(s * 0.95, -s * 0.68);
+            p.line_segment([a, b], st);
+            p.line_segment([b, d], st);
         }
         Icon::ChevronRight => {
-            let pts = vec![
-                c + vec2(-s * 0.35, -s * 0.85),
-                c + vec2(s * 0.48, 0.0),
-                c + vec2(-s * 0.35, s * 0.85),
-            ];
-            p.add(egui::Shape::line(pts, st));
+            let a = c + vec2(-s * 0.35, -s * 0.85);
+            let b = c + vec2(s * 0.48, 0.0);
+            let d = c + vec2(-s * 0.35, s * 0.85);
+            p.line_segment([a, b], st);
+            p.line_segment([b, d], st);
         }
         Icon::Back => {
             p.line_segment([c + vec2(-s * 0.85, 0.0), c + vec2(s * 0.9, 0.0)], st);
-            let head = vec![
-                c + vec2(-s * 0.2, -s * 0.68),
-                c + vec2(-s * 0.88, 0.0),
-                c + vec2(-s * 0.2, s * 0.68),
-            ];
-            p.add(egui::Shape::line(head, st));
+            let a = c + vec2(-s * 0.2, -s * 0.68);
+            let b = c + vec2(-s * 0.88, 0.0);
+            let d = c + vec2(-s * 0.2, s * 0.68);
+            p.line_segment([a, b], st);
+            p.line_segment([b, d], st);
         }
         Icon::Warning => {
-            let pts = vec![
-                c + vec2(0.0, -s * 0.95),
-                c + vec2(s, s * 0.85),
-                c + vec2(-s, s * 0.85),
-                c + vec2(0.0, -s * 0.95),
-            ];
-            p.add(egui::Shape::line(pts, st));
+            let top = c + vec2(0.0, -s * 0.95);
+            let right = c + vec2(s, s * 0.85);
+            let left = c + vec2(-s, s * 0.85);
+            p.line_segment([top, right], st);
+            p.line_segment([right, left], st);
+            p.line_segment([left, top], st);
             p.line_segment([c + vec2(0.0, -s * 0.25), c + vec2(0.0, s * 0.28)], st);
             p.circle_filled(c + vec2(0.0, s * 0.56), (sw * 0.62).max(1.0), color);
         }
@@ -136,12 +132,11 @@ fn paint_vector_basic(icon: Icon, ctx: VectorIconCtx<'_>) -> bool {
             ];
             p.add(egui::Shape::line(arc1, thin));
             p.circle_stroke(c + vec2(s * 0.46, -s * 0.32), s * 0.26, thin);
-            let arc2 = vec![
-                c + vec2(s * 0.42, s * 0.22),
-                c + vec2(s * 0.8, s * 0.34),
-                c + vec2(s * 0.94, s * 0.76),
-            ];
-            p.add(egui::Shape::line(arc2, thin));
+            let a = c + vec2(s * 0.42, s * 0.22);
+            let b = c + vec2(s * 0.8, s * 0.34);
+            let d = c + vec2(s * 0.94, s * 0.76);
+            p.line_segment([a, b], thin);
+            p.line_segment([b, d], thin);
         }
         Icon::Person => {
             p.circle_stroke(c + vec2(0.0, -s * 0.42), s * 0.4, st);
@@ -171,19 +166,18 @@ fn paint_vector_basic(icon: Icon, ctx: VectorIconCtx<'_>) -> bool {
             p.add(egui::Shape::line(right_m, thin));
         }
         Icon::Home => {
-            let roof = vec![
-                c + vec2(-s * 0.96, -s * 0.05),
-                c + vec2(0.0, -s * 0.92),
-                c + vec2(s * 0.96, -s * 0.05),
-            ];
-            p.add(egui::Shape::line(roof, st));
-            let body = vec![
-                c + vec2(-s * 0.68, -s * 0.12),
-                c + vec2(-s * 0.68, s * 0.85),
-                c + vec2(s * 0.68, s * 0.85),
-                c + vec2(s * 0.68, -s * 0.12),
-            ];
-            p.add(egui::Shape::line(body, st));
+            let rl = c + vec2(-s * 0.96, -s * 0.05);
+            let rt = c + vec2(0.0, -s * 0.92);
+            let rr = c + vec2(s * 0.96, -s * 0.05);
+            p.line_segment([rl, rt], st);
+            p.line_segment([rt, rr], st);
+            let tl = c + vec2(-s * 0.68, -s * 0.12);
+            let bl = c + vec2(-s * 0.68, s * 0.85);
+            let br = c + vec2(s * 0.68, s * 0.85);
+            let tr = c + vec2(s * 0.68, -s * 0.12);
+            p.line_segment([tl, bl], st);
+            p.line_segment([bl, br], st);
+            p.line_segment([br, tr], st);
         }
         Icon::Settings => {
             p.circle_stroke(c, s * 0.34, thin);
@@ -360,18 +354,14 @@ fn paint_vector_extra(icon: Icon, ctx: VectorIconCtx<'_>) {
             p.line_segment([c + vec2(-s * 0.22, 0.0), c + vec2(s * 0.22, 0.0)], st);
         }
         Icon::Hidden => {
-            let top = vec![
-                c + vec2(-s * 0.95, 0.0),
-                c + vec2(0.0, -s * 0.66),
-                c + vec2(s * 0.95, 0.0),
-            ];
-            let bot = vec![
-                c + vec2(-s * 0.95, 0.0),
-                c + vec2(0.0, s * 0.66),
-                c + vec2(s * 0.95, 0.0),
-            ];
-            p.add(egui::Shape::line(top, thin));
-            p.add(egui::Shape::line(bot, thin));
+            let l = c + vec2(-s * 0.95, 0.0);
+            let t = c + vec2(0.0, -s * 0.66);
+            let r = c + vec2(s * 0.95, 0.0);
+            let b = c + vec2(0.0, s * 0.66);
+            p.line_segment([l, t], thin);
+            p.line_segment([t, r], thin);
+            p.line_segment([l, b], thin);
+            p.line_segment([b, r], thin);
             p.circle_stroke(c, s * 0.28, thin);
             p.line_segment(
                 [c + vec2(-s * 0.85, s * 0.85), c + vec2(s * 0.85, -s * 0.85)],
@@ -468,20 +458,19 @@ fn paint_vector_tail(icon: Icon, ctx: VectorIconCtx<'_>) {
             p.rect_stroke(clip, 1.5, thin, egui::StrokeKind::Middle);
         }
         Icon::Leave => {
-            let door = vec![
-                c + vec2(s * 0.12, -s * 0.84),
-                c + vec2(-s * 0.82, -s * 0.84),
-                c + vec2(-s * 0.82, s * 0.84),
-                c + vec2(s * 0.12, s * 0.84),
-            ];
-            p.add(egui::Shape::line(door, st));
+            let d0 = c + vec2(s * 0.12, -s * 0.84);
+            let d1 = c + vec2(-s * 0.82, -s * 0.84);
+            let d2 = c + vec2(-s * 0.82, s * 0.84);
+            let d3 = c + vec2(s * 0.12, s * 0.84);
+            p.line_segment([d0, d1], st);
+            p.line_segment([d1, d2], st);
+            p.line_segment([d2, d3], st);
             p.line_segment([c + vec2(-s * 0.18, 0.0), c + vec2(s * 0.9, 0.0)], st);
-            let head = vec![
-                c + vec2(s * 0.42, -s * 0.44),
-                c + vec2(s * 0.9, 0.0),
-                c + vec2(s * 0.42, s * 0.44),
-            ];
-            p.add(egui::Shape::line(head, st));
+            let h0 = c + vec2(s * 0.42, -s * 0.44);
+            let h1 = c + vec2(s * 0.9, 0.0);
+            let h2 = c + vec2(s * 0.42, s * 0.44);
+            p.line_segment([h0, h1], st);
+            p.line_segment([h1, h2], st);
         }
         Icon::Help => {
             p.circle_stroke(c, s * 0.92, thin);
@@ -497,42 +486,40 @@ fn paint_vector_tail(icon: Icon, ctx: VectorIconCtx<'_>) {
             p.circle_filled(c + vec2(0.0, s * 0.54), (sw * 0.65).max(1.0), color);
         }
         Icon::Code => {
-            let left = vec![
-                c + vec2(-s * 0.34, -s * 0.62),
-                c + vec2(-s * 0.94, 0.0),
-                c + vec2(-s * 0.34, s * 0.62),
-            ];
-            let right = vec![
-                c + vec2(s * 0.34, -s * 0.62),
-                c + vec2(s * 0.94, 0.0),
-                c + vec2(s * 0.34, s * 0.62),
-            ];
-            p.add(egui::Shape::line(left, st));
-            p.add(egui::Shape::line(right, st));
+            let l0 = c + vec2(-s * 0.34, -s * 0.62);
+            let l1 = c + vec2(-s * 0.94, 0.0);
+            let l2 = c + vec2(-s * 0.34, s * 0.62);
+            p.line_segment([l0, l1], st);
+            p.line_segment([l1, l2], st);
+            let r0 = c + vec2(s * 0.34, -s * 0.62);
+            let r1 = c + vec2(s * 0.94, 0.0);
+            let r2 = c + vec2(s * 0.34, s * 0.62);
+            p.line_segment([r0, r1], st);
+            p.line_segment([r1, r2], st);
             p.line_segment(
                 [c + vec2(s * 0.14, -s * 0.72), c + vec2(-s * 0.14, s * 0.72)],
                 thin,
             );
         }
         Icon::Open => {
-            let box_pts = vec![
-                c + vec2(s * 0.08, -s * 0.76),
-                c + vec2(-s * 0.84, -s * 0.76),
-                c + vec2(-s * 0.84, s * 0.84),
-                c + vec2(s * 0.76, s * 0.84),
-                c + vec2(s * 0.76, -s * 0.08),
-            ];
-            p.add(egui::Shape::line(box_pts, thin));
+            let b0 = c + vec2(s * 0.08, -s * 0.76);
+            let b1 = c + vec2(-s * 0.84, -s * 0.76);
+            let b2 = c + vec2(-s * 0.84, s * 0.84);
+            let b3 = c + vec2(s * 0.76, s * 0.84);
+            let b4 = c + vec2(s * 0.76, -s * 0.08);
+            p.line_segment([b0, b1], thin);
+            p.line_segment([b1, b2], thin);
+            p.line_segment([b2, b3], thin);
+            p.line_segment([b3, b4], thin);
             p.line_segment(
                 [c + vec2(-s * 0.05, s * 0.05), c + vec2(s * 0.88, -s * 0.88)],
                 st,
             );
-            let head = vec![
-                c + vec2(s * 0.32, -s * 0.88),
-                c + vec2(s * 0.88, -s * 0.88),
-                c + vec2(s * 0.88, -s * 0.32),
-            ];
-            p.add(egui::Shape::line(head, st));
+            let h0 = c + vec2(s * 0.32, -s * 0.88);
+            let h1 = c + vec2(s * 0.88, -s * 0.88);
+            let h2 = c + vec2(s * 0.88, -s * 0.32);
+            p.line_segment([h0, h1], st);
+            p.line_segment([h1, h2], st);
         }
         _ => {}
     }
