@@ -572,6 +572,16 @@ impl RelayServer {
         out_buf: &mut [u8],
     ) -> Option<(SocketAddr, usize)> {
         let frame = decode(d)?;
+        self.handle_frame_into(from, frame, now, out_buf)
+    }
+
+    fn handle_frame_into(
+        &mut self,
+        from: SocketAddr,
+        frame: Frame<'_>,
+        now: Instant,
+        out_buf: &mut [u8],
+    ) -> Option<(SocketAddr, usize)> {
         self.maybe_sweep(now);
         match frame {
             Frame::ChallengeReq { nonce } => {
@@ -782,39 +792,24 @@ impl RelayServer {
         let mut fwd_send: [(&[u8], SocketAddr); RECV_BATCH] = [(&[], dummy); RECV_BATCH];
         let mut fwd_count = 0usize;
         let mut off = 0usize;
-        if let Some(pkt) = buf.get(..n) {
-            if let Some(Frame::Forward {
-                room_tag,
-                src,
-                dst,
-                payload,
-            }) = decode(pkt)
-            {
-                self.maybe_sweep(now);
-                if let Some(to) =
-                    self.validate_forward(from, room_tag, src, dst, payload.len(), now)
-                    && let Some(slot) = fwd_send.get_mut(fwd_count)
-                {
-                    *slot = (pkt, to);
-                    fwd_count += 1;
-                }
-            } else if let Some(out) = reply_bytes.get_mut(off..off + MAX_RELAY_PACKET)
-                && let Some((to, len)) = self.handle_packet_into(from, pkt, now, out)
-            {
-                reply_pkts.push((off..off + len, to));
-                off += len;
-            }
-        }
-        for &(idx, pkt_len, pkt_from) in &batch {
-            let Some(pkt) = batch_bufs.get(idx).and_then(|b| b.get(..pkt_len)) else {
+        let iter = buf
+            .get(..n)
+            .map(|pkt| (from, pkt))
+            .into_iter()
+            .chain(batch.iter().filter_map(|&(idx, pkt_len, pkt_from)| {
+                let pkt = batch_bufs.get(idx).and_then(|b| b.get(..pkt_len))?;
+                Some((pkt_from, pkt))
+            }));
+        for (pkt_from, pkt) in iter {
+            let Some(frame) = decode(pkt) else {
                 continue;
             };
-            if let Some(Frame::Forward {
+            if let Frame::Forward {
                 room_tag,
                 src,
                 dst,
                 payload,
-            }) = decode(pkt)
+            } = frame
             {
                 self.maybe_sweep(now);
                 if let Some(to) =
@@ -830,7 +825,7 @@ impl RelayServer {
                     }
                 }
             } else if let Some(out) = reply_bytes.get_mut(off..off + MAX_RELAY_PACKET)
-                && let Some((to, len)) = self.handle_packet_into(pkt_from, pkt, now, out)
+                && let Some((to, len)) = self.handle_frame_into(pkt_from, frame, now, out)
             {
                 reply_pkts.push((off..off + len, to));
                 off += len;
