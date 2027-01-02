@@ -408,7 +408,7 @@ pub(super) struct ConfirmInput<'a> {
     pub(super) target: [u8; 48],
     pub(super) ad: &'a [u8],
     pub(super) sealed: &'a mut [u8],
-    pub(super) tag: &'a str,
+    pub(super) tag: redact::RedactedAddr,
     pub(super) room_id: &'a [u8; 8],
     pub(super) psk: &'a [u8; 32],
 }

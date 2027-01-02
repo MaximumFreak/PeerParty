@@ -118,7 +118,18 @@ pub(in crate::inet) fn on_packet_relayed_into(
             scratch.acts,
         ),
         T_COOKIE => handle_cookie_packet(reg, from, d, now, &mut cx),
-        T_CONFIRM => handle_confirm_packet(sh, reg, from, d, now, &mut cx, scratch.acts),
+        T_CONFIRM => handle_confirm_packet(
+            ConfirmPacketCtx {
+                sh,
+                reg,
+                from,
+                now,
+                slots: scratch.slots,
+            },
+            d,
+            &mut cx,
+            scratch.acts,
+        ),
         T_DATA => handle_data_packet(reg, from, d, now, &mut cx, scratch.acts),
         _ => {}
     }
@@ -280,15 +291,27 @@ fn handle_cookie_packet(
     s.on_cookie(&pkt.target, pkt.cookie, cx, now);
 }
 
-fn handle_confirm_packet(
-    sh: &Arc<Shared>,
-    reg: SessionRegistry<'_>,
+struct ConfirmPacketCtx<'a> {
+    sh: &'a Arc<Shared>,
+    reg: SessionRegistry<'a>,
     from: SocketAddr,
-    d: &mut [u8],
     now: Instant,
+    slots: &'a mut Vec<(SocketAddr, Arc<SessionSlot>)>,
+}
+
+fn handle_confirm_packet(
+    ctx: ConfirmPacketCtx<'_>,
+    d: &mut [u8],
     cx: &mut Ctx<'_>,
     acts: &mut ActBuf,
 ) {
+    let ConfirmPacketCtx {
+        sh,
+        reg,
+        from,
+        now,
+        slots,
+    } = ctx;
     let Some(hdr) = parse_confirm_header(d, &cx.room_id) else {
         return;
     };
@@ -308,17 +331,17 @@ fn handle_confirm_packet(
         my_pubkey: cx.signer.map(public::IdentityKey::public),
         is_public: sh.pubs.is_some(),
     };
+    let peer_tag = redact::RedactedAddr::new(from);
     let verified = {
         let mut s = slot.inner.lock();
         let (ad, sealed) = d.split_at_mut(CONFIRM_AD);
-        let peer_tag = redact::addr(from);
         match s.verify_confirm(
             ConfirmInput {
                 sender: hdr.sender,
                 target: hdr.target,
                 ad,
                 sealed,
-                tag: &peer_tag,
+                tag: peer_tag,
                 room_id: &cx.room_id,
                 psk: cx.psk,
             },
@@ -373,7 +396,7 @@ fn handle_confirm_packet(
             }
         }
     };
-    let others = reg.snapshot();
+    reg.snapshot_into(slots);
     let check_fp = if sh.pubs.is_some() {
         verified.fp.as_deref()
     } else {
@@ -381,7 +404,7 @@ fn handle_confirm_packet(
     };
     let mut same_key = 0usize;
     let mut dup: Option<(SocketAddr, Arc<SessionSlot>, Duration)> = None;
-    for (other_addr, other_slot) in &others {
+    for (other_addr, other_slot) in &*slots {
         if Arc::ptr_eq(other_slot, &slot) {
             continue;
         }
@@ -403,6 +426,7 @@ fn handle_confirm_packet(
             dup = Some((o.addr, other_slot.clone(), now.duration_since(o.last_rx)));
         }
     }
+    slots.clear();
     if let Some(fp_str) = check_fp
         && same_key >= PUBLIC_PER_KEY
     {
