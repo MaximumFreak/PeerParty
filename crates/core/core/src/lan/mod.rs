@@ -396,6 +396,9 @@ impl Lan {
     pub fn standing_relay_peers(&self) -> Vec<(PeerId, bool, Option<IpAddr>)> {
         let snaps = {
             let s = self.inner.state.lock();
+            if s.peers.is_empty() {
+                return Vec::new();
+            }
             let ids = by_standing(
                 s.peers
                     .iter()
