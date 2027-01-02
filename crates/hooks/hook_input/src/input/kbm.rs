@@ -586,6 +586,7 @@ crate::sys::ffi::ffi_fn! {
 /// Pure helper: whether synthetic `SendInput` calls from the game process should be
 /// no-opped so toolkits (e.g. `winit`'s `force_window_active` injecting `VK_LMENU`)
 /// cannot leak key or mouse events into the real foreground window or other panes.
+#[cfg(test)]
 pub(super) fn should_block_send_input(
     shm_attached: bool,
     focus_spoofed: bool,
@@ -611,7 +612,10 @@ crate::sys::ffi::ffi_fn! {
         p_inputs: *const u8,
         cb_size: i32,
     ) -> u32 {
-        if should_block_send_input(shm::attached(), crate::window::focus_spoofed(), policy()) {
+        if shm::attached()
+            || crate::window::focus_spoofed()
+            || matches!(kbm_policy(), KbmPolicy::Virtual(..))
+        {
             if !KBM_STATE.told_send_input.swap(true, Ordering::Relaxed) {
                 log!(
                     "input: blocked synthetic SendInput ({c_inputs} event(s)) from contained pane to prevent cross-window leaks"
