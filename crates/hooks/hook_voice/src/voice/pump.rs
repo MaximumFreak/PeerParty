@@ -300,7 +300,7 @@ pub fn pump(lan: &Lan) {
                 devices::drop_room_peer(room, p.peer);
             }
             if reply {
-                send(lan, p.peer, room, CH_CTRL, &[HERE], true);
+                send_sock(lan, p.peer, &p.socket, CH_CTRL, &[HERE], true);
             }
         }
     }
