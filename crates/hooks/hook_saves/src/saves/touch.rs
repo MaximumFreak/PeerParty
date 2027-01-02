@@ -18,7 +18,18 @@ use super::vfs;
 /// Where `path`'s save comes from, in the order to try: (root, source, once, fallback),
 /// the root being the path up to the end of the component holding the id.
 pub(super) fn sources_of(path: &str, pairs: &[Pair]) -> Vec<(String, String, bool, bool)> {
-    let lower = path.to_ascii_lowercase();
+    let mut buf = [0u8; 512];
+    let lower_stack = if path.len() <= buf.len() {
+        for (dst, src) in buf.iter_mut().zip(path.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        buf.get(..path.len())
+            .and_then(|b| std::str::from_utf8(b).ok())
+    } else {
+        None
+    };
+    let lower_owned = lower_stack.is_none().then(|| path.to_ascii_lowercase());
+    let lower: &str = lower_stack.or(lower_owned.as_deref()).unwrap_or("");
     let mut out = Vec::new();
     for pair in pairs {
         let needle = pair.ours_lower.as_str();
@@ -99,11 +110,16 @@ fn seen(path: &str) {
     };
     // Matched in place: this runs for every file the game opens, and the ids are
     // only copied for the rare line below.
+    static TEMP_DIR: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     let found = sources_of(path, &STATE.pairs.read());
-    if found
-        .first()
-        .is_some_and(|(root, ..)| !worth_copying(root, std::env::var("TEMP").ok().as_deref()))
-    {
+    if found.first().is_some_and(|(root, ..)| {
+        !worth_copying(
+            root,
+            TEMP_DIR
+                .get_or_init(|| std::env::var("TEMP").ok())
+                .as_deref(),
+        )
+    }) {
         return;
     }
     let Some((root, _, once, _)) = found.first().cloned() else {
