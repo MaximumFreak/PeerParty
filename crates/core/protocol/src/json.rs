@@ -322,7 +322,7 @@ impl std::fmt::Display for Json {
     }
 }
 
-fn write_value(out: &mut impl std::fmt::Write, v: &Json) -> std::fmt::Result {
+pub(crate) fn write_value(out: &mut impl std::fmt::Write, v: &Json) -> std::fmt::Result {
     match v {
         // JSON has no infinity or NaN (1e999 parses as one): written bare, the file
         // wouldn't read back.
@@ -359,7 +359,7 @@ fn write_value(out: &mut impl std::fmt::Write, v: &Json) -> std::fmt::Result {
     }
 }
 
-fn write_str(out: &mut impl std::fmt::Write, s: &str) -> std::fmt::Result {
+pub(crate) fn write_str(out: &mut impl std::fmt::Write, s: &str) -> std::fmt::Result {
     out.write_char('"')?;
     let bytes = s.as_bytes();
     let mut start = 0;
