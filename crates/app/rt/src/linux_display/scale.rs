@@ -269,22 +269,73 @@ pub fn output_has_per_output_dpi(name: &str) -> bool {
 type ScaleEntries = Vec<(String, f32)>;
 
 #[cfg(unix)]
+type FileStamp = (Option<std::time::SystemTime>, u64);
+
+#[cfg(unix)]
+struct CachedScaleFile {
+    path: std::path::PathBuf,
+    stamp: Option<FileStamp>,
+    entries: ScaleEntries,
+}
+
+#[cfg(unix)]
+fn file_stamp(path: &std::path::Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok(), meta.len()))
+}
+
+#[cfg(unix)]
+fn read_cached_scale_file(
+    slot: &mut Option<CachedScaleFile>,
+    path: std::path::PathBuf,
+    parse: fn(&str) -> ScaleEntries,
+) -> ScaleEntries {
+    let stamp = file_stamp(&path);
+    if let Some(cached) = slot.as_ref()
+        && cached.path == path
+        && cached.stamp == stamp
+    {
+        return cached.entries.clone();
+    }
+    let entries = if stamp.is_some() {
+        std::fs::read_to_string(&path)
+            .map(|text| parse(&text))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    *slot = Some(CachedScaleFile {
+        path,
+        stamp,
+        entries: entries.clone(),
+    });
+    entries
+}
+
+#[cfg(unix)]
 pub(super) fn read_kde_scale_maps() -> (ScaleEntries, ScaleEntries) {
+    type KdeCache = (Option<CachedScaleFile>, Option<CachedScaleFile>);
+    static KDE_CACHE: OnceLock<Mutex<KdeCache>> = OnceLock::new();
     let mut qt = std::env::var("QT_SCREEN_SCALE_FACTORS")
         .ok()
         .map(|raw| parse_qt_screen_scale_factors(&raw))
         .unwrap_or_default();
-    let cfg_dir = crate::os::linux::xdg_dir("XDG_CONFIG_HOME", ".config");
-    if qt.is_empty()
-        && let Some(dir) = &cfg_dir
-        && let Ok(text) = std::fs::read_to_string(dir.join("kdeglobals"))
-    {
-        qt = parse_kdeglobals_screen_scales(&text);
+    let Some(dir) = crate::os::linux::xdg_dir("XDG_CONFIG_HOME", ".config") else {
+        return (qt, Vec::new());
+    };
+    let mut cache = KDE_CACHE.get_or_init(|| Mutex::new((None, None))).lock();
+    if qt.is_empty() {
+        qt = read_cached_scale_file(
+            &mut cache.0,
+            dir.join("kdeglobals"),
+            parse_kdeglobals_screen_scales,
+        );
     }
-    let kwin = cfg_dir
-        .and_then(|dir| std::fs::read_to_string(dir.join("kwinoutputconfig.json")).ok())
-        .map(|json| parse_kwin_output_scales(&json))
-        .unwrap_or_default();
+    let kwin = read_cached_scale_file(
+        &mut cache.1,
+        dir.join("kwinoutputconfig.json"),
+        parse_kwin_output_scales,
+    );
     (qt, kwin)
 }
 

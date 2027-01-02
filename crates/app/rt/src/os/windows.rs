@@ -136,38 +136,43 @@ pub fn owner_and(others: &[&str]) -> Option<Descriptor> {
 
 /// This process's user, as an SID string ("S-1-5-21-...").
 pub fn user_sid() -> Option<String> {
-    // SAFETY: `GetCurrentProcess` returns a valid pseudo-handle; `buf` is 64 `u64`-aligned
-    // words (512 bytes) passed with its exact byte length to `GetTokenInformation`; `token`
-    // is closed before return; `text` is NUL-terminated and allocated by `LocalAlloc`, so we
-    // copy it into a `String` before freeing it with `LocalFree`.
-    unsafe {
-        let mut token = ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-            return None;
-        }
-        let mut buf = vec![0u64; 64];
-        let mut len = 0u32;
-        let got = GetTokenInformation(
-            token,
-            TokenUser,
-            buf.as_mut_ptr().cast(),
-            (buf.len() * 8) as u32,
-            &mut len,
-        );
-        CloseHandle(token);
-        if got == 0 {
-            return None;
-        }
-        let user = &*(buf.as_ptr() as *const TOKEN_USER);
-        let mut text = ptr::null_mut();
-        if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 || text.is_null() {
-            return None;
-        }
-        let n = (0..256).take_while(|&i| *text.add(i) != 0).count();
-        let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
-        LocalFree(text.cast());
-        Some(sid)
-    }
+    static USER_SID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    USER_SID
+        .get_or_init(|| {
+            // SAFETY: `GetCurrentProcess` returns a valid pseudo-handle; `buf` is 64 `u64`-aligned
+            // words (512 bytes) passed with its exact byte length to `GetTokenInformation`; `token`
+            // is closed before return; `text` is NUL-terminated and allocated by `LocalAlloc`, so we
+            // copy it into a `String` before freeing it with `LocalFree`.
+            unsafe {
+                let mut token = ptr::null_mut();
+                if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                    return None;
+                }
+                let mut buf = [0u64; 64];
+                let mut len = 0u32;
+                let got = GetTokenInformation(
+                    token,
+                    TokenUser,
+                    buf.as_mut_ptr().cast(),
+                    (buf.len() * 8) as u32,
+                    &mut len,
+                );
+                CloseHandle(token);
+                if got == 0 {
+                    return None;
+                }
+                let user = &*(buf.as_ptr() as *const TOKEN_USER);
+                let mut text = ptr::null_mut();
+                if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 || text.is_null() {
+                    return None;
+                }
+                let n = (0..256).take_while(|&i| *text.add(i) != 0).count();
+                let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
+                LocalFree(text.cast());
+                Some(sid)
+            }
+        })
+        .clone()
 }
 
 pub use peerparty_base::com::Guid;

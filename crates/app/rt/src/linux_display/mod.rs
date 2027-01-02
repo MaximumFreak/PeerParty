@@ -273,41 +273,44 @@ pub fn is_gamescope_env_with_wayland(
 
 /// Whether we are running inside SteamOS Gaming Mode (Gamescope nested compositor).
 pub fn in_gamescope() -> bool {
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
-    let gs_wl = std::env::var("GAMESCOPE_WAYLAND_DISPLAY").ok();
-    let wl = std::env::var("WAYLAND_DISPLAY").ok();
-    let rt = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
-    is_gamescope_env_with_wayland(
-        desktop.as_deref(),
-        gs_wl.as_deref(),
-        wl.as_deref(),
-        rt.as_deref(),
-        |p| {
-            #[cfg(unix)]
-            {
-                std::os::unix::net::UnixStream::connect(p).is_ok()
-            }
-            #[cfg(not(unix))]
-            {
-                p.exists()
-            }
-        },
-        |a, b| {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                match (std::fs::metadata(a), std::fs::metadata(b)) {
-                    (Ok(ma), Ok(mb)) => ma.dev() == mb.dev() && ma.ino() == mb.ino(),
-                    _ => false,
+    static IN_GAMESCOPE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IN_GAMESCOPE.get_or_init(|| {
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+        let gs_wl = std::env::var("GAMESCOPE_WAYLAND_DISPLAY").ok();
+        let wl = std::env::var("WAYLAND_DISPLAY").ok();
+        let rt = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+        is_gamescope_env_with_wayland(
+            desktop.as_deref(),
+            gs_wl.as_deref(),
+            wl.as_deref(),
+            rt.as_deref(),
+            |p| {
+                #[cfg(unix)]
+                {
+                    std::os::unix::net::UnixStream::connect(p).is_ok()
                 }
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = (a, b);
-                false
-            }
-        },
-    )
+                #[cfg(not(unix))]
+                {
+                    p.exists()
+                }
+            },
+            |a, b| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    match (std::fs::metadata(a), std::fs::metadata(b)) {
+                        (Ok(ma), Ok(mb)) => ma.dev() == mb.dev() && ma.ino() == mb.ino(),
+                        _ => false,
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = (a, b);
+                    false
+                }
+            },
+        )
+    })
 }
 
 /// Returns the unclamped global desktop logical DPI (`Xft.dpi` -> `QT_SCALE_FACTOR` /
