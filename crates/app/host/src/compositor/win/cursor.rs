@@ -279,7 +279,15 @@ fn cursor_from_bitmap(slot: &peerparty_protocol::input_shm::CursorBitmapSlot) ->
         unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u8>(), pixels.len()) };
         // All-zero 1-bit mask lets Windows use the 32-bit DIB's alpha channel directly.
         let mask_stride = ((w as usize).div_ceil(16) * 2).max(2);
-        let mask_bytes = vec![0u8; mask_stride * h as usize];
+        let mask_len = mask_stride * h as usize;
+        let mask_stack = [0u8; 512];
+        let mask_vec: Vec<u8>;
+        let mask_bytes: &[u8] = if let Some(s) = mask_stack.get(..mask_len) {
+            s
+        } else {
+            mask_vec = vec![0u8; mask_len];
+            &mask_vec
+        };
         // SAFETY: `mask_bytes` is properly sized for a `w x h` 1-bit monochrome bitmap.
         let mask = unsafe { CreateBitmap(w, h, 1, 1, mask_bytes.as_ptr().cast()) };
         if mask.is_null() {

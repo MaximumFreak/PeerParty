@@ -315,11 +315,20 @@ fn handle_state(i: usize, state: &peerparty_protocol::Json, ctx: IpcStateCtx<'_>
             }
         }
     }
-    let my_id = st.me_id.clone();
+    let my_id = (instances.len() > 1 && !st.me_id.is_empty()).then(|| st.me_id.clone());
     let focused = i == focus;
     let toasts = prefs.ui.toasts;
     let has_comp = compositor.is_some();
-    let hint = overlay.open_hint(prefs, focus, has_comp);
+    let has_new_pending = instances.get(i).is_some_and(|inst| {
+        !inst.first_state
+            && toasts
+            && !overlay.panes.get(i).is_some_and(|p| p.visible)
+            && st
+                .pending
+                .iter()
+                .any(|p| !inst.seen_pending.contains(&p.id))
+    });
+    let hint = has_new_pending.then(|| overlay.open_hint(prefs, focus, has_comp));
     let Some(inst) = instances.get_mut(i) else {
         return effects;
     };
@@ -337,10 +346,12 @@ fn handle_state(i: usize, state: &peerparty_protocol::Json, ctx: IpcStateCtx<'_>
     // Notifications for what's new since the last state.
     if !inst.first_state && toasts && !visible {
         for p in &st.pending {
-            if !inst.seen_pending.contains(&p.id) {
+            if !inst.seen_pending.contains(&p.id)
+                && let Some(keys) = hint.as_deref()
+            {
                 pane.overlay.toast(
                     ui::invite_text(&p.name, &p.kind),
-                    peerparty_rt::t!("toast.press_to_answer", keys = hint),
+                    peerparty_rt::t!("toast.press_to_answer", keys = keys),
                 );
             }
         }
@@ -373,11 +384,13 @@ fn handle_state(i: usize, state: &peerparty_protocol::Json, ctx: IpcStateCtx<'_>
     inst.seen_peers
         .extend(st.peers.iter().map(|p| p.id.clone()));
     inst.first_state = false;
-    pane.overlay.state = st.clone();
-    pane.render.dirty = true;
+    if *inst.state != st {
+        pane.overlay.state.clone_from(&st);
+        pane.render.dirty = true;
+    }
     inst.state.set(st);
     let unreachable = inst.state.lan_unreachable.unwrap_or(0);
-    if !my_id.is_empty() {
+    if let Some(my_id) = my_id.as_deref() {
         for j in 0..instances.len() {
             if j == i {
                 continue;
