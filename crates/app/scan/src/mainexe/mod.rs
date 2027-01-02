@@ -142,8 +142,16 @@ fn is_main_not(name: &str) -> bool {
     if stem.contains(&b'\n') {
         return false;
     }
-    let lower = stem.to_ascii_lowercase();
-    let s = lower.as_slice();
+    let mut stack = [0u8; 128];
+    let owned: Vec<u8>;
+    let s: &[u8] = if let Some(dst) = stack.get_mut(..stem.len()) {
+        dst.copy_from_slice(stem);
+        dst.make_ascii_lowercase();
+        dst
+    } else {
+        owned = stem.to_ascii_lowercase();
+        owned.as_slice()
+    };
 
     const EXACT: &[&[u8]] = &[
         b"dxsetup",
