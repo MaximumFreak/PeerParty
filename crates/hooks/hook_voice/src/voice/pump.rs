@@ -101,20 +101,80 @@ fn flush_deferred_audio(
     }
 }
 
+#[derive(Default)]
+struct PumpScratch {
+    /// Whether each sender is someone a room takes anything from, asked once a pass.
+    known: Vec<(PeerId, bool)>,
+    /// Played frames wait for the next `S` lock (next packet or end-of-pass) so FIFO order holds.
+    deferred_audio: Vec<(std::sync::Arc<str>, PeerId, Frame)>,
+    batch: Vec<peerparty_core::Packet>,
+}
+
+thread_local! {
+    static PUMP_SCRATCH: std::cell::RefCell<PumpScratch> = const {
+        std::cell::RefCell::new(PumpScratch {
+            known: Vec::new(),
+            deferred_audio: Vec::new(),
+            batch: Vec::new(),
+        })
+    };
+}
+
+struct PumpScratchGuard {
+    scratch: PumpScratch,
+    from_tls: bool,
+}
+
+impl PumpScratchGuard {
+    fn acquire() -> Self {
+        let taken = PUMP_SCRATCH.with(|cell| {
+            cell.try_borrow_mut()
+                .ok()
+                .map(|mut s| std::mem::take(&mut *s))
+        });
+        match taken {
+            Some(scratch) => Self {
+                scratch,
+                from_tls: true,
+            },
+            None => Self {
+                scratch: PumpScratch::default(),
+                from_tls: false,
+            },
+        }
+    }
+}
+
+impl Drop for PumpScratchGuard {
+    fn drop(&mut self) {
+        self.scratch.known.clear();
+        self.scratch.deferred_audio.clear();
+        self.scratch.batch.clear();
+        if self.from_tls {
+            PUMP_SCRATCH.with(|cell| {
+                if let Ok(mut s) = cell.try_borrow_mut() {
+                    *s = std::mem::take(&mut self.scratch);
+                }
+            });
+        }
+    }
+}
+
 /// Moves arrived room traffic into each room's events.
 pub fn pump(lan: &Lan) {
     const PUMP_BATCH: usize = 64;
     sweep(lan);
-    // Whether each sender is someone a room takes anything from, asked once a pass.
-    let mut known: Vec<(PeerId, bool)> = Vec::new();
-    // Played frames wait for the next `S` lock (next packet or end-of-pass) so FIFO order holds.
-    let mut deferred_audio: Vec<(std::sync::Arc<str>, PeerId, Frame)> = Vec::new();
-    let mut batch: Vec<peerparty_core::Packet> = Vec::new();
-    while lan.receive_batch_where_channel(
-        PUMP_BATCH,
-        |_, s| s.starts_with(SOCKET_PREFIX),
-        &mut batch,
-    ) > 0
+    let mut guard = PumpScratchGuard::acquire();
+    let PumpScratch {
+        known,
+        deferred_audio,
+        batch,
+    } = &mut guard.scratch;
+    known.clear();
+    deferred_audio.clear();
+    batch.clear();
+    while lan.receive_batch_where_channel(PUMP_BATCH, |_, s| s.starts_with(SOCKET_PREFIX), batch)
+        > 0
     {
         for p in batch.drain(..) {
             let Some(room) = p.socket.strip_prefix(SOCKET_PREFIX) else {
@@ -145,7 +205,7 @@ pub fn pump(lan: &Lan) {
             let mut play_frame: Option<Frame> = None;
             {
                 let mut s = crate::sys::lock(&S);
-                flush_deferred_audio(&mut s, &mut deferred_audio);
+                flush_deferred_audio(&mut s, deferred_audio);
                 let Some(r) = s.rooms.get_mut(room) else {
                     continue;
                 };
@@ -246,18 +306,23 @@ pub fn pump(lan: &Lan) {
     }
     let now = Instant::now();
     let mut s = crate::sys::lock(&S);
-    flush_deferred_audio(&mut s, &mut deferred_audio);
+    flush_deferred_audio(&mut s, deferred_audio);
     for r in s.rooms.values_mut() {
-        let quiet: Vec<PeerId> = r
-            .heard
-            .iter()
-            .filter(|(_, t)| now.duration_since(**t) > SPEAKING_HOLD)
-            .map(|(p, _)| *p)
-            .collect();
-        for p in quiet {
-            r.heard.remove(&p);
-            r.push_event(RoomEvent::Speaking(p, false));
+        if r.heard.is_empty() {
+            continue;
         }
+        let events = &mut r.events;
+        r.heard.retain(|&p, t| {
+            if now.duration_since(*t) > SPEAKING_HOLD {
+                if events.len() >= EVENTS_MAX {
+                    events.pop_front();
+                }
+                events.push_back(RoomEvent::Speaking(p, false));
+                false
+            } else {
+                true
+            }
+        });
     }
 }
 
