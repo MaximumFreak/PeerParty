@@ -101,11 +101,14 @@ fn epic(send: &dyn Fn(Game)) {
     };
     let manifests: Vec<PathBuf> = entries
         .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("item"))
+        .filter(|e| {
+            let name = e.file_name();
+            let b = name.as_encoded_bytes();
+            b.len() >= 5
+                && b.get(b.len() - 5..)
+                    .is_some_and(|s| s.eq_ignore_ascii_case(b".item"))
         })
+        .map(|e| e.path())
         .collect();
     let games = crate::scan::par_filter_map(&manifests, |path| {
         let text = crate::read_to_string_bounded(path, crate::MAX_SCAN_FILE_BYTES).ok()?;
@@ -120,7 +123,11 @@ fn epic(send: &dyn Fn(Game)) {
             return None;
         }
         let dir = PathBuf::from(location);
-        let exe = dir.join(launch.replace('/', "\\"));
+        let exe = if launch.contains('/') {
+            dir.join(launch.replace('/', "\\"))
+        } else {
+            dir.join(launch)
+        };
         if !exe.is_file() {
             return None;
         }
@@ -236,7 +243,20 @@ fn xbox(send: &dyn Fn(Game)) {
         let Ok(entries) = fs::read_dir(root.as_str()) else {
             continue;
         };
-        let mut drive_dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        let mut drive_dirs: Vec<PathBuf> = entries
+            .flatten()
+            .filter_map(|e| {
+                let ft = e.file_type().ok()?;
+                if ft.is_dir() {
+                    Some(e.path())
+                } else if ft.is_symlink() {
+                    let p = e.path();
+                    p.is_dir().then_some(p)
+                } else {
+                    None
+                }
+            })
+            .collect();
         drive_dirs.sort();
         dirs.extend(drive_dirs);
     }

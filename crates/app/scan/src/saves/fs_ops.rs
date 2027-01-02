@@ -285,6 +285,25 @@ pub(super) fn tree_stats(p: &Path) -> (usize, u64, Option<SystemTime>) {
 }
 
 /// Copies `from` (a file or a folder) to `to`, links and junctions left out; `budget` is
+/// what may still be copied. Returns `Ok(0)` when `from` does not exist.
+pub(super) fn copy_tree_if_exists(
+    from: &Path,
+    to: &Path,
+    budget: &mut u64,
+    what: &str,
+) -> Result<usize, SaveError> {
+    if is_staging_copy(from) {
+        return Ok(0);
+    }
+    let meta = match std::fs::symlink_metadata(from) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(io("reading", from, e)),
+    };
+    copy_tree_inner(from, to, budget, what, 0, false, &meta)
+}
+
+/// Copies `from` (a file or a folder) to `to`, links and junctions left out; `budget` is
 /// what may still be copied. The files copied.
 pub(super) fn copy_tree(
     from: &Path,

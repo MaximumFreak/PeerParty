@@ -184,6 +184,9 @@ fn read_string_data(data: &[u8], pos: &mut usize, unicode: bool) -> Option<Strin
 /// Expands `%VAR%` references using the current process environment.
 #[cfg(any(windows, test))]
 fn expand_env_vars(s: &str) -> String {
+    if !s.contains('%') {
+        return s.to_string();
+    }
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(open) = rest.find('%') {

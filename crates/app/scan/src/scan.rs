@@ -339,22 +339,20 @@ fn steam_art(
         for e in entries.flatten() {
             let Ok(ft) = e.file_type() else { continue };
             let name = e.file_name();
+            let is_cover = !cover_top && name == COVER_NAME;
+            let is_art = is_cover || (!header_top && name == HEADER_NAME);
+            if !ft.is_dir() && !ft.is_symlink() && !is_art {
+                continue;
+            }
             let p = e.path();
-            let is_dir = ft.is_dir() || (ft.is_symlink() && p.is_dir());
-            if is_dir {
-                if cover.is_none() && p.join(COVER_NAME).is_file() {
-                    cover = Some(p.join(COVER_NAME));
-                }
-                if header.is_none() && p.join(HEADER_NAME).is_file() {
-                    header = Some(p.join(HEADER_NAME));
-                }
-            } else if ft.is_file() || (ft.is_symlink() && p.is_file()) {
-                if !cover_top && name == COVER_NAME {
-                    cover = Some(p);
-                    cover_top = true;
-                } else if !header_top && name == HEADER_NAME {
-                    header = Some(p);
-                    header_top = true;
+            if ft.is_dir() || (ft.is_symlink() && p.is_dir()) {
+                cover = cover.or_else(|| Some(p.join(COVER_NAME)).filter(|c| c.is_file()));
+                header = header.or_else(|| Some(p.join(HEADER_NAME)).filter(|c| c.is_file()));
+            } else if is_art && (ft.is_file() || (ft.is_symlink() && p.is_file())) {
+                if is_cover {
+                    (cover, cover_top) = (Some(p), true);
+                } else {
+                    (header, header_top) = (Some(p), true);
                 }
             }
             if cover_top && header_top {
