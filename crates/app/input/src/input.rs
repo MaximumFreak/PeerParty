@@ -552,23 +552,24 @@ unsafe fn keyboard_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         let k = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
         let down = matches!(w as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let vk = k.vkCode & 0xFF;
-        // SAFETY: `GetAsyncKeyState` has no preconditions.
-        let shift_state =
-            unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x10) };
-        let shift = shift_state as u16 & 0x8000 != 0;
         if down
-            && shift
             && STATE
                 .hotkeys
                 .get(vk as usize)
                 .is_some_and(|h| h.load(Ordering::Relaxed))
         {
-            if let Some(t) = STATE.taken.get(vk as usize) {
-                t.store(true, Ordering::Relaxed);
+            // SAFETY: `GetAsyncKeyState` has no preconditions.
+            let shift_state =
+                unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x10) };
+            let shift = shift_state as u16 & 0x8000 != 0;
+            if shift {
+                if let Some(t) = STATE.taken.get(vk as usize) {
+                    t.store(true, Ordering::Relaxed);
+                }
+                STATE.hotkey_hit.store(vk, Ordering::Relaxed);
+                STATE.wake();
+                return 1;
             }
-            STATE.hotkey_hit.store(vk, Ordering::Relaxed);
-            STATE.wake();
-            return 1;
         }
         // The release of a key taken (here, or while the overlay was open).
         if !down
