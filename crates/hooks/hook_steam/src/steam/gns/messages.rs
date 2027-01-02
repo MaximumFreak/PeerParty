@@ -264,15 +264,39 @@ pub(super) fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
     n
 }
 
-/// Takes up to `max` data messages for the connections `pick` selects.
-pub(super) fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u32) -> bool) -> i32 {
-    if out.is_null() || max <= 0 {
-        return 0;
+/// Takes up to `max` data messages for the connections `pick` selects after checking
+/// `valid` under the same `STATE.inner` lock (returning `-1` when `valid` returns `false`).
+pub(super) fn receive(
+    out: *mut *mut Message,
+    max: i32,
+    valid: impl FnOnce(&State) -> bool,
+    pick: impl Fn(&State, u32) -> bool,
+) -> i32 {
+    enum TargetSockets {
+        Empty,
+        One(std::sync::Arc<str>, u32),
+        Many(HashMap<std::sync::Arc<str>, u32>),
+    }
+    impl TargetSockets {
+        fn lookup(&self, sock: &str) -> Option<u32> {
+            match self {
+                Self::Empty => None,
+                Self::One(s, h) => (s.as_ref() == sock).then_some(*h),
+                Self::Many(m) => m.get(sock).copied(),
+            }
+        }
     }
     let mut n = 0;
-    // Socket pairs and in-process loopback first: their messages never touch the LAN.
-    {
+    // Validate the listen/group handle, drain socket pairs / loopback, and snapshot LAN
+    // target sockets inside a single `STATE.inner` lock acquisition.
+    let sockets = {
         let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+        if !valid(&s) {
+            return -1;
+        }
+        if out.is_null() || max <= 0 {
+            return 0;
+        }
         if s.conns.values().any(|c| !c.local.is_empty()) {
             let handles: Vec<u32> = s
                 .conns
@@ -291,29 +315,9 @@ pub(super) fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u3
                 unsafe { drain_local_conn(c, h, out, &mut n, max) };
             }
         }
-    }
-    if n >= max {
-        return n;
-    }
-    let Some(lan) = lan() else { return n };
-    // The connections' sockets, once a call (not once a message): one closed meanwhile
-    // is passed over below, one opened meanwhile is read by the next call.
-    enum TargetSockets {
-        Empty,
-        One(std::sync::Arc<str>, u32),
-        Many(HashMap<std::sync::Arc<str>, u32>),
-    }
-    impl TargetSockets {
-        fn lookup(&self, sock: &str) -> Option<u32> {
-            match self {
-                Self::Empty => None,
-                Self::One(s, h) => (s.as_ref() == sock).then_some(*h),
-                Self::Many(m) => m.get(sock).copied(),
-            }
+        if n >= max {
+            return n;
         }
-    }
-    let sockets = {
-        let s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
         let mut target = TargetSockets::Empty;
         for (h, c) in &s.conns {
             if c.peer.is_some() && pick(&s, *h) {
@@ -335,6 +339,7 @@ pub(super) fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u3
         }
         target
     };
+    let Some(lan) = lan() else { return n };
     if matches!(sockets, TargetSockets::Empty) {
         return n;
     }

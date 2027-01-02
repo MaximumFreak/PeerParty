@@ -3,19 +3,24 @@ use std::time::Instant;
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 
 use super::inputs_stage_chips::{
-    PaneChip, StageDrawCtx, StagePointer, assign_toast_msg, cached_no_wrap_galley,
-    cached_truncated_galley, collect_pane_chips, compute_chip_layout, effective_profiles,
+    ChipLayoutScratch, PaneChip, StageDrawCtx, StagePointer, assign_toast_msg,
+    cached_no_wrap_galley, cached_truncated_galley, collect_pane_chips_into,
+    compute_chip_layout_into, effective_profiles,
 };
 use super::{
     DragPhase, INPUT_DRAG_THRESHOLD, INPUT_DROP_RIPPLE_SECS, INPUT_SNAP_BACK_SECS, InputDrag,
     ShellAction, ShellSessionView, ShellUi, SnapBack, map_slot_to_stage,
 };
-use peerparty_input::stage::StageDevice;
 use peerparty_layout::{StudioInfo, slot_monitor};
 use peerparty_rt::launch_types::{InstanceInputMode, InstanceInputs};
 use peerparty_rt::t;
 use peerparty_ui_kit::input_stage::{draw_dashed_pill, owner_of_device};
 use peerparty_ui_kit::theme::{self, ACCENT_HI, CARD_HI, GOOD, TEXT, TEXT2, TEXT3, WARN};
+
+struct PaneScratch<'a> {
+    chips: Vec<PaneChip<'a>>,
+    layout: ChipLayoutScratch,
+}
 
 struct PaneLayout {
     index: usize,
@@ -103,13 +108,6 @@ impl ShellUi {
             .input_drag
             .as_ref()
             .is_some_and(InputDrag::is_active);
-        let drag_dev: Option<StageDevice> = self
-            .inputs_tab
-            .input_drag
-            .as_ref()
-            .filter(|d| d.is_active())
-            .map(|d| d.device.clone())
-            .or_else(|| self.inputs_tab.selected_device.clone());
         let is_targeting = has_active_drag
             || self.inputs_tab.pad_target_pane.is_some()
             || self.inputs_tab.selected_device.is_some();
@@ -150,13 +148,16 @@ impl ShellUi {
             is_targeting,
             hovered_drag_pane,
             hovered_select_pane,
-            drag_dev,
         };
         let panes_snapshot = std::mem::take(&mut self.inputs_tab.pane_rects);
+        let mut scratch = PaneScratch {
+            chips: Vec::new(),
+            layout: ChipLayoutScratch::default(),
+        };
 
         // 3. Draw each dimmed live view pane as an interactive drop target & device overlay.
         for &(i, mapped) in &panes_snapshot {
-            self.draw_stage_pane(ctx, &p, &stage, i, mapped, actions);
+            self.draw_stage_pane(ctx, &p, &stage, (i, mapped), &mut scratch, actions);
         }
         self.inputs_tab.pane_rects = panes_snapshot;
 
@@ -283,15 +284,16 @@ impl ShellUi {
         }
     }
 
-    fn draw_stage_pane(
+    fn draw_stage_pane<'a>(
         &mut self,
         ctx: &egui::Context,
         p: &egui::Painter,
-        stage: &StageDrawCtx<'_>,
-        i: usize,
-        mapped: Rect,
+        stage: &StageDrawCtx<'a>,
+        target: (usize, Rect),
+        scratch: &mut PaneScratch<'a>,
         actions: &mut Vec<ShellAction>,
     ) {
+        let (i, mapped) = target;
         let card = mapped.shrink(4.0);
         if card.width() < 24.0 || card.height() < 20.0 {
             return;
@@ -389,11 +391,18 @@ impl ShellUi {
         };
 
         let mut interactive_hit = self.draw_pane_header(ctx, &clip, stage, &pane, prof, actions);
-        let chips = collect_pane_chips(stage.view, i, prof, col);
-        interactive_hit |= self.draw_pane_chips(ctx, &clip, stage, &pane, &chips, actions);
+        collect_pane_chips_into(stage.view, i, prof, col, &mut scratch.chips);
+        interactive_hit |= self.draw_pane_chips(ctx, &clip, stage, &pane, scratch, actions);
 
         // --- Bottom floating target callout ("+ Assign to P{n}" / "⇄ Move to P{n}") ---
-        if is_target_pane && let Some(ref dev) = stage.drag_dev {
+        let drag_dev = self
+            .inputs_tab
+            .input_drag
+            .as_ref()
+            .filter(|d| d.is_active())
+            .map(|d| &d.device)
+            .or(self.inputs_tab.selected_device.as_ref());
+        if is_target_pane && let Some(dev) = drag_dev {
             let is_move = owner_of_device(stage.profiles, dev).is_some_and(|(o, _)| o != i);
             let callout = if is_move {
                 t!("shell.inputs_move_to", n = i + 1)
@@ -610,15 +619,16 @@ impl ShellUi {
         interactive_hit
     }
 
-    fn draw_pane_chips(
+    fn draw_pane_chips<'a>(
         &mut self,
         ctx: &egui::Context,
         clip: &egui::Painter,
-        stage: &StageDrawCtx<'_>,
+        stage: &StageDrawCtx<'a>,
         pane: &PaneLayout,
-        chips: &[PaneChip],
+        scratch: &mut PaneScratch<'a>,
         actions: &mut Vec<ShellAction>,
     ) -> bool {
+        let chips = &scratch.chips;
         let card = pane.card;
         let chips_top = pane.header_y + 28.0;
         let chips_bottom = card.bottom() - if pane.is_target { 44.0 } else { 14.0 };
@@ -675,16 +685,24 @@ impl ShellUi {
         }
 
         // Dynamically scale chip typography, icon, and padding to the live pane size.
-        let layout = compute_chip_layout(clip, pane.index, chips, avail_w, avail_h, pane.is_auto);
-        let (chip_font, chip_icon, chip_h, chip_pad_x, chip_gap) = (
-            layout.chip_font,
-            layout.chip_icon,
-            layout.chip_h,
-            layout.chip_pad_x,
-            layout.chip_gap,
+        compute_chip_layout_into(
+            clip,
+            pane.index,
+            chips,
+            avail_w,
+            avail_h,
+            pane.is_auto,
+            &mut scratch.layout,
         );
-        let measured = &layout.measured;
-        let rows = &layout.rows;
+        let (chip_font, chip_icon, chip_h, chip_pad_x, chip_gap) = (
+            scratch.layout.chip_font,
+            scratch.layout.chip_icon,
+            scratch.layout.chip_h,
+            scratch.layout.chip_pad_x,
+            scratch.layout.chip_gap,
+        );
+        let measured = &scratch.layout.measured;
+        let rows = &scratch.layout.rows;
         let auto_hint_h = if pane.is_auto { 20.0 } else { 0.0 };
         let rows_h = |n: usize, ch: f32, gap: f32| -> f32 {
             n as f32 * ch + (n.saturating_sub(1)) as f32 * gap

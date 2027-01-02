@@ -261,7 +261,7 @@ fn in_process_loopback_ip_connect_accept_send_receive_and_close() {
 
     assert_eq!(send(hc, b"hello", SEND_RELIABLE, 0).0, OK);
     let mut out = [std::ptr::null_mut::<Message>(); 4];
-    assert_eq!(receive(out.as_mut_ptr(), 4, |_, h| h == hs), 1);
+    assert_eq!(receive(out.as_mut_ptr(), 4, |_| true, |_, h| h == hs), 1);
     // SAFETY: `receive` populated `out[0]` with a valid owned `Message` pointer.
     let m = unsafe { &*out[0] };
     // SAFETY: `m.data` points to `m.size` valid bytes.
@@ -435,10 +435,12 @@ fn receive_conn_fast_path_and_multi_conn_receive_behave_consistently() {
     assert_eq!(receive_conn(hs, std::ptr::null_mut(), 4), 0);
     assert_eq!(receive_conn(hs, out.as_mut_ptr(), 0), 0);
     assert_eq!(
-        receive(out.as_mut_ptr(), 4, |s, c| s
-            .conns
-            .get(&c)
-            .is_some_and(|c| c.listen == lh)),
+        receive(
+            out.as_mut_ptr(),
+            4,
+            |_| true,
+            |s, c| s.conns.get(&c).is_some_and(|c| c.listen == lh)
+        ),
         0
     );
 
