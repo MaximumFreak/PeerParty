@@ -281,7 +281,6 @@ pub(in crate::pad) fn hid_paths() -> Vec<String> {
         if enum_ok == 0 {
             break;
         }
-        buf.fill(0);
         let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
         // SAFETY: `buf` is 1024 bytes aligned to 4 bytes, large enough for `SP_DEVICE_INTERFACE_DETAIL_DATA_W`.
         unsafe { (*detail).cbSize = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32 };

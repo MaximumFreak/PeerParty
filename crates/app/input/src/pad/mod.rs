@@ -400,6 +400,9 @@ pub struct Pads {
     hid_meta: Vec<(Seat, u64, u64)>,
     /// Last-poll HID state snapshot parallel to `hid_meta`.
     hid_states: Vec<HidSnap>,
+    /// Last `input_seq()` and `hid_meta_gen` observed during the `h.state.lock()` pass in `poll()`.
+    last_hid_input_seq: u64,
+    last_hid_meta_gen: u64,
     /// O(1) lookup from device path / non-zero serial to first index in `hid_meta`.
     hid_path_idx: HashMap<Arc<str>, usize>,
     hid_serial_idx: HashMap<u64, usize>,
@@ -527,6 +530,8 @@ impl Pads {
             hid_meta_sig: 0,
             hid_meta: Vec::new(),
             hid_states: Vec::new(),
+            last_hid_input_seq: u64::MAX,
+            last_hid_meta_gen: u64::MAX,
             hid_path_idx: HashMap::new(),
             hid_serial_idx: HashMap::new(),
             hid_active_sig: 0,
@@ -885,6 +890,24 @@ impl Pads {
             claim_press,
         })
     }
+}
+
+/// Updates `h.home`/`h.stick` and appends a `Live` entry from a sampled HID state.
+fn push_hid_live(h: &mut Hid, id: &Seat, pin_key: u64, s: State, live: &mut Vec<Live>) {
+    let home = s.buttons & HOME != 0;
+    let pressed = home && !h.home;
+    h.home = home;
+    h.stick = s.stick(h.stick);
+    live.push(Live {
+        id: id.clone(),
+        pin: DevicePin::Hid(pin_key),
+        name: Arc::clone(&h.name),
+        style: h.style,
+        kind: h.kind,
+        state: s,
+        dir: h.stick,
+        home: pressed,
+    });
 }
 
 /// Locked fallback used by `fill_readings` when `hid_meta_gen != hid_gen`.

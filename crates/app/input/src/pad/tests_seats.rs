@@ -53,10 +53,13 @@ fn one_pad_seen_twice_takes_one_seat() {
     pads.set_open(vec![Open::Yes, Open::Yes]);
     let (ds4, _alive) = add_hid(&pads, "hid-ds4", 7);
     set_x(0, 0x1000);
-    *ds4.lock() = State {
-        buttons: SOUTH,
-        ..Default::default()
-    };
+    publish_hid_state(
+        &ds4,
+        State {
+            buttons: SOUTH,
+            ..Default::default()
+        },
+    );
     poll(&mut pads);
     assert_eq!(
         names(&pads),
@@ -70,15 +73,18 @@ fn one_pad_seen_twice_takes_one_seat() {
     );
     assert!(pads.spare == 0, "the twin works nothing of its own");
     set_x(0, 0);
-    *ds4.lock() = State::default();
+    publish_hid_state(&ds4, State::default());
     poll(&mut pads);
     // The real one's press a poll behind the virtual one's is the same pad's too.
     set_x(0, 0x2000);
     poll(&mut pads);
-    *ds4.lock() = State {
-        buttons: EAST,
-        ..Default::default()
-    };
+    publish_hid_state(
+        &ds4,
+        State {
+            buttons: EAST,
+            ..Default::default()
+        },
+    );
     poll(&mut pads);
     assert_eq!(names(&pads), [Some("XInput slot 0".to_string()), None]);
     // The remapper closes: its pad goes, the real one keeps the seat.
@@ -101,29 +107,38 @@ fn a_twin_that_disagrees_is_a_controller_of_its_own() {
     pads.set_open(vec![Open::Yes, Open::Yes]);
     let (hid, _alive) = add_hid(&pads, "hid-twin-check", 99);
     set_x(0, 0x1000);
-    *hid.lock() = State {
-        buttons: SOUTH,
-        ..Default::default()
-    };
+    publish_hid_state(
+        &hid,
+        State {
+            buttons: SOUTH,
+            ..Default::default()
+        },
+    );
     poll(&mut pads);
     assert_eq!(names(&pads), [Some("XInput slot 0".to_string()), None]);
     set_x(0, 0);
-    *hid.lock() = State {
-        buttons: EAST,
-        ..Default::default()
-    };
+    publish_hid_state(
+        &hid,
+        State {
+            buttons: EAST,
+            ..Default::default()
+        },
+    );
     let mut told = false;
     for _ in 0..TWIN_DISAGREES {
         poll(&mut pads);
         told |= pads.notes.iter().any(|n| n.contains("after all"));
     }
     assert!(told);
-    *hid.lock() = State::default();
+    publish_hid_state(&hid, State::default());
     poll(&mut pads);
-    *hid.lock() = State {
-        buttons: EAST,
-        ..Default::default()
-    };
+    publish_hid_state(
+        &hid,
+        State {
+            buttons: EAST,
+            ..Default::default()
+        },
+    );
     poll(&mut pads);
     assert_eq!(
         names(&pads),
@@ -178,10 +193,13 @@ fn distinct_xinput_slots_never_twin_and_exact_auto_pre_seats() {
     pads4.last_scan = Some(Instant::now());
     pads4.set_open(vec![Open::Yes, Open::Yes]);
     let (h, _a) = add_hid(&pads4, "hid-drift", 55);
-    *h.lock() = State {
-        lx: 0.7,
-        ..Default::default()
-    };
+    publish_hid_state(
+        &h,
+        State {
+            lx: 0.7,
+            ..Default::default()
+        },
+    );
     set_x(0, u32::MAX);
     set_x(1, u32::MAX);
     set_x(2, u32::MAX);
@@ -190,11 +208,14 @@ fn distinct_xinput_slots_never_twin_and_exact_auto_pre_seats() {
     pads4.set_open(vec![Open::No, Open::No]);
     poll(&mut pads4);
     pads4.set_open(vec![Open::Yes, Open::No]);
-    *h.lock() = State {
-        lx: 0.7,
-        buttons: SOUTH,
-        ..Default::default()
-    };
+    publish_hid_state(
+        &h,
+        State {
+            lx: 0.7,
+            buttons: SOUTH,
+            ..Default::default()
+        },
+    );
     poll(&mut pads4);
     assert_eq!(names(&pads4)[0], Some("HID 054c:09cc".into()));
 }
@@ -206,10 +227,13 @@ fn seats_follow_serials_and_are_reused_last() {
     let (_g, mut pads) = fake_session();
     pads.set_open(vec![Open::Yes, Open::Yes]);
     let (a, a_alive) = add_hid(&pads, "usb-path-a", 42);
-    *a.lock() = State {
-        buttons: NORTH,
-        ..Default::default()
-    };
+    publish_hid_state(
+        &a,
+        State {
+            buttons: NORTH,
+            ..Default::default()
+        },
+    );
     poll(&mut pads);
     assert_eq!(pads.newly_seated, [(0, "HID 054c:09cc".to_string())]);
     // Unplugged, back over Bluetooth on another path.
@@ -217,10 +241,13 @@ fn seats_follow_serials_and_are_reused_last() {
     poll(&mut pads);
     assert_eq!(names(&pads), [None, None]);
     let (b, b_alive) = add_hid(&pads, "bt-path-b", 42);
-    *b.lock() = State {
-        buttons: NORTH,
-        ..Default::default()
-    };
+    publish_hid_state(
+        &b,
+        State {
+            buttons: NORTH,
+            ..Default::default()
+        },
+    );
     poll(&mut pads);
     assert!(pads.newly_seated.is_empty(), "{:?}", pads.newly_seated);
     assert_eq!(
