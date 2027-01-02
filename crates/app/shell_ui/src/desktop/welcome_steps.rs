@@ -10,16 +10,67 @@ use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::theme::{self, ACCENT, GOOD, TEXT, TEXT2, TEXT3, VIOLET, WARN};
 use peerparty_ui_kit::widgets::{self, Kind};
 
-struct CachedChoiceGalleys {
-    ppp_bits: u32,
-    lang: &'static str,
+#[derive(Clone)]
+struct ChoiceGalleyKey {
     width_bits: u32,
     title: String,
     sub: String,
     fixed: Option<String>,
-    badge_text_w: Option<f32>,
-    title_galley: std::sync::Arc<egui::Galley>,
-    sub_galley: std::sync::Arc<egui::Galley>,
+}
+
+trait ChoiceKeyRef {
+    fn key(&self) -> (u32, &str, &str, Option<&str>);
+}
+
+impl ChoiceKeyRef for ChoiceGalleyKey {
+    fn key(&self) -> (u32, &str, &str, Option<&str>) {
+        (
+            self.width_bits,
+            &self.title,
+            &self.sub,
+            self.fixed.as_deref(),
+        )
+    }
+}
+
+impl ChoiceKeyRef for (u32, &str, &str, Option<&str>) {
+    fn key(&self) -> (u32, &str, &str, Option<&str>) {
+        *self
+    }
+}
+
+impl PartialEq for dyn ChoiceKeyRef + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl Eq for dyn ChoiceKeyRef + '_ {}
+
+impl std::hash::Hash for dyn ChoiceKeyRef + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key().hash(state);
+    }
+}
+
+impl PartialEq for ChoiceGalleyKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl Eq for ChoiceGalleyKey {}
+
+impl std::hash::Hash for ChoiceGalleyKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key().hash(state);
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn ChoiceKeyRef + 'a> for ChoiceGalleyKey {
+    fn borrow(&self) -> &(dyn ChoiceKeyRef + 'a) {
+        self
+    }
 }
 
 fn cached_choice_galleys(
@@ -34,61 +85,43 @@ fn cached_choice_galleys(
     std::sync::Arc<egui::Galley>,
     std::sync::Arc<egui::Galley>,
 ) {
-    let ppp_bits = ctx.pixels_per_point().to_bits();
-    let lang = peerparty_rt::i18n::code();
     let width_bits = width.to_bits();
-    let id = egui::Id::unique(("welcome-choice-galleys", title));
-    if let Some(hit) = ctx.data(|d| d.get_temp::<std::sync::Arc<CachedChoiceGalleys>>(id))
-        && hit.ppp_bits == ppp_bits
-        && hit.lang == lang
-        && hit.width_bits == width_bits
-        && hit.title == title
-        && hit.sub == sub
-        && hit.fixed.as_deref() == fixed
-    {
-        return (
-            hit.badge_text_w,
-            std::sync::Arc::clone(&hit.title_galley),
-            std::sync::Arc::clone(&hit.sub_galley),
-        );
-    }
-    let badge_text_w = fixed.map(|badge| {
-        painter
-            .layout_no_wrap(badge.to_owned(), theme::strong(11.0), Color32::PLACEHOLDER)
-            .size()
-            .x
-    });
-    let right_pad = badge_text_w.map_or(56.0, |bw| bw + 42.0);
-    let text_w = (width - 72.0 - right_pad).max(80.0);
-    let title_galley = painter.layout(
-        title.to_owned(),
-        theme::strong(15.5),
-        Color32::PLACEHOLDER,
-        text_w,
-    );
-    let sub_galley = painter.layout(
-        sub.to_owned(),
-        theme::font(12.5),
-        Color32::PLACEHOLDER,
-        text_w,
-    );
-    ctx.data_mut(|d| {
-        d.insert_temp(
-            id,
-            std::sync::Arc::new(CachedChoiceGalleys {
-                ppp_bits,
-                lang,
-                width_bits,
-                title: title.to_owned(),
-                sub: sub.to_owned(),
-                fixed: fixed.map(str::to_owned),
-                badge_text_w,
-                title_galley: std::sync::Arc::clone(&title_galley),
-                sub_galley: std::sync::Arc::clone(&sub_galley),
-            }),
-        );
-    });
-    (badge_text_w, title_galley, sub_galley)
+    let probe: (u32, &str, &str, Option<&str>) = (width_bits, title, sub, fixed);
+    peerparty_ui_kit::galley_cache::cached_map_entry_borrowed(
+        ctx,
+        egui::Id::unique("welcome-choice-galleys"),
+        peerparty_ui_kit::galley_cache::DEFAULT_CACHE_CAP,
+        &probe as &dyn ChoiceKeyRef,
+        || ChoiceGalleyKey {
+            width_bits,
+            title: title.to_owned(),
+            sub: sub.to_owned(),
+            fixed: fixed.map(str::to_owned),
+        },
+        || {
+            let badge_text_w = fixed.map(|badge| {
+                painter
+                    .layout_no_wrap(badge.to_owned(), theme::strong(11.0), Color32::PLACEHOLDER)
+                    .size()
+                    .x
+            });
+            let right_pad = badge_text_w.map_or(56.0, |bw| bw + 42.0);
+            let text_w = (width - 72.0 - right_pad).max(80.0);
+            let title_galley = painter.layout(
+                title.to_owned(),
+                theme::strong(15.5),
+                Color32::PLACEHOLDER,
+                text_w,
+            );
+            let sub_galley = painter.layout(
+                sub.to_owned(),
+                theme::font(12.5),
+                Color32::PLACEHOLDER,
+                text_w,
+            );
+            (badge_text_w, title_galley, sub_galley)
+        },
+    )
 }
 
 /// A big choice the setup offers: an icon, what it is, and whether it's picked. One
