@@ -28,7 +28,7 @@ pub(crate) unsafe fn bounded_cstr<'a>(ptr: *const c_char, max_bytes: usize) -> O
         return None;
     }
     let p = ptr.cast::<u8>();
-    let limit = (usize::MAX - (p as usize)).min(max_bytes);
+    let limit = (usize::MAX - p.addr()).min(max_bytes);
     for i in 0..limit {
         // SAFETY: Caller guarantees `ptr` is readable through the first NUL or `max_bytes`, and `i < limit <= max_bytes`.
         if unsafe { p.add(i).read() } == 0 {

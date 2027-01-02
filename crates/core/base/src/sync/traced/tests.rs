@@ -316,8 +316,28 @@ fn a_poisoned_lock_is_taken_as_it_is() {
     .join()
     .map_err(|_| died.store(true, Ordering::Relaxed));
     assert!(died.load(Ordering::Relaxed));
+    let before = crate::sync::poison_recovery_count();
     assert_eq!(*m.lock(), 7);
+    assert!(crate::sync::poison_recovery_count() > before);
     assert!(m.lock_within(Duration::from_millis(100)).is_some());
+}
+
+#[test]
+fn poisoned_traced_into_inner_increments_recovery_count() {
+    let m = Arc::new(Mutex::new("poisoned.into_inner", 42u32));
+    let m2 = m.clone();
+    assert!(
+        std::thread::spawn(move || {
+            let _g = m2.lock();
+            panic!("poisons it");
+        })
+        .join()
+        .is_err()
+    );
+    let owned = Arc::try_unwrap(m).unwrap_or_else(|_| panic!("sole owner"));
+    let before = crate::sync::poison_recovery_count();
+    assert_eq!(owned.into_inner(), 42);
+    assert!(crate::sync::poison_recovery_count() > before);
 }
 
 #[test]

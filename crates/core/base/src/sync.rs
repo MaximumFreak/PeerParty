@@ -12,6 +12,7 @@ pub mod traced;
 
 pub use primitives::{
     Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, WaitTimeoutResult,
+    poison_recovery_count,
 };
 pub use traced::set_reporter;
 

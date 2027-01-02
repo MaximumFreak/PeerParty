@@ -66,7 +66,22 @@ static REGISTRY: std::sync::Mutex<Registry> = std::sync::Mutex::new(Registry {
 });
 
 pub(super) fn registry() -> std::sync::MutexGuard<'static, Registry> {
-    REGISTRY.lock().unwrap_or_else(PoisonError::into_inner)
+    match REGISTRY.lock() {
+        Ok(g) => g,
+        Err(e) => {
+            // Release the guard before invoking `emit` so a reporter that touches a
+            // `traced::Mutex` cannot re-enter `REGISTRY` while it is held.
+            let count = super::super::primitives::bump_poison_recovery_count();
+            if count.is_power_of_two() {
+                drop(e);
+                super::emit(&format!(
+                    "lock: recovered from poisoned lock \"traced::REGISTRY\" (total recoveries: {count})"
+                ));
+                return REGISTRY.lock().unwrap_or_else(PoisonError::into_inner);
+            }
+            e.into_inner()
+        }
+    }
 }
 
 static NEXT_THREAD: AtomicU64 = AtomicU64::new(1);
