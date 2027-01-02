@@ -67,27 +67,32 @@ pub struct LayoutStudio {
     pub(crate) scratch_pictures: Vec<Option<peerparty_protocol::session::NormRect>>,
     pub(crate) scratch_shown: Vec<peerparty_protocol::session::NormRect>,
     pub(crate) scratch_ui_blocked: Vec<egui::Rect>,
+    pub(crate) scratch_order: Vec<usize>,
+    pub(crate) scratch_fixed_res: Vec<FixedResEntry>,
+    pub(crate) last_preset_dims: (usize, usize),
+    pub(crate) last_preset_slots: Vec<PaneSlot>,
+    pub(crate) last_preset_mask: u32,
 }
 
 /// `(pane_index, actual_picture, target_size)` for a pane whose live picture differs
 /// from the virtual resolution PeerParty asked for.
 pub(crate) type FixedResEntry = (usize, (u32, u32), (u32, u32));
 
-/// Panes on `active_monitor` whose live game picture still differs from the virtual
-/// resolution PeerParty asked for, once a layout edit has settled. Returns
-/// `(pane_index, actual_picture, target_size)`.
-pub(crate) fn fixed_res_panes(
+/// Fills `out` with panes on `active_monitor` whose live game picture still differs from
+/// the virtual resolution PeerParty asked for, once a layout edit has settled.
+pub(crate) fn fill_fixed_res_panes(
     slots: &[PaneSlot],
     info: &StudioInfo,
     active_monitor: usize,
     settled: bool,
-) -> Vec<FixedResEntry> {
+    out: &mut Vec<FixedResEntry>,
+) {
+    out.clear();
     if !settled || info.screen.0 == 0 || info.screen.1 == 0 {
-        return Vec::new();
+        return;
     }
     let mon_count = info.monitor_count.max(1);
     let active_mon = active_monitor.min(mon_count - 1);
-    let mut out = Vec::new();
     for (i, slot) in slots.iter().enumerate() {
         if geometry::slot_monitor(slot, mon_count) != active_mon {
             continue;
@@ -106,6 +111,17 @@ pub(crate) fn fixed_res_panes(
             out.push((i, (pw, ph), (vw, vh)));
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn fixed_res_panes(
+    slots: &[PaneSlot],
+    info: &StudioInfo,
+    active_monitor: usize,
+    settled: bool,
+) -> Vec<FixedResEntry> {
+    let mut out = Vec::new();
+    fill_fixed_res_panes(slots, info, active_monitor, settled, &mut out);
     out
 }
 
@@ -164,6 +180,11 @@ impl LayoutStudio {
             scratch_pictures: Vec::new(),
             scratch_shown: Vec::new(),
             scratch_ui_blocked: Vec::new(),
+            scratch_order: Vec::new(),
+            scratch_fixed_res: Vec::new(),
+            last_preset_dims: (0, 0),
+            last_preset_slots: Vec::new(),
+            last_preset_mask: 0,
         }
     }
 
@@ -346,28 +367,48 @@ impl LayoutStudio {
         )
     }
 
-    /// Premultiplied RGBA8 snapshot built from the software canvas (used by
-    /// the Linux Vulkan compositor to composite Layout Studio directly onto the swap chain).
+    /// Updates the premultiplied RGBA8 snapshot in `dst` from the software canvas (used by
+    /// the Linux Vulkan compositor to composite Layout Studio directly onto the swap chain),
+    /// reusing the backing `Vec<u8>` via `Arc::get_mut` when uniquely owned.
     #[cfg(unix)]
     pub(crate) fn build_overlay_rgba(
         c: &peerparty_gfx::raster::Canvas,
-    ) -> Option<std::sync::Arc<peerparty_gfx::vkblit::OverlayPixels>> {
+        dst: &mut Option<std::sync::Arc<peerparty_gfx::vkblit::OverlayPixels>>,
+    ) -> bool {
         if c.w == 0 || c.h == 0 || c.px.len() != c.w * c.h {
-            return None;
+            *dst = None;
+            return false;
         }
-        let mut rgba = Vec::with_capacity(c.px.len() * 4);
-        for &px in &c.px {
-            let b = (px & 0xff) as u8;
-            let g = ((px >> 8) & 0xff) as u8;
-            let r = ((px >> 16) & 0xff) as u8;
-            let a = ((px >> 24) & 0xff) as u8;
-            rgba.extend_from_slice(&[r, g, b, a]);
+        let want_len = c.px.len() * 4;
+        let fill = |rgba: &mut [u8], src: &[u32]| {
+            for ([r_out, g_out, b_out, a_out], &px) in
+                rgba.as_chunks_mut::<4>().0.iter_mut().zip(src.iter())
+            {
+                *b_out = (px & 0xff) as u8;
+                *g_out = ((px >> 8) & 0xff) as u8;
+                *r_out = ((px >> 16) & 0xff) as u8;
+                *a_out = ((px >> 24) & 0xff) as u8;
+            }
+        };
+        if let Some(arc) = dst.as_mut()
+            && let Some(pixels) = std::sync::Arc::get_mut(arc)
+        {
+            pixels.width = c.w as u32;
+            pixels.height = c.h as u32;
+            if pixels.rgba.len() != want_len {
+                pixels.rgba.resize(want_len, 0);
+            }
+            fill(&mut pixels.rgba, &c.px);
+            return true;
         }
-        Some(std::sync::Arc::new(peerparty_gfx::vkblit::OverlayPixels {
+        let mut rgba = vec![0u8; want_len];
+        fill(&mut rgba, &c.px);
+        *dst = Some(std::sync::Arc::new(peerparty_gfx::vkblit::OverlayPixels {
             width: c.w as u32,
             height: c.h as u32,
             rgba,
-        }))
+        }));
+        true
     }
 
     /// Returns the cached premultiplied RGBA8 overlay pixels only when the software canvas

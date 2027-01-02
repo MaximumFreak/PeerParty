@@ -15,11 +15,19 @@ fn take_overlay_pixels_returns_none_while_idle_until_marked_dirty() {
 
     let mut canvas = peerparty_gfx::raster::Canvas::new(2, 2);
     canvas.px.fill(0xFF_11_22_33); // ARGB: A=FF, R=11, G=22, B=33
-    let built = LayoutStudio::build_overlay_rgba(&canvas).expect("2x2 overlay");
+    assert!(LayoutStudio::build_overlay_rgba(
+        &canvas,
+        &mut studio.overlay_rgba
+    ));
+    let Some(built) = studio.overlay_rgba.as_ref() else {
+        panic!("2x2 overlay");
+    };
     assert_eq!((built.width, built.height), (2, 2));
-    assert_eq!(&built.rgba[0..4], &[0x11, 0x22, 0x33, 0xFF]);
+    assert_eq!(
+        built.rgba.get(0..4),
+        Some([0x11, 0x22, 0x33, 0xFF].as_slice())
+    );
 
-    studio.overlay_rgba = Some(built);
     studio.overlay_dirty = true;
     assert!(
         studio.take_overlay_pixels().is_some(),
