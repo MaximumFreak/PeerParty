@@ -96,26 +96,25 @@ impl Canvas {
     /// Draws `sprite` (premultiplied) over this canvas with its top-left at (x, y).
     pub fn blend_in(&mut self, sprite: &Canvas, x: i32, y: i32) {
         let (x0, y0) = (x.max(0) as usize, y.max(0) as usize);
-        let sx0 = (-x).max(0) as usize;
-        let sy0 = (-y).max(0) as usize;
-        for sy in sy0..sprite.h {
-            let ty = y0 + (sy - sy0);
-            if ty >= self.h {
+        let (sx0, sy0) = ((-x).max(0) as usize, (-y).max(0) as usize);
+        let copy_w = sprite.w.saturating_sub(sx0).min(self.w.saturating_sub(x0));
+        let copy_h = sprite.h.saturating_sub(sy0).min(self.h.saturating_sub(y0));
+        if copy_w == 0 || copy_h == 0 {
+            return;
+        }
+        for row in 0..copy_h {
+            let src_start = (sy0 + row) * sprite.w + sx0;
+            let dst_start = (y0 + row) * self.w + x0;
+            let (Some(src_row), Some(dst_row)) = (
+                sprite.px.get(src_start..src_start + copy_w),
+                self.px.get_mut(dst_start..dst_start + copy_w),
+            ) else {
                 break;
-            }
-            for sx in sx0..sprite.w {
-                let tx = x0 + (sx - sx0);
-                if tx >= self.w {
-                    break;
-                }
-                if let (Some(&s), Some(dst)) = (
-                    sprite.px.get(sy * sprite.w + sx),
-                    self.px.get_mut(ty * self.w + tx),
-                ) {
-                    let a = (s >> 24) as u8;
-                    if a > 0 {
-                        blend_u8(dst, (s >> 16) as u8, (s >> 8) as u8, s as u8, a);
-                    }
+            };
+            for (&s, dst) in src_row.iter().zip(dst_row.iter_mut()) {
+                let a = (s >> 24) as u8;
+                if a > 0 {
+                    blend_u8(dst, (s >> 16) as u8, (s >> 8) as u8, s as u8, a);
                 }
             }
         }
