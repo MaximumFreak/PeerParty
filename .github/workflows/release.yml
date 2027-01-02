@@ -627,6 +627,7 @@ jobs:
             release-assets/peerparty-linux-sbom.cdx.json.bundle
             release-assets/THIRD-PARTY-NOTICES.md
             release-assets/THIRD-PARTY-NOTICES.md.bundle
+            release-assets/SHA256SUMS
             release-assets/SHA256SUMS.bundle
           retention-days: 90
           if-no-files-found: error
