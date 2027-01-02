@@ -430,18 +430,23 @@ fn sample_bilinear_q16(
     let w11 = wx * wy;
     let row0 = yi * tw;
     let row1 = yj * tw;
-    let p00 = rgba.get(row0 + xi).copied().unwrap_or([0; 4]);
-    let p10 = rgba.get(row0 + xj).copied().unwrap_or([0; 4]);
-    let p01 = rgba.get(row1 + xi).copied().unwrap_or([0; 4]);
-    let p11 = rgba.get(row1 + xj).copied().unwrap_or([0; 4]);
-    let lerp = |c: usize| -> u8 {
-        let s = u32::from(p00.get(c).copied().unwrap_or(0)) * w00
-            + u32::from(p10.get(c).copied().unwrap_or(0)) * w10
-            + u32::from(p01.get(c).copied().unwrap_or(0)) * w01
-            + u32::from(p11.get(c).copied().unwrap_or(0)) * w11;
+    let [r00, g00, b00, a00] = rgba.get(row0 + xi).copied().unwrap_or([0; 4]);
+    let [r10, g10, b10, a10] = rgba.get(row0 + xj).copied().unwrap_or([0; 4]);
+    let [r01, g01, b01, a01] = rgba.get(row1 + xi).copied().unwrap_or([0; 4]);
+    let [r11, g11, b11, a11] = rgba.get(row1 + xj).copied().unwrap_or([0; 4]);
+    let lerp = |c00: u8, c10: u8, c01: u8, c11: u8| -> u8 {
+        let s = u32::from(c00) * w00
+            + u32::from(c10) * w10
+            + u32::from(c01) * w01
+            + u32::from(c11) * w11;
         ((s + 32_768) >> 16) as u8
     };
-    [lerp(0), lerp(1), lerp(2), lerp(3)]
+    [
+        lerp(r00, r10, r01, r11),
+        lerp(g00, g10, g01, g11),
+        lerp(b00, b10, b01, b11),
+        lerp(a00, a10, a01, a11),
+    ]
 }
 
 #[inline]
@@ -691,29 +696,39 @@ fn triangle(
                     tx = tx.wrapping_add(dtx);
                     ty = ty.wrapping_add(dty);
                 }
-            } else if uniform_color {
+            } else if uniform_color && linear {
                 let uc = col_u8[0];
                 for dst in span.iter_mut() {
-                    let s = if linear {
-                        sample_bilinear_q16(rgba, tw, t_max_x, t_max_y, tx, ty)
-                    } else {
-                        sample_nearest_q16(rgba, tw, t_max_x, t_max_y, tx, ty)
-                    };
-                    let c = mul_u8(uc, s);
+                    let c = mul_u8(uc, sample_bilinear_q16(rgba, tw, t_max_x, t_max_y, tx, ty));
                     blend_u8(dst, c[0], c[1], c[2], c[3]);
                     tx = tx.wrapping_add(dtx);
                     ty = ty.wrapping_add(dty);
                 }
+            } else if uniform_color {
+                let uc = col_u8[0];
+                for dst in span.iter_mut() {
+                    let c = mul_u8(uc, sample_nearest_q16(rgba, tw, t_max_x, t_max_y, tx, ty));
+                    blend_u8(dst, c[0], c[1], c[2], c[3]);
+                    tx = tx.wrapping_add(dtx);
+                    ty = ty.wrapping_add(dty);
+                }
+            } else if linear {
+                let mut cq = interp_col([w0r, w1r, w2r], dcq.map(|d| d.wrapping_mul(lo)));
+                for dst in span.iter_mut() {
+                    let vc = cq.map(|q| (q >> UV_SHIFT).clamp(0, 255) as u8);
+                    let c = mul_u8(vc, sample_bilinear_q16(rgba, tw, t_max_x, t_max_y, tx, ty));
+                    blend_u8(dst, c[0], c[1], c[2], c[3]);
+                    tx = tx.wrapping_add(dtx);
+                    ty = ty.wrapping_add(dty);
+                    for (q, &dq) in cq.iter_mut().zip(dcq.iter()) {
+                        *q = q.wrapping_add(dq);
+                    }
+                }
             } else {
                 let mut cq = interp_col([w0r, w1r, w2r], dcq.map(|d| d.wrapping_mul(lo)));
                 for dst in span.iter_mut() {
-                    let s = if linear {
-                        sample_bilinear_q16(rgba, tw, t_max_x, t_max_y, tx, ty)
-                    } else {
-                        sample_nearest_q16(rgba, tw, t_max_x, t_max_y, tx, ty)
-                    };
                     let vc = cq.map(|q| (q >> UV_SHIFT).clamp(0, 255) as u8);
-                    let c = mul_u8(vc, s);
+                    let c = mul_u8(vc, sample_nearest_q16(rgba, tw, t_max_x, t_max_y, tx, ty));
                     blend_u8(dst, c[0], c[1], c[2], c[3]);
                     tx = tx.wrapping_add(dtx);
                     ty = ty.wrapping_add(dty);

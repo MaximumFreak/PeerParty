@@ -223,6 +223,13 @@ pub mod input {
     /// mixed-DPI bounds.
     pub fn record_cursor_pos_on(monitor: usize, x: i32, y: i32) {
         let mut c = LAST_CURSOR.lock();
+        if let Some((m, px, py)) = c.last_mut()
+            && *m == Some(monitor)
+        {
+            *px = x;
+            *py = y;
+            return;
+        }
         c.retain(|&(m, _, _)| m.is_some() && m != Some(monitor));
         if c.len() >= MAX_CURSOR_MONITORS {
             let drop_count = c.len() - MAX_CURSOR_MONITORS + 1;
