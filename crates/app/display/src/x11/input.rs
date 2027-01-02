@@ -62,10 +62,13 @@ pub enum ForwardedInput {
 }
 
 static FORWARDED: Mutex<Vec<ForwardedInput>> = Mutex::new(Vec::new());
+static DISCARD_HOOK_INIT: std::sync::Once = std::sync::Once::new();
 
 /// Enqueues a forwarded X11 input event, coalescing consecutive mouse moves on the same monitor.
 pub fn push_forwarded(ev: ForwardedInput) {
-    crate::unix::input::set_discard_hook(discard_input_for_monitor);
+    DISCARD_HOOK_INIT.call_once(|| {
+        crate::unix::input::set_discard_hook(discard_input_for_monitor);
+    });
     let mut q = lock(&FORWARDED);
     if let ForwardedInput::MouseMove {
         monitor,
@@ -94,9 +97,14 @@ pub fn push_forwarded(ev: ForwardedInput) {
     }
 }
 
-/// Drains queued X11 game input events across all monitor compositor windows.
+/// Drains queued X11 game input events across all monitor compositor windows while preserving
+/// `FORWARDED` capacity across ticks.
 pub fn drain_input() -> Vec<ForwardedInput> {
-    std::mem::take(&mut *lock(&FORWARDED))
+    let mut q = lock(&FORWARDED);
+    if q.is_empty() {
+        return Vec::new();
+    }
+    q.drain(..).collect()
 }
 
 /// Discards queued X11 game input events belonging to `mon` (or all monitors when `None`),
