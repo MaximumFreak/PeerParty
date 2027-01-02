@@ -84,6 +84,9 @@ fn find_heroic_app_by_target_exe(
         let Ok(text) = fs::read_to_string(&entry_path) else {
             continue;
         };
+        if !text.contains("targetExe") {
+            continue;
+        }
         let Some(json) = peerparty_protocol::Json::parse(&text) else {
             continue;
         };

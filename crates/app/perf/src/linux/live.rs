@@ -236,21 +236,24 @@ fn query_group_drm_fdinfo(pids: &[u32]) -> (u64, u64) {
     (total_vram, total_engine_ns)
 }
 
-fn read_linux_physical_core_groups(total_cpus: usize) -> Vec<Vec<usize>> {
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    for cpu in 0..total_cpus {
-        let path = format!("/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list");
-        let parsed = std::fs::read_to_string(&path)
-            .ok()
-            .map(|s| parse_cpu_list(&s))
-            .unwrap_or_default();
-        let group = if parsed.is_empty() { vec![cpu] } else { parsed };
-        if !groups.contains(&group) {
-            groups.push(group);
+fn read_linux_physical_core_groups(total_cpus: usize) -> &'static [Vec<usize>] {
+    static CORE_GROUPS: std::sync::OnceLock<Vec<Vec<usize>>> = std::sync::OnceLock::new();
+    CORE_GROUPS.get_or_init(|| {
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        for cpu in 0..total_cpus {
+            let path = format!("/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list");
+            let parsed = std::fs::read_to_string(&path)
+                .ok()
+                .map(|s| parse_cpu_list(&s))
+                .unwrap_or_default();
+            let group = if parsed.is_empty() { vec![cpu] } else { parsed };
+            if !groups.contains(&group) {
+                groups.push(group);
+            }
         }
-    }
-    groups.sort_by_key(|g| g.first().copied().unwrap_or(usize::MAX));
-    groups
+        groups.sort_by_key(|g| g.first().copied().unwrap_or(usize::MAX));
+        groups
+    })
 }
 
 fn cpu_set_from_list(cpus: &[usize]) -> libc::cpu_set_t {
@@ -275,7 +278,7 @@ pub fn slot_cpu_partition(slot: usize, count: usize) -> Option<(Vec<usize>, usiz
         return None;
     }
     let groups = read_linux_physical_core_groups(total_cpus);
-    let partitions = partition_physical_cores(&groups, count);
+    let partitions = partition_physical_cores(groups, count);
     let cpus = partitions.get(slot)?.clone();
     if cpus.is_empty() {
         return None;
@@ -344,7 +347,7 @@ pub fn apply_cpu_balance_live(launch_pids: &[u32], enable: bool) -> usize {
     let count = active.len();
     let partitions = if enable && count >= 2 && total_cpus >= 4 {
         let phys_groups = read_linux_physical_core_groups(total_cpus);
-        Some(partition_physical_cores(&phys_groups, count))
+        Some(partition_physical_cores(phys_groups, count))
     } else {
         None
     };
