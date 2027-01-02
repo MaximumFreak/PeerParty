@@ -52,23 +52,31 @@ fn name_of(p: &Path) -> String {
         .unwrap_or_default()
 }
 
+fn wide_env_dirs() -> &'static [String] {
+    static WIDE_ENV_DIRS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    WIDE_ENV_DIRS.get_or_init(|| {
+        [
+            "SystemRoot",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramW6432",
+            "ProgramData",
+            "USERPROFILE",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "HOME",
+            "XDG_DATA_HOME",
+        ]
+        .into_iter()
+        .filter_map(|k| std::env::var_os(k).map(|v| lower(Path::new(&v))))
+        .collect()
+    })
+}
+
 /// Folders too wide to be one game's.
 fn too_wide(dir: &Path) -> bool {
     let d = lower(dir);
-    let env_dir = |k: &str| std::env::var_os(k).map(|v| lower(Path::new(&v)));
-    let wide = [
-        env_dir("SystemRoot"),
-        env_dir("ProgramFiles"),
-        env_dir("ProgramFiles(x86)"),
-        env_dir("ProgramW6432"),
-        env_dir("ProgramData"),
-        env_dir("USERPROFILE"),
-        env_dir("LOCALAPPDATA"),
-        env_dir("APPDATA"),
-        env_dir("HOME"),
-        env_dir("XDG_DATA_HOME"),
-    ];
-    if wide.iter().flatten().any(|w| *w == d) {
+    if wide_env_dirs().iter().any(|w| *w == d) {
         return true;
     }
     // A drive's root, or a folder libraries are made of.
@@ -120,6 +128,109 @@ fn steam(dir: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
+    while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+        i += 1;
+    }
+    i
+}
+
+fn scan_json_string_end(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'"') {
+        return None;
+    }
+    let mut i = start + 1;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'\\' {
+            i += 2;
+            continue;
+        }
+        if b == b'"' {
+            return Some(i + 1);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn skip_json_value(bytes: &[u8], start: usize) -> Option<usize> {
+    let i = skip_ws(bytes, start);
+    let &first = bytes.get(i)?;
+    if first == b'"' {
+        return scan_json_string_end(bytes, i);
+    }
+    if first == b'{' || first == b'[' {
+        let mut depth = 0usize;
+        let mut pos = i;
+        while let Some(&b) = bytes.get(pos) {
+            match b {
+                b'"' => pos = scan_json_string_end(bytes, pos)?,
+                b'{' | b'[' => {
+                    depth += 1;
+                    pos += 1;
+                }
+                b'}' | b']' => {
+                    depth = depth.checked_sub(1)?;
+                    pos += 1;
+                    if depth == 0 {
+                        return Some(pos);
+                    }
+                }
+                _ => pos += 1,
+            }
+        }
+        return None;
+    }
+    let mut pos = i;
+    while let Some(&b) = bytes.get(pos) {
+        if matches!(b, b',' | b'}' | b']') || b.is_ascii_whitespace() {
+            break;
+        }
+        pos += 1;
+    }
+    (pos > i).then_some(pos)
+}
+
+/// Extracts top-level `"InstallLocation"` from an Epic `.item` manifest without building
+/// a full `serde_json::Value` DOM tree.
+fn epic_install_location(text: &str) -> Option<String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let bytes = text.as_bytes();
+    let mut i = skip_ws(bytes, 0);
+    if bytes.get(i) != Some(&b'{') {
+        return None;
+    }
+    i = skip_ws(bytes, i + 1);
+    if bytes.get(i) == Some(&b'}') {
+        return None;
+    }
+    loop {
+        let k_end = scan_json_string_end(bytes, i)?;
+        let raw_key = text.get(i + 1..k_end - 1)?;
+        let is_install_loc = if raw_key.contains('\\') {
+            serde_json::from_str::<String>(text.get(i..k_end)?)
+                .ok()
+                .is_some_and(|k| k == "InstallLocation")
+        } else {
+            raw_key == "InstallLocation"
+        };
+        i = skip_ws(bytes, k_end);
+        if bytes.get(i) != Some(&b':') {
+            return None;
+        }
+        i = skip_ws(bytes, i + 1);
+        if is_install_loc {
+            let v_end = scan_json_string_end(bytes, i)?;
+            return serde_json::from_str::<String>(text.get(i..v_end)?).ok();
+        }
+        i = skip_ws(bytes, skip_json_value(bytes, i)?);
+        match bytes.get(i) {
+            Some(b',') => i = skip_ws(bytes, i + 1),
+            _ => return None,
+        }
+    }
+}
+
 /// The install folder from Epic's manifests that holds `dir`.
 fn epic(dir: &Path) -> Option<PathBuf> {
     let data = std::env::var_os("ProgramData")
@@ -136,9 +247,8 @@ fn epic(dir: &Path) -> Option<PathBuf> {
                 .is_some_and(|x| x.eq_ignore_ascii_case("item"))
         })
         .filter_map(|e| std::fs::read_to_string(e.path()).ok())
-        .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .filter_map(|v| {
-            let p = PathBuf::from(v.get("InstallLocation")?.as_str()?);
+        .filter_map(|t| {
+            let p = PathBuf::from(epic_install_location(&t)?);
             let low = lower(&p);
             d.strip_prefix(&low)
                 .is_some_and(|rest| rest.starts_with('\\'))
@@ -261,5 +371,27 @@ mod tests {
             assert!(too_wide(&home_path));
             assert!(find(&home_path.join("game.exe"), &[]).is_none());
         }
+    }
+
+    #[test]
+    fn epic_install_location_extracts_top_level_field_only() {
+        let manifest = r#"{
+            "Nested": { "InstallLocation": "C:\\Wrong\\Path" },
+            "List": [1, "two", { "a": "b]c" }],
+            "Flag": true,
+            "InstallLocation": "D:\\Epic Games\\SampleGame",
+            "Trailing": 42
+        }"#;
+        assert_eq!(
+            epic_install_location(manifest).as_deref(),
+            Some(r"D:\Epic Games\SampleGame")
+        );
+        assert_eq!(
+            epic_install_location("\u{feff}{\"Install\\u004cocation\":\"C:\\\\Game\"}").as_deref(),
+            Some(r"C:\Game")
+        );
+        assert_eq!(epic_install_location(r#"{"InstallLocation": null}"#), None);
+        assert_eq!(epic_install_location(r#"{"Other": 1}"#), None);
+        assert_eq!(epic_install_location("[]"), None);
     }
 }
