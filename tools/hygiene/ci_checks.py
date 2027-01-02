@@ -131,6 +131,7 @@ _RUSTUP_DOCKERFILE_RE = re.compile(r'RUSTUP_VERSION\s*=\s*"([^"]+)"')
 _RUSTUP_SHA_DOCKERFILE_RE = re.compile(r'RUSTUP_SHA256\s*=\s*"([0-9a-fA-F]{64})"')
 _COSIGN_INSTALLER_RE = re.compile(r"\bsigstore/cosign-installer@[0-9a-fA-F]{40}\b")
 _COSIGN_RELEASE_RE = re.compile(r"^\s*cosign-release:\s*[\"']?([^\"'\s#]+)[\"']?")
+_COSIGN_SHA_RE = re.compile(r'COSIGN_SHA256="([0-9a-fA-F]{64})"')
 _DEVCONTAINER_ARG_MAP: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"^\s*ARG\s+ACTIONLINT_VERSION=([^\s#]+)"), "actionlint"),
     (re.compile(r"^\s*ARG\s+CARGO_DENY_VERSION=([^\s#]+)"), "cargo-deny"),
@@ -278,7 +279,10 @@ def _check_tool_versions_toml(
         cosign_step_line: int | None = None
         cosign_step_indent: int | None = None
         cosign_step_found_release = False
+        saw_cosign_installer_in_file = False
+        saw_cosign_sha_in_file = False
         exp_cosign = expected_versions.get("cosign")
+        exp_cosign_sha = expected_shas.get("cosign")
         for ln, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
             stripped = line.lstrip()
             cur_indent = len(line) - len(stripped)
@@ -341,6 +345,7 @@ def _check_tool_versions_toml(
                 _record_ver("ruff", rel, ln, m.group(1))
             if not stripped.startswith("#") and _COSIGN_INSTALLER_RE.search(line):
                 seen_in_file.add(("cosign", rel))
+                saw_cosign_installer_in_file = True
                 if (
                     cosign_step_line is not None
                     and not cosign_step_found_release
@@ -354,6 +359,11 @@ def _check_tool_versions_toml(
                 cosign_step_line = ln
                 cosign_step_indent = cur_indent
                 cosign_step_found_release = False
+            if not stripped.startswith("#"):
+                csm = _COSIGN_SHA_RE.search(line)
+                if csm:
+                    saw_cosign_sha_in_file = True
+                    _record_sha("cosign", rel, ln, csm.group(1))
             if al_hit:
                 in_actionlint_step = True
             elif in_actionlint_step:
@@ -372,6 +382,15 @@ def _check_tool_versions_toml(
                 f"{rel}:{cosign_step_line} uses sigstore/cosign-installer "
                 f"without cosign-release: v{exp_cosign} "
                 "(from .github/tool-versions.toml)"
+            )
+        if (
+            saw_cosign_installer_in_file
+            and not saw_cosign_sha_in_file
+            and exp_cosign_sha is not None
+        ):
+            errors.append(
+                f"{rel}: uses sigstore/cosign-installer without verifying "
+                f'COSIGN_SHA256="{exp_cosign_sha}" (from .github/tool-versions.toml)'
             )
 
     for doc_rel in (

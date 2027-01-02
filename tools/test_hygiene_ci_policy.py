@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from hygiene import ci_policy_checks  # noqa: E402
+from hygiene import ci_checks, ci_policy_checks  # noqa: E402
 
 _DIGEST = "a" * 64
 _ACTION_SHA = "b" * 40
@@ -113,6 +113,105 @@ class HygieneCiPolicyTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(ci_policy_checks.check_signing_steps(root), [])
+
+    def test_workflow_container_and_services_require_sha256_digest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+
+            (wf / "ok.yml").write_text(
+                "jobs:\n"
+                "  a:\n"
+                "    container:\n"
+                f"      image: ghcr.io/example/ci:1.0@sha256:{_DIGEST}\n"
+                "    services:\n"
+                "      redis:\n"
+                f"        image: redis:7@sha256:{_DIGEST}\n"
+                "  b:\n"
+                "    container: ${{ matrix.image }}\n"
+                "    services:\n"
+                "      db:\n"
+                '        image: "${{ env.DB_IMAGE }}"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(ci_policy_checks.check_action_sha_pinning(root), [])
+
+            (wf / "bad.yml").write_text(
+                "jobs:\n"
+                "  a:\n"
+                "    container:\n"
+                "      image: ghcr.io/example/ci:1.0\n"
+                "    services:\n"
+                "      redis:\n"
+                "        image: redis:7@sha256:deadbeef\n"
+                "  b:\n"
+                "    container: ubuntu:22.04\n",
+                encoding="utf-8",
+            )
+            errs = ci_policy_checks.check_action_sha_pinning(root)
+            self.assertEqual(len(errs), 3, errs)
+            self.assertTrue(any("bad.yml:4" in e and "container image" in e for e in errs), errs)
+            self.assertTrue(any("bad.yml:7" in e and "services image" in e for e in errs), errs)
+            self.assertTrue(any("bad.yml:9" in e and "ubuntu:22.04" in e for e in errs), errs)
+
+    def test_ci_image_tag_enforces_cosign_sha256_verification(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
+            act_file = root / ".github" / "actions" / "verify-ci-image" / "action.yml"
+            act_file.parent.mkdir(parents=True)
+            sha_ok = "9" * 64
+            sha_bad = "1" * 64
+            (root / ".github" / "tool-versions.toml").write_text(
+                '[tools.cosign]\nversion = "3.1.5"\n'
+                f'sha256_linux_x86_64 = "{sha_ok}"\n'
+                'locations = [".github/actions/verify-ci-image/action.yml"]\n',
+                encoding="utf-8",
+            )
+            head = (
+                "steps:\n"
+                "  - name: Install\n"
+                f"    uses: sigstore/cosign-installer@{_ACTION_SHA}\n"
+                "    with:\n"
+                "      cosign-release: v3.1.5\n"
+            )
+            act_file.write_text(
+                f"{head}"
+                "  - name: Verify\n"
+                "    run: |\n"
+                f'      COSIGN_SHA256="{sha_ok}"\n'
+                '      printf "%s  %s\\n" "$COSIGN_SHA256" "$(command -v cosign)" | sha256sum -c -\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(ci_checks.check_ci_image_tags(root), [])
+
+            act_file.write_text(head, encoding="utf-8")
+            errs = ci_checks.check_ci_image_tags(root)
+            self.assertTrue(
+                any(
+                    "verify-ci-image/action.yml" in e and f'COSIGN_SHA256="{sha_ok}"' in e
+                    for e in errs
+                ),
+                errs,
+            )
+
+            act_file.write_text(
+                f'{head}  - name: Verify\n    run: COSIGN_SHA256="{sha_bad}"\n',
+                encoding="utf-8",
+            )
+            errs = ci_checks.check_ci_image_tags(root)
+            self.assertTrue(
+                any(
+                    "verify-ci-image/action.yml" in e
+                    and f"cosign SHA-256 {sha_bad}" in e
+                    and sha_ok in e
+                    for e in errs
+                ),
+                errs,
+            )
 
 
 if __name__ == "__main__":

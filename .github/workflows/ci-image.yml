@@ -132,6 +132,14 @@ jobs:
         with:
           cosign-release: v3.1.5
 
+      - name: Verify Cosign binary SHA-256
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+        shell: bash
+        run: |
+          set -euo pipefail
+          COSIGN_SHA256="912502def4baf810eaf36b210a4f51e1da214f9f6d664e2a9a2154cfc67ee0d6"
+          printf "%s  %s\n" "$COSIGN_SHA256" "$(command -v cosign)" | sha256sum -c -
+
       - name: Sign Linux CI image with Cosign (keyless)
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
         env:

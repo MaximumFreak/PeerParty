@@ -13,6 +13,8 @@ _DOCKERFILE_FROM_RE = re.compile(
     re.IGNORECASE,
 )
 _IMAGE_SHA256_PIN_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
+_CONTAINER_OR_SERVICES_RE = re.compile(r"^(\s*)(container|services):\s*(.*)$")
+_IMAGE_FIELD_RE = re.compile(r"^\s*image:\s*(.+?)\s*(?:#.*)?$")
 _STEP_NAME_RE = re.compile(r"^(\s*)-\s+name:\s*(.+)$")
 _STEP_USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*([^\s#]+)")
 _SIGN_WORD_RE = re.compile(r"\bsign\b", re.IGNORECASE)
@@ -67,8 +69,56 @@ def _check_dockerfile_from_pinning(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def _check_workflow_container_pinning(root: pathlib.Path) -> list[str]:
+    """Assert non-expression workflow `container:` and `services:` images pin `@sha256:<64-hex>`."""
+    workflows_dir = root / ".github" / "workflows"
+    if not workflows_dir.is_dir():
+        return []
+
+    errors: list[str] = []
+    for path in sorted(workflows_dir.glob("*.yml")):
+        rel = path.relative_to(root).as_posix()
+        section_indent: int | None = None
+        section_kind: str | None = None
+        for ln, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            stripped = line.lstrip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            indent = len(line) - len(stripped)
+            if section_indent is not None and indent <= section_indent:
+                section_indent = None
+                section_kind = None
+            cm = _CONTAINER_OR_SERVICES_RE.match(line)
+            if cm:
+                kind = cm.group(2)
+                rest = cm.group(3).split("#", 1)[0].strip().strip("\"'")
+                if kind == "container" and rest:
+                    if "${{" not in rest and not _IMAGE_SHA256_PIN_RE.search(rest):
+                        errors.append(
+                            f"{rel}:{ln} container image `{rest}` is missing a pinned "
+                            "@sha256:<64-hex> digest"
+                        )
+                elif not rest:
+                    section_indent = len(cm.group(1))
+                    section_kind = kind
+                continue
+            if section_indent is not None and section_kind is not None:
+                im = _IMAGE_FIELD_RE.match(line)
+                if not im:
+                    continue
+                image = im.group(1).strip().strip("\"'")
+                if "${{" in image:
+                    continue
+                if not _IMAGE_SHA256_PIN_RE.search(image):
+                    errors.append(
+                        f"{rel}:{ln} {section_kind} image `{image}` is missing a pinned "
+                        "@sha256:<64-hex> digest"
+                    )
+    return errors
+
+
 def check_action_sha_pinning(root: pathlib.Path) -> list[str]:
-    """Assert every `uses:` is pinned to a 40-hex SHA and Dockerfile `FROM` lines pin `@sha256:`."""
+    """Assert every `uses:` is pinned to a 40-hex SHA and images pin `@sha256:`."""
     scan_files: list[pathlib.Path] = []
     workflows_dir = root / ".github" / "workflows"
     if workflows_dir.is_dir():
@@ -95,6 +145,7 @@ def check_action_sha_pinning(root: pathlib.Path) -> list[str]:
                     "(expected ./.github/actions/... or <owner>/<repo>@<40-hex-sha>)"
                 )
     errors.extend(_check_dockerfile_from_pinning(root))
+    errors.extend(_check_workflow_container_pinning(root))
     return errors
 
 
