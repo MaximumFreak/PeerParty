@@ -435,14 +435,6 @@ fn cached_sparkline_geom(
     geom
 }
 
-struct CachedSparkStat {
-    min_round: i32,
-    max_round: i32,
-    ppp_bits: u32,
-    font_gen: u64,
-    galley: std::sync::Arc<egui::Galley>,
-}
-
 fn cached_sparkline_stat_galley(
     ctx: &egui::Context,
     p: &egui::Painter,
@@ -452,32 +444,16 @@ fn cached_sparkline_stat_galley(
 ) -> std::sync::Arc<egui::Galley> {
     let min_round = min_sample.round_ties_even() as i32;
     let max_round = max_sample.round_ties_even() as i32;
-    let ppp_bits = ctx.pixels_per_point().to_bits();
-    let font_gen = theme::font_gen();
-    let cache_id = id.with("spark-stat-gal");
-    if let Some(hit) = ctx.data(|d| d.get_temp::<std::sync::Arc<CachedSparkStat>>(cache_id))
-        && hit.min_round == min_round
-        && hit.max_round == max_round
-        && hit.ppp_bits == ppp_bits
-        && hit.font_gen == font_gen
-    {
-        return std::sync::Arc::clone(&hit.galley);
-    }
-    let stat = format!("{min_sample:.0}–{max_sample:.0}");
-    let galley = p.layout_no_wrap(stat, theme::font(9.5), Color32::PLACEHOLDER);
-    ctx.data_mut(|d| {
-        d.insert_temp(
-            cache_id,
-            std::sync::Arc::new(CachedSparkStat {
-                min_round,
-                max_round,
-                ppp_bits,
-                font_gen,
-                galley: std::sync::Arc::clone(&galley),
-            }),
-        );
-    });
-    galley
+    crate::galley_cache::cached_map_entry(
+        ctx,
+        id.with("spark-stat-gal"),
+        crate::galley_cache::DEFAULT_CACHE_CAP,
+        (min_round, max_round),
+        || {
+            let stat = format!("{min_sample:.0}–{max_sample:.0}");
+            p.layout_no_wrap(stat, theme::font(9.5), Color32::PLACEHOLDER)
+        },
+    )
 }
 
 struct CachedSparkTip {
