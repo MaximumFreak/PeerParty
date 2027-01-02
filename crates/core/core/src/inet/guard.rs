@@ -251,12 +251,14 @@ impl AbuseGuard {
         now: Instant,
     ) -> bool {
         let key = (addr, kind);
-        if let Some(last) = self.punch_logs.get(&key).copied()
+        let last = self.punch_logs.get(&key).copied();
+        if let Some(last) = last
             && now.saturating_duration_since(last) < PUNCH_LOG_EVERY
         {
             return false;
         }
-        if !self.punch_logs.contains_key(&key) && self.punch_logs.len() >= MAX_PUNCH_LOGS {
+        let exists = last.is_some();
+        if !exists && self.punch_logs.len() >= MAX_PUNCH_LOGS {
             self.punch_logs
                 .retain(|_, last| now.saturating_duration_since(*last) < PUNCH_LOG_EVERY);
             if self.punch_logs.len() >= MAX_PUNCH_LOGS
