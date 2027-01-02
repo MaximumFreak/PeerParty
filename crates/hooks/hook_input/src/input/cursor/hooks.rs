@@ -9,8 +9,10 @@ crate::sys::ffi::ffi_fn! {
             return DETOURS.set_pos.call_or(0, |h| unsafe { h.call(x, y) });
         }
         let now = Instant::now();
-        let snap = match policy() {
-            Policy::Virtual(s) if s.mouse.active => Some(s),
+        let snap = match super::super::kbm::cursor_policy() {
+            super::super::kbm::CursorPolicy::Virtual(mouse, pane) if mouse.active => {
+                Some((mouse, pane))
+            }
             _ => None,
         };
         let (recenter, changed_recenter, first_recenter) = {
@@ -24,7 +26,7 @@ crate::sys::ffi::ffi_fn! {
             let first = recenter && own.anchor.is_none();
             if recenter {
                 own.recentering = true;
-                let base = snap.map(|s| (s.mouse.delta_x, s.mouse.delta_y));
+                let base = snap.map(|(m, _)| (m.delta_x, m.delta_y));
                 own.anchor = Some(Anchor { x, y, base, at: now });
             } else {
                 own.recentering = false;
@@ -44,12 +46,12 @@ crate::sys::ffi::ffi_fn! {
         // under Wine/Linux to avoid X11 hide/show flicker and Wayland focus-less no-ops),
         // or inversely map to the compositor's pane and move the real OS cursor on Windows.
         if !recenter
-            && let Some(s) = snap
+            && let Some((mouse, pane)) = snap
         {
             let hwnd = crate::window::game_window() as HWND;
             let is_wine = crate::sys::wine::is_wine();
-            if should_update_fast_mouse_on_warp(s.mouse.virtual_cursor, is_wine) {
-                let client_xy = if s.mouse.virtual_cursor && !hwnd.is_null() {
+            if should_update_fast_mouse_on_warp(mouse.virtual_cursor, is_wine) {
+                let client_xy = if mouse.virtual_cursor && !hwnd.is_null() {
                     let mut pt = POINT { x, y };
                     // SAFETY: `hwnd` is non-null and `pt` is a valid writable `POINT`.
                     (unsafe { ScreenToClient(hwnd, &mut pt) != 0 }).then_some((pt.x, pt.y))
@@ -57,16 +59,16 @@ crate::sys::ffi::ffi_fn! {
                     None
                 };
                 if let Some((fx, fy)) =
-                    fast_mouse_warp_coords(s.mouse.virtual_cursor, (x, y), client_xy)
+                    fast_mouse_warp_coords(mouse.virtual_cursor, (x, y), client_xy)
                     && let Some(fm) = shm::fast_mouse()
                 {
                     fm.set_cursor(fx, fy);
                 }
             } else if !hwnd.is_null()
                 && should_call_real_set_cursor_pos(
-                    s.mouse.virtual_cursor,
-                    s.pane.live_os(),
-                    s.pane.compositor_front(),
+                    mouse.virtual_cursor,
+                    pane.live_os(),
+                    pane.compositor_front(),
                     is_wine,
                 )
             {
@@ -75,7 +77,7 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: `hwnd` is non-null and `rc`/`pt` are valid writable out-params.
                 if unsafe { GetClientRect(hwnd, &mut rc) != 0 && ScreenToClient(hwnd, &mut pt) != 0 } {
                     let (cw, ch) = ((rc.right - rc.left).max(0) as u32, (rc.bottom - rc.top).max(0) as u32);
-                    if let Some((sx, sy)) = s.pane.unproject_from_client(pt.x, pt.y, cw, ch)
+                    if let Some((sx, sy)) = pane.unproject_from_client(pt.x, pt.y, cw, ch)
                         && let Some(real) = DETOURS.set_pos.get()
                     {
                         // SAFETY: `real` is the live detour target for `SetCursorPos`.
@@ -105,7 +107,8 @@ crate::sys::ffi::ffi_fn! {
             (None, None) => true,
             _ => false,
         };
-        let changed = {
+        let on = clip.is_some();
+        let (changed, locked_changed) = {
             let mut own = crate::sys::lock(&STATE.own);
             let changed = !rect_eq(own.clip, clip)
                 || own.clip_norm != clip_norm
@@ -116,7 +119,8 @@ crate::sys::ffi::ffi_fn! {
                 own.pointer_lock = pointer_lock;
             }
             STATE.pointer_lock.store(pointer_lock, Ordering::Relaxed);
-            changed
+            let locked_changed = STATE.locked.swap(on, Ordering::Relaxed) != on;
+            (changed, locked_changed)
         };
         if pointer_lock
             && let Some(c) = clip
@@ -126,8 +130,7 @@ crate::sys::ffi::ffi_fn! {
         if changed {
             publish_own();
         }
-        let on = clip.is_some();
-        if STATE.locked.swap(on, Ordering::Relaxed) != on {
+        if locked_changed {
             match clip {
                 Some(c) => log!("input: the game confined its cursor to ({}, {})-({}, {}): the session confines the mouse to its pane (visibility unchanged)", c.left, c.top, c.right, c.bottom),
                 None => log!("input: the game let its cursor go"),

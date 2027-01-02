@@ -284,8 +284,9 @@ pub(super) struct EventBuffer {
 
 /// Writes synthetic buffered DirectInput joystick events (`DIDEVICEOBJECTDATA`) diffing
 /// `pad` (or the rest state when `pad` is `None`) against `prev`, up to `buf.room` events of
-/// `buf.sz` bytes (`buf.sz >= EVENT_MIN`). Returns `(events_written, next_last)` so the caller
-/// can update `Dev::last` when not peeking.
+/// `buf.sz` bytes (`buf.sz >= EVENT_MIN`). Calls `on_last` with the updated snapshot slice
+/// when `w > 0 || prev.is_none()` so callers can reuse an existing `Arc<[u8]>` in place via
+/// `Arc::get_mut`.
 ///
 /// # Safety
 /// `buf.data` must be valid for writes of `buf.room as usize * buf.sz` bytes, and `buf.sz` must be at least 16 bytes.
@@ -296,7 +297,8 @@ pub(super) unsafe fn emit_joystick_events_cached(
     pad: Option<&VirtualPad>,
     prev: Option<&[u8]>,
     mut next_seq: impl FnMut() -> u32,
-) -> (u32, Option<std::sync::Arc<[u8]>>) {
+    mut on_last: impl FnMut(&[u8]),
+) -> u32 {
     let EventBuffer { data, sz, room, at } = buf;
     let size = f.size as usize;
     let mut stack_now = [0u8; 272];
@@ -361,8 +363,10 @@ pub(super) unsafe fn emit_joystick_events_cached(
         given_slice.copy_from_slice(now_slice);
         w += 1;
     }
-    let next_last = (w > 0 || prev.is_none()).then(|| std::sync::Arc::<[u8]>::from(&*given));
-    (w, next_last)
+    if w > 0 || prev.is_none() {
+        on_last(given);
+    }
+    w
 }
 
 #[cfg(test)]
@@ -376,13 +380,14 @@ pub(super) unsafe fn emit_joystick_events(
     prev: Option<&[u8]>,
     next_seq: impl FnMut() -> u32,
 ) -> (u32, Vec<u8>) {
+    let mut updated = None;
     // SAFETY: Caller guarantees `buf` satisfies `emit_joystick_events_cached` preconditions.
-    let (w, next_last) =
-        unsafe { emit_joystick_events_cached(buf, f, ranges, pad, prev, next_seq) };
-    let given = match next_last {
-        Some(arc) => arc.to_vec(),
-        None => prev.map(<[u8]>::to_vec).unwrap_or_default(),
+    let w = unsafe {
+        emit_joystick_events_cached(buf, f, ranges, pad, prev, next_seq, |bytes| {
+            updated = Some(bytes.to_vec());
+        })
     };
+    let given = updated.unwrap_or_else(|| prev.map(<[u8]>::to_vec).unwrap_or_default());
     (w, given)
 }
 
