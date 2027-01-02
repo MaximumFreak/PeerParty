@@ -20,7 +20,7 @@ mod record_batch;
 mod tests;
 
 #[cfg(feature = "test-util")]
-pub use fuzz::*;
+pub use fuzz::{fuzz_parse_client_hello, fuzz_read_plaintext_handshake, fuzz_decrypt_record, fuzz_read_encrypted_client_finished, fuzz_fill_tls_read_buf, fuzz_hkdf_expand_label};
 
 use std::io::{self, IoSlice, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
