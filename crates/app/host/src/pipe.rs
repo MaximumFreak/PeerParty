@@ -54,7 +54,31 @@ pub(crate) fn hook_msg_seq() -> u64 {
     HOOK_MSG_SEQ.load(Ordering::Acquire)
 }
 
-type PendingReplace = Arc<Mutex<Option<(u64, Box<dyn Write + Send>)>>>;
+struct PendingReplaceSlot {
+    has: AtomicBool,
+    slot: Mutex<Option<(u64, Box<dyn Write + Send>)>>,
+}
+
+impl PendingReplaceSlot {
+    fn new() -> Self {
+        Self {
+            has: AtomicBool::new(false),
+            slot: Mutex::new(None),
+        }
+    }
+
+    fn take(&self) -> Option<(u64, Box<dyn Write + Send>)> {
+        if !self.has.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut guard = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = guard.take();
+        self.has.store(false, Ordering::Release);
+        next
+    }
+}
+
+type PendingReplace = Arc<PendingReplaceSlot>;
 
 pub(crate) enum WriterCmd {
     Replace,
@@ -76,11 +100,13 @@ impl PipeWriter {
         let id = {
             let mut slot = self
                 .pending_replace
+                .slot
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
             self.connected_id.store(id, Ordering::Release);
             *slot = Some((id, write));
+            self.pending_replace.has.store(true, Ordering::Release);
             id
         };
         match self.tx.try_send(WriterCmd::Replace) {
@@ -90,10 +116,12 @@ impl PipeWriter {
             Err(TrySendError::Disconnected(_)) => {
                 let mut slot = self
                     .pending_replace
+                    .slot
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
                 if slot.as_ref().is_some_and(|(cur_id, _)| *cur_id == id) {
                     *slot = None;
+                    self.pending_replace.has.store(false, Ordering::Release);
                 }
                 let _ =
                     self.connected_id
@@ -175,7 +203,7 @@ impl Pipe {
         let (tx, out_rx) = mpsc::sync_channel::<WriterCmd>(OUTBOUND_CAP);
         let next_id = Arc::new(AtomicU64::new(0));
         let connected_id = Arc::new(AtomicU64::new(0));
-        let pending_replace: PendingReplace = Arc::new(Mutex::new(None));
+        let pending_replace: PendingReplace = Arc::new(PendingReplaceSlot::new());
         let shutdown = Arc::new(AtomicBool::new(false));
         let listen_writer = PipeWriter {
             tx: tx.clone(),
@@ -364,11 +392,7 @@ fn take_pending_replace(
     pending_replace: &PendingReplace,
     current: &mut Option<(u64, Box<dyn Write + Send>)>,
 ) {
-    if let Some(next) = pending_replace
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-    {
+    if let Some(next) = pending_replace.take() {
         *current = Some(next);
     }
 }
@@ -411,11 +435,7 @@ fn writer(rx: Receiver<WriterCmd>, connected_id: Arc<AtomicU64>, pending_replace
                     break;
                 }
                 WriterCmd::Send(more) => {
-                    if let Some(next) = pending_replace
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .take()
-                    {
+                    if let Some(next) = pending_replace.take() {
                         replaced = Some(next);
                         pending = Some(WriterCmd::Send(more));
                         break;
@@ -577,7 +597,7 @@ pub(crate) mod tests {
         let (tx, rx) = mpsc::sync_channel(OUTBOUND_CAP);
         let next_id = Arc::new(AtomicU64::new(0));
         let connected_id = Arc::new(AtomicU64::new(0));
-        let pending_replace: PendingReplace = Arc::new(Mutex::new(None));
+        let pending_replace: PendingReplace = Arc::new(PendingReplaceSlot::new());
         let pw = PipeWriter {
             tx: tx.clone(),
             next_id,

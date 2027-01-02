@@ -90,11 +90,13 @@ fn push_input(ev: ForwardedInput) {
     }
 }
 
-/// Drains and coalesces back-to-back `WM_MOUSEMOVE` events from all compositor outputs.
-pub(in super::super) fn drain_input() -> Vec<ForwardedInput> {
-    let mut events: Vec<ForwardedInput> = std::mem::take(&mut *input_queue().lock());
+/// Drains and coalesces back-to-back `WM_MOUSEMOVE` events into `events`, swapping
+/// buffers so both the queue and caller scratch `Vec` retain capacity.
+pub(in super::super) fn drain_input_into(events: &mut Vec<ForwardedInput>) {
+    events.clear();
+    std::mem::swap(&mut *input_queue().lock(), events);
     if events.len() <= 1 {
-        return events;
+        return;
     }
     let mut write = 1usize;
     for read in 1..events.len() {
@@ -133,7 +135,6 @@ pub(in super::super) fn drain_input() -> Vec<ForwardedInput> {
         write += 1;
     }
     events.truncate(write);
-    events
 }
 
 pub(super) fn is_session_chord_vk(vk: usize) -> bool {

@@ -25,43 +25,50 @@ impl CompositorWindow {
                     .release_pressed_matching(!forward_kb, !forward_mouse);
             }
         }
-        let events = win::drain_input();
-        if events.is_empty() {
-            return None;
+        thread_local! {
+            static WIN_EVENTS: std::cell::RefCell<Vec<win::ForwardedInput>> =
+                const { std::cell::RefCell::new(Vec::new()) };
         }
-        let mut mons_buf = [0usize; 8];
-        let mons_vec: Vec<usize>;
-        let mons: &[usize] = if self.panes.len() <= mons_buf.len() {
-            let n = self.panes.len();
-            for (i, slot) in mons_buf.iter_mut().take(n).enumerate() {
-                *slot = self.pane_monitor(i);
+        WIN_EVENTS.with(|cell| {
+            let mut events = cell.borrow_mut();
+            win::drain_input_into(&mut events);
+            if events.is_empty() {
+                return None;
             }
-            mons_buf.get(..n).unwrap_or(&[])
-        } else {
-            mons_vec = (0..self.panes.len())
-                .map(|i| self.pane_monitor(i))
-                .collect();
-            &mons_vec
-        };
-        let ctx = WinForwardCtx {
-            mons,
-            forward_kb,
-            forward_mouse,
-            can_click_focus,
-            instances,
-        };
-        let mut cur_focus = focus;
-        let mut switched = None;
-        for ev in events {
-            if let win::ForwardedInput::ReleaseAll = ev {
-                for w in self.outputs.iter_mut().flatten() {
-                    w.raw_mut().release_all_pressed(cur_focus);
+            let mut mons_buf = [0usize; 8];
+            let mons_vec: Vec<usize>;
+            let mons: &[usize] = if self.panes.len() <= mons_buf.len() {
+                let n = self.panes.len();
+                for (i, slot) in mons_buf.iter_mut().take(n).enumerate() {
+                    *slot = self.pane_monitor(i);
                 }
-                continue;
+                mons_buf.get(..n).unwrap_or(&[])
+            } else {
+                mons_vec = (0..self.panes.len())
+                    .map(|i| self.pane_monitor(i))
+                    .collect();
+                &mons_vec
+            };
+            let ctx = WinForwardCtx {
+                mons,
+                forward_kb,
+                forward_mouse,
+                can_click_focus,
+                instances,
+            };
+            let mut cur_focus = focus;
+            let mut switched = None;
+            for ev in events.drain(..) {
+                if let win::ForwardedInput::ReleaseAll = ev {
+                    for w in self.outputs.iter_mut().flatten() {
+                        w.raw_mut().release_all_pressed(cur_focus);
+                    }
+                    continue;
+                }
+                self.forward_windows_event(ev, &ctx, &mut cur_focus, &mut switched);
             }
-            self.forward_windows_event(ev, &ctx, &mut cur_focus, &mut switched);
-        }
-        switched
+            switched
+        })
     }
 
     fn forward_windows_event(
