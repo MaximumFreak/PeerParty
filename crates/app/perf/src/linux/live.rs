@@ -1,6 +1,8 @@
 //! Live Linux `/proc`, DRM `fdinfo`, CPU affinity, and thread priority controls.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::io::Read as _;
 use std::path::Path;
 use std::time::Instant;
 
@@ -12,6 +14,14 @@ use super::{
     smooth_linux_gpu_pct,
 };
 use crate::GpuSystemSample;
+
+fn read_file_into(path: &str, buf: &mut String) -> bool {
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    buf.clear();
+    f.read_to_string(buf).is_ok()
+}
 
 pub fn query_system_cpu_ticks() -> Option<(u64, u64)> {
     let text = std::fs::read_to_string("/proc/stat").ok()?;
@@ -36,6 +46,10 @@ pub fn query_process_groups(launch_pids: &[u32]) -> HashMap<u32, (u64, u32, u32,
     let Ok(rd) = std::fs::read_dir("/proc") else {
         return out;
     };
+    let mut path_buf = String::with_capacity(48);
+    path_buf.push_str("/proc/");
+    let base_len = path_buf.len();
+    let mut text_buf = String::with_capacity(2048);
     for entry in rd.flatten() {
         let Some(pid) = entry
             .file_name()
@@ -44,10 +58,12 @@ pub fn query_process_groups(launch_pids: &[u32]) -> HashMap<u32, (u64, u32, u32,
         else {
             continue;
         };
-        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+        path_buf.truncate(base_len);
+        let _ = write!(path_buf, "{pid}/stat");
+        if !read_file_into(&path_buf, &mut text_buf) {
             continue;
-        };
-        let Some((pgid, ticks)) = parse_proc_stat_pgid_and_ticks(&stat) else {
+        }
+        let Some((pgid, ticks)) = parse_proc_stat_pgid_and_ticks(&text_buf) else {
             continue;
         };
         let owner = if targets.contains(&pid) {
@@ -57,10 +73,13 @@ pub fn query_process_groups(launch_pids: &[u32]) -> HashMap<u32, (u64, u32, u32,
         } else {
             continue;
         };
-        let (ram, threads) = std::fs::read_to_string(entry.path().join("status"))
-            .ok()
-            .map(|s| parse_proc_status_rss_mib(&s))
-            .unwrap_or((0, 0));
+        path_buf.truncate(base_len);
+        let _ = write!(path_buf, "{pid}/status");
+        let (ram, threads) = if read_file_into(&path_buf, &mut text_buf) {
+            parse_proc_status_rss_mib(&text_buf)
+        } else {
+            (0, 0)
+        };
         let e = out.entry(owner).or_insert((0, 0, 0, Vec::new()));
         // 100 Hz USER_HZ -> 100 ns units (10 ms = 100_000 * 100ns).
         e.0 = e.0.saturating_add(ticks.saturating_mul(100_000));
@@ -211,24 +230,40 @@ fn query_group_drm_fdinfo(pids: &[u32]) -> (u64, u64) {
     let mut seen_clients: HashSet<u64> = HashSet::new();
     let mut total_vram = 0u64;
     let mut total_engine_ns = 0u64;
+    let mut fd_path = String::with_capacity(64);
+    let mut fdinfo_path = String::with_capacity(64);
+    let mut text_buf = String::with_capacity(1024);
     for &pid in pids {
-        let Ok(rd) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        fd_path.clear();
+        let _ = write!(fd_path, "/proc/{pid}/fd/");
+        let fd_base_len = fd_path.len();
+        let Ok(rd) = std::fs::read_dir(&fd_path) else {
             continue;
         };
-        let fdinfo_dir = std::path::PathBuf::from(format!("/proc/{pid}/fdinfo"));
+        fdinfo_path.clear();
+        let _ = write!(fdinfo_path, "/proc/{pid}/fdinfo/");
+        let fdinfo_base_len = fdinfo_path.len();
         for entry in rd.flatten() {
+            let fname = entry.file_name();
+            let Some(fd_name) = fname.to_str() else {
+                continue;
+            };
             // Only DRM render/card nodes emit `drm-*` fdinfo; filtering via symlink target
             // skips hundreds of pipes, sockets, DLLs, and eventfds per Wine/Proton process.
-            let Ok(target) = std::fs::read_link(entry.path()) else {
+            fd_path.truncate(fd_base_len);
+            fd_path.push_str(fd_name);
+            let Ok(target) = std::fs::read_link(&fd_path) else {
                 continue;
             };
             if !target.to_str().is_some_and(|s| s.starts_with("/dev/dri/")) {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(fdinfo_dir.join(entry.file_name())) else {
+            fdinfo_path.truncate(fdinfo_base_len);
+            fdinfo_path.push_str(fd_name);
+            if !read_file_into(&fdinfo_path, &mut text_buf) {
                 continue;
-            };
-            let Some(info) = parse_drm_fdinfo(&text) else {
+            }
+            let Some(info) = parse_drm_fdinfo(&text_buf) else {
                 continue;
             };
             if let Some(cid) = info.client_id
