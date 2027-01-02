@@ -346,6 +346,31 @@ impl Dht {
         });
     }
 
+    #[cfg(test)]
+    fn query(&mut self, to: SocketAddr, q: &str, args: Vec<(&str, B)>, lookup: u64, now: Instant) {
+        let t = self.txn();
+        let mut a = vec![("id", bytes(&self.id))];
+        a.extend(args);
+        let msg = dict(vec![
+            ("a", dict(a)),
+            ("q", bytes(q.as_bytes())),
+            ("ro", B::Int(1)),
+            ("t", bytes(&t)),
+            ("y", bytes(b"q")),
+        ]);
+        self.pending.insert(
+            t,
+            Pending {
+                to,
+                sent: now,
+                lookup,
+                announce: q == "announce_peer",
+            },
+        );
+        self.note_pending_expire(now + QUERY_TIMEOUT * 2);
+        self.out.push((to, msg.to_vec()));
+    }
+
     fn record_query(
         &mut self,
         to: SocketAddr,
