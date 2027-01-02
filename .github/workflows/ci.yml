@@ -1665,10 +1665,11 @@ jobs:
       group: nightly-release
       cancel-in-progress: false
     permissions:
-      actions: write
       contents: write
       id-token: write
       attestations: write
+    outputs:
+      published: ${{ steps.guard.outputs.should_publish }}
 
     steps:
       - name: Verify commit is still main HEAD
@@ -1823,8 +1824,24 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           target-sha: ${{ github.sha }}
 
+  prune-nightly-caches:
+    name: Prune Superseded Workspace Caches
+    needs: [publish-nightly]
+    if: >-
+      always() &&
+      needs.publish-nightly.result == 'success' &&
+      needs.publish-nightly.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Prune superseded workspace caches
-        if: steps.guard.outputs.should_publish == 'true'
         continue-on-error: true
         shell: bash
         env:

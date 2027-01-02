@@ -40,6 +40,23 @@ runs:
         $hookFlags = $commonFlags + @("-Cforce-frame-pointers=yes")
 """
 
+_HOOK_ACTION = """\
+runs:
+  steps:
+    - name: Build hook
+      run: |
+        $flags = @(
+          "-Clink-arg=/PDBALTPATH:%_PDB%",
+          "-Ctarget-feature=+crt-static",
+          "-Cforce-frame-pointers=yes",
+          "-C",
+          "control-flow-guard"
+        )
+        if ($env:HOOK_ARCH -eq "x64") {
+          $flags += "-Clink-arg=/CETCOMPAT"
+        }
+"""
+
 _LINUX_ACTION = """\
 runs:
   steps:
@@ -56,6 +73,7 @@ class HygieneRustflagsParityTests(unittest.TestCase):
         cargo_cfg: str = _CARGO_CONFIG,
         win_action: str = _WIN_ACTION,
         linux_action: str = _LINUX_ACTION,
+        hook_action: str | None = _HOOK_ACTION,
     ) -> None:
         (root / ".cargo").mkdir(parents=True, exist_ok=True)
         (root / ".github" / "actions" / "build-win-app").mkdir(parents=True, exist_ok=True)
@@ -67,6 +85,11 @@ class HygieneRustflagsParityTests(unittest.TestCase):
         (root / ".github" / "actions" / "build-linux-app" / "action.yml").write_text(
             linux_action, encoding="utf-8"
         )
+        if hook_action is not None:
+            (root / ".github" / "actions" / "build-win-hook").mkdir(parents=True, exist_ok=True)
+            (root / ".github" / "actions" / "build-win-hook" / "action.yml").write_text(
+                hook_action, encoding="utf-8"
+            )
 
     def test_parity_passes_when_flags_match(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -85,6 +108,20 @@ class HygieneRustflagsParityTests(unittest.TestCase):
             self.assertEqual(len(errs), 2, errs)
             self.assertTrue(any("link-arg=/CETCOMPAT" in e for e in errs))
             self.assertTrue(any("force-frame-pointers=yes" in e for e in errs))
+
+    def test_detects_missing_hook_x64_and_x86_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bad_hook = _HOOK_ACTION.replace('"-Clink-arg=/CETCOMPAT"', "").replace(
+                '"-Cforce-frame-pointers=yes",', ""
+            )
+            self._write_tree(root, hook_action=bad_hook)
+            errs = ci_policy_checks.check_hardening_rustflags_parity(root)
+            self.assertEqual(len(errs), 2, errs)
+            self.assertTrue(any("build-win-hook" in e and "link-arg=/CETCOMPAT" in e for e in errs))
+            self.assertTrue(
+                any("build-win-hook" in e and "force-frame-pointers=yes" in e for e in errs)
+            )
 
     def test_detects_missing_linux_relro_flag(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

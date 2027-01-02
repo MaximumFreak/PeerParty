@@ -93,10 +93,17 @@ class HygieneCiTests(unittest.TestCase):
             ci_dir = root / ".github" / "ci"
             ci_dir.mkdir(parents=True)
             df = ci_dir / "Dockerfile.linux"
-            df.write_text("FROM ubuntu:22.04\nARG RUST_CHANNEL=1.101.0\n", encoding="utf-8")
+            sha_ok = "a" * 64
+            df.write_text(
+                f"FROM ubuntu:22.04@sha256:{sha_ok}\nARG RUST_CHANNEL=1.101.0\n",
+                encoding="utf-8",
+            )
             self.assertEqual(hc.check_ci_image_tags(root), [])
 
-            df.write_text("FROM ubuntu:22.04\nARG RUST_CHANNEL=1.100.0\n", encoding="utf-8")
+            df.write_text(
+                f"FROM ubuntu:22.04@sha256:{sha_ok}\nARG RUST_CHANNEL=1.100.0\n",
+                encoding="utf-8",
+            )
             errs = hc.check_ci_image_tags(root)
             self.assertEqual(len(errs), 1)
             self.assertIn("Dockerfile.linux", errs[0])
@@ -121,7 +128,7 @@ class HygieneCiTests(unittest.TestCase):
             ci_dir.mkdir(parents=True)
             sha_ok = "a" * 64
             (ci_dir / "Dockerfile.linux").write_text(
-                "FROM ubuntu:22.04\n"
+                f"FROM ubuntu:22.04@sha256:{sha_ok}\n"
                 "ARG RUST_CHANNEL=1.101.0\n"
                 'NEXTEST_VERSION="0.9.154"\n'
                 'APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"\n'
