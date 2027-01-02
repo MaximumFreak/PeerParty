@@ -2,8 +2,8 @@ name: Security Advisories
 
 on:
   schedule:
-    # Weekly cargo-deny advisory scan (Mondays 06:00 UTC) for root and fuzz workspaces.
-    - cron: "0 6 * * 1"
+    # Daily cargo-deny advisory scan (06:00 UTC) for root and fuzz workspaces.
+    - cron: "0 6 * * *"
   workflow_dispatch:
 
 concurrency:
